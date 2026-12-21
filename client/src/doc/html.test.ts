@@ -2286,11 +2286,33 @@ describe('the selection target and block host helpers', () => {
         '<g><text data-anchor="n">Flow</text></g></svg></article>',
       'html',
     );
-    const body = bodyOf(result);
-    const text = body.querySelector('text');
-    const article = body.querySelector('article');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const text = root.querySelector('text');
+    const article = root.querySelector('article');
     expect(text).not.toBeNull();
     expect(article).not.toBeNull();
+    expect(article?.parentElement).toBeNull();
     if (text !== null && article !== null) expect(blockHostOf(text)).toBe(article);
+  });
+
+  it('uses the top-level SVG root as the block host for a standalone SVG text node', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+        '<g><text data-anchor="n">Flow</text></g></svg>',
+      'svg',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const svg = root.querySelector('svg');
+    const text = root.querySelector('text');
+    expect(svg).not.toBeNull();
+    expect(text).not.toBeNull();
+    expect(svg?.parentElement).toBeNull();
+    if (text !== null && svg !== null) expect(blockHostOf(text)).toBe(svg);
   });
 });

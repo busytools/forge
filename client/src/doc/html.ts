@@ -1469,15 +1469,22 @@ const RESTRICTED_PARENT = new Set([
 /** The block-level element the narrow inline note spacer follows. */
 export function blockHostOf(el: Element): Element {
   let cur: Element | null = el;
-  while (cur !== null && cur.parentElement !== null) {
+  let top: Element | null = null;
+  while (cur !== null) {
+    const parent: Element | null = cur.parentElement;
+    const tag = cur.localName.toLowerCase();
     if (
-      BLOCK_FLOW.has(cur.localName.toLowerCase()) &&
-      !RESTRICTED_PARENT.has(cur.parentElement.localName.toLowerCase())
+      BLOCK_FLOW.has(tag) &&
+      (parent === null || !RESTRICTED_PARENT.has(parent.localName.toLowerCase()))
     ) {
       return cur;
     }
-    cur = cur.parentElement;
+    top = cur;
+    cur = parent;
   }
+  // A shadow-root content root has no parentElement; a standalone SVG root
+  // is not in BLOCK_FLOW but the spacer still lands in HTML flow after it.
+  if (top !== null && top.localName.toLowerCase() === 'svg') return top;
   return el;
 }
 
