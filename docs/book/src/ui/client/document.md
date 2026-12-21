@@ -58,7 +58,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, its pressed state telling wide and narrow apart. Wide, it toggles the margin track; narrow, it opens and closes the comments list | the route, the read's path, and the placed, unplaced and resolved comments |
 | The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred sheet, no desk margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
-| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` on its own line revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
+| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
 | An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the composer at its anchor, the margin track or inline cards and the comments list, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
@@ -157,17 +157,18 @@ span.** A reviewable markdown or text document draws as its rendered
 targets: a paragraph or heading, one item of a list, one paragraph of a quote
 (a table stays one target). Each carries the source span it came from and
 owns the blank lines up to the next target.
-There is no always-visible numbering: the target is the section target, and a
-`+` on its own line is the line target, drawn on hover or focus (and drawn
-always on a finger-driven surface). A press on the target anchors at its
-first line with the span captured as its context; a press on the `+` anchors
-at that exact line with the line FIRST in its captured context, capped at 12
-lines - the line and the ones after it. That first captured line is the
-thread's identity across a revision. The anchor also carries the line's own
-hash, the same FNV-1a a code anchor hashes its line with. The highlight is a
-neutral ground, never an accent bar, and the `+` is a plain mark in the
-margin rather than a chip. A plain-text document has no blocks, so its rows
-are its own lines, drawn as the text they are, each with its own `+`.
+Each rendered block carries one `+` button in the left margin at its first
+line: the block is the section target, and its `+` is the line target, drawn
+on hover or focus (and drawn always on a finger-driven surface). A press on
+the target anchors at its first line with the span captured as its context;
+a press on the `+` anchors at that exact line with the line FIRST in its
+captured context, capped at 12 lines - the line and the ones after it. That
+first captured line is the thread's identity across a revision. The anchor
+also carries the line's own hash, the same FNV-1a a code anchor hashes its
+line with. The highlight is a neutral ground, never an accent bar, and the
+`+` is a plain mark in the margin rather than a chip. A plain-text document
+has no blocks, so each of its source lines is a comment target of its own,
+drawn as the text it is, each with its own `+`.
 
 **An HTML or SVG document is one self-contained static file, drawn
 sanitized.** The viewer's own pipeline parses the source, pulls out every
@@ -483,7 +484,8 @@ row stays to press again.
   margin and no rounded card; prose is capped at a reading measure and
   structured blocks span the column. A PDF takes the window.
 - **A readable markdown or text document**: its rendered targets, each one a
-  comment target with a `+` on its own line shown on hover or focus, its
+  comment target with a `+` in the left margin at its first line shown on
+  hover or focus, its
   comments placed under their targets and its drafts under theirs, its draft
   echo suppressed and the draft row standing in - a cold open included, which
   draws the same body a hand-off's Open does.
@@ -697,7 +699,7 @@ its column takes the `scroll` door rather than widening the canvas.
 
 Every control the page carries takes the 44px target under
 `@media (pointer: coarse)`: a rendered target (the section comment target),
-the `+` on its own line (the line comment target), the composer's comment
+the `+` at the block's first line (the line comment target), the composer's comment
 and cancel pair, the margin markers, the selection pill, the sideways
 `scroll` door, the answer buttons and the one done. Nothing lives on hover
 alone: the `+` is drawn always on a finger-driven surface, the target's own
