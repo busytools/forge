@@ -480,17 +480,18 @@ pressed button says `approving...` or `sending...`, both disable, and
 draws its words in the deck's line and the buttons live again, with the
 drafts and any filed review kept for the retry.
 
-**The done is the review-left event on a deep link.** `done (n)` submits the
-drafted threads as one round through the same command a code review uses,
-under the document's scope (`doc:<path>`), stamped with the asking seat as
-the origin - and then returns to the session, with no call to answer. **The
-review page's finish is the model** for the line it leaves: the same
-one-line `prompt_under` nudge [the review page's finish](./review.md) sends
-into the reviewed seat's chat when it seals a round
-(`Review #N ready - scope <branch>. Read it back under that scope.`), sent
-here as `Review #N ready on the document - scope doc:<path>. Read it back under that scope.` - so the reader sees the line in the conversation and
-the agent hears it. The line names no review tool and promises no answer
-that follows. A refusal files nothing and answers nothing: a deep link has
+**The done files the review and leaves on a deep link.** `done (n)` submits
+the drafted threads as one round through the same command a code review
+uses, under the document's scope (`doc:<path>`), stamped with the asking
+seat as the origin - and then returns to the session, with no call to
+answer. **The review page's finish is the model** for the line it leaves: the
+same one-line `prompt_under` nudge - a prompt sent into the reviewed seat's
+chat under the round - that [the review page's finish](./review.md) sends when
+it seals a round (`Review #N ready - scope <branch>. Read it back under that
+scope.`), sent here as `Review #N ready on the document - scope doc:<path>.
+Read it back under that scope.` - so the reader sees the line in the
+conversation and the agent hears it. The line names no review tool and
+promises no answer that follows. A refusal files nothing and answers nothing: a deep link has
 no call to leave parked, the refusal's words are what the page draws, the
 drafts stay where they were, and the `done (n)` row stays to press again.
 
