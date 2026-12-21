@@ -2233,7 +2233,7 @@
       const held = filed as { id?: unknown; number?: unknown };
       reviewId = typeof held.id === 'string' ? held.id : null;
       number = typeof held.number === 'number' ? held.number : null;
-      filedReview = moved ? null : { reviewId, number };
+      if (!moved) filedReview = { reviewId, number };
       // **The nudge the view this client replaced sent on its own drop**, so
       // the chat shows the review to the reader AND reaches the agent - one
       // line, not the comments - with the document's scope named. It stands
