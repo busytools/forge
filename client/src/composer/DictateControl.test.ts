@@ -151,40 +151,39 @@ describe('the mic', () => {
   });
 
   it('tells the surface the press came from it, which is what keeps the caret', async () => {
-    let fromMic = false;
-    const held: { micEl: HTMLElement | null } = { micEl: null };
+    const reports: Array<HTMLElement | null> = [];
     const at = drawn(false, true, {
-      onpress: () => {
-        fromMic = true;
-      },
       element: (el) => {
-        held.micEl = el;
+        reports.push(el);
       },
     });
     const first = at.button();
-    expect(held.micEl, 'precondition: the surface holds the mic element').toBe(first);
+    expect(reports.at(-1), 'precondition: the surface holds the mic element').toBe(first);
     first.focus();
     press(at);
-    expect(at.pressed(), 'the press is reported once').toBe(1);
-    expect(fromMic, 'the press is reported before the take redraws the row').toBe(true);
+    expect(at.pressed(), 'the press is reported before the test redraws the row').toBe(1);
 
     // **The take redraws the mic**, as the composer's row does, and the
     // surface's focus effect runs after the rebuild relying on the element
     // handle the control reported. A control that fails to report its new
     // element leaves the surface focusing a detached or absent node.
     await vi.waitUntil(() => at.dictate.take !== null);
+    const beforeRedraw = reports.length;
     await at.redraw();
-    expect(at.button(), 'the take redrew the mic').not.toBe(first);
+    const second = at.button();
+    expect(second, 'the take redrew the mic').not.toBe(first);
+    expect(
+      reports.slice(beforeRedraw),
+      'the control reported its teardown, then the redrawn mic',
+    ).toEqual([null, second]);
     expect(document.activeElement, 'precondition: the redraw lost the focus').toBe(document.body);
-    if (fromMic) {
-      fromMic = false;
-      const micEl: HTMLElement | null = held.micEl;
-      micEl?.focus({ preventScroll: true });
-    }
+    const micEl = reports.at(-1);
+    if (micEl === null || micEl === undefined) throw new Error('the control reported no element');
+    micEl.focus({ preventScroll: true });
     expect(
       document.activeElement,
       'and the caret lands on the mic the surface was told about',
-    ).toBe(at.button());
+    ).toBe(second);
   });
 });
 

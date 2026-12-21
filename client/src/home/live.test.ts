@@ -1054,14 +1054,18 @@ describe('the home over a connection', () => {
 
     // A snapshot answer lands while both prompts are still counted. The seat
     // it vouches for is running, so the answer keeps the uuids this page has
-    // seen rather than re-basing them away.
-    const running = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
+    // seen rather than re-basing them away. The snapshot carries a changed
+    // drawn field, so its answer draws rather than matching the wire already
+    // on screen.
+    const running = {
+      ...idleHome(),
+      agents: [{ ...IDLE_AGENT, lifecycle: 'Running', has_background_work: true }],
+    };
     answer(forge, running, 2);
     await settle();
-    expect(
-      seen.at(-1)?.wire?.agents[0]?.lifecycle,
-      'the snapshot did not draw the running seat',
-    ).toBe('Running');
+    const redrawn = seen.at(-1)?.wire?.agents[0];
+    expect(redrawn?.has_background_work, 'the snapshot answer did not draw').toBe(true);
+    expect(redrawn?.lifecycle, 'the snapshot did not draw the running seat').toBe('Running');
 
     forge.arrive(life('completed', 'p1'));
     await settle();
@@ -1085,18 +1089,29 @@ describe('the home over a connection', () => {
     expect(forge.refreshed, 'a terminal for an uncounted prompt asked for a read').toEqual([]);
     expect(seen.at(-1)?.wire?.agents[0]?.lifecycle).toBe('Running');
 
-    // A reconnect forgets every set: a terminal for a prompt the page never
-    // counted folds nothing, and no read is asked for it either.
+    // A reconnect forgets every set. Two prompts are queued before the drop; a
+    // terminal for one after it folds nothing and leaves the row unstamped,
+    // whereas a retained set would still hold the other prompt and stamp it.
     forge.arrive(life('queued', 'p3'));
+    forge.arrive(life('queued', 'p4'));
     await settle();
     forge.setStatus('connecting');
     forge.setStatus('open');
     const rebased = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
     answer(forge, rebased, 3);
     await settle();
+    const reconnected = seen.at(-1)?.wire?.agents[0];
+    expect(
+      reconnected?.last_activity,
+      'precondition: the reconnected seat is unstamped',
+    ).toBeNull();
     forge.arrive(life('completed', 'p3'));
     await settle();
     expect(forge.refreshed, 'a terminal for a pre-reconnect prompt asked for a read').toEqual([]);
+    expect(
+      seen.at(-1)?.wire?.agents[0]?.last_activity,
+      'a reconnect kept the queued prompts, so the terminal folded against them',
+    ).toBeNull();
     stop();
   });
 
@@ -1117,11 +1132,24 @@ describe('the home over a connection', () => {
     const afterOne = seen.at(-1)?.wire?.agents[0]?.lifecycle;
     expect(afterOne, 'one terminal emptied a set that still held another prompt').toBe('Running');
 
+    // Queue a second prompt before the drop so a retained set would still
+    // hold one after a terminal folds and stamp the row.
+    forge.arrive(life('queued', 'p3'));
     forge.setStatus('connecting');
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 3);
+    await settle();
+    const reconnected = seen.at(-1)?.wire?.agents[0];
+    expect(
+      reconnected?.last_activity,
+      'precondition: the reconnected seat is unstamped',
+    ).toBeNull();
     forge.arrive(life('completed', 'p2'));
     await settle();
     expect(forge.refreshed, 'a fold asked for a read').toEqual([]);
+    expect(
+      seen.at(-1)?.wire?.agents[0]?.last_activity,
+      'a reconnect kept the queued prompts, so the terminal folded against them',
+    ).toBeNull();
     stop();
   });
 

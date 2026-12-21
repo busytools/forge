@@ -569,20 +569,25 @@ describe('the shell at launch', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     stubTauriShell();
-    await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+    const pushed = vi.spyOn(history, 'pushState');
+    try {
+      await openAt('/', forge.address);
+      await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
 
-    expect(invokeMock, 'the launch never asked for a notification tap').toHaveBeenCalledWith(
-      'client_tap_seat',
-    );
-    expect(get(currentRoute), 'the launch stayed on the door instead of the home').toEqual({
-      name: 'home',
-    });
-    expect(location.pathname, 'the launch pushed a route it was already at').toBe('/');
-    expect(
-      document.querySelector('#address'),
-      'the door drew over a launch that landed',
-    ).toBeNull();
+      expect(invokeMock, 'the launch never asked for a notification tap').toHaveBeenCalledWith(
+        'client_tap_seat',
+      );
+      expect(get(currentRoute), 'the launch stayed on the door instead of the home').toEqual({
+        name: 'home',
+      });
+      expect(pushed, 'the boot landing pushed a route it was already at').not.toHaveBeenCalled();
+      expect(
+        document.querySelector('#address'),
+        'the door drew over a launch that landed',
+      ).toBeNull();
+    } finally {
+      pushed.mockRestore();
+    }
   });
 
   /**

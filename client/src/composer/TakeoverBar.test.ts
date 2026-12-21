@@ -717,13 +717,20 @@ describe("the takeover bar's note controls", () => {
       opening: true,
       takeline: { tone: 'bad', text: 'the microphone was refused' },
     });
-    const line = target.querySelector('.tb-line');
-    if (line === null) throw new Error('the bar drew no opening line');
+    const lines = [...target.querySelectorAll('.tb-line')];
+    expect(lines, 'the open owns the line, with no refusal beside it').toHaveLength(1);
+    const line = lines[0];
+    if (line === undefined) throw new Error('the bar drew no opening line');
     expect(line.classList.contains('opening'), 'the open keeps its tone class').toBe(true);
     expect(line.classList.contains('bad'), 'the open owns the line over a held refusal').toBe(
       false,
     );
-    expect(line.textContent, 'the open says what is happening').toContain('opening the microphone');
+    expect(line.textContent?.trim(), 'the open says what is happening').toBe(
+      'opening the microphone…',
+    );
+    expect(line.textContent, 'the held refusal stayed off the line').not.toContain(
+      'the microphone was refused',
+    );
     expect(line.querySelector('.ring'), 'and draws its ring').not.toBeNull();
   });
 

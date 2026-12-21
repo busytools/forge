@@ -6356,8 +6356,20 @@ describe('the conversation the chat draws', () => {
 
     server.refuse('subscribe', 'x');
 
+    // The private field is a seam precondition: the return below cannot tell a
+    // cleared wait from a standing one when no read is owed, so the clear
+    // itself is read here. The guard's `|| this.missed` arm is deliberately
+    // left uncovered: the swap leaves this chat unloaded, so its first arm
+    // decides, and the missed arm is not reachable from this case.
     expect(state.snapshotExpected, 'the seatless refusal cleared the push expectation').toBe(false);
     expect(server.more(), 'the seatless refusal asked no page').toEqual([]);
+
+    // Drive the observable consumer: with the wait cleared, a hidden return
+    // enters the return branch rather than waiting on a pushed record, and
+    // still asks nothing when no read is owed.
+    chat.leaving();
+    chat.showing();
+    expect(server.more(), 'the hidden return asked no page').toEqual([]);
     stop();
   });
 
