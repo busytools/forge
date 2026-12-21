@@ -79,6 +79,7 @@ SHARED_PART_TYPES = ("chart", "diagramData", "oleObject", "package")
 NOTES_SLIDE_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/notesSlide["']""")
 TAGS_TYPE_RE = re.compile(r"""Type=["'][^"']*/relationships/tags["']""")
 TAGS_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml"
+CONTENT_TYPES_CLOSING_TAG = "</Types>"
 RELATIONSHIP_RE = re.compile(r"<Relationship\b[^>]*?(?:/>|>.*?</Relationship\s*>)", re.DOTALL)
 SLIDE_PART_RE = re.compile(r"slide[0-9]+\.xml")
 SLIDE_LAYOUT_PART_RE = re.compile(r"slideLayout[0-9]+\.xml")
@@ -195,8 +196,30 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
     return dest
 
 
+def _read_content_types(unpacked_dir: Path) -> tuple[Path, str]:
+    path = unpacked_dir / "[Content_Types].xml"
+    if not path.is_file():
+        _die(f"{path} not found - is this an unpacked PPTX?")
+    text = path.read_text(encoding="utf-8")
+    try:
+        root = ET.fromstring(text)
+    except (ET.ParseError, DefusedXmlException, ValueError) as e:
+        _die(f"[Content_Types].xml is unreadable ({e}); refusing to add a slide")
+    tag = root.tag if isinstance(root.tag, str) else ""
+    root_name = tag.rsplit("}", 1)[-1]
+    if root_name != "Types":
+        _die(
+            f"[Content_Types].xml has unexpected root element <{root_name}> "
+            "(expected <Types>); refusing to add a slide"
+        )
+    if CONTENT_TYPES_CLOSING_TAG not in text:
+        _die(
+            "[Content_Types].xml is missing its closing </Types> tag; refusing to add a slide"
+        )
+    return path, text
+
+
 def _validate_tags_relationships(unpacked_dir: Path, rels_content: str, slide_part: str) -> None:
-    content_types_checked = False
     for match in RELATIONSHIP_RE.finditer(rels_content):
         relationship = match.group(0)
         if not TAGS_TYPE_RE.search(relationship):
@@ -215,12 +238,10 @@ def _validate_tags_relationships(unpacked_dir: Path, rels_content: str, slide_pa
             _die(f"tags part {source_rel!r} contains XML metacharacters - refusing to add a slide")
         if not (unpacked_dir / source).is_file():
             continue
-        if not content_types_checked:
-            (unpacked_dir / "[Content_Types].xml").read_text(encoding="utf-8")
-            content_types_checked = True
 
 
 def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) -> str:
+    content_types_path, content_types = _read_content_types(unpacked_dir)
     target = re.search(r"""Target=["']([^"']*)["']""", relationship)
     try:
         source = opc_target(target.group(1), slide_part) if target else None
@@ -237,8 +258,6 @@ def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) 
         return relationship
 
     tags_dir = (unpacked_dir / source).parent
-    content_types_path = unpacked_dir / "[Content_Types].xml"
-    content_types = content_types_path.read_text(encoding="utf-8")
     names = [f.name for f in tags_dir.iterdir()] + re.findall(r"""PartName=["'][^"']*/([^/"']+)["']""", content_types)
     taken = [int(m.group(1)) for name in names if (m := re.fullmatch(r"tag(\d{1,9})\.xml", name, re.I))]
     copy = tags_dir / f"tag{max(taken, default=0) + 1}.xml"
@@ -247,7 +266,8 @@ def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) 
     part = copy.relative_to(unpacked_dir).as_posix()
     override = f'<Override PartName={quoteattr("/" + part)} ContentType="{TAGS_CONTENT_TYPE}"/>'
     content_types_path.write_text(
-        content_types.replace("</Types>", f"  {override}\n</Types>"), encoding="utf-8"
+        content_types.replace(CONTENT_TYPES_CLOSING_TAG, f"  {override}\n{CONTENT_TYPES_CLOSING_TAG}"),
+        encoding="utf-8",
     )
     relative = posixpath.relpath(part, posixpath.dirname(slide_part))
     return relationship.replace(target.group(0), f"Target={quoteattr(relative)}")
@@ -448,8 +468,8 @@ def _precheck_registration(unpacked_dir: Path, after: str | None, dest: str) -> 
         _die("presentation.xml has no <p:sldIdLst> (or <p:sldMasterIdLst> to anchor a new one)")
 
     stale = []
-    content_types = unpacked_dir / "[Content_Types].xml"
-    if content_types.exists() and f'PartName="/ppt/slides/{dest}"' in content_types.read_text(encoding="utf-8"):
+    _content_types_path, content_types_text = _read_content_types(unpacked_dir)
+    if f'PartName="/ppt/slides/{dest}"' in content_types_text:
         stale.append("[Content_Types].xml")
     pres_rels = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
     if pres_rels.exists() and _find_slide_relationship(
@@ -582,13 +602,14 @@ def _only_child(node, local_name: str):
 
 
 def _add_to_content_types(unpacked_dir: Path, dest: str) -> None:
-    content_types_path = unpacked_dir / "[Content_Types].xml"
-    content_types = content_types_path.read_text(encoding="utf-8")
+    content_types_path, content_types = _read_content_types(unpacked_dir)
 
     new_override = f'<Override PartName="/ppt/slides/{dest}" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
 
     if f'PartName="/ppt/slides/{dest}"' not in content_types:
-        content_types = content_types.replace("</Types>", f"  {new_override}\n</Types>")
+        content_types = content_types.replace(
+            CONTENT_TYPES_CLOSING_TAG, f"  {new_override}\n{CONTENT_TYPES_CLOSING_TAG}"
+        )
         content_types_path.write_text(content_types, encoding="utf-8")
 
 

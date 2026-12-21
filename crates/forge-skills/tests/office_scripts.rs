@@ -927,6 +927,85 @@ fn add_slide_refuses_crafted_tags_after_valid_tags_without_mutating_the_package(
 }
 
 #[test]
+fn add_slide_refuses_unreadable_content_types_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("add_slide_content_types")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    let truncated = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="xml" ContentType="application/xml"/>
+"#;
+    let self_closing = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>
+"#;
+    let cases = [
+        ("truncated", truncated, "slide1.xml", "[Content_Types].xml is unreadable"),
+        ("truncated_layout", truncated, "slideLayout1.xml", "[Content_Types].xml is unreadable"),
+        ("wrong_root", WRONG_ROOT_XML, "slide1.xml", "unexpected root element <foo>"),
+        ("self_closing", self_closing, "slide1.xml", "missing its closing </Types> tag"),
+    ];
+    for (name, content_types, source, needle) in cases {
+        let deck = base.join(format!("deck-{name}"));
+        write_deck(&deck, &presentation, true)?;
+        write_file(&deck, "[Content_Types].xml", content_types)?;
+        let before = snapshot(&deck)?;
+        let deck_s = path_str(&deck)?;
+        let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, source], &deck)?;
+        assert_refused(&output, name, 1, &[needle])?;
+        if snapshot(&deck)? != before {
+            return Err(format!("case {name} mutated the package").into());
+        }
+        if deck.join("ppt/slides/slide2.xml").exists()
+            || deck.join("ppt/slides/_rels/slide2.xml.rels").exists()
+        {
+            return Err(format!("case {name} wrote slide2").into());
+        }
+    }
+
+    let tags_deck = base.join("deck-tags");
+    write_deck(&tags_deck, &presentation, true)?;
+    write_file(&tags_deck, "[Content_Types].xml", truncated)?;
+    write_file(&tags_deck, "ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS_LEGIT_TAGS)?;
+    write_file(&tags_deck, "ppt/tags/tag1.xml", TAGS_PART)?;
+    let before_tags = snapshot(&tags_deck)?;
+    let tags_deck_s = path_str(&tags_deck)?;
+    let output =
+        o.script(&o.pptx_script("add_slide.py"), &[&tags_deck_s, "slide1.xml"], &tags_deck)?;
+    assert_refused(
+        &output,
+        "truncated content types with tags",
+        1,
+        &["[Content_Types].xml is unreadable"],
+    )?;
+    if snapshot(&tags_deck)? != before_tags {
+        return Err("truncated content types with tags mutated the package".into());
+    }
+    if tags_deck.join("ppt/tags/tag2.xml").exists() {
+        return Err("truncated content types with tags copied tag2.xml".into());
+    }
+
+    let pkg_deck = base.join("deck-pptx");
+    write_deck(&pkg_deck, &presentation, true)?;
+    write_file(&pkg_deck, "[Content_Types].xml", truncated)?;
+    let pkg = base.join("deck.pptx");
+    zip_dir(&o, &pkg_deck, &pkg, &base)?;
+    let before_pkg = fs::read(&pkg)?;
+    let pkg_s = path_str(&pkg)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&pkg_s, "slide1.xml"], &base)?;
+    assert_refused(
+        &output,
+        "truncated content types pptx",
+        1,
+        &["[Content_Types].xml is unreadable"],
+    )?;
+    if fs::read(&pkg)? != before_pkg {
+        return Err("truncated content types pptx mutated the package".into());
+    }
+    Ok(())
+}
+
+#[test]
 fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<()> {
     let o = Office::new()?;
     let base = o.work("m20_add_slide")?;
