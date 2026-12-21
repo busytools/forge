@@ -456,9 +456,11 @@ again, with the drafts and any filed review kept for the retry.
 drafted threads as one round through the same command a code review uses,
 under the document's scope (`doc:<path>`), stamped with the asking seat as
 the origin - and then returns to the session, with no call to answer. **The
-terminal's own drop is the model** for the line it leaves: the same one-line
-drop, `Review #N ready on the document`, goes into the chat, with the
-document's scope named - so the reader sees the drop in the conversation and
+review page's finish is the model** for the line it leaves: the same
+one-line `prompt_under` nudge [the review page's finish](./review.md) sends
+into the reviewed seat's chat when it seals a round
+(`Review #N ready - scope <branch>. Read it back under that scope.`), sent
+here as `Review #N ready on the document - scope doc:<path>. Read it back under that scope.` - so the reader sees the line in the conversation and
 the agent hears it. The line names no review tool and promises no answer
 that follows. A refusal files nothing and answers nothing: a deep link has
 no call to leave parked, the drafts stay where they were, and the `done (n)`
