@@ -2200,6 +2200,47 @@ describe('the hand-off answers', () => {
       'the old answer refusal is gone',
     ).toBeNull();
   });
+
+  /** **Not now sends the words that changed.** A refusal keeps the note, and
+   *  editing it before the retry sends the edited words under the answer. */
+  it('sends edited Not now words on a retry', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    if (field === null) throw new Error('no feedback box');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    field.value = 'actually, wait for the release';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('Not now').click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+
+    const prompts = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'prompt_under' in command)
+      .map((command) => command['prompt_under']);
+    expect(prompts, 'both notes crossed as prompts').toEqual([
+      expect.objectContaining({ text: 'not this one, wait for the next' }),
+      expect.objectContaining({ text: 'actually, wait for the release' }),
+    ]);
+  });
 });
 
 /**
