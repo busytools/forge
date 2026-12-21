@@ -632,9 +632,10 @@
   /** The terminal ask an answer is crossing for, so a second press sends
    *  nothing and a failure can be retried. */
   let terminalAnsweredFor: string | null = null;
-  /** The terminal ask whose note already crossed as `prompt_under`, so a
-   *  retry after a failed ending sends only the ending. */
-  let terminalPromptSentFor: string | null = null;
+  /** The terminal ask and the exact note that already crossed as
+   *  `prompt_under`, so a retry after a failed ending sends only the ending
+   *  while the note still matches; edited words cross as a fresh prompt. */
+  let terminalPromptSent: { id: string; text: string } | null = null;
 
   /**
    * Answer one terminal hand-off: the note goes as a prompt before the
@@ -655,14 +656,18 @@
     terminalAnsweredFor = id;
     current.sending = true;
     try {
-      if (trimmed !== '' && terminalPromptSentFor !== id) {
+      const promptSent =
+        terminalPromptSent !== null &&
+        terminalPromptSent.id === id &&
+        terminalPromptSent.text === trimmed;
+      if (trimmed !== '' && !promptSent) {
         const uuid = mintPromptId();
         echoes.remember(boxKey(slot), uuid);
         await connection.dispatch(
           { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
           slot,
         );
-        terminalPromptSentFor = id;
+        terminalPromptSent = { id, text: trimmed };
       }
       await connection.dispatch(
         {
@@ -708,7 +713,7 @@
       if (terminalShown !== id) {
         terminalShown = id;
         terminalAnsweredFor = null;
-        terminalPromptSentFor = null;
+        terminalPromptSent = null;
         handOff.current = {
           id,
           reason: held.request.reason,
@@ -746,7 +751,7 @@
       }
       terminalShown = null;
       terminalAnsweredFor = null;
-      terminalPromptSentFor = null;
+      terminalPromptSent = null;
       handOff.current = null;
     }
   });

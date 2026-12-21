@@ -16298,6 +16298,46 @@ describe('the terminal hand-off answer', () => {
     );
   });
 
+  it('sends edited words as a fresh prompt on retry after a failed ending', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let refuseEnding = true;
+    shared.connection.dispatch = (command, at) => {
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (refuseEnding && kind === 'respond_terminal_hand_off') {
+        refuseEnding = false;
+        return Promise.reject(new Error('the connection is down'));
+      }
+      return original(command, at);
+    };
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    current.respond('feedback', 'the sudo prompt is waiting');
+    await vi.waitFor(() =>
+      expect(handOff.current?.line?.text, 'the ending refusal is drawn').toBe(
+        'Not sent - the connection is down.',
+      ),
+    );
+    expect(
+      commands(harness).map((command) => Object.keys(command)[0]),
+      'the first prompt crossed before the ending failed',
+    ).toEqual(['prompt_under']);
+
+    current.respond('feedback', 'the sudo prompt is gone now');
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the edited words cross as a fresh prompt before the ending',
+      ).toEqual(['prompt_under', 'prompt_under', 'respond_terminal_hand_off']),
+    );
+    const prompts = commands(harness).filter((command) => 'prompt_under' in command);
+    expect(
+      (prompts[1]?.['prompt_under'] as Record<string, unknown>)['text'],
+      'the second prompt carries the edited words',
+    ).toBe('the sudo prompt is gone now');
+  });
+
   it('sends one answer while the first crosses, across a record re-read', async () => {
     const shared = wire();
     const original = shared.connection.dispatch;
