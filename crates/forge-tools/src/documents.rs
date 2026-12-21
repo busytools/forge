@@ -771,20 +771,43 @@ mod tests {
             ("description without review", DESCRIPTION_WITHOUT_REVIEW),
             ("schema", path),
         ];
-        let tokens = [
-            "the project's documents directory",
-            "relative to the working directory",
-            "absolute",
-            "document_roots",
-        ];
+        let relative = "relative to the working directory";
+        let directory = "the project's documents directory";
         for (surface, text) in surfaces {
-            for token in tokens {
-                assert!(
-                    text.contains(token),
-                    "the {surface} resolves a path and names the documents directory: \
-                     {token} in {text}",
-                );
-            }
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let relative_at = text.find(relative).unwrap_or_else(|| {
+                panic!("the {surface} states the relative branch: {relative} in {text}")
+            });
+            let after_relative = relative_at + relative.len();
+            let absolute_at = text[after_relative..].find("absolute").map_or_else(
+                || {
+                    panic!(
+                        "the {surface} states the absolute branch after the relative one: {text}"
+                    )
+                },
+                |at| after_relative + at,
+            );
+            assert!(
+                absolute_at > relative_at,
+                "the {surface} states the relative branch before the absolute one: {text}",
+            );
+            let relative_branch = &text[relative_at..absolute_at];
+            let absolute_tail = &text[absolute_at..];
+            let absolute_end = absolute_tail.find(". ").unwrap_or(absolute_tail.len());
+            let absolute_branch = &absolute_tail[..absolute_end];
+            assert!(
+                relative_branch.contains(directory),
+                "the {surface} resolves a relative path under both bases, naming {directory}: \
+                 {relative_branch}",
+            );
+            assert!(
+                absolute_branch.contains("document_roots"),
+                "the {surface} resolves an absolute path under document_roots: {absolute_branch}",
+            );
+            assert!(
+                absolute_branch.contains(directory),
+                "the {surface} resolves an absolute path under {directory}: {absolute_branch}",
+            );
             for stale in [
                 "that documents directory",
                 "derived documents directory",
