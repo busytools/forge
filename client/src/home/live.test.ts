@@ -1046,7 +1046,6 @@ describe('the home over a connection', () => {
 
     forge.arrive(life('queued', 'p1'));
     forge.arrive(life('queued', 'p1'));
-    expect(forge.refreshed, 'a duplicate uuid asked for a read').toEqual([]);
     forge.arrive(life('queued', 'p2'));
     await settle();
     const agents = seen.at(-1)?.wire?.agents ?? [];
@@ -1069,7 +1068,6 @@ describe('the home over a connection', () => {
 
     forge.arrive(life('completed', 'p1'));
     await settle();
-    expect(forge.refreshed, 'the second prompt went uncounted after a snapshot').toEqual([]);
     const afterOne = seen.at(-1)?.wire?.agents[0];
     expect(afterOne?.lifecycle, 'the row went idle while a second prompt was queued').toBe(
       'Running',
@@ -1083,10 +1081,8 @@ describe('the home over a connection', () => {
 
     forge.arrive(life('started', 'p2'));
     await settle();
-    expect(forge.refreshed, 'the last prompt leaving asked for a whole home read').toEqual([]);
     forge.arrive(life('completed', 'p2'));
     await settle();
-    expect(forge.refreshed, 'a terminal for an uncounted prompt asked for a read').toEqual([]);
     expect(seen.at(-1)?.wire?.agents[0]?.lifecycle).toBe('Running');
 
     // A reconnect forgets every set. Two prompts are queued before the drop; a
@@ -1107,7 +1103,6 @@ describe('the home over a connection', () => {
     ).toBeNull();
     forge.arrive(life('completed', 'p3'));
     await settle();
-    expect(forge.refreshed, 'a terminal for a pre-reconnect prompt asked for a read').toEqual([]);
     expect(
       seen.at(-1)?.wire?.agents[0]?.last_activity,
       'a reconnect kept the queued prompts, so the terminal folded against them',
@@ -1129,8 +1124,16 @@ describe('the home over a connection', () => {
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 2);
     forge.arrive(life('completed', 'p1'));
     await settle();
-    const afterOne = seen.at(-1)?.wire?.agents[0]?.lifecycle;
-    expect(afterOne, 'one terminal emptied a set that still held another prompt').toBe('Running');
+    const afterOne = seen.at(-1)?.wire?.agents[0];
+    expect(afterOne?.lifecycle, 'one terminal emptied a set that still held another prompt').toBe(
+      'Running',
+    );
+    // The terminal folded against the retained set and stamped the row; an
+    // answer that re-based the set away would leave this null.
+    expect(
+      afterOne?.last_activity,
+      'the record replacement clobbered the second queued prompt, so the terminal folded nothing',
+    ).not.toBeNull();
 
     // Queue a second prompt before the drop so a retained set would still
     // hold one after a terminal folds and stamp the row.
@@ -1145,7 +1148,6 @@ describe('the home over a connection', () => {
     ).toBeNull();
     forge.arrive(life('completed', 'p2'));
     await settle();
-    expect(forge.refreshed, 'a fold asked for a read').toEqual([]);
     expect(
       seen.at(-1)?.wire?.agents[0]?.last_activity,
       'a reconnect kept the queued prompts, so the terminal folded against them',

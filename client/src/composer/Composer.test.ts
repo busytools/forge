@@ -167,7 +167,7 @@ import {
   type Wire,
 } from './testing';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
+import { axesFor, deviceFor, MODES, rememberAxes, rememberDevice, VOICE } from './dictation';
 import { inputs } from './mic';
 import { MAX_IMAGE_BYTES } from './paste';
 import { setPlatform } from '../platform';
@@ -13548,23 +13548,25 @@ describe('the dictation panel', () => {
     expect(
       [...voice.querySelectorAll('button.chip')].map((chip) => words(chip)),
       'every voice the axis carries is offered',
-    ).toEqual(['casual', 'semi-casual', 'semi-formal', 'formal']);
+    ).toEqual(VOICE.map((option) => option.label));
 
+    const semiCasual = VOICE.find((option) => option.label === 'semi-casual');
+    if (semiCasual === undefined) throw new Error('the VOICE table carries no semi-casual option');
     const chip = [...voice.querySelectorAll('button.chip')].find(
-      (held) => words(held) === 'semi-casual',
+      (held) => words(held) === semiCasual.label,
     );
     if (!(chip instanceof HTMLElement)) throw new Error('the voice axis drew no semi-casual chip');
     chip.click();
     flushSync();
     expect(axesFor(SEAT, DEFAULT_AXES).styling, 'semi-casual remembers its wire value').toBe(
-      'semi_casual',
+      semiCasual.value,
     );
     expect(
       chips()
         .filter((held) => held.on)
         .map((held) => held.label),
       'the chosen chip draws in force',
-    ).toContain('semi-casual');
+    ).toContain(semiCasual.label);
     expect(harness.sent, "an axis is this client's: nothing crosses the socket for it").toEqual([]);
 
     const mode = [...document.querySelectorAll('.pop .ax')].find(
@@ -13574,7 +13576,7 @@ describe('the dictation panel', () => {
     expect(
       [...mode.querySelectorAll('.chip')].map((chip) => words(chip)),
       'every mode is stated in the panel',
-    ).toEqual(['auto', 'toggle', 'hold']);
+    ).toEqual(MODES.map((option) => option.label));
   });
 
   it('states the mode rather than offering it, because nothing can set it', () => {
