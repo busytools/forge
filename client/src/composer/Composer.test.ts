@@ -13550,17 +13550,20 @@ describe('the dictation panel', () => {
       'every voice the axis carries is offered',
     ).toEqual(VOICE.map((option) => option.label));
 
-    const semiCasual = VOICE.find((option) => option.label === 'semi-casual');
-    if (semiCasual === undefined) throw new Error('the VOICE table carries no semi-casual option');
+    const semiCasual = VOICE.find((option) => option.value === 'semi_casual');
+    if (semiCasual === undefined) throw new Error('the VOICE table carries no semi_casual option');
     const chip = [...voice.querySelectorAll('button.chip')].find(
       (held) => words(held) === semiCasual.label,
     );
-    if (!(chip instanceof HTMLElement)) throw new Error('the voice axis drew no semi-casual chip');
+    if (!(chip instanceof HTMLElement)) {
+      throw new Error(`the voice axis drew no ${semiCasual.value} chip (${semiCasual.label})`);
+    }
     chip.click();
     flushSync();
-    expect(axesFor(SEAT, DEFAULT_AXES).styling, 'semi-casual remembers its wire value').toBe(
-      semiCasual.value,
-    );
+    expect(
+      axesFor(SEAT, DEFAULT_AXES).styling,
+      `${semiCasual.label} remembers its wire value`,
+    ).toBe(semiCasual.value);
     expect(
       chips()
         .filter((held) => held.on)

@@ -1065,6 +1065,7 @@ describe('the home over a connection', () => {
     const redrawn = seen.at(-1)?.wire?.agents[0];
     expect(redrawn?.has_background_work, 'the snapshot answer did not draw').toBe(true);
     expect(redrawn?.lifecycle, 'the snapshot did not draw the running seat').toBe('Running');
+    expect(redrawn?.last_activity, 'precondition: no terminal has stamped the row').toBeNull();
 
     forge.arrive(life('completed', 'p1'));
     await settle();
@@ -1096,6 +1097,7 @@ describe('the home over a connection', () => {
     const rebased = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
     answer(forge, rebased, 3);
     await settle();
+    expect(forge.refreshed, 'the reconnect asked for no read').toEqual([]);
     const reconnected = seen.at(-1)?.wire?.agents[0];
     expect(
       reconnected?.last_activity,
@@ -1122,6 +1124,8 @@ describe('the home over a connection', () => {
 
     // A newer record says the seat is running; the uuids this page saw stay.
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 2);
+    const beforeFold = seen.at(-1)?.wire?.agents[0];
+    expect(beforeFold?.last_activity, 'precondition: no terminal has stamped the row').toBeNull();
     forge.arrive(life('completed', 'p1'));
     await settle();
     const afterOne = seen.at(-1)?.wire?.agents[0];
@@ -1141,6 +1145,7 @@ describe('the home over a connection', () => {
     forge.setStatus('connecting');
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 3);
     await settle();
+    expect(forge.refreshed, 'the reconnect asked for no read').toEqual([]);
     const reconnected = seen.at(-1)?.wire?.agents[0];
     expect(
       reconnected?.last_activity,
