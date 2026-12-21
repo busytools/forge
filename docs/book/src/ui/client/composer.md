@@ -152,14 +152,18 @@ words land keeps them in the composer's draft instead, so nothing spoken is lost
 never starts says so in the dock's refusal line at its foot, because the box's own notice row is
 not on screen while a prompt holds the slot.
 
-**A hand-off draws the one shared card, and its raised surface wears the shared
-shell.** A browser, terminal or document hand-off's card is one `HandoffCard`
-(`client/src/handoff/`): the kind mark, the needs-you tag, the title
-(`browser hand-off · tab N`, `terminal hand-off · terminal N`,
-`document hand-off · <name>`), the agent's reason, the description and the
-verbs - **Open browser** / **Open terminal** / **Open document**, **Done** on
-browser and terminal or **Approve** on the document, and **Not now**; every
-kind folds to its bar. Once the terminal surface is live, or the browser
+**A hand-off draws the one shared card, and its raised surface wears the
+shared shell.** The card, the bar and the deck are the shell family in
+`client/src/handoff/`, shared by the browser, terminal and document
+hand-offs. The card is one `HandoffCard`: the kind mark, the needs-you tag,
+the title (`browser hand-off · tab N`, `terminal hand-off · terminal N`,
+`document hand-off · <name>`), the agent's reason, the card's fixed
+description of what Open does beside it, and the verbs - **Open browser** /
+**Open terminal** / **Open document**, **Done** on browser and terminal or
+**Approve** on the document, and **Not now**. Every kind folds to its bar:
+the fold control in the card's head - its top row of kind mark, tag, title and
+chevron - collapses the whole card to one bar carrying the kind mark, the
+subject and a chevron that unfolds it. Once the terminal surface is live, or the browser
 surface is live on the tab the hand-off named (or when the ask named no tab),
 the live line replaces the description and the actions - `the terminal is open
 over the window`, `the browser is open over the window` - while a followed
@@ -168,12 +172,15 @@ browser takeover's note words are named on the card instead, since the
 composer is behind it. The document ask carries a reason and may be approved
 from the card without opening. Once the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
-and the docked `HandoffAsk` deck at the bottom while the ask is parked - the
-reason, the note row with its mic, and **Done**, **send feedback** once the
-note has words, and **Not now**. `Terminal.svelte` draws the same two
-components for the terminal surface, and `Document.svelte` draws its own for
-the document viewer; the shell is described on [the browser
-surface](./browser.md) and [the terminal surface](./terminal.md).
+(back to chat, the kind mark, the title, the page label as its subtitle, and
+the controls) and the docked `HandoffAsk` deck at the bottom while the ask is
+parked (the agent's reason under the `ask` tag, an optional status line, the
+note row with its mic, and the answer row - **Done**, **send feedback** once
+the note has words, and **Not now**), a running take's card taking the note
+field's place. `Terminal.svelte` draws the same two components for the
+terminal surface, and `Document.svelte` draws its own for the document
+viewer; the shell is described on [the browser surface](./browser.md) and
+[the terminal surface](./terminal.md).
 
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
 `settings__unset` call parks every key it would change, what that key holds now and what the

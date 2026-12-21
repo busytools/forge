@@ -10,6 +10,21 @@ number, and the successor's first tab takes number 1 again, so a page id is
 what makes Open raise the page the session prepared. The drawing it is held
 against is [web-browser.html](./web-browser.html), beside this page.
 
+**The takeover wears the shared hand-off shell.** The bar, the deck and the
+dock's card come from `client/src/handoff/` and are shared with the terminal
+surface and the document viewer: the **bar** (`HandoffBar`) is the top row -
+**back to chat**, the kind mark, the title, an optional subtitle and state word,
+and the controls; the **deck** (`HandoffAsk`) is the bottom row while an ask is
+parked - the agent's reason under the `ask` tag, an optional status line, the
+note row with its mic, and the answer row (**Done**, **send feedback** once
+the note has words, and **Not now**), a running take's card taking the note
+field's place; the **card** (`HandoffCard`) is the dock's ask card - the kind
+mark, the needs-you tag, the title, the agent's reason, a fixed description of
+what Open does beside that reason, its verbs, and a fold control in its head
+that collapses the card to one bar. The browser takeover draws this shell
+itself: the client page's `TakeoverBar` renders the shared bar and deck over
+the picture, with the composer behind it.
+
 **The browser is the server's.** The server ships its own CEF host - a signed
 `Forge Browser.app` beside forge's machine-local state, not in the client's
 bundle - and runs one windowless host process per org profile. **Each session
@@ -45,7 +60,7 @@ holds focus raises the keyboard for the beat the page's report takes to
 arrive**, which is the only thing that can tell the field from the button.
 Its named keys, inserted text and IME compositions cross as the same key and
 text events every client sends. **The bar and the deck wrap on a finger's
-screen**: a hand-off's head is wider than a portrait phone, so the page label
+screen**: the bar is wider than a portrait phone, so the page label
 takes a line of its own and the controls take another, and **Done**, **send
 feedback** and **Not now** stay reachable at 393 and 430 points.
 **There is one transport on every client.** The desktop app, Android and the
@@ -494,8 +509,8 @@ see why the page ignores input.
 The takeover is the whole window, under a bar that is one row at a mouse's
 width, with the ask deck docked at the bottom while a hand-off is parked.
 **A narrow window or a finger's screen gives the page label a line of its own
-and wraps the controls onto another** - a hand-off's head is wider than a
-393-point phone - so **Done**, **send feedback** and **Not now** keep their
+and wraps the controls onto another** - the bar is wider than a 393-point
+phone - so **Done**, **send feedback** and **Not now** keep their
 44px targets and stay on screen; the canvas is the rest, between the measured
 bar height and deck height.
 
