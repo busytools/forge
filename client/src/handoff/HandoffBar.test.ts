@@ -74,6 +74,20 @@ describe('the shared hand-off bar', () => {
     expect(body.querySelector('.hf-state'), 'no state draws no state word').toBeNull();
   });
 
+  it('shows the subtitle title on hover when the surface has one', () => {
+    const body = drawn({
+      subtitle: 'tab 3 · org tabs fixture',
+      subtitleTitle: 'http://127.0.0.1:8799/',
+    });
+    expect(body.querySelector('.hf-sub')?.getAttribute('title')).toBe('http://127.0.0.1:8799/');
+    if (app !== null) void unmount(app);
+    app = null;
+    document.body.innerHTML = '';
+
+    const untitled = drawn({ subtitle: 'tab 3 · org tabs fixture', subtitleTitle: null });
+    expect(untitled.querySelector('.hf-sub')?.getAttribute('title')).toBeNull();
+  });
+
   it('lets a surface name its return something else', () => {
     const body = drawn({ backLabel: 'close' });
     expect(body.querySelector('.hf-btn.d')?.textContent?.trim()).toBe('close');

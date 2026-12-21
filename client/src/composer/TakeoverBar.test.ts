@@ -320,6 +320,9 @@ describe("the takeover bar's page label", () => {
     expect(label.tagName, 'the label is static text, not a control').toBe('SPAN');
     expect(label.hasAttribute('tabindex'), 'nor a keyboard stop of its own').toBe(false);
     expect(label.textContent?.trim()).toBe('tab 3 · org tabs fixture');
+    expect(label.getAttribute('title'), 'the hover title names the address').toBe(
+      'http://127.0.0.1:8799/',
+    );
     expect(
       label.getAttribute('aria-label'),
       'the visible text is the name; a generic span cannot be named',

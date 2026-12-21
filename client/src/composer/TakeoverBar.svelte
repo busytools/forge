@@ -456,7 +456,14 @@
   bind:this={barEl}
 >
   <div class="takeover-bar" bind:this={barWrap}>
-    <HandoffBar kind="browser" {title} subtitle={pageLabel} {onback} controls={barControls} />
+    <HandoffBar
+      kind="browser"
+      {title}
+      subtitle={pageLabel}
+      subtitleTitle={shownRow !== null && shownRow.url !== '' ? shownRow.url : null}
+      {onback}
+      controls={barControls}
+    />
   </div>
   {#if deckUp}
     <div class="takeover-deck">
