@@ -2036,31 +2036,6 @@ mod tests {
         );
     }
 
-    /// The client's settings come off the server's own config, so the
-    /// client never reads `forge.toml` and the two cannot drift - the
-    /// `[client]` keys off it directly, and the `[dictate]` axes as the
-    /// workspace resolved them.
-    #[test]
-    fn the_client_settings_are_the_configs_view_settings() {
-        let config = ClientConfig {
-            mark: Some("strike".to_owned()),
-            theme: Some("dark".to_owned()),
-            font: Some("system".to_owned()),
-        };
-        let axes = DictateAxes {
-            styling: forge_dictate::normalize::Styling::Formal,
-            structure: forge_dictate::normalize::Structure::Lists,
-            context: forge_dictate::normalize::Context::Email,
-        };
-
-        let settings = ClientSettings::new(&config, axes);
-
-        assert_eq!(settings.mark.as_deref(), Some("strike"));
-        assert_eq!(settings.theme.as_deref(), Some("dark"));
-        assert_eq!(settings.font.as_deref(), Some("system"));
-        assert_eq!(settings.dictate, axes, "and the axes a capturing client starts on");
-    }
-
     /// **The page's own JSON answers a hand-off.** The client sends its answer
     /// as `{ ending: { type }, source }`, and a shape serde accepts from Rust
     /// but not from the page would answer nothing on a live socket - which is

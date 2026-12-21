@@ -457,6 +457,7 @@ describe("the takeover bar's note controls", () => {
       notes?: string;
       phase?: RowPhase | null;
       take?: Take | null;
+      takeline?: { tone: string; text: string } | null;
       opening?: boolean;
     } = {},
   ): Promise<HTMLElement> {
@@ -706,6 +707,43 @@ describe("the takeover bar's note controls", () => {
       labels.some((label) => label.includes('send feedback')),
       'and no feedback door',
     ).toBe(false);
+  });
+
+  /// **The line says what the take is doing**, because the composer's own
+  /// notice row is behind the picture while the takeover is up: the open draws
+  /// its ring and words, and owns the line even when an older refusal is held.
+  it('draws the opening line while the microphone opens', async () => {
+    const target = await noteBar({
+      opening: true,
+      takeline: { tone: 'bad', text: 'the microphone was refused' },
+    });
+    const lines = [...target.querySelectorAll('.tb-line')];
+    expect(lines, 'the open owns the line, with no refusal beside it').toHaveLength(1);
+    const line = lines[0];
+    if (line === undefined) throw new Error('the bar drew no opening line');
+    expect(line.classList.contains('opening'), 'the open keeps its tone class').toBe(true);
+    expect(line.classList.contains('bad'), 'the open owns the line over a held refusal').toBe(
+      false,
+    );
+    expect(line.textContent?.trim(), 'the open says what is happening').toBe(
+      'opening the microphone…',
+    );
+    expect(line.textContent, 'the held refusal stayed off the line').not.toContain(
+      'the microphone was refused',
+    );
+    expect(line.querySelector('.ring'), 'and draws its ring').not.toBeNull();
+  });
+
+  /// **A refusal pressed here draws in the bar**, in the tone it carries, so
+  /// the press that was refused does not read as dead.
+  it('draws the takeline with its tone and words', async () => {
+    const target = await noteBar({
+      takeline: { tone: 'bad', text: 'the microphone was refused' },
+    });
+    const line = target.querySelector('.tb-line');
+    if (line === null) throw new Error('the bar drew no take line');
+    expect(line.classList.contains('bad'), 'the refusal keeps its tone class').toBe(true);
+    expect(line.textContent, 'the line says what the take did').toBe('the microphone was refused');
   });
 
   /// **The line names its own box.** The caret table routes by this name, so

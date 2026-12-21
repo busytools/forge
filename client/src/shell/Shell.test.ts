@@ -482,6 +482,22 @@ async function landed(path: string): Promise<void> {
   await until(() => location.pathname === path);
 }
 
+/**
+ * Wait for the launch's home read to reach the PAGE.
+ *
+ * `homeReads()` flips on the server when the subscribe arrives, one network
+ * hop before the snapshot lands in the page and its effects run. A case that
+ * pushes its next read immediately can otherwise coalesce the two into one
+ * flush (the launch read seeds the new ask, so it is never announced), and a
+ * case that moves the page's clock first stamps the snapshot one hop later at
+ * the moved time (so the silence line never ages). The drawn project row is
+ * only there once the page has taken the read.
+ */
+async function homeDrawn(forge: { homeReads(): number }): Promise<void> {
+  await until(() => forge.homeReads() >= 1, 'the launch to take');
+  await until(() => drawn().includes('proj'), 'the launch home read to draw');
+}
+
 /** The font stack the page is drawing with, which is what a greeting put there. */
 function appliedFont(): string {
   return document.documentElement.style.getPropertyValue('--ui');
@@ -556,6 +572,38 @@ describe('the shell at launch', () => {
     );
 
     expect(invokeMock, 'the launch never asked for a seat').toHaveBeenCalledWith('client_tap_seat');
+  });
+
+  /**
+   * **A launch with no notification tap lands on the route the boot chose.**
+   * The launch from the root is addressed at the door, so the boot landing is
+   * what moves the page to the home a remembered forge answered on. The shell
+   * is asked for a tap and answers none; `launched.route` is still applied,
+   * and the page draws the home rather than staying on the door.
+   */
+  it('lands on the boot route when no notification tap launched it', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
+    forges.push(forge);
+    stubTauriShell();
+    const pushed = vi.spyOn(history, 'pushState');
+    try {
+      await openAt('/', forge.address);
+      await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+
+      expect(invokeMock, 'the launch never asked for a notification tap').toHaveBeenCalledWith(
+        'client_tap_seat',
+      );
+      expect(get(currentRoute), 'the launch stayed on the door instead of the home').toEqual({
+        name: 'home',
+      });
+      expect(pushed, 'the boot landing pushed a route it was already at').not.toHaveBeenCalled();
+      expect(
+        document.querySelector('#address'),
+        'the door drew over a launch that landed',
+      ).toBeNull();
+    } finally {
+      pushed.mockRestore();
+    }
   });
 
   /**
@@ -918,7 +966,7 @@ describe('the shell at launch', () => {
       const forge = await stubForge({ mark: null, theme: null, font: null });
       forges.push(forge);
       await openAt('/session/TestOrg/proj/orchestrator', forge.address);
-      await until(() => forge.homeReads() >= 1, 'the launch to take');
+      await homeDrawn(forge);
 
       const shown: string[] = [];
       class Note {
@@ -1811,7 +1859,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     quietPast();
     await ticked('No word from', true);
@@ -1847,7 +1895,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     forge.unreadableSettings();
     await until(
@@ -1875,7 +1923,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     quietPast();
     await ticked('No word from', true);

@@ -594,6 +594,33 @@ mod tests {
         );
     }
 
+    /// **The `forge_workspace::skills` directive is applied by the default
+    /// filter**: a `debug` event under that target is enabled while a `trace`
+    /// one past its ceiling is not, parsed and asked through the same
+    /// `EnvFilter` production builds rather than read as a string out of the
+    /// constant.
+    #[test]
+    fn the_default_filter_enables_the_skills_target_at_debug() {
+        let filter = tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES)
+            .expect("the default directives parse");
+        let subscriber = tracing_subscriber::fmt().with_env_filter(filter).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "forge_workspace::skills", tracing::Level::DEBUG),
+                "the default filter must enable debug under the skills target: \
+                 {DEFAULT_LOG_DIRECTIVES}",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::skills", tracing::Level::TRACE),
+                "the skills directive sets debug, not trace",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::unlisted", tracing::Level::DEBUG),
+                "an unlisted target keeps the info baseline",
+            );
+        });
+    }
+
     /// **The call record is readable at the default filter.** Driven
     /// through the gateway's own emitting site, not a target written
     /// here: a directive that matched no record would pass a string read

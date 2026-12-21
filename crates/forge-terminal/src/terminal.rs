@@ -1127,61 +1127,60 @@ mod tests {
         assert!(!poll_ended(PollFlags::IN), "a readable terminal is not over");
     }
 
-    /// **A poll failure closes the terminal before the loop ends and the
-    /// loop's exit guard marks the child reaped**, even on an unwind, so no
-    /// later close can signal a pid the OS may recycle.
-    #[test]
-    fn a_poll_error_closes_the_terminal_and_the_exit_guard_marks_it_reaped() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-        let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
-        let inner = Arc::clone(&terminal.inner);
-        let result = catch_unwind(AssertUnwindSafe(move || {
-            let _exit = ReadLoopExit { inner: &inner };
-            poll_error_ends_terminal(&inner, rustix::io::Errno::INVAL);
-            panic!("simulated read loop unwind");
-        }));
-        assert!(result.is_err(), "the simulated unwind propagated");
-        assert!(terminal.is_closed(), "the poll failure closed the terminal");
-        assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && terminal.is_alive() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!terminal.is_alive(), "the shell ended after the poll failure");
-    }
-
     /// **An unwind through the exit guard runs the same teardown as a normal
     /// exit**: a live terminal whose read loop unwinds without `close` being
     /// called is closed and killed, its child marked reaped, its exit
-    /// bookkeeping published, and its shell ended.
+    /// bookkeeping published, and its shell ended. **A poll failure closes the
+    /// terminal before the loop ends and the loop's exit guard marks the child
+    /// reaped**, even on an unwind, so no later close can signal a pid the OS
+    /// may recycle.
     #[test]
     fn an_unwind_through_the_exit_guard_closes_a_live_terminal_and_fires_its_exit() {
         use std::panic::{AssertUnwindSafe, catch_unwind};
-        let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
-        let exit = terminal.exit_stream();
-        let pid = Pid::from_raw(terminal.inner.child_pid).expect("the shell pid");
-        let inner = Arc::clone(&terminal.inner);
-        let result = catch_unwind(AssertUnwindSafe(move || {
-            let _exit = ReadLoopExit { inner: &inner };
-            panic!("simulated read loop unwind");
-        }));
-        assert!(result.is_err(), "the simulated unwind propagated");
-        assert!(terminal.is_closed(), "the exit guard closed the live terminal");
-        assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
-        assert!(
-            terminal.inner.kill_attempts.load(Ordering::SeqCst) >= 1,
-            "the exit guard killed the live process group"
-        );
-        assert!(!terminal.is_alive(), "the exit guard cleared `alive`");
-        assert!(*exit.borrow(), "the exit stream fired on the unwind");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while rustix::process::test_kill_process(pid).is_ok() && Instant::now() < deadline {
-            std::thread::yield_now();
+        {
+            let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
+            let exit = terminal.exit_stream();
+            let pid = Pid::from_raw(terminal.inner.child_pid).expect("the shell pid");
+            let inner = Arc::clone(&terminal.inner);
+            let result = catch_unwind(AssertUnwindSafe(move || {
+                let _exit = ReadLoopExit { inner: &inner };
+                panic!("simulated read loop unwind");
+            }));
+            assert!(result.is_err(), "the simulated unwind propagated");
+            assert!(terminal.is_closed(), "the exit guard closed the live terminal");
+            assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
+            assert!(
+                terminal.inner.kill_attempts.load(Ordering::SeqCst) >= 1,
+                "the exit guard killed the live process group"
+            );
+            assert!(!terminal.is_alive(), "the exit guard cleared `alive`");
+            assert!(*exit.borrow(), "the exit stream fired on the unwind");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while rustix::process::test_kill_process(pid).is_ok() && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(
+                rustix::process::test_kill_process(pid).is_err(),
+                "the shell died after the unwind closed the terminal"
+            );
         }
-        assert!(
-            rustix::process::test_kill_process(pid).is_err(),
-            "the shell died after the unwind closed the terminal"
-        );
+        {
+            let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
+            let inner = Arc::clone(&terminal.inner);
+            let result = catch_unwind(AssertUnwindSafe(move || {
+                let _exit = ReadLoopExit { inner: &inner };
+                poll_error_ends_terminal(&inner, rustix::io::Errno::INVAL);
+                panic!("simulated read loop unwind");
+            }));
+            assert!(result.is_err(), "the simulated unwind propagated");
+            assert!(terminal.is_closed(), "the poll failure closed the terminal");
+            assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && terminal.is_alive() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(!terminal.is_alive(), "the shell ended after the poll failure");
+        }
     }
 
     /// **A poll error in the real read loop body closes the terminal, ends

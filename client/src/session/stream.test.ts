@@ -297,7 +297,7 @@ describe('the stream gate', () => {
   });
 
   it('a snapshot naming another occupant resets the run', () => {
-    const { gate } = aGate();
+    const { gate, asked, epochs } = aGate();
     gate.inbound(snap('A', 1));
     gate.inbound(update(1));
     gate.askSent(ORCHESTRATOR, 1);
@@ -306,6 +306,8 @@ describe('the stream gate', () => {
     expect(gate.generation(ORCHESTRATOR), 'the occupant change is a run reset').toBe(before + 1);
     expect(gate.inbound(update(1)), 'the new occupant counts from one').toHaveLength(1);
     expect(gate.inbound(update(3)), 'and a hole in the new epoch is held').toHaveLength(0);
+    expect(asked, 'the new epoch asks for its hole').toEqual([{ from: 2, to: 2 }]);
+    expect(epochs, 'the ask carries the adopted occupant epoch').toEqual(['B']);
   });
 
   it('a current-generation outrun answer is stale and does not rewind the count', () => {

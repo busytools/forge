@@ -6339,6 +6339,33 @@ describe('the conversation the chat draws', () => {
     expect(server.more(), "another seat's refusal asks this conversation nothing").toEqual([]);
   });
 
+  /**
+   * **A seatless subscribe refusal clears the swap's pushed-record wait.**
+   * A swap empties the conversation and expects the server's pushed record,
+   * which keeps a hidden return from asking beside it. An older server's
+   * seatless subscribe refusal names no seat but answers that expectation:
+   * the pushed record is not coming, so the wait is cleared.
+   */
+  it('clears a swap expectation on a seatless subscribe refusal', () => {
+    const { server, chat, stop } = startedChat();
+    server.send(record([turn('t1', 'old')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    const state = chat as unknown as { snapshotExpected: boolean };
+    expect(state.snapshotExpected, 'precondition: the swap awaits its pushed record').toBe(true);
+    expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
+
+    server.refuse('subscribe', 'x');
+
+    // The private field is a seam precondition: no harness path lets the
+    // return tell a cleared wait from a standing one when no read is owed, so
+    // the clear itself is read here. The guard's `|| this.missed` arm is
+    // deliberately left uncovered: the swap leaves this chat unloaded, so its
+    // first arm decides, and the missed arm is not reachable from this case.
+    expect(state.snapshotExpected, 'the seatless refusal cleared the push expectation').toBe(false);
+    expect(server.more(), 'the seatless refusal asked no page').toEqual([]);
+    stop();
+  });
+
   it('asks no page when a settle arrives before the first page', () => {
     const { server, stop } = startedChat();
     // A turn completes while the subscribe's snapshot is still encoding: the

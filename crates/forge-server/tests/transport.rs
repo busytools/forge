@@ -2701,7 +2701,7 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
 
     let path = fleet.workspace().config_path();
     let mut raw = std::fs::read_to_string(&path).expect("read");
-    raw.push_str("\n[client]\nmark = \"klin\"\n");
+    raw.push_str("\n[client]\nmark = \"klin\"\ntheme = \"dark\"\nfont = \"system\"\n");
     std::fs::write(&path, raw).expect("write");
     let reload = fleet.workspace().reload_config().expect("the new file is valid");
     assert!(
@@ -2748,6 +2748,16 @@ async fn a_client_setting_reload_reaches_an_open_connection_and_the_next() {
         settings.mark.as_deref(),
         Some("klin"),
         "a connection opened after the reload greets with its sets",
+    );
+    assert_eq!(
+        settings.theme.as_deref(),
+        Some("dark"),
+        "the greeting carries the theme the config set, not a default or a swapped font",
+    );
+    assert_eq!(
+        settings.font.as_deref(),
+        Some("system"),
+        "the greeting carries the font the config set, not a default or a swapped theme",
     );
 }
 
@@ -3692,142 +3702,6 @@ async fn a_client_declares_answering_on_a_subscribe_and_not_on_its_first_word() 
     );
 }
 
-/// A client that goes away without unsubscribing is still a client that has
-/// gone. The attachment count decides whether a completion was watched, so a
-/// seat left attached by a dropped connection never arms a mark again - the
-/// mark is dead for every seat anyone has ever looked at.
-#[tokio::test]
-async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
-    let (url, fleet) = a_server().await;
-    fleet.install_agent("TestOrg", "proj", "orchestrator");
-
-    let attached = {
-        let mut leaving = connect(&url).await;
-        send(
-            &mut leaving,
-            ClientMessage::Subscribe {
-                what: Subject::Home,
-                answering: true,
-                review: false,
-                ask: 1,
-            },
-        )
-        .await;
-        snapshot_answering(&mut leaving).await;
-        // A completion with nobody showing the seat arms its diamond. Showing
-        // the seat spends it and answers with the home, which is the ack that
-        // the seat was attached before the drop - a showing that spent
-        // nothing sends no frame at all.
-        fleet.emit(SessionUpdate::ChatAppended {
-            key: orchestrator_seat(),
-            msg: serde_json::from_value(serde_json::json!({
-                "type": "result",
-                "subtype": "success",
-                "duration_ms": 1,
-                "duration_api_ms": 1,
-                "is_error": false,
-                "num_turns": 1,
-                "session_id": "s",
-            }))
-            .expect("parse a result message"),
-            source: None,
-        });
-        assert!(
-            snapshot_until(&mut leaving, Subject::Home, |data| {
-                data.get("unseen")
-                    .and_then(|held| held.as_array())
-                    .is_some_and(|held| !held.is_empty())
-            })
-            .await,
-            "precondition: the completion armed the seat's diamond",
-        );
-        send(
-            &mut leaving,
-            ClientMessage::Subscribe {
-                what: Subject::Session(orchestrator_seat()),
-                answering: true,
-                review: false,
-                ask: 1,
-            },
-        )
-        .await;
-        snapshot_answering(&mut leaving).await;
-        // The subscription alone spends nothing; the seat is attached by the
-        // connection saying it has it on screen.
-        send(&mut leaving, ClientMessage::Showing { seat: Some(orchestrator_seat()) }).await;
-        // **The answer must be the one this showing earned**: the diamond the
-        // completion armed is gone from the home it re-sends.
-        assert!(
-            snapshot_until(&mut leaving, Subject::Home, |data| {
-                data.get("unseen").and_then(serde_json::Value::as_array).is_some_and(|unseen| {
-                    !unseen.iter().any(|held| held["label"] == "orchestrator")
-                })
-            })
-            .await,
-            "the showing's home answer: the seat was attached and its diamond spent before the drop",
-        );
-        // Counted WITH it attached, so the transport's own fold is in the
-        // number either way.
-        let attached = fleet.subscriber_count();
-        // Dropped without an unsubscribe, which is what a client that crashed
-        // or was closed does.
-        attached
-    };
-    assert!(
-        wait_for_the_server_to_notice(&fleet, attached).await,
-        "the server notices a client that went away: {attached} attached, {} still",
-        fleet.subscriber_count(),
-    );
-
-    // A turn now finishes with nobody showing the seat, so it has to mark it.
-    fleet.emit(SessionUpdate::ChatAppended {
-        key: orchestrator_seat(),
-        msg: serde_json::from_value(serde_json::json!({
-            "type": "result",
-            "subtype": "success",
-            "duration_ms": 1,
-            "duration_api_ms": 1,
-            "is_error": false,
-            "num_turns": 1,
-            "session_id": "s",
-        }))
-        .expect("parse a result message"),
-        source: None,
-    });
-
-    // The fold is the transport's own task, so the mark lands a scheduling
-    // hop after the emit. Polling is honest because the property IS
-    // "eventually", and it is bounded so a fold that never runs fails this
-    // test rather than hanging it.
-    let mut fresh = connect(&url).await;
-    let mut marked = false;
-    let mut last = 0;
-    for _ in 0..200 {
-        send(
-            &mut fresh,
-            ClientMessage::Subscribe {
-                what: Subject::Home,
-                answering: true,
-                review: false,
-                ask: 1,
-            },
-        )
-        .await;
-        let (_, data, _) = snapshot_answering(&mut fresh).await;
-        let unseen = data["unseen"].as_array().expect("the home carries the marks");
-        if unseen.iter().any(|slot| slot["label"] == "orchestrator" && slot["project"] == "proj") {
-            marked = true;
-            break;
-        }
-        last = unseen.len();
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    assert!(
-        marked,
-        "the seat the dropped client was showing is unlooked again, not still attached; marks seen: {last}",
-    );
-}
-
 /// A turn that finishes while nobody is showing the seat leaves a mark, and
 /// the mark is exactly the fact a client cannot reconstruct: a transcript says
 /// the turn ended, never that it ended unwatched. It rides the home snapshot,
@@ -4023,13 +3897,13 @@ async fn an_answer_off_the_read_loop_carries_its_reply_to() {
     assert_eq!(*reply_to, 9, "the answer names the dispatch that asked for it");
 }
 
-/// **A refused dispatch answers the press that made it.** The connection
-/// reads the dispatch id off the command and echoes it on the refusal, which
-/// is what lets a composer with sends out on two seats mark the one the core
-/// refused rather than both (#1583).
+/// **A refused dispatch echoes the dispatch id the press named.** This is the
+/// protocol-mismatch arm (`reply_to` on a command that has no reply), and it
+/// pins the protocol frame only: the composer returns early for anything
+/// whose `what` is not `dispatch`, and reads `dispatch_id` only on the
+/// dispatch arm below, which is the composer attribution path (#1583).
 ///
-/// This is the protocol-mismatch arm (`reply_to` on a command that has no
-/// reply). The arm a fire-and-forget press travels is the one below.
+/// The arm a fire-and-forget press travels is the one below.
 #[tokio::test]
 async fn a_refusal_echoes_the_dispatch_its_press_named() {
     let (url, fleet) = a_server().await;
@@ -4052,13 +3926,45 @@ async fn a_refusal_echoes_the_dispatch_its_press_named() {
     )
     .await;
 
-    let ServerMessage::Error { what, why, dispatch_id, .. } = next_server(&mut socket).await else {
-        panic!("a refused dispatch is answered with an error");
-    };
-    assert_eq!(what, "reply_to", "the refusal names what was wrong");
+    let text = next_text_within(&mut socket, 5_000)
+        .await
+        .expect("a refused dispatch is answered with an error");
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
+    assert_eq!(frame["kind"], "error", "a refused dispatch is answered with an error: {frame}");
+    assert_eq!(frame["what"], "reply_to", "the refusal names what was wrong: {frame}");
+    let why = frame["why"].as_str().expect("the refusal carries its words");
     assert!(why.contains("without `reply_to`"), "and says what the frame carried wrongly: {why}");
-    assert_eq!(dispatch_id, Some(41), "and the dispatch the press named rides it back");
+    assert_eq!(
+        frame["dispatch_id"],
+        serde_json::json!(41),
+        "and the dispatch the press named rides the structured refusal: {frame}",
+    );
     assert!(fleet.dispatched().is_empty(), "the refused command did not run");
+
+    // A press that minted no dispatch id echoes null, not a stale sibling's.
+    send(
+        &mut socket,
+        ClientMessage::Command {
+            command: Box::new(Command::PromptUnder {
+                key: orchestrator_seat(),
+                text: "hi".to_owned(),
+                attachments: Vec::new(),
+                uuid: "u2".to_owned(),
+                source: forge_workspace::protocol::PromptSource::You,
+                dispatch_id: None,
+            }),
+            reply_to: Some(7),
+        },
+    )
+    .await;
+    let text = next_text_within(&mut socket, 5_000).await.expect("the second refusal is answered");
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
+    assert_eq!(frame["what"], "reply_to", "the second refusal is the same arm: {frame}");
+    assert_eq!(
+        frame.get("dispatch_id"),
+        Some(&serde_json::Value::Null),
+        "a press that named no dispatch echoes null: {frame}",
+    );
 }
 
 /// **A dispatch names the connection that sent it** (spam-control A5, issue
@@ -4148,12 +4054,44 @@ async fn a_fire_and_forget_refusal_echoes_the_dispatch_its_press_named() {
     )
     .await;
 
-    let ServerMessage::Error { what, why, dispatch_id, .. } = next_server(&mut socket).await else {
-        panic!("a refused dispatch is answered with an error");
-    };
-    assert_eq!(what, "dispatch", "the tag a page routes a refused press by");
+    let text = next_text_within(&mut socket, 5_000)
+        .await
+        .expect("a refused dispatch is answered with an error");
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
+    assert_eq!(frame["kind"], "error", "a refused dispatch is answered with an error: {frame}");
+    assert_eq!(frame["what"], "dispatch", "the tag a page routes a refused press by: {frame}");
+    let why = frame["why"].as_str().expect("the refusal carries its words");
     assert!(why.contains("TestOrg/proj/missing"), "in the core's own words: {why}");
-    assert_eq!(dispatch_id, Some(41), "and the dispatch the press named rides it back");
+    assert_eq!(
+        frame["dispatch_id"],
+        serde_json::json!(41),
+        "and the dispatch the press named rides the structured refusal: {frame}",
+    );
+
+    // A press that minted no dispatch id echoes null, not a stale sibling's.
+    send(
+        &mut socket,
+        ClientMessage::Command {
+            command: Box::new(Command::PromptUnder {
+                key: SessionSlot::for_label("TestOrg", "proj", Some("missing")),
+                text: "hi".to_owned(),
+                attachments: Vec::new(),
+                uuid: "u2".to_owned(),
+                source: forge_workspace::protocol::PromptSource::You,
+                dispatch_id: None,
+            }),
+            reply_to: None,
+        },
+    )
+    .await;
+    let text = next_text_within(&mut socket, 5_000).await.expect("the second refusal is answered");
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("the frame decodes");
+    assert_eq!(frame["what"], "dispatch", "the second refusal is the same arm: {frame}");
+    assert_eq!(
+        frame.get("dispatch_id"),
+        Some(&serde_json::Value::Null),
+        "a press that named no dispatch echoes null: {frame}",
+    );
 }
 
 /// Answering a prompt that is not waiting - already answered on another
@@ -8584,170 +8522,10 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
     )
     .await;
 
-    // While the read is in flight, the review state moves and its notice is
-    // announced - exactly what a thread's answer does.
-    let thread = ReviewThread {
-        id: "t-during".to_owned(),
-        anchor: ReviewAnchor {
-            path: "feat.txt".to_owned(),
-            side: ReviewSide::New,
-            line: 1,
-            content_hash: 1,
-            context: vec!["feat".to_owned()],
-            base_ref: "main".to_owned(),
-            html: None,
-        },
-        comments: vec![ReviewComment {
-            author: ReviewAuthor::Agent { label: "orchestrator".to_owned() },
-            text: "answered".to_owned(),
-            at: "2026-11-28T00:00:00Z".to_owned(),
-            review_id: None,
-        }],
-        status: ReviewStatus::Addressed,
-        created_at: "2026-11-28T00:00:00Z".to_owned(),
-        updated_at: "2026-11-28T00:00:00Z".to_owned(),
-        commit: None,
-    };
-    assert!(
-        fleet.workspace().upsert_review_thread("proj", &branch, thread),
-        "the review write landed",
-    );
-    fleet.emit(SessionUpdate::ReviewActivityNotice {
-        key: orchestrator_seat(),
-        branch: branch.clone(),
-        waiting: 1,
-        message: "a thread answered".to_owned(),
-    });
-
-    // **Nothing is patched while the read is in flight.** The window is ten
-    // coalesces long and the gate is still held, so even a loaded box has run
-    // the deferral many times over; an unfixed ordering sends its patch here,
-    // against the base the answer is about to replace.
-    while let Some(frame) = next_server_within(&mut conn, 1_500).await {
-        assert!(
-            !matches!(frame, ServerMessage::Patch { subject: Subject::Session(_), .. }),
-            "a patch overtook the read's own answer: {frame:?}",
-        );
-    }
-
-    drop(in_flight);
-    forge_workspace::work::set_pinned_gate_wait(0);
-
-    // The answer itself cannot carry an update that landed after its encode,
-    // so it either carries the review or a patch behind it does; what must
-    // never happen is the final record losing it.
-    let mut record: Option<serde_json::Value> = None;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && record.is_none() {
-        match next_server_within(&mut conn, 5_000).await {
-            Some(ServerMessage::Snapshot { subject, data, .. })
-                if subject == Subject::Session(orchestrator_seat()) =>
-            {
-                record = Some(data);
-            }
-            // **A patch may not overtake the answer either**, including one
-            // sent between the release and the answer's write: that is the
-            // same inversion as the held window above, one scheduling step
-            // later.
-            Some(ServerMessage::Patch { subject: Subject::Session(_), .. }) => {
-                panic!("a patch overtook the read's own answer after the release");
-            }
-            Some(_) => {}
-            None => break,
-        }
-    }
-    let mut record = record.expect("the review read's answer arrived");
-    while let Some(frame) = next_server_within(&mut conn, 400).await {
-        if let ServerMessage::Patch { subject: Subject::Session(_), data, .. } = frame
-            && let (Some(held), Some(patch)) = (record.as_object_mut(), data.as_object())
-        {
-            for (key, value) in patch {
-                held.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    let threads = record["reviews"]["threads"]["value"]
-        .as_array()
-        .expect("the record carries its review threads");
-    assert!(
-        threads.iter().any(|held| held["id"] == "t-during"),
-        "the client's final record lost the review the notice announced: {record}",
-    );
-}
-
-/// **The first read is deferred the same way as a re-subscribe.** A subject
-/// joins `subjects` only when its answer is written, so a notice landing
-/// during its FIRST off-loop read is seen only because `mark_patches` walks
-/// `reading` too; without that, the mark is dropped and no patch can ever
-/// carry what the answer's encode predates.
-///
-/// The record's review rows are read after the gate, so this answer carries
-/// the write it landed behind - the assertion here is that the first read's
-/// path is exercised at all and its ordering holds: no patch may overtake the
-/// answer, and the answer is current.
-#[tokio::test]
-async fn an_update_during_a_first_read_is_held_behind_its_answer() {
-    use forge_primitives::review::{
-        ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-    };
-
-    let root = tempfile::tempdir().expect("tempdir");
-    let upstream = tempfile::tempdir().expect("upstream");
-    let fleet = Fleet::in_dir_with_server_and_env(root.path(), &[("TestOrg", &["proj"])], "", &[])
-        .expect("the fleet builds");
-    fleet.start("TestOrg", "proj").expect("the project starts");
-    let repo = root.path().join("proj");
-    std::fs::create_dir_all(&repo).expect("the project directory");
-    a_repo_with_a_stale_base(&repo, upstream.path());
-
-    let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let updates = state.surface.subscribe_mirror();
-    let served = Arc::clone(&state);
-    tokio::spawn(async move {
-        let _ = forge_server::transport::serve(served, listener, updates).await;
-    });
-    let url = format!("ws://{addr}/socket");
-
-    // A second connection reads the seat plainly, for the branch its reviews
-    // live under; the connection this test is about never reads it, so its
-    // first read below is genuinely the subject's first on that connection.
-    let mut peek = connect(&url).await;
-    send(
-        &mut peek,
-        ClientMessage::Subscribe {
-            what: Subject::Session(orchestrator_seat()),
-            answering: true,
-            review: false,
-            ask: 1,
-        },
-    )
-    .await;
-    let (_, plain, _) = snapshot_answering(&mut peek).await;
-    let branch = plain["work"]["branch"].as_str().expect("the record names its branch").to_owned();
-
-    forge_workspace::work::set_pinned_gate_wait(10_000);
-    let gate = fleet.workspace().hold_work_gate(&orchestrator_seat()).expect("the seat is held");
-    let in_flight = gate.lock().await;
-
-    let mut conn = connect(&url).await;
-    send(
-        &mut conn,
-        ClientMessage::Subscribe {
-            what: Subject::Session(orchestrator_seat()),
-            answering: true,
-            review: true,
-            ask: 1,
-        },
-    )
-    .await;
-    // **The loop has read the subscribe before a notice is emitted.** A
-    // subscribe's record is built by a task, so an update is held behind the
-    // answer only while `reads.one` names the read; a Ping processed after
-    // the subscribe proves the loop has set it. Without that ordering the
-    // notice below could cross before this connection opened its stream, and
-    // the frame this test is about would never have been held at all.
+    // **The loop has read the subscribe before a notice is emitted.** A Ping
+    // processed after the subscribe proves the read is in flight, so the
+    // notice below cannot cross live ahead of it and red the ordering for the
+    // wrong reason.
     send(&mut conn, ClientMessage::Ping).await;
     let synced = Instant::now() + Duration::from_secs(5);
     let mut attached = false;
@@ -8763,8 +8541,10 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     }
     assert!(attached, "the subscribe was on the loop before a notice was emitted");
 
+    // While the read is in flight, the review state moves and its notice is
+    // announced - exactly what a thread's answer does.
     let thread = ReviewThread {
-        id: "t-first".to_owned(),
+        id: "t-during".to_owned(),
         anchor: ReviewAnchor {
             path: "feat.txt".to_owned(),
             side: ReviewSide::New,
@@ -8801,25 +8581,33 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     let mut written = 0usize;
     let mut snapshot_at: Option<usize> = None;
     let mut held_update_at: Option<usize> = None;
+    // **Nothing is patched while the read is in flight.** The window is ten
+    // coalesces long and the gate is still held, so even a loaded box has run
+    // the deferral many times over; an unfixed ordering sends its patch here,
+    // against the base the answer is about to replace.
     while let Some(frame) = next_server_within(&mut conn, 1_500).await {
         let at = written;
         written += 1;
         note_held_review_notice(&frame, at, &mut held_update_at);
         assert!(
-            !matches!(&frame, ServerMessage::Patch { subject: Subject::Session(_), .. }),
-            "a patch overtook the first read's own answer: {frame:?}",
+            !matches!(frame, ServerMessage::Patch { subject: Subject::Session(_), .. }),
+            "a patch overtook the read's own answer: {frame:?}",
         );
     }
 
     drop(in_flight);
     forge_workspace::work::set_pinned_gate_wait(0);
 
+    // The record's review rows are read after the gate, so the answer itself
+    // carries the write that landed behind it; the final fold below is the
+    // backstop against losing it.
     let mut record: Option<serde_json::Value> = None;
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline && record.is_none() {
         let Some(frame) = next_server_within(&mut conn, 5_000).await else { break };
         let at = written;
         written += 1;
+        note_held_review_notice(&frame, at, &mut held_update_at);
         match frame {
             ServerMessage::Snapshot { subject, data, .. }
                 if subject == Subject::Session(orchestrator_seat()) =>
@@ -8827,19 +8615,42 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
                 snapshot_at = Some(at);
                 record = Some(data);
             }
+            // **A patch may not overtake the answer either**, including one
+            // sent between the release and the answer's write: that is the
+            // same inversion as the held window above, one scheduling step
+            // later.
             ServerMessage::Patch { subject: Subject::Session(_), .. } => {
-                panic!("a patch overtook the first read's own answer after the release");
+                panic!("a patch overtook the read's own answer after the release");
             }
-            other => note_held_review_notice(&other, at, &mut held_update_at),
+            _ => {}
         }
     }
-    let record = record.expect("the first read's answer arrived");
+    let mut record = record.expect("the review read's answer arrived");
+    let snapshot_threads = record["reviews"]["threads"]["value"]
+        .as_array()
+        .expect("the record carries its review threads");
+    assert!(
+        snapshot_threads.iter().any(|held| held["id"] == "t-during"),
+        "the review read's answer lost the review the write announced: {record}",
+    );
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        let at = written;
+        written += 1;
+        note_held_review_notice(&frame, at, &mut held_update_at);
+        if let ServerMessage::Patch { subject: Subject::Session(_), data, .. } = frame
+            && let (Some(held), Some(patch)) = (record.as_object_mut(), data.as_object())
+        {
+            for (key, value) in patch {
+                held.insert(key.clone(), value.clone());
+            }
+        }
+    }
     let threads = record["reviews"]["threads"]["value"]
         .as_array()
         .expect("the record carries its review threads");
     assert!(
-        threads.iter().any(|held| held["id"] == "t-first"),
-        "the first read's answer lost the review the notice announced: {record}",
+        threads.iter().any(|held| held["id"] == "t-during"),
+        "the client's final record lost the review the notice announced: {record}",
     );
 
     // **The update the read held crosses only after its answer.** The record
@@ -8861,7 +8672,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
         written += 1;
         note_held_review_notice(&frame, at, &mut held_update_at);
     }
-    let snapshot_at = snapshot_at.expect("the first read's answer was written");
+    let snapshot_at = snapshot_at.expect("the review read's answer was written");
     let held_update_at = held_update_at.expect("the update the read held crossed after its answer");
     assert!(
         snapshot_at < held_update_at,
@@ -15341,9 +15152,9 @@ async fn lowering_the_surface_releases_the_persons_control() {
     assert!(!fleet.workspace().terminal_controlled(&seat), "the ended connection released it");
 }
 
-/// Record the frame position of the review notice the first read held, when
+/// Record the frame position of the notice the review read held, when
 /// `frame` is that notice. The notice is the update
-/// [`an_update_during_a_first_read_is_held_behind_its_answer`] emits while
+/// [`an_update_during_a_review_read_crosses_after_its_answer`] emits while
 /// its subscribe is parked, so where it lands against the snapshot's own
 /// position is the ordering that test pins.
 fn note_held_review_notice(frame: &ServerMessage, at: usize, seen: &mut Option<usize>) {

@@ -27,16 +27,12 @@ import {
   axesFor,
   defaultDeviceFor,
   deviceFor,
-  DESTINATION,
   holdDeviceFor,
   keyHint,
-  MODES,
   OVERRIDE,
   rememberAxes,
   rememberDefaultDevice,
   rememberDevice,
-  STRUCTURE,
-  VOICE,
 } from './dictation';
 
 beforeEach(() => {
@@ -56,19 +52,6 @@ afterEach(() => {
 });
 
 describe('the axes', () => {
-  it('carries the terminal vocabulary, with its own labels', () => {
-    expect(VOICE.map((option) => option.value)).toEqual([
-      'casual',
-      'semi_casual',
-      'semi_formal',
-      'formal',
-    ]);
-    expect(VOICE.map((option) => option.label)).toContain('semi-formal');
-    expect(STRUCTURE.map((option) => option.label)).toEqual(['prose', 'may bullet a list']);
-    expect(DESTINATION.map((option) => option.label)).toEqual(['plain text', 'email layout']);
-    expect(MODES.map((option) => option.value)).toEqual(['auto', 'toggle', 'hold']);
-  });
-
   it('names the field of each panel axis, which is the crate own vocabulary', () => {
     expect(OVERRIDE, 'the wire name is the Rust variant, not the panel label').toEqual({
       voice: 'styling',

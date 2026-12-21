@@ -6378,10 +6378,19 @@ mod tests {
         .expect("no refusal")
         .expect("the row is there");
         assert_eq!(version(&ws), 1, "an update is a write");
-        ws.claim_task("proj", &thread, &TaskId::from("t-1")).expect("claim");
+        ws.claim_task_at_version("proj", &thread, &TaskId::from("t-1"), None).expect("claim");
         assert_eq!(version(&ws), 2, "a claim is a write");
-        ws.wait_task("proj", &TaskId::from("t-1"), &thread, WaitingKind::Resource, None, None)
-            .expect("wait");
+        ws.wait_task_at_version(
+            "proj",
+            &TaskId::from("t-1"),
+            &thread,
+            WaitingKind::Resource,
+            None,
+            None,
+            &[],
+            None,
+        )
+        .expect("wait");
         assert_eq!(version(&ws), 3, "a wait is a write");
     }
 
@@ -6425,6 +6434,132 @@ mod tests {
         let stored = &ws.tasks_for_project("proj")[0];
         assert_eq!(stored.active_form.as_deref(), Some("the first write"), "nothing moved");
         assert_eq!(stored.version, 1, "and the refused write did not bump the version");
+    }
+
+    /// A claim that names the version it read lands; one naming a version the
+    /// row has left is refused with both numbers, and nothing moves. Deletes
+    /// the version check from the claim door and the stale claim advances the
+    /// row instead.
+    #[test]
+    fn a_stale_version_claim_is_refused_naming_both() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-claim-version");
+        let mut task = sample_task("t-1", "proj");
+        task.version = 3;
+        ws.push_task(task);
+        let id = TaskId::from("t-1");
+        let thread = SessionSlot::thread("TestOrg", "proj", "w-1");
+
+        assert_eq!(
+            ws.claim_task_at_version("proj", &thread, &id, Some(2)),
+            Err(ClaimError::VersionMismatch { expected: 2, current: 3 }),
+            "a claim naming the version it read before another write landed is refused",
+        );
+        let stored = ws.tasks_for_project("proj");
+        let row = stored.iter().find(|task| task.id == id).expect("the row");
+        assert_eq!(row.status, TaskStatus::Pending, "nothing moved");
+        assert_eq!(row.owner, None, "no owner was written");
+        assert_eq!(row.version, 3, "and the refused claim did not bump the version");
+
+        let claimed = ws
+            .claim_task_at_version("proj", &thread, &id, Some(3))
+            .expect("the claim at the read version lands");
+        assert_eq!(claimed.owner.as_ref().map(SessionSlot::label), Some("w-1"));
+        assert_eq!(claimed.status, TaskStatus::InProgress, "the claim lands in one write");
+        assert_eq!(claimed.version, 4, "and bumps the version");
+    }
+
+    /// A wait that names the version it read lands; one naming a version the
+    /// row has left is refused with both numbers, and nothing moves. Deletes
+    /// the version check from the wait door and the stale wait moves the row
+    /// instead.
+    #[test]
+    fn a_stale_version_wait_is_refused_naming_both() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-wait-version");
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-1");
+        let mut task = sample_task("t-1", "proj");
+        task.owner = Some(seat.clone());
+        task.version = 3;
+        ws.push_task(task);
+        let id = TaskId::from("t-1");
+
+        assert_eq!(
+            ws.wait_task_at_version(
+                "proj",
+                &id,
+                &seat,
+                WaitingKind::Resource,
+                None,
+                None,
+                &[],
+                Some(2),
+            ),
+            Err(MoveError::VersionMismatch { expected: 2, current: 3 }),
+            "a wait naming the version it read before another write landed is refused",
+        );
+        let stored = ws.tasks_for_project("proj");
+        let row = stored.iter().find(|task| task.id == id).expect("the row");
+        assert_eq!(row.status, TaskStatus::Pending, "nothing moved");
+        assert_eq!(row.waiting_on, None, "no wait landed");
+        assert_eq!(row.version, 3, "and the refused wait did not bump the version");
+
+        let waited = ws
+            .wait_task_at_version(
+                "proj",
+                &id,
+                &seat,
+                WaitingKind::Resource,
+                None,
+                None,
+                &[],
+                Some(3),
+            )
+            .expect("the wait at the read version lands");
+        assert_eq!(waited.status, TaskStatus::Waiting, "the wait moves the row to waiting");
+        assert_eq!(waited.version, 4, "and bumps the version");
+    }
+
+    /// A delete that names the version it read lands; one naming a version
+    /// the tree root has left is refused with both numbers, and nothing moves.
+    /// Deletes the version check from the delete door and the stale delete
+    /// removes the tree instead.
+    #[test]
+    fn a_stale_version_delete_is_refused_naming_both() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-delete-version");
+        ws.push_task(sample_task("epic", "proj"));
+        ws.push_task(sample_task_with_parent("child", Some("epic"), "proj"));
+        let orchestrator = SessionSlot::orchestrator("TestOrg", "proj");
+        ws.update_task("proj", &TaskId::from("epic"), By::Seat(orchestrator), |task| {
+            task.active_form = Some("the first write".to_owned());
+        })
+        .expect("no refusal")
+        .expect("the row is there");
+
+        assert_eq!(
+            ws.remove_task_tree_at_version("proj", &TaskId::from("epic"), Some(0)),
+            Err(MoveError::VersionMismatch { expected: 0, current: 1 }),
+            "a delete naming the version it read before another write landed is refused",
+        );
+        assert_eq!(
+            subjects(&ws.tasks_for_project("proj")),
+            ["subject epic".to_owned(), "subject child".to_owned()],
+            "and the tree did not move",
+        );
+
+        let removed = ws
+            .remove_task_tree_at_version("proj", &TaskId::from("epic"), Some(1))
+            .expect("the delete at the read version lands");
+        assert_eq!(
+            subjects(&removed),
+            ["subject epic".to_owned(), "subject child".to_owned()],
+            "the whole tree goes",
+        );
+        assert!(ws.tasks_for_project("proj").is_empty(), "and nothing stays on the board");
     }
 
     #[test]

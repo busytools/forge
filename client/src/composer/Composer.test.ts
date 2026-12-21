@@ -167,7 +167,7 @@ import {
   type Wire,
 } from './testing';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
+import { axesFor, deviceFor, MODES, rememberAxes, rememberDevice, VOICE } from './dictation';
 import { inputs } from './mic';
 import { MAX_IMAGE_BYTES } from './paste';
 import { setPlatform } from '../platform';
@@ -13536,6 +13536,50 @@ describe('the dictation panel', () => {
       'casual',
     );
     expect(harness.sent, "an axis is this client's: nothing crosses the socket for it").toEqual([]);
+  });
+
+  it('offers every voice option and stores semi-casual under its wire value', () => {
+    const harness = opened();
+
+    const voice = [...document.querySelectorAll('.pop .ax')].find(
+      (group) => group.querySelector('.lbl')?.textContent?.includes('VOICE') === true,
+    );
+    if (voice === undefined) throw new Error('the panel drew no voice row');
+    expect(
+      [...voice.querySelectorAll('button.chip')].map((chip) => words(chip)),
+      'every voice the axis carries is offered',
+    ).toEqual(VOICE.map((option) => option.label));
+
+    const semiCasual = VOICE.find((option) => option.value === 'semi_casual');
+    if (semiCasual === undefined) throw new Error('the VOICE table carries no semi_casual option');
+    const chip = [...voice.querySelectorAll('button.chip')].find(
+      (held) => words(held) === semiCasual.label,
+    );
+    if (!(chip instanceof HTMLElement)) {
+      throw new Error(`the voice axis drew no ${semiCasual.value} chip (${semiCasual.label})`);
+    }
+    chip.click();
+    flushSync();
+    expect(
+      axesFor(SEAT, DEFAULT_AXES).styling,
+      `${semiCasual.label} remembers its wire value`,
+    ).toBe(semiCasual.value);
+    expect(
+      chips()
+        .filter((held) => held.on)
+        .map((held) => held.label),
+      'the chosen chip draws in force',
+    ).toContain(semiCasual.label);
+    expect(harness.sent, "an axis is this client's: nothing crosses the socket for it").toEqual([]);
+
+    const mode = [...document.querySelectorAll('.pop .ax')].find(
+      (group) => group.querySelector('.lbl')?.textContent?.includes('MODE') === true,
+    );
+    if (mode === undefined) throw new Error('the panel drew no mode row');
+    expect(
+      [...mode.querySelectorAll('.chip')].map((chip) => words(chip)),
+      'every mode is stated in the panel',
+    ).toEqual(MODES.map((option) => option.label));
   });
 
   it('states the mode rather than offering it, because nothing can set it', () => {

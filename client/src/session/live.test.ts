@@ -8366,10 +8366,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A fresh adoption re-baselines the stale-answer guard.** After the
-   * seq-less parked seal and its snapshot land, the next ask's mark records
-   * the adopted `seen` baseline, so frames moving the restored run read as
-   * movement: a second outrun answer is stale and dropped rather than
+   * **A fresh adoption re-baselines the stale-answer guard.** A push resets
+   * the run at 6, then the seq-less parked seal and its snapshot land; the
+   * answer at 1 adopts through the restart reset to seen 0, and the read
+   * after it records its mark there, so frames moving the restored run read
+   * as movement: a second outrun answer is stale and dropped rather than
    * rewinding the record.
    */
   it('adopting a seq-less seal restarted snapshot re-baselines the stale-answer guard', () => {
@@ -8388,6 +8389,15 @@ describe('the seat sequence', () => {
       );
     }
     paint();
+    // A push resets the run at 6 while the record already stands at 5.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 6 },
+        { push: 'session' },
+      ),
+    );
     // A read at the drawn count records its mark with seen at 5; the
     // restarting answer resets seen to 0, and the read after it records its
     // mark there, so the restarted frames read as movement.
@@ -8446,93 +8456,6 @@ describe('the seat sequence', () => {
       'new 6',
     ]);
     expect(connection.ranges, 'the outrun restarted snapshot opened a phantom ask').toEqual([]);
-    page.stop();
-  });
-
-  /**
-   * **A fresh adoption behind a pushed record re-baselines the guard.** The
-   * push resets the run at 6; the answer at 1 adopts through the restart
-   * reset to seen 0, and the read after it records its mark there, so frames
-   * 1..5 read as movement rather than a stale answer matching the old baseline.
-   */
-  it('a fresh restarted adoption re-baselines the stale-answer guard against the push', () => {
-    const connection = drivable();
-    const page = watch(connection);
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
-        { epoch: 'occ', seq: 1 },
-      ),
-    );
-    for (let at = 1; at <= 5; at += 1) {
-      page.land(
-        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
-      );
-    }
-    paint();
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
-        { epoch: 'occ', seq: 6 },
-        { push: 'session' },
-      ),
-    );
-    page.land(updateOf(occupant('occ')));
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
-        { epoch: 'occ', seq: 1 },
-      ),
-    );
-    paint();
-    expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
-    // A read goes out before the restarted run's frames move the record.
-    rereadSeat(connection, ORCHESTRATOR);
-    for (let at = 1; at <= 5; at += 1) {
-      page.land(
-        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
-      );
-    }
-    paint();
-    expect(spoken(page), 'precondition: the restarted frames drew').toEqual([
-      'new 1',
-      'new 2',
-      'new 3',
-      'new 4',
-      'new 5',
-    ]);
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
-        { epoch: 'occ', seq: 3 },
-      ),
-    );
-    paint();
-    expect(page.read().wire?.work.branch, 'the stale restarted snapshot rewound the seat').toBe(
-      'restarted',
-    );
-    expect(spoken(page), 'the stale restarted snapshot replaced the conversation').toEqual([
-      'new 1',
-      'new 2',
-      'new 3',
-      'new 4',
-      'new 5',
-    ]);
-    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new 6', 'n6') } }, 6));
-    paint();
-    expect(spoken(page), 'the successor did not apply cleanly').toEqual([
-      'new 1',
-      'new 2',
-      'new 3',
-      'new 4',
-      'new 5',
-      'new 6',
-    ]);
-    expect(connection.ranges, 'the stale restarted snapshot opened a phantom ask').toEqual([]);
     page.stop();
   });
 

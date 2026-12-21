@@ -64,6 +64,18 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The chmod-000 tests rely on the kernel refusing reads to an unreadable
+/// file; root bypasses that check, so those tests skip under uid 0.
+fn running_as_root() -> bool {
+    let Ok(output) = Command::new("id").arg("-u").output() else {
+        return false;
+    };
+    let Ok(stdout) = String::from_utf8(output.stdout) else {
+        return false;
+    };
+    stdout.trim() == "0"
+}
+
 /// A stub `gh` that reports signed in and fails one write command. Returns the
 /// PATH to run with.
 fn stub_gh(dir: &Path, failing: &str) -> TestResult<String> {
@@ -167,6 +179,10 @@ fn ask_prompts_when_the_key_is_absent() {
 /// awk status is the only thing between a failed read and an emptied file.
 #[test]
 fn write_env_stops_when_it_cannot_read_the_env_file() {
+    if running_as_root() {
+        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
+        return;
+    }
     let scratch = tempfile::tempdir().expect("tempdir");
     let env_file = scratch.path().join(".env");
     std::fs::write(&env_file, "A=keep\n").expect("write");
@@ -258,6 +274,10 @@ fn confirm_accepts_yes() {
 /// same way.
 #[test]
 fn an_unreadable_env_file_stops_ask_with_its_own_message() {
+    if running_as_root() {
+        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
+        return;
+    }
     for command in ["ask FOO \"value:\"", "ask_secret FOO \"value:\""] {
         let scratch = tempfile::tempdir().expect("tempdir");
         let env_file = scratch.path().join(".env");

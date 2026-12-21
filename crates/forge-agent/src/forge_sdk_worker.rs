@@ -527,7 +527,10 @@ with `git ls-remote --exit-code <remote> <ref>` (exit 2 when absent); a \
 bare listing proves a ref that appears but no object, and a SHA pattern \
 matches no ref and proves nothing. Bind a peer's or a thread's \
 verdict to the sender's own artifacts - the file, the command output, \
-the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When the \
+the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When tests repeat across \
+paths, components, inputs or layers, fold them into one table or one shared runner that keeps every \
+assertion and names the case in its failure; a merge that drops an assertion is a deletion. \
+When the \
 `systemone__*` tools are in your list: make one `ask_noul` claim-check on the claim - the evidence \
 itself in `state`, the command's output or the file's bytes, not your \
 memory of them - and ask whether it holds; make one `ask_noul` on a \
@@ -3952,6 +3955,43 @@ mod tests {
         );
     }
 
+    /// The Connected mode state falls back from the init record to the
+    /// launch settings' stamped `permissions.defaultMode`, and only then
+    /// to `Ask`. The first Connected frame is emitted before the CLI's
+    /// `system/init` lands, so both fallback arms are what that frame
+    /// carries.
+    #[test]
+    fn initial_mode_state_falls_back_to_launch_settings_then_ask() {
+        let launch_with_mode = serde_json::json!({ "permissions": { "defaultMode": "plan" } });
+
+        let from_launch = initial_mode_state(None, launch_with_mode.as_object(), false);
+        assert_eq!(
+            from_launch.current_mode_id, "plan",
+            "no init record falls back to the launch settings' stamped defaultMode",
+        );
+        assert_eq!(from_launch.current_mode_name, "Plan");
+        assert!(
+            !from_launch.available_modes.iter().any(|m| m.id == "bypassPermissions"),
+            "a session that did not launch into bypass does not offer it: {:?}",
+            from_launch.available_modes,
+        );
+
+        let init_without_mode = serde_json::json!({ "model": "claude-opus-5" });
+        let via_init_fallback =
+            initial_mode_state(init_without_mode.as_object(), launch_with_mode.as_object(), false);
+        assert_eq!(
+            via_init_fallback.current_mode_id, "plan",
+            "an init record without permissionMode still falls back to launch settings",
+        );
+
+        let fallback = initial_mode_state(None, None, false);
+        assert_eq!(
+            fallback.current_mode_id, "default",
+            "with neither source stamped the mode falls back to Ask",
+        );
+        assert_eq!(fallback.current_mode_name, "Ask");
+    }
+
     /// Every session registers the PostToolUse observer so a completed
     /// isolation:"worktree" Agent call can reap its worktree.
     #[test]
@@ -4694,6 +4734,14 @@ mod tests {
                  full test bar"
             ),
             "the always-on block drops the test bar",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "When tests repeat across paths, components, inputs or layers, fold them into one \
+                 table or one shared runner that keeps every assertion and names the case in its \
+                 failure; a merge that drops an assertion is a deletion."
+            ),
+            "the always-on block drops the repeated-test merge rule",
         );
     }
 
@@ -6276,18 +6324,39 @@ mod tests {
             assert_eq!(decision.is_allow(), expected_allow, "case `{case}`: permission decision");
         }
 
+        // An id that matches nothing must leave every live waiter parked:
+        // the delivery removes by exact id and only logs the miss.
         let pending = fresh_pending();
-        deliver_permission_response(
-            &pending,
-            "missing",
-            PermissionOutcome::Selected {
-                option_id: "allow_once".to_owned(),
-                action: PermissionAction::Allow,
-                notes_text: None,
-                edited_input: None,
-            },
+        let mut live = park(&pending, "tu_live");
+        let log = capture_logs(|| {
+            deliver_permission_response(
+                &pending,
+                "missing",
+                PermissionOutcome::Selected {
+                    option_id: "allow_once".to_owned(),
+                    action: PermissionAction::Allow,
+                    notes_text: None,
+                    edited_input: None,
+                },
+            );
+        });
+        assert!(
+            pending.lock().contains_key("tu_live"),
+            "an unknown id leaves an unrelated live waiter parked"
         );
-        assert!(pending.lock().is_empty(), "unknown id is a silent no-op");
+        assert!(
+            !pending.lock().contains_key("missing"),
+            "an unknown id is not inserted as a waiter"
+        );
+        assert_eq!(pending.lock().len(), 1, "the pending map is unchanged by an unknown id");
+        assert!(
+            matches!(live.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "the unrelated live waiter stays unresolved by an unknown id"
+        );
+        assert!(
+            log.contains("unknown tool_call_id") && log.contains("missing"),
+            "the unknown response is logged with the id it named: {log}"
+        );
     }
 
     fn fresh_pending_questions() -> PendingQuestions {
@@ -6329,9 +6398,30 @@ mod tests {
         let outcome = rx.blocking_recv().expect("oneshot resolved");
         assert!(matches!(outcome, QuestionOutcome::Cancelled));
 
+        // An id that matches nothing must leave every live waiter parked:
+        // the delivery removes by exact id and only logs the miss.
         let pending = fresh_pending_questions();
-        deliver_question_response(&pending, "missing", QuestionOutcome::Cancelled);
-        assert!(pending.lock().is_empty());
+        let mut live = park_question(&pending, "tu_q_live");
+        let log = capture_logs(|| {
+            deliver_question_response(&pending, "missing", QuestionOutcome::Cancelled);
+        });
+        assert!(
+            pending.lock().contains_key("tu_q_live"),
+            "an unknown id leaves an unrelated live waiter parked"
+        );
+        assert!(
+            !pending.lock().contains_key("missing"),
+            "an unknown id is not inserted as a waiter"
+        );
+        assert_eq!(pending.lock().len(), 1, "the pending map is unchanged by an unknown id");
+        assert!(
+            matches!(live.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "the unrelated live waiter stays unresolved by an unknown id"
+        );
+        assert!(
+            log.contains("unknown tool_call_id") && log.contains("missing"),
+            "the unknown response is logged with the id it named: {log}"
+        );
     }
 
     /// The CLI looks answers up by the question text EXACTLY as it

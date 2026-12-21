@@ -1183,6 +1183,71 @@ mod tests {
         }
     }
 
+    /// A wait migrated from the old `blocked` spelling carries no `kind`;
+    /// it must decode as an unstated wait rather than failing the row.
+    #[test]
+    fn a_waiting_without_a_kind_decodes_as_unstated() {
+        let json = serde_json::json!({
+            "detail": "blocked on something",
+            "verification": false,
+        });
+        let back: Waiting =
+            serde_json::from_value(json).expect("a wait without a kind still decodes");
+        assert_eq!(back.kind, None, "a legacy wait keeps no kind");
+        assert_eq!(back.detail.as_deref(), Some("blocked on something"));
+        assert!(!back.verification);
+        assert!(back.on.is_empty(), "and no blockers");
+        assert!(back.since.is_none(), "and no wait start");
+    }
+
+    /// A transition's field names are its stored shape: the store writes
+    /// them and the board's metrics read them back, so a rename silently
+    /// unreads every transition already recorded.
+    #[test]
+    fn a_task_transition_serializes_to_the_field_names_the_store_reads() {
+        let transition = TaskTransition {
+            task_id: TaskId::from("t-1"),
+            project_name: "forge".to_owned(),
+            from: Some(TaskStatus::Waiting),
+            to: TaskStatus::InProgress,
+            at: std::time::SystemTime::UNIX_EPOCH,
+            by: By::Seat(SessionSlot::thread("Busytools", "forge", "worker")),
+        };
+        let json = serde_json::to_value(&transition).expect("serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "task_id": "t-1",
+                "project_name": "forge",
+                "from": "waiting",
+                "to": "in_progress",
+                "at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+                "by": {
+                    "seat": {
+                        "org": "Busytools",
+                        "project": "forge",
+                        "label": "worker"
+                    }
+                }
+            }),
+            "the transition crosses under the field names the store reads",
+        );
+        let back: TaskTransition = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, transition, "the record round-trips");
+
+        let first = TaskTransition { from: None, by: By::User, ..transition };
+        let json = serde_json::to_value(&first).expect("serialize");
+        assert_eq!(json["from"], serde_json::Value::Null, "a first move has no from status");
+        assert_eq!(json["by"], "user", "a user move names its actor");
+        let back: TaskTransition = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back, first, "the first transition round-trips");
+        assert_eq!(
+            serde_json::to_value(By::System).expect("serialize"),
+            serde_json::json!("system"),
+            "a core move names its actor",
+        );
+    }
+
     /// A thread's block on its orchestrator is a wait of its own: it names no row,
     /// and it carries its ask as a sentence the orchestrator answers without
     /// parsing prose out of `detail`.
