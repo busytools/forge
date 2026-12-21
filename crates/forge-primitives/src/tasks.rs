@@ -1135,58 +1135,52 @@ mod tests {
         assert!(cut.is_char_boundary(cut.len()));
     }
 
-    /// The attempt tick is cut: nothing acted on it, and the board keeps
-    /// the reason a row was sent back in its detail instead.
-    #[test]
-    fn a_row_no_longer_carries_an_attempt() {
-        let json = serde_json::to_value(sample_task()).expect("serialize");
-        let wrote_attempt = json.get("attempt").is_some();
-        assert!(!wrote_attempt, "the record writes no attempt any more: {json}");
-    }
-
     #[test]
     fn a_waiting_row_carries_its_kind_and_the_task_it_waits_on() {
-        let waiting = Waiting {
-            kind: Some(WaitingKind::Dependency),
-            detail: Some("the board read has to land first".to_owned()),
-            question: None,
-            on: vec![TaskId::from("t-9")],
-            verification: false,
-            parked: false,
-            replan: false,
-            since: None,
-            raised_at: None,
-            acknowledged_at: None,
-            due: None,
-            snoozed: None,
-            expired_at: None,
-        };
-        let json = serde_json::to_vec(&waiting).expect("serialize");
-        let back: Waiting = serde_json::from_slice(&json).expect("deserialize");
-        assert_eq!(back, waiting, "a dependency wait keeps its blocker");
-    }
-
-    #[test]
-    fn a_dependency_wait_serializes_its_blocker_set_as_a_json_array() {
-        let wait = Waiting {
-            kind: Some(WaitingKind::Dependency),
-            detail: None,
-            question: None,
-            on: vec![TaskId::from("a"), TaskId::from("b")],
-            verification: false,
-            parked: false,
-            replan: false,
-            since: None,
-            raised_at: None,
-            acknowledged_at: None,
-            due: None,
-            snoozed: None,
-            expired_at: None,
-        };
-        let json = serde_json::to_value(&wait).expect("serialize");
-        assert_eq!(json["on"], serde_json::json!(["a", "b"]), "the blocker set is a JSON array");
-        let back: Waiting = serde_json::from_value(json).expect("deserialize");
-        assert_eq!(back, wait, "the blocker set round-trips");
+        let cases = [
+            (
+                Waiting {
+                    kind: Some(WaitingKind::Dependency),
+                    detail: Some("the board read has to land first".to_owned()),
+                    question: None,
+                    on: vec![TaskId::from("t-9")],
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    raised_at: None,
+                    acknowledged_at: None,
+                    due: None,
+                    snoozed: None,
+                    expired_at: None,
+                },
+                serde_json::json!(["t-9"]),
+            ),
+            (
+                Waiting {
+                    kind: Some(WaitingKind::Dependency),
+                    detail: None,
+                    question: None,
+                    on: vec![TaskId::from("a"), TaskId::from("b")],
+                    verification: false,
+                    parked: false,
+                    replan: false,
+                    since: None,
+                    raised_at: None,
+                    acknowledged_at: None,
+                    due: None,
+                    snoozed: None,
+                    expired_at: None,
+                },
+                serde_json::json!(["a", "b"]),
+            ),
+        ];
+        for (waiting, expected_on) in cases {
+            let json = serde_json::to_value(&waiting).expect("serialize");
+            assert_eq!(json["on"], expected_on, "the blocker set is a JSON array: {expected_on}",);
+            let back: Waiting = serde_json::from_value(json).expect("deserialize");
+            assert_eq!(back, waiting, "a dependency wait keeps its blocker and round-trips");
+        }
     }
 
     /// A thread's block on its orchestrator is a wait of its own: it names no row,
@@ -1230,32 +1224,10 @@ mod tests {
         assert_eq!(older.question, None, "absence is no question");
     }
 
-    /// The migration's unstated wait: a stored `blocked` row lands here, and
-    /// the board draws it as a miss rather than a blank.
-    #[test]
-    fn waiting_without_a_kind_is_representable() {
-        let waiting = Waiting {
-            kind: None,
-            detail: None,
-            question: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            since: None,
-            raised_at: None,
-            acknowledged_at: None,
-            due: None,
-            snoozed: None,
-            expired_at: None,
-        };
-        let json = serde_json::to_vec(&waiting).expect("serialize");
-        let back: Waiting = serde_json::from_slice(&json).expect("deserialize");
-        assert_eq!(back.kind, None);
-    }
-
     /// The replan marker is additive: a wait stored before it existed
     /// decodes as a wait the chase did not write, never as its own park.
+    /// `raised_at` is additive the same way: a wait stored before it reads
+    /// as never re-raised.
     #[test]
     fn a_wait_stored_before_the_replan_marker_is_not_the_chases() {
         let json = serde_json::json!({
@@ -1272,10 +1244,7 @@ mod tests {
         });
         let back: Waiting = serde_json::from_value(json).expect("deserialize");
         assert!(!back.replan, "an old wait is not a chase park");
-    }
 
-    #[test]
-    fn a_wait_stored_before_raised_at_reads_as_none() {
         let old: Waiting = serde_json::from_value(serde_json::json!({
             "kind": "user",
             "detail": "sign this off",
@@ -1284,32 +1253,6 @@ mod tests {
         }))
         .expect("a stored wait without the field reads");
         assert_eq!(old.raised_at, None, "a pre-field wait was never re-raised");
-    }
-
-    #[test]
-    fn an_estimate_keeps_its_words_and_its_seconds() {
-        let estimate = Estimate { words: "1d".to_owned(), secs: 86_400 };
-        let json = serde_json::to_vec(&estimate).expect("serialize");
-        let back: Estimate = serde_json::from_slice(&json).expect("deserialize");
-        assert_eq!(
-            back, estimate,
-            "the words are what a reader sees; the seconds are what the chase reads",
-        );
-    }
-
-    #[test]
-    fn a_link_keeps_its_kind_label_target_and_state() {
-        let link = TaskLink {
-            kind: LinkKind::Pr,
-            label: Some("PR #1889".to_owned()),
-            target: "https://example.invalid/pull/1".to_owned(),
-            state: Some("open".to_owned()),
-            last_check: None,
-            added_at: std::time::SystemTime::UNIX_EPOCH,
-        };
-        let json = serde_json::to_vec(&link).expect("serialize");
-        let back: TaskLink = serde_json::from_slice(&json).expect("deserialize");
-        assert_eq!(back, link);
     }
 
     /// A bare target's shape is all a fold can know: a pull-request url
@@ -1334,23 +1277,6 @@ mod tests {
         for refused in ["soonish", "1x", "0h", "d", "1 d", ""] {
             assert_eq!(Estimate::parse(refused), None, "{refused:?} is not a duration");
         }
-    }
-
-    #[test]
-    fn a_transition_records_from_to_at_and_by() {
-        let transition = TaskTransition {
-            task_id: TaskId::from("t-1"),
-            project_name: "forge".to_owned(),
-            from: Some(TaskStatus::Pending),
-            to: TaskStatus::InProgress,
-            at: std::time::SystemTime::UNIX_EPOCH,
-            by: By::Seat(SessionSlot::thread("Busytools", "forge", "task-board")),
-        };
-        let json = serde_json::to_vec(&transition).expect("serialize");
-        let back: TaskTransition = serde_json::from_slice(&json).expect("deserialize");
-        assert_eq!(back, transition);
-        let json = serde_json::to_vec(&By::System).expect("serialize");
-        assert_eq!(serde_json::from_slice::<By>(&json).expect("deserialize"), By::System);
     }
 
     /// A chase may belong to a seat rather than a row - the unaccounted

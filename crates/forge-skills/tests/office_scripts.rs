@@ -420,6 +420,39 @@ fn presentation_dtd() -> String {
     .to_owned()
 }
 
+/// The corrupt presentation payloads every slide-list reader refuses: the
+/// add_slide, clean and thumbnail tests try them. The thumbnail test omits
+/// `missing_presentation` and adds its own `zero_match` deck.
+fn corrupt_presentations() -> Vec<(&'static str, String)> {
+    vec![
+        ("empty", presentation_default("<sldIdLst/>")),
+        ("empty_rid", presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>")),
+        ("missing_rid", presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>")),
+        (
+            "mixed",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\"/></sldIdLst>",
+            ),
+        ),
+        (
+            "duplicate_list",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
+            ),
+        ),
+        (
+            "nested_duplicate",
+            presentation_default(
+                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
+            ),
+        ),
+        ("missing_list", presentation_default("")),
+        ("malformed", "<p:presentation".to_owned()),
+        ("dtd_entity", presentation_dtd()),
+        ("missing_presentation", String::new()),
+    ]
+}
+
 fn write_deck(dir: &Path, presentation: &str, with_slide: bool) -> TestResult<()> {
     write_file(
         dir,
@@ -729,46 +762,9 @@ fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<(
   <p:notesSz cx="6858000" cy="9144000"/>
 </p:presentation>
 "#;
-    let cases = [
-        ("empty", presentation_default("<sldIdLst/>"), "presentation.xml has no readable sldIdLst"),
-        (
-            "empty_rid",
-            presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>"),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "missing_rid",
-            presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>"),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "mixed",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\"/></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "duplicate_list",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "nested_duplicate",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        ("missing_list", presentation_default(""), "presentation.xml has no readable sldIdLst"),
-        ("malformed", "<p:presentation".to_owned(), "presentation.xml is unreadable"),
-        ("dtd_entity", presentation_dtd(), "presentation.xml is unreadable"),
-        ("ambiguous", ambiguous.to_owned(), "ambiguous relationship namespace prefixes"),
-        ("missing_presentation", String::new(), "is this an unpacked PPTX?"),
-    ];
-    for (index, (name, presentation, needle)) in cases.iter().enumerate() {
+    let mut cases = corrupt_presentations();
+    cases.push(("ambiguous", ambiguous.to_owned()));
+    for (index, (name, presentation)) in cases.iter().enumerate() {
         let deck = base.join(format!("deck-{index}-{name}"));
         write_deck(&deck, presentation, true)?;
         if *name == "missing_presentation" {
@@ -778,6 +774,12 @@ fn add_slide_refuses_unreadable_slide_lists_for_slides_on_disk() -> TestResult<(
         let deck_s = path_str(&deck)?;
         let output =
             o.script(&o.pptx_script("add_slide.py"), &[&deck_s, "slideLayout1.xml"], &deck)?;
+        let needle = match *name {
+            "malformed" | "dtd_entity" => "presentation.xml is unreadable",
+            "ambiguous" => "ambiguous relationship namespace prefixes",
+            "missing_presentation" => "is this an unpacked PPTX?",
+            _ => "presentation.xml has no readable sldIdLst",
+        };
         assert_refused(&output, name, 1, &[needle])?;
         if snapshot(&deck)? != before {
             return Err(format!("case {name} mutated the package").into());
@@ -854,37 +856,11 @@ fn add_slide_refuses_malformed_namespace_bindings() -> TestResult<()> {
 fn clean_refuses_unreadable_slide_lists_and_deletes_nothing() -> TestResult<()> {
     let o = Office::new()?;
     let base = o.work("m20_clean")?;
-    let cases = [
-        ("empty", presentation_default("<sldIdLst/>")),
-        ("empty_rid", presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>")),
-        ("missing_rid", presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>")),
-        (
-            "mixed",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\"/></sldIdLst>",
-            ),
-        ),
-        (
-            "duplicate_list",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
-            ),
-        ),
-        (
-            "nested_duplicate",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
-            ),
-        ),
-        ("missing_list", presentation_default("")),
-        ("malformed", "<p:presentation".to_owned()),
-        ("dtd_entity", presentation_dtd()),
-        ("missing_presentation", String::new()),
-        (
-            "zero_match",
-            presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>"),
-        ),
-    ];
+    let mut cases = corrupt_presentations();
+    cases.push((
+        "zero_match",
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>"),
+    ));
     for (index, (name, presentation)) in cases.iter().enumerate() {
         let deck = base.join(format!("deck-{index}-{name}"));
         write_deck(&deck, presentation, true)?;
@@ -1267,49 +1243,13 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
     if stdout.trim() != "[]" {
         return Err(format!("empty deck info wrong: {stdout}").into());
     }
-    let refusal_cases = [
-        ("malformed", "<p:presentation".to_owned(), "presentation.xml is unreadable"),
-        ("dtd_entity", presentation_dtd(), "presentation.xml is unreadable"),
-        ("empty", presentation_default("<sldIdLst/>"), "presentation.xml has no readable sldIdLst"),
-        (
-            "empty_rid",
-            presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"\"/></sldIdLst>"),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        ("missing_list", presentation_default(""), "presentation.xml has no readable sldIdLst"),
-        (
-            "missing_rid",
-            presentation_default("<sldIdLst><sldId id=\"256\"/></sldIdLst>"),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "mixed",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldId id=\"257\"/></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "duplicate_list",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst><sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "nested_duplicate",
-            presentation_default(
-                "<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/><sldIdLst><sldId id=\"257\" r:id=\"rId9\"/></sldIdLst></sldIdLst>",
-            ),
-            "presentation.xml has no readable sldIdLst",
-        ),
-        (
-            "zero_match",
-            presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId99\"/></sldIdLst>"),
-            "sldIdLst lists 1 slide(s)",
-        ),
-    ];
-    for (index, (name, presentation, needle)) in refusal_cases.iter().enumerate() {
+    let mut refusal_cases = corrupt_presentations();
+    refusal_cases.retain(|(name, _)| *name != "missing_presentation");
+    refusal_cases.push((
+        "zero_match",
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId99\"/></sldIdLst>"),
+    ));
+    for (index, (name, presentation)) in refusal_cases.iter().enumerate() {
         let dir = base.join(format!("refuse-{index}-{name}"));
         write_deck(&dir, presentation, true)?;
         let zip = base.join(format!("refuse-{index}-{name}.pptx"));
@@ -1323,7 +1263,12 @@ fn thumbnail_slide_info_reads_and_refuses_unreadable_lists_without_pillow() -> T
         if !stdout.contains("REFUSED:") || !stdout.contains("parse failure, not an empty deck") {
             return Err(format!("thumbnail {name} refusal text: {stdout}").into());
         }
-        if !stdout.contains(*needle) {
+        let needle = match *name {
+            "malformed" | "dtd_entity" => "presentation.xml is unreadable",
+            "zero_match" => "sldIdLst lists 1 slide(s)",
+            _ => "presentation.xml has no readable sldIdLst",
+        };
+        if !stdout.contains(needle) {
             return Err(format!("thumbnail {name} refusal text lacks {needle:?}: {stdout}").into());
         }
     }

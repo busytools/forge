@@ -139,25 +139,18 @@ mod tests {
         std::fs::create_dir(dir.path().join("voices")).expect("the voice dir is made");
         let path = dir.path().join("model.onnx");
         std::fs::write(&path, b"weights").expect("the file is written");
-        let files = model(dir.path()).with_digests(vec![(path.clone(), "00".repeat(32))]);
-        let error = files.verify().expect_err("a wrong digest is refused");
-        assert!(error.to_string().contains("model.onnx"), "got: {error}");
-    }
-
-    #[test]
-    fn a_file_whose_digest_matches_is_accepted() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::create_dir(dir.path().join("voices")).expect("the voice dir is made");
-        let path = dir.path().join("model.onnx");
-        std::fs::write(&path, b"weights").expect("the file is written");
         let digest = {
             use sha2::{Digest as _, Sha256};
             let mut hasher = Sha256::new();
             hasher.update(b"weights");
             hex::encode(hasher.finalize())
         };
-        let files = model(dir.path()).with_digests(vec![(path, digest)]);
+        let files = model(dir.path()).with_digests(vec![(path.clone(), digest)]);
         files.verify().expect("the declared digest matches");
+
+        let files = model(dir.path()).with_digests(vec![(path, "00".repeat(32))]);
+        let error = files.verify().expect_err("a wrong digest is refused");
+        assert!(error.to_string().contains("model.onnx"), "got: {error}");
     }
 
     #[test]
@@ -167,27 +160,19 @@ mod tests {
         std::fs::create_dir(&voices).expect("the voice dir is made");
         let model = dir.path().join("model.onnx");
         std::fs::write(&model, b"weights").expect("the model is written");
+        // The declared digests are wrong on purpose: presence does not hash.
+        let missing = ModelFiles::new(model.clone(), voices.clone())
+            .with_digests(vec![(voices.join("af_heart.bin"), "00".repeat(32))]);
+        assert!(!missing.present(), "a declared voice file that is gone reads as absent");
+
         let voice = voices.join("af_heart.bin");
         std::fs::write(&voice, b"styles").expect("a style is written");
-        // The declared digests are wrong on purpose: presence does not hash.
         let files =
             ModelFiles::new(model, voices.clone()).with_digests(vec![(voice, "00".repeat(32))]);
         assert!(files.present(), "every file the load needs is on disk");
 
         std::fs::remove_dir_all(&voices).expect("the voice dir is removed");
         assert!(!files.present(), "an evicted voice directory is not present");
-    }
-
-    #[test]
-    fn present_sees_a_declared_voice_file_that_is_gone() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let voices = dir.path().join("voices");
-        std::fs::create_dir(&voices).expect("the voice dir is made");
-        let model = dir.path().join("model.onnx");
-        std::fs::write(&model, b"weights").expect("the model is written");
-        let files = ModelFiles::new(model, voices)
-            .with_digests(vec![(dir.path().join("voices/af_heart.bin"), "00".repeat(32))]);
-        assert!(!files.present(), "a declared voice file that is gone reads as absent");
     }
 
     #[test]

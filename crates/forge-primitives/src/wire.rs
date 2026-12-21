@@ -28,7 +28,15 @@ mod tests {
     /// frame no browser can read.
     #[test]
     fn the_compressed_tag_is_the_one_the_web_page_hardcodes() {
-        assert_eq!(COMPRESSED_JSON_TAG, 3);
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/src/socket.ts");
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()));
+        let assignment = format!("const COMPRESSED_JSON_TAG = {COMPRESSED_JSON_TAG};");
+        assert!(
+            source.contains(&assignment),
+            "client/src/socket.ts no longer carries `{assignment}`, so the two copies drifted",
+        );
     }
 
     /// **The page's copy of the released-before-answer sentence is pinned to

@@ -67,6 +67,8 @@ mod tests {
     /// 5-hour entry carries no `nextResetTime` yet because no request
     /// has started its window. The unmapped `percentage` and
     /// `currentValue` fields are on the payload and must be tolerated.
+    /// After usage, consumption shows in `remaining`, and the 5-hour entry
+    /// has grown a `nextResetTime` now that a request started its window.
     #[test]
     fn decodes_fresh_account_quota_limit() {
         let body = br#"{
@@ -99,14 +101,8 @@ mod tests {
         let weekly = &data.limits[1];
         assert_eq!(weekly.unit, Some(6));
         assert_eq!(weekly.next_reset_time, Some(1_757_000_000_000));
-    }
 
-    /// After usage: consumption shows in `remaining`, and the 5-hour
-    /// entry has grown a `nextResetTime` now that a request started
-    /// its window.
-    #[test]
-    fn decodes_after_usage_quota_limit() {
-        let body = br#"{
+        let used = br#"{
             "code": 200,
             "msg": "success",
             "data": {
@@ -123,7 +119,7 @@ mod tests {
             "success": true
         }"#;
         let data =
-            serde_json::from_slice::<QuotaLimitResponse>(body).expect("decode").data.expect("data");
+            serde_json::from_slice::<QuotaLimitResponse>(used).expect("decode").data.expect("data");
         let five_hour = &data.limits[0];
         assert_eq!(five_hour.remaining, Some(27104.0));
         assert_eq!(five_hour.next_reset_time, Some(1_757_025_600_000));

@@ -2550,8 +2550,9 @@ mod tests_result_message_fields {
     }
 
     /// Full payload - every optional field populated. Exercises the
-    /// `modelUsage` camelCase wire key and captures the result body, the
-    /// permission-denial vector, and the error vector.
+    /// `modelUsage` camelCase wire key (and its round trip back out under the
+    /// camelCase key, never leaking the snake_case field name) and captures
+    /// the result body, the permission-denial vector, and the error vector.
     #[test]
     fn full_result_parses_and_surfaces_every_field() {
         let raw = json!({
@@ -2582,6 +2583,12 @@ mod tests_result_message_fields {
             "uuid": "res-1"
         });
         let msg: Message = serde_json::from_value(raw).expect("parse");
+        let re = serde_json::to_value(&msg).expect("serialize");
+        assert_eq!(
+            re["modelUsage"]["claude-sonnet-4-6"]["input_tokens"], 60,
+            "must preserve camelCase on the way out"
+        );
+        assert!(re.get("model_usage").is_none(), "snake_case key must NOT leak");
         let Message::Result {
             stop_reason,
             total_cost_usd,
@@ -2612,30 +2619,6 @@ mod tests_result_message_fields {
         assert_eq!(errors.as_deref(), Some(vec!["warning: slow".to_string()]).as_deref());
         assert_eq!(uuid.as_deref(), Some("res-1"));
     }
-
-    /// modelUsage must serialize back out as camelCase on the wire - the
-    /// typical caller-side scenario is round-tripping a decoded result
-    /// through session-store persistence.
-    #[test]
-    fn result_model_usage_roundtrips_as_camel_case() {
-        let raw = json!({
-            "type": "result",
-            "subtype": "success",
-            "duration_ms": 1,
-            "duration_api_ms": 1,
-            "is_error": false,
-            "num_turns": 1,
-            "session_id": "sess-rt",
-            "modelUsage": { "claude-sonnet-4-6": { "input_tokens": 1 } }
-        });
-        let msg: Message = serde_json::from_value(raw.clone()).expect("parse");
-        let re = serde_json::to_value(&msg).expect("serialize");
-        assert_eq!(
-            re["modelUsage"]["claude-sonnet-4-6"]["input_tokens"], 1,
-            "must preserve camelCase on the way out"
-        );
-        assert!(re.get("model_usage").is_none(), "snake_case key must NOT leak");
-    }
 }
 
 #[cfg(test)]
@@ -2646,6 +2629,19 @@ mod tests_message_extras {
 
     use crate::{AssistantMessageError, Message};
     use serde_json::json;
+
+    /// `msg` re-encodes with the value at `path` equal to what `raw` arrived
+    /// with. A pointer walks nested objects, so a value's unmodelled key must
+    /// stay under the object it came in.
+    fn survives(msg: &Message, raw: &serde_json::Value, path: &str) {
+        let encoded = serde_json::to_value(msg).expect("encode");
+        assert_eq!(
+            encoded.pointer(path),
+            raw.pointer(path),
+            "{path} must survive decode and re-serialization for {}",
+            raw["type"],
+        );
+    }
 
     /// The task tracker stamps a dispatch's tool-use id into a system frame's
     /// unmodelled fields, and that is where the turn folds read a sub-agent's
@@ -3023,10 +3019,8 @@ mod tests_message_extras {
         assert_eq!(parent_tool_use_id.as_deref(), Some("uuid_25"));
         assert_eq!(session_id, "sess-td");
         assert_eq!(uuid, "td-uuid");
-    }
 
-    #[test]
-    fn turn_duration_roundtrip_emits_wire_camel_case_keys() {
+        // The round trip emits the same camelCase wire keys.
         let msg = Message::TurnDuration {
             ms: 1500,
             message_count: Some(3),
@@ -3155,213 +3149,287 @@ mod tests_message_extras {
         assert_eq!(subtype, "compact_boundary", "and it stays identifiable as the same subtype");
     }
 
+    /// The changed-lists and hook-lifecycle system frames cross both ways:
+    /// each decodes from the CLI's shape into its typed variant, re-encodes
+    /// under the same `system` type and subtype, and round-trips equal.
     #[test]
-    fn background_tasks_changed_encode_round_trips() {
-        let msg = Message::BackgroundTasksChanged {
-            tasks: vec![
-                json!({"task_id": "t1", "task_type": "local_workflow", "description": "d"}),
-            ],
-            uuid: "bg-uuid".to_owned(),
-            session_id: "sess-bg".to_owned(),
-            extras: Extras::new(),
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["type"], "system");
-        assert_eq!(encoded["subtype"], "background_tasks_changed");
-        let decoded: Message = serde_json::from_value(encoded).expect("decode");
-        assert_eq!(decoded, msg);
+    fn changed_and_hook_system_frames_round_trip() {
+        let cases = [
+            (
+                "background_tasks_changed",
+                json!({
+                    "type": "system",
+                    "subtype": "background_tasks_changed",
+                    "tasks": [{
+                        "task_id": "wfm8lm8vx",
+                        "task_type": "local_workflow",
+                        "description": "Fan out two trivial agents returning ping and pong",
+                    }],
+                    "uuid": "145d5225-f94f-411a-b76b-d7bef6506eff",
+                    "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
+                }),
+            ),
+            (
+                "commands_changed",
+                json!({
+                    "type": "system",
+                    "subtype": "commands_changed",
+                    "commands": [{"name": "audit", "description": "sweep a codebase"}],
+                    "uuid": "72af9cde-8c41-434d-baea-f2353a66dab8",
+                    "session_id": "35f88fef-f4c4-4c35-bffa-e363335aa2ac",
+                }),
+            ),
+            (
+                "hook_started",
+                json!({
+                    "type": "system",
+                    "subtype": "hook_started",
+                    "hook_id": "cc3b0e3e-f894-43dd-9819-e594a4aa4904",
+                    "hook_name": "SessionStart:startup",
+                    "hook_event": "SessionStart",
+                    "uuid": "0a58da42-e1bd-4b87-9d50-711800d43388",
+                    "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
+                }),
+            ),
+            (
+                "hook_response",
+                json!({
+                    "type": "system",
+                    "subtype": "hook_response",
+                    "hook_id": "946738fb-ca47-4c50-861f-d763fd50eab9",
+                    "hook_name": "SessionStart:startup",
+                    "hook_event": "SessionStart",
+                    "output": "index body",
+                    "outcome": "success",
+                    "exit_code": 0,
+                    "stderr": "",
+                    "stdout": "index body",
+                    "uuid": "d6867063-339c-469d-803d-169cddc5b4eb",
+                    "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
+                }),
+            ),
+        ];
+        for (subtype, raw) in cases {
+            let msg: Message = serde_json::from_value(raw)
+                .unwrap_or_else(|error| panic!("{subtype} must decode typed: {error}"));
+            match &msg {
+                Message::BackgroundTasksChanged { tasks, session_id, .. } => {
+                    assert_eq!(subtype, "background_tasks_changed");
+                    assert_eq!(tasks.len(), 1, "{subtype}: one task crosses");
+                    assert_eq!(tasks[0]["task_id"], "wfm8lm8vx", "{subtype}");
+                    assert_eq!(
+                        session_id.as_str(),
+                        "c35950bc-376e-4c74-be2d-8f31f32c613b",
+                        "{subtype}: session_id",
+                    );
+                }
+                Message::CommandsChanged { commands, .. } => {
+                    assert_eq!(subtype, "commands_changed");
+                    assert_eq!(commands.len(), 1, "{subtype}: one command crosses");
+                    assert_eq!(commands[0]["name"], "audit", "{subtype}");
+                }
+                Message::HookStarted { hook_name, hook_event, hook_id, .. } => {
+                    assert_eq!(subtype, "hook_started");
+                    assert_eq!(hook_name.as_str(), "SessionStart:startup", "{subtype}");
+                    assert_eq!(hook_event.as_str(), "SessionStart", "{subtype}");
+                    assert_eq!(
+                        hook_id.as_str(),
+                        "cc3b0e3e-f894-43dd-9819-e594a4aa4904",
+                        "{subtype}",
+                    );
+                }
+                Message::HookResponse { outcome, exit_code, stdout, .. } => {
+                    assert_eq!(subtype, "hook_response");
+                    assert_eq!(outcome.as_str(), "success", "{subtype}");
+                    assert_eq!(*exit_code, 0, "{subtype}");
+                    assert_eq!(stdout.as_str(), "index body", "{subtype}");
+                }
+                other => panic!("{subtype}: expected a typed variant, got {other:?}"),
+            }
+            let encoded = serde_json::to_value(&msg).expect("encode");
+            assert_eq!(encoded["type"], "system", "{subtype}: type");
+            assert_eq!(encoded["subtype"], subtype, "{subtype}: subtype");
+            let decoded: Message = serde_json::from_value(encoded).expect("decode");
+            assert_eq!(decoded, msg, "{subtype}: round-trips");
+        }
     }
 
-    #[test]
-    fn commands_changed_encode_round_trips() {
-        let msg = Message::CommandsChanged {
-            commands: vec![json!({"name": "audit", "description": "sweep"})],
-            uuid: "cmd-uuid".to_owned(),
-            session_id: "sess-cmd".to_owned(),
-            extras: Extras::new(),
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["type"], "system");
-        assert_eq!(encoded["subtype"], "commands_changed");
-        let decoded: Message = serde_json::from_value(encoded).expect("decode");
-        assert_eq!(decoded, msg);
-    }
-
-    #[test]
-    fn hook_started_encode_round_trips() {
-        let msg = Message::HookStarted {
-            hook_id: "h1".to_owned(),
-            extras: Extras::new(),
-            hook_name: "SessionStart:startup".to_owned(),
-            hook_event: "SessionStart".to_owned(),
-            uuid: "hs-uuid".to_owned(),
-            session_id: "sess-hs".to_owned(),
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["type"], "system");
-        assert_eq!(encoded["subtype"], "hook_started");
-        let decoded: Message = serde_json::from_value(encoded).expect("decode");
-        assert_eq!(decoded, msg);
-    }
-
-    #[test]
-    fn hook_response_encode_round_trips() {
-        let msg = Message::HookResponse {
-            hook_id: "h1".to_owned(),
-            hook_name: "SessionStart:startup".to_owned(),
-            hook_event: "SessionStart".to_owned(),
-            outcome: "success".to_owned(),
-            exit_code: 0,
-            output: "body".to_owned(),
-            stdout: "body".to_owned(),
-            stderr: String::new(),
-            uuid: "hr-uuid".to_owned(),
-            session_id: "sess-hr".to_owned(),
-            extras: Extras::new(),
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["type"], "system");
-        assert_eq!(encoded["subtype"], "hook_response");
-        let decoded: Message = serde_json::from_value(encoded).expect("decode");
-        assert_eq!(decoded, msg);
-    }
-
+    /// The stop-hook summary row decodes from the CLI's wire shapes into its
+    /// typed variant: the rich row's `hookCount`/`hookInfos` (and optional
+    /// `parent_tool_use_id`), a failing row's `hookErrors` crossing out on
+    /// re-encode with an empty list crossing as empty, an entry with no
+    /// `durationMs` (plugin-injected hooks, or a prompt hook's `promptText`),
+    /// and a zero-hook row that still decodes cleanly.
     #[test]
     fn stop_hook_summary_decodes_from_wire_shape() {
-        // Wire shape:
-        // rich object with `hookCount` + `hookInfos` array + optional
-        // `parent_tool_use_id`. The renderer reads `hookCount`
-        // (mapped to `actions: u32`) for the tool row's title and
-        // `hookInfos` for the body it opens onto. No top-level `summary`
-        // string in the wire; the EPIC's nominal `summary: Option<String>`
-        // is preserved as an optional defensive field for future shapes
-        // that might add one.
-        let raw = json!({
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "hasOutput": true,
-            "hookCount": 2,
-            "hookErrors": [],
-            "hookInfos": [
-                {"command": "bash ~/.claude/hooks/cmux-notify.sh", "durationMs": 980},
-                {"command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh", "durationMs": 17},
-            ],
-            "level": "suggestion",
-            "parent_tool_use_id": "uuid_2",
-            "preventedContinuation": false,
-            "session_id": "session_0",
-            "stopReason": "",
-            "toolUseID": "5e586a7f",
-            "uuid": "uuid_3",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::StopHookSummary {
-            actions, hook_infos, parent_tool_use_id, session_id, ..
-        } = msg
-        else {
-            panic!("expected StopHookSummary, got {msg:?}");
-        };
-        assert_eq!(actions, 2, "hookCount -> actions");
-        assert_eq!(hook_infos.len(), 2);
-        assert_eq!(hook_infos[0].command, "bash ~/.claude/hooks/cmux-notify.sh");
-        assert_eq!(hook_infos[0].duration_ms, Some(980));
-        assert_eq!(parent_tool_use_id.as_deref(), Some("uuid_2"));
-        assert_eq!(session_id, "session_0");
-    }
-
-    #[test]
-    fn stop_hook_summary_errors_cross_the_crate() {
-        // The CLI sends `hookErrors` on every stop_hook_summary row, empty
-        // when nothing failed, and the client's hook batch row draws them - so the
-        // key has to survive decode and re-encode. This row is a real failing
-        // one, the ralph-wiggum plugin's directory gone.
-        let raw = json!({
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "hookCount": 1,
-            "hookInfos": [{"command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh", "durationMs": 0}],
-            "hookErrors": [
-                "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
-            ],
-            "hookAdditionalContext": [],
-            "preventedContinuation": false,
-            "stopReason": "",
-            "hasOutput": true,
-            "level": "suggestion",
-            "toolUseID": "8bdfbd8a-a578-441d-97ff-4d8a2923e1e7",
-            "session_id": "3dc2afa8-fdd1-40ff-bc7d-ffaace19246a",
-            "uuid": "225cae5c-f638-4b31-afb2-700b8303dc16",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::StopHookSummary { .. } = &msg else {
-            panic!("expected the typed variant, got {msg:?}");
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(
-            encoded["hookErrors"],
-            json!([
-                "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
-            ]),
-            "the key a client reads is on the wire, not only on the CLI's bytes"
-        );
-
-        // Empty is the shape most rows carry, and the key is present rather
-        // than omitted: the socket contract records the key set, and a skipped
-        // empty would leave it absent there.
-        let quiet = json!({
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "hookCount": 2,
-            "hookInfos": [{"command": "bash hook.sh", "durationMs": 980}],
-            "hookErrors": [],
-            "level": "suggestion",
-            "preventedContinuation": false,
-            "stopReason": "",
-            "hasOutput": true,
-            "toolUseID": "5e586a7f",
-            "session_id": "session_0",
-            "uuid": "uuid_3",
-        });
-        let msg: Message = serde_json::from_value(quiet).expect("decode");
-        let Message::StopHookSummary { .. } = &msg else {
-            panic!("expected the typed variant, got {msg:?}");
-        };
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["hookErrors"], json!([]), "and empty crosses as empty");
-    }
-
-    #[test]
-    fn stop_hook_summary_entry_without_duration_decodes_typed() {
-        // 2.1.263 emits hookInfos entries without `durationMs` (observed
-        // for plugin-injected hooks), and prompt-driven hooks add
-        // `promptText`. The entry must still decode as the typed
-        // variant, not fall to the generic system bucket.
-        let raw = json!({
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "hasOutput": true,
-            "hookCount": 2,
-            "hookErrors": [],
-            "hookInfos": [
-                {"command": "bash ~/.claude/hooks/cmux-notify.sh", "durationMs": 980},
-                {"command": "${CLAUDE_PLUGIN_ROOT}/hooks/reminder.sh",
-                 "promptText": "Check verification completeness"},
-            ],
-            "level": "suggestion",
-            "preventedContinuation": false,
-            "session_id": "session_0",
-            "stopReason": "",
-            "toolUseID": "5e586a7f",
-            "uuid": "uuid_3",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::StopHookSummary { actions, hook_infos, .. } = msg else {
-            panic!("expected StopHookSummary, got {msg:?}");
-        };
-        assert_eq!(actions, 2);
-        assert_eq!(hook_infos[0].duration_ms, Some(980));
-        assert_eq!(hook_infos[1].duration_ms, None, "durationMs may be absent");
-        assert_eq!(hook_infos[1].command, "${CLAUDE_PLUGIN_ROOT}/hooks/reminder.sh");
+        let cases: [(&str, serde_json::Value, fn(&Message)); 5] = [
+            (
+                "a rich stop_hook_summary row",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hasOutput": true,
+                    "hookCount": 2,
+                    "hookErrors": [],
+                    "hookInfos": [
+                        {"command": "bash ~/.claude/hooks/cmux-notify.sh", "durationMs": 980},
+                        {"command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh", "durationMs": 17},
+                    ],
+                    "level": "suggestion",
+                    "parent_tool_use_id": "uuid_2",
+                    "preventedContinuation": false,
+                    "session_id": "session_0",
+                    "stopReason": "",
+                    "toolUseID": "5e586a7f",
+                    "uuid": "uuid_3",
+                }),
+                |msg: &Message| {
+                    let Message::StopHookSummary {
+                        actions,
+                        hook_infos,
+                        parent_tool_use_id,
+                        session_id,
+                        ..
+                    } = msg
+                    else {
+                        panic!("expected StopHookSummary, got {msg:?}");
+                    };
+                    assert_eq!(*actions, 2, "hookCount -> actions");
+                    assert_eq!(hook_infos.len(), 2);
+                    assert_eq!(
+                        hook_infos[0].command.as_str(),
+                        "bash ~/.claude/hooks/cmux-notify.sh",
+                    );
+                    assert_eq!(hook_infos[0].duration_ms, Some(980));
+                    assert_eq!(parent_tool_use_id.as_deref(), Some("uuid_2"));
+                    assert_eq!(session_id.as_str(), "session_0");
+                },
+            ),
+            (
+                "a failing stop_hook_summary row",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hookCount": 1,
+                    "hookInfos": [
+                        {"command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh", "durationMs": 0},
+                    ],
+                    "hookErrors": [
+                        "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
+                    ],
+                    "hookAdditionalContext": [],
+                    "preventedContinuation": false,
+                    "stopReason": "",
+                    "hasOutput": true,
+                    "level": "suggestion",
+                    "toolUseID": "8bdfbd8a-a578-441d-97ff-4d8a2923e1e7",
+                    "session_id": "3dc2afa8-fdd1-40ff-bc7d-ffaace19246a",
+                    "uuid": "225cae5c-f638-4b31-afb2-700b8303dc16",
+                }),
+                |msg: &Message| {
+                    // The CLI sends `hookErrors` on every stop_hook_summary row,
+                    // empty when nothing failed, and the client's hook batch row
+                    // draws them - so the key has to survive decode and re-encode.
+                    let Message::StopHookSummary { .. } = msg else {
+                        panic!("expected the typed variant, got {msg:?}");
+                    };
+                    let encoded = serde_json::to_value(msg).expect("encode");
+                    assert_eq!(
+                        encoded["hookErrors"],
+                        json!([
+                            "Failed to run: Plugin directory does not exist: /Users/you/.claude/plugins/cache/claude-code-plugins/ralph-wiggum/1.0.0 (ralph-wiggum@claude-code-plugins \u{2014} run /plugin to reinstall)"
+                        ]),
+                        "the key a client reads is on the wire, not only on the CLI's bytes",
+                    );
+                },
+            ),
+            (
+                "a quiet stop_hook_summary row",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hookCount": 2,
+                    "hookInfos": [{"command": "bash hook.sh", "durationMs": 980}],
+                    "hookErrors": [],
+                    "level": "suggestion",
+                    "preventedContinuation": false,
+                    "stopReason": "",
+                    "hasOutput": true,
+                    "toolUseID": "5e586a7f",
+                    "session_id": "session_0",
+                    "uuid": "uuid_3",
+                }),
+                |msg: &Message| {
+                    let Message::StopHookSummary { .. } = msg else {
+                        panic!("expected the typed variant, got {msg:?}");
+                    };
+                    let encoded = serde_json::to_value(msg).expect("encode");
+                    assert_eq!(encoded["hookErrors"], json!([]), "and empty crosses as empty");
+                },
+            ),
+            (
+                "an entry without durationMs",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hasOutput": true,
+                    "hookCount": 2,
+                    "hookErrors": [],
+                    "hookInfos": [
+                        {"command": "bash ~/.claude/hooks/cmux-notify.sh", "durationMs": 980},
+                        {"command": "${CLAUDE_PLUGIN_ROOT}/hooks/reminder.sh",
+                         "promptText": "Check verification completeness"},
+                    ],
+                    "level": "suggestion",
+                    "preventedContinuation": false,
+                    "session_id": "session_0",
+                    "stopReason": "",
+                    "toolUseID": "5e586a7f",
+                    "uuid": "uuid_3",
+                }),
+                |msg: &Message| {
+                    let Message::StopHookSummary { actions, hook_infos, .. } = msg else {
+                        panic!("expected StopHookSummary, got {msg:?}");
+                    };
+                    assert_eq!(*actions, 2);
+                    assert_eq!(hook_infos[0].duration_ms, Some(980));
+                    assert_eq!(hook_infos[1].duration_ms, None, "durationMs may be absent");
+                    assert_eq!(
+                        hook_infos[1].command.as_str(),
+                        "${CLAUDE_PLUGIN_ROOT}/hooks/reminder.sh",
+                    );
+                },
+            ),
+            (
+                "a zero-hook stop_hook_summary row",
+                json!({
+                    "type": "system",
+                    "subtype": "stop_hook_summary",
+                    "hasOutput": false,
+                    "hookCount": 0,
+                    "hookErrors": [],
+                    "hookInfos": [],
+                    "level": "suggestion",
+                    "preventedContinuation": false,
+                    "session_id": "session_z",
+                    "stopReason": "",
+                    "toolUseID": "tu-z",
+                    "uuid": "uuid_z",
+                }),
+                |msg: &Message| {
+                    let Message::StopHookSummary { actions, hook_infos, .. } = msg else {
+                        panic!("expected StopHookSummary");
+                    };
+                    assert_eq!(*actions, 0);
+                    assert!(hook_infos.is_empty());
+                },
+            ),
+        ];
+        for (case, raw, check) in cases {
+            let msg: Message = serde_json::from_value(raw)
+                .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
+            check(&msg);
+        }
     }
 
     #[test]
@@ -3508,117 +3576,6 @@ mod tests_message_extras {
         let raw = json!({"type": "workflow_future", "anything": 42});
         let event: WorkflowProgressEvent = serde_json::from_value(raw).expect("decode");
         assert!(matches!(event, WorkflowProgressEvent::Other));
-    }
-
-    #[test]
-    fn stop_hook_summary_with_zero_hooks_decodes_cleanly() {
-        // The renderer hides the surface when `actions == 0`. Confirm
-        // the decoder still produces a clean variant with empty
-        // `hook_infos`.
-        let raw = json!({
-            "type": "system",
-            "subtype": "stop_hook_summary",
-            "hasOutput": false,
-            "hookCount": 0,
-            "hookErrors": [],
-            "hookInfos": [],
-            "level": "suggestion",
-            "preventedContinuation": false,
-            "session_id": "session_z",
-            "stopReason": "",
-            "toolUseID": "tu-z",
-            "uuid": "uuid_z",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::StopHookSummary { actions, hook_infos, .. } = msg else {
-            panic!("expected StopHookSummary");
-        };
-        assert_eq!(actions, 0);
-        assert!(hook_infos.is_empty());
-    }
-
-    #[test]
-    fn background_tasks_changed_decodes_as_typed_variant() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "background_tasks_changed",
-            "tasks": [{
-                "task_id": "wfm8lm8vx",
-                "task_type": "local_workflow",
-                "description": "Fan out two trivial agents returning ping and pong",
-            }],
-            "uuid": "145d5225-f94f-411a-b76b-d7bef6506eff",
-            "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::BackgroundTasksChanged { tasks, session_id, .. } = msg else {
-            panic!("expected BackgroundTasksChanged, got {msg:?}");
-        };
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0]["task_id"], "wfm8lm8vx");
-        assert_eq!(session_id, "c35950bc-376e-4c74-be2d-8f31f32c613b");
-    }
-
-    #[test]
-    fn commands_changed_decodes_as_typed_variant() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "commands_changed",
-            "commands": [{"name": "audit", "description": "sweep a codebase"}],
-            "uuid": "72af9cde-8c41-434d-baea-f2353a66dab8",
-            "session_id": "35f88fef-f4c4-4c35-bffa-e363335aa2ac",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::CommandsChanged { commands, .. } = msg else {
-            panic!("expected CommandsChanged, got {msg:?}");
-        };
-        assert_eq!(commands.len(), 1);
-        assert_eq!(commands[0]["name"], "audit");
-    }
-
-    #[test]
-    fn hook_started_decodes_as_typed_variant() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "hook_started",
-            "hook_id": "cc3b0e3e-f894-43dd-9819-e594a4aa4904",
-            "hook_name": "SessionStart:startup",
-            "hook_event": "SessionStart",
-            "uuid": "0a58da42-e1bd-4b87-9d50-711800d43388",
-            "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::HookStarted { hook_name, hook_event, hook_id, .. } = msg else {
-            panic!("expected HookStarted, got {msg:?}");
-        };
-        assert_eq!(hook_name, "SessionStart:startup");
-        assert_eq!(hook_event, "SessionStart");
-        assert_eq!(hook_id, "cc3b0e3e-f894-43dd-9819-e594a4aa4904");
-    }
-
-    #[test]
-    fn hook_response_decodes_as_typed_variant() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "hook_response",
-            "hook_id": "946738fb-ca47-4c50-861f-d763fd50eab9",
-            "hook_name": "SessionStart:startup",
-            "hook_event": "SessionStart",
-            "output": "index body",
-            "outcome": "success",
-            "exit_code": 0,
-            "stderr": "",
-            "stdout": "index body",
-            "uuid": "d6867063-339c-469d-803d-169cddc5b4eb",
-            "session_id": "c35950bc-376e-4c74-be2d-8f31f32c613b",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::HookResponse { outcome, exit_code, stdout, .. } = msg else {
-            panic!("expected HookResponse, got {msg:?}");
-        };
-        assert_eq!(outcome, "success");
-        assert_eq!(exit_code, 0);
-        assert_eq!(stdout, "index body");
     }
 
     #[test]
@@ -4027,11 +3984,16 @@ mod tests_message_extras {
 
     /// One frame per remaining category, each built with a key this build
     /// does not model, so every repr the decode touches has at least one
-    /// round-trip pinning that its extras cross.
+    /// round-trip pinning that its extras cross. Nested values a view folds
+    /// numbers out of keep their own unmodelled keys under the object they
+    /// arrived in, and a `task_progress` frame's subagent type crosses while
+    /// the modelled usage counters and last tool name still decode.
     #[test]
     fn every_frame_category_keeps_an_unmodelled_key() {
-        let cases = [
+        type Check = fn(&Message, &serde_json::Value);
+        let cases: [(&str, serde_json::Value, Check); 7] = [
             (
+                "rate_limit_event",
                 json!({
                     "type": "rate_limit_event",
                     "rate_limit_info": {"status": "allowed", "utilization": 0.25},
@@ -4039,9 +4001,10 @@ mod tests_message_extras {
                     "session_id": "s",
                     "window_started_at": 1_790_000_000,
                 }),
-                "window_started_at",
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/window_started_at"),
             ),
             (
+                "command_lifecycle",
                 json!({
                     "type": "command_lifecycle",
                     "command_uuid": "c-1",
@@ -4050,9 +4013,10 @@ mod tests_message_extras {
                     "session_id": "s",
                     "queue_position": 2,
                 }),
-                "queue_position",
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/queue_position"),
             ),
             (
+                "stream_event",
                 json!({
                     "type": "stream_event",
                     "uuid": "se-1",
@@ -4061,85 +4025,67 @@ mod tests_message_extras {
                     "parent_tool_use_id": "toolu_dispatch",
                     "ttl_ms": 30_000,
                 }),
-                "ttl_ms",
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/ttl_ms"),
             ),
-            (json!({"type": "error", "error": "pipe broken", "recoverable": false}), "recoverable"),
+            (
+                "error",
+                json!({"type": "error", "error": "pipe broken", "recoverable": false}),
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/recoverable"),
+            ),
+            (
+                "task_progress usage",
+                json!({
+                    "type": "system",
+                    "subtype": "task_progress",
+                    "task_id": "t-1",
+                    "description": "d",
+                    "usage": {"total_tokens": 1, "tool_uses": 2, "duration_ms": 3, "paused_ms": 4},
+                    "uuid": "u-1",
+                    "session_id": "s",
+                }),
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/usage/paused_ms"),
+            ),
+            (
+                "task_updated patch",
+                json!({
+                    "type": "system",
+                    "subtype": "task_updated",
+                    "task_id": "t-1",
+                    "patch": {"status": "completed", "end_time": 1, "paused_ms": 4},
+                    "uuid": "u-2",
+                    "session_id": "s",
+                }),
+                |msg: &Message, raw: &serde_json::Value| survives(msg, raw, "/patch/paused_ms"),
+            ),
+            (
+                "task_progress subagent_type",
+                json!({
+                    "type": "system",
+                    "subtype": "task_progress",
+                    "task_id": "aef3c170a790e8ca7",
+                    "tool_use_id": "call_b7855529e53e4747bd1f5747",
+                    "description": "Running Echo alpha-one",
+                    "subagent_type": "general-purpose",
+                    "usage": {"total_tokens": 10314, "tool_uses": 1, "duration_ms": 1669},
+                    "last_tool_name": "Bash",
+                    "uuid": "c8128321-b588-45d3-9b69-23cb638345ce",
+                    "session_id": "ee9485a0-93c8-46c7-940d-3acaa74c60cf",
+                }),
+                |msg: &Message, raw: &serde_json::Value| {
+                    let Message::TaskProgress { usage, last_tool_name, .. } = msg else {
+                        panic!("expected TaskProgress, got {msg:?}");
+                    };
+                    assert_eq!(usage.tool_uses, 1, "the modelled usage still decodes");
+                    assert_eq!(last_tool_name.as_deref(), Some("Bash"));
+                    survives(msg, raw, "/subagent_type");
+                },
+            ),
         ];
-        for (raw, extra) in cases {
-            let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
-            let encoded = serde_json::to_value(&msg).expect("encode");
-            assert_eq!(
-                encoded.get(extra),
-                raw.get(extra),
-                "{extra} must survive decode and re-serialization for {}",
-                raw["type"],
-            );
+        for (case, raw, check) in cases {
+            let msg: Message = serde_json::from_value(raw.clone())
+                .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
+            check(&msg, &raw);
         }
-    }
-
-    /// The nested values a view folds numbers out of keep their own
-    /// unmodelled keys too: a task's usage block and a task patch are
-    /// re-serialized under the same object they arrived in.
-    #[test]
-    fn a_task_usage_and_patch_keep_their_unmodelled_keys() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "task_progress",
-            "task_id": "t-1",
-            "description": "d",
-            "usage": {"total_tokens": 1, "tool_uses": 2, "duration_ms": 3, "paused_ms": 4},
-            "uuid": "u-1",
-            "session_id": "s",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(
-            encoded["usage"]["paused_ms"], 4,
-            "an unmodelled usage counter crosses under its own object",
-        );
-
-        let raw = json!({
-            "type": "system",
-            "subtype": "task_updated",
-            "task_id": "t-1",
-            "patch": {"status": "completed", "end_time": 1, "paused_ms": 4},
-            "uuid": "u-2",
-            "session_id": "s",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(
-            encoded["patch"]["paused_ms"], 4,
-            "and an unmodelled patch key crosses the same way",
-        );
-    }
-
-    /// `task_progress` re-fires per tool the sub-agent calls, stamped with
-    /// the same agent type. The usage counters and last tool name are
-    /// modelled; the type is not.
-    #[test]
-    fn a_task_progress_frame_keeps_the_subagent_type() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "task_progress",
-            "task_id": "aef3c170a790e8ca7",
-            "tool_use_id": "call_b7855529e53e4747bd1f5747",
-            "description": "Running Echo alpha-one",
-            "subagent_type": "general-purpose",
-            "usage": {"total_tokens": 10314, "tool_uses": 1, "duration_ms": 1669},
-            "last_tool_name": "Bash",
-            "uuid": "c8128321-b588-45d3-9b69-23cb638345ce",
-            "session_id": "ee9485a0-93c8-46c7-940d-3acaa74c60cf",
-        });
-        let msg: Message = serde_json::from_value(raw).expect("decode");
-        let Message::TaskProgress { usage, last_tool_name, .. } = &msg else {
-            panic!("expected TaskProgress, got {msg:?}");
-        };
-        assert_eq!(usage.tool_uses, 1, "the modelled usage still decodes");
-        assert_eq!(last_tool_name.as_deref(), Some("Bash"));
-
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded["subagent_type"], "general-purpose", "the agent type survives");
     }
 }
 

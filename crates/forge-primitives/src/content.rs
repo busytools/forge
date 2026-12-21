@@ -430,21 +430,43 @@ mod tests_content_roundtrip {
 
     #[test]
     fn text_block_roundtrip() {
-        let raw = json!({"type": "text", "text": "hello world"});
-        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
-        matches!(block, ContentBlock::Text { .. }).then_some(()).expect("text variant");
-        let re = serde_json::to_value(&block).expect("serialize");
-        assert_eq!(raw, re);
-    }
-
-    #[test]
-    fn thinking_block_roundtrip() {
-        let raw =
-            json!({"type": "thinking", "thinking": "let me think...", "signature": "sig-abc"});
-        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
-        matches!(block, ContentBlock::Thinking { .. }).then_some(()).expect("thinking variant");
-        let re = serde_json::to_value(&block).expect("serialize");
-        assert_eq!(raw, re);
+        let cases: [(&str, serde_json::Value, fn(&ContentBlock) -> bool); 4] = [
+            ("text", json!({"type": "text", "text": "hello world"}), |block: &ContentBlock| {
+                matches!(block, ContentBlock::Text { .. })
+            }),
+            (
+                "thinking",
+                json!({"type": "thinking", "thinking": "let me think...", "signature": "sig-abc"}),
+                |block: &ContentBlock| matches!(block, ContentBlock::Thinking { .. }),
+            ),
+            (
+                "tool_use",
+                json!({
+                    "type": "tool_use",
+                    "id": "toolu_01XyZ",
+                    "name": "Edit",
+                    "input": {"file_path": "/tmp/foo.rs", "old_string": "a", "new_string": "b"},
+                }),
+                |block: &ContentBlock| matches!(block, ContentBlock::ToolUse { .. }),
+            ),
+            (
+                "tool_result",
+                json!({
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_01XyZ",
+                    "content": "file edited successfully",
+                    "is_error": false,
+                }),
+                |block: &ContentBlock| matches!(block, ContentBlock::ToolResult { .. }),
+            ),
+        ];
+        for (case, raw, is_variant) in cases {
+            let block: ContentBlock = serde_json::from_value(raw.clone())
+                .unwrap_or_else(|error| panic!("{case}: parse: {error}"));
+            assert!(is_variant(&block), "{case}: wrong variant: {block:?}");
+            let re = serde_json::to_value(&block).expect("serialize");
+            assert_eq!(raw, re, "{case}: round-trips");
+        }
     }
 
     /// A block's own object carries keys this build does not model
@@ -528,36 +550,6 @@ mod tests_content_roundtrip {
         let block: ContentBlock = serde_json::from_value(non_string.clone()).expect("parse");
         assert!(matches!(block, ContentBlock::Unknown { .. }));
         assert_eq!(serde_json::to_value(&block).expect("serialize"), non_string);
-    }
-
-    #[test]
-    fn tool_use_block_roundtrip() {
-        let raw = json!({
-            "type": "tool_use",
-            "id": "toolu_01XyZ",
-            "name": "Edit",
-            "input": {"file_path": "/tmp/foo.rs", "old_string": "a", "new_string": "b"},
-        });
-        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
-        matches!(block, ContentBlock::ToolUse { .. }).then_some(()).expect("tool_use variant");
-        let re = serde_json::to_value(&block).expect("serialize");
-        assert_eq!(raw, re);
-    }
-
-    #[test]
-    fn tool_result_block_roundtrip() {
-        let raw = json!({
-            "type": "tool_result",
-            "tool_use_id": "toolu_01XyZ",
-            "content": "file edited successfully",
-            "is_error": false,
-        });
-        let block: ContentBlock = serde_json::from_value(raw.clone()).expect("parse");
-        matches!(block, ContentBlock::ToolResult { .. })
-            .then_some(())
-            .expect("tool_result variant");
-        let re = serde_json::to_value(&block).expect("serialize");
-        assert_eq!(raw, re);
     }
 
     #[test]
