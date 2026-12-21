@@ -117,10 +117,13 @@ not pinned here: they are the CLI's words rather than forge's, and what
 carry.
 
 `chat.json` carries the key set of the `Message` shapes in the harness's
-own representative sample set (`CHAT_SAMPLES` in `tests/socket_replay.rs`),
-not a whole-message schema. That is the payload `chat_appended` carries, so
-a renamed field on a sampled shape stops matching a name a page reads; a
-shape outside the sample set relies on the client's own unit tests.
+own representative sample set (`CHAT_SAMPLES` in `tests/socket_replay.rs`).
+The samples cover every documented message shape - the system init, compact
+boundary, status and hook frames, the task lifecycle, rate limits, extended
+results, and rich assistant and user content with their tool-use results - so
+a renamed field on one of them stops matching a name a page reads, and the
+floor in the same test refuses a record below the sample set's path and key
+counts rather than letting a dropped sample shrink it quietly.
 `frames.json` also carries the path-and-key shape of the sampled frames - the
 `chat_appended` update and a `page` with one turn in it - so the paging
 fields a client reads are pinned rather than declared.
