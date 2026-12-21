@@ -56,12 +56,12 @@ PDF opens read-only, with no comment affordance anywhere.
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | The ask               | the dock's shared hand-off card: `document hand-off · <name>`, the reason, the description (`Open reads it in the viewer`, with the comments note when the session asked for them), **Open document**, **Approve** and **Not now**. Approve answers without opening; Not now tells the session the document is not being read | the `document_hand_off_pending` update, and the seat's `pending_asks` read, for a client that attached while the ask waited |
 | The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, its pressed state telling wide and narrow apart. Wide, it toggles the margin track; narrow, it opens and closes the comments list | the route, the read's path, and the placed, unplaced and resolved comments |
-| The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred sheet, no desk margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
+| The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred 1400px column, no outer margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
 | An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the composer at its anchor, the margin track or inline cards and the comments list, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
-| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) unless inside a `[data-anchor]` ancestor; hover or focus draws the `data-forge-active` outline and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
+| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); hover or focus draws the `data-forge-active` outline and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target is active and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
 | The composer at the anchor | an overlay card inside the main column directly under the anchored target (8px below its bottom, else at the bottom of the column when the target draws no rect): `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. A viewer-owned spacer after the target's block host reserves its height | the rendered target and the page's own composer state |
@@ -79,10 +79,10 @@ PDF opens read-only, with no comment affordance anywhere.
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
 | The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag, the feedback box (`feedback on the document...`, two rows, its mic and dictation panel), the hint under the row, then **Approve**, **send feedback** and **Not now**; after an answer, the finish line; on a deep link, the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
-| The answer            | **Approve** and **send feedback**, with the one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and the review's description; either answer files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
+| The answer            | **Approve** and **send feedback**, with the one feedback box above them. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; either answer files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -106,8 +106,9 @@ requirement and sends nothing rather than disabling the button. A refused
 send draws `Not sent - the connection is down.` in the deck's own line and
 leaves the viewer and the ask up. A detached client leaves the call parked,
 and the ask is re-readable when a client returns; the same holds for a
-hand-off raised with no client attached at all. Only the waiter's own drop
-answers it with `Abandoned`.
+hand-off raised with no client attached at all. If the agent's waiting call
+goes away before an answer (the waiter drops), the park ends as
+`Abandoned`.
 
 **The loop lives in the text the agent reads.** The `documents__hand_off`
 tool description and the session's system prompt both state it: feedback
@@ -124,12 +125,13 @@ other's viewer.
 
 **Every refusal is its own sentence.** The server is the one place that
 knows why a read did not happen, so the client draws its `why` rather than
-composing a reason of its own - including the connection being down, which
-is the page's own sentence because nothing on the wire could carry it. A
-commentable kind - markdown, text, HTML, SVG or a commentable code extension
-such as `.rs` or `.toml` - that is not UTF-8 is refused at the READ:
-decoding it here would draw replacement characters as if they were the
-document.
+composing a reason of its own. The exception is a read the socket never
+sent because the connection was closed: nothing on the wire could carry a
+reason, so the page draws its own sentence, `the document could not be
+opened: the connection is down`. A commentable kind - markdown, text, HTML,
+SVG or a commentable code extension such as `.rs` or `.toml` - that is not
+UTF-8 is refused at the READ: decoding it here would draw replacement
+characters as if they were the document.
 
 **A PDF opens read-only, and asking for one reviewable is refused with the
 reason.** A PDF hand-off opens read-only with `reviewable` absent or false.
@@ -198,8 +200,8 @@ a remote fetch or an active scheme is removed with its reason. No inline
 `style` attribute survives to be checked: the allow-list carries none, so
 every `style` attribute is removed as `active content removed` (below);
 benign text carrying `url(` in an attribute outside that set (a `title`,
-`alt`, `class`, `id` or `data-anchor`) and a string literal inside CSS are
-kept. Every
+`alt`, `class`, `id` or `data-anchor`) is kept, and so is a quoted string
+inside CSS. Every
 removal except the extracted `<style>` block, namespace declarations, the
 silent head chrome, comments, CDATA sections, processing instructions and an
 inert link (a relative, fragment or `data:image/...;base64` `href` removed
@@ -227,7 +229,8 @@ delimiter, or a quoted string whose decoded value contains LF, CR or FF is
 `-webkit-image-set(`, `image(` and `src(` function whatever its target, and
 any `url(` whose target is not a `data:` URI or a local `#fragment`, are
 `remote fetch blocked`. The app style puts `contain: layout paint` on
-`:host`. An interactive page stays a browser hand-off, not a document.
+`:host`. An interactive page (a mockup the reader drives, a live app, a
+form) is a browser hand-off, not a document.
 
 **The shadow host carries the app's tokens.** The host is a plain `div` with
 an open shadow root, reused on every re-read: the root is adopted with
@@ -259,21 +262,21 @@ The vocabulary, every class styled from the theme tokens with zero author CSS:
 
 | Class | Draws |
 |---|---|
-| `d-doc` | the document root: type scope and measure, no outer padding |
-| `d-kicker`, `d-lede`, `d-meta`, `d-pill` | the header band: a mono kicker, a lede, a row of pills (`on` for the active one) |
-| `d-tldr`, `d-eyebrow`, `d-facts` | the summary band: prose beside a fact list, its heading a quiet eyebrow |
-| `d-kpis`, `d-kpi` | stat tiles, each a number and a label |
-| `d-section`, `d-claim` | a hairline section and its one-line claim |
-| `d-cols`, `d-callout` (`info`, `warn`, `decision`, `ok`), `d-steps`, `d-step`, `d-table`, `d-figure`, `d-code`, `d-tag` | the structured blocks: columns, tinted callouts, a numbered step grid, a scan table, a diagram frame, a code block and an inline tag |
+| `d-doc` | the document root: base type (`15px`, 1.6 line height, `overflow-wrap: anywhere`), prose (`p`, `li`) capped at 72ch, no outer padding |
+| `d-kicker`, `d-lede`, `d-meta`, `d-pill` | the header band: a mono uppercase kicker label, a muted lede sentence, a row of pills (`on` for the active one) |
+| `d-tldr`, `d-eyebrow`, `d-facts` | the summary band: prose beside a `<dl class="d-facts">` fact list, under a small mono uppercase eyebrow heading |
+| `d-kpis`, `d-kpi` | stat tiles, each `d-kpi` carrying a `span.n` number and a `span.l` label |
+| `d-section`, `d-claim` | a section under a 1px hairline top rule, with its one-line muted claim |
+| `d-cols`, `d-callout` (`info`, `warn`, `decision`, `ok`), `d-steps`, `d-step`, `d-table`, `d-figure`, `d-code`, `d-tag` | the structured blocks: two columns, tinted callouts (`info` is the base style) with a coloured left rule and a mono uppercase `span.k` label, a numbered step grid (`span.n` number, `.t` title, `p` body), a table with mono uppercase headers, a diagram frame, a code block and an inline tag |
 | `d-node`, `d-node-a`, `d-arrow`, `d-arrow-head`, `d-text`, `d-label` | the SVG diagram classes inside a `d-figure`: nodes, the accented node, arrows, arrowheads, text and labels |
 
-Every section opens with a one-line claim (`d-claim`) and carries at least
-one structured block - `d-kpis`, `d-callout`, `d-steps`, `d-cols`,
-`d-table`, `d-figure` or `d-code` - and prose paragraphs run two sentences or
-fewer. The shipped `forge-document` skill and its
-`references/document-template.html` write documents in this vocabulary and
-need no author CSS; an author stylesheet is optional and still wins where it
-is set.
+The shipped `forge-document` skill sets the authoring convention for these
+classes, and its `references/document-template.html` writes documents in
+this vocabulary with no author CSS: a section opens with a one-line
+`d-claim`, carries at least one structured block (`d-kpis`, `d-callout`,
+`d-steps`, `d-cols`, `d-table`, `d-figure` or `d-code`), and its prose
+paragraphs run two sentences or fewer. An author stylesheet is optional and
+still wins where it is set.
 
 **An HTML or SVG comment anchors to an element, by a stable key and a quote
 fallback.** Every section, paragraph, list item, figure, table and SVG `<g>`
@@ -291,8 +294,9 @@ no `data-anchor`:
 Targets are collected from the rendered DOM in document order: every
 `[data-anchor]` and every element with an `id`, plus the auto leaves
 (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`,
-`dt`/`dd`, table cells and captions, links and SVG `text`), unless they sit
-inside a `[data-anchor]` ancestor without their own. Capturing a press
+`dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit
+inside a `[data-anchor]` ancestor; an auto leaf inside one is a target only
+when it carries its own `data-anchor` or `id`. Capturing a press
 stores `key` (`data-anchor` else `id`), the normalized element text as
 `quote`, a `prefix` and `suffix` of up to 32 characters cut from the stream
 of target quotes around it, the 1-based `occurrence` among same-quote
@@ -439,21 +443,24 @@ answer files them.
 
 **The comment box and the feedback box dictate, the way the composer's
 does.** The comment box wears the composer's own mic control, and the
-feedback box does too: a press starts a take, a hold opens what dictation is
-set to, and the take's bar takes the box's own line while it runs. The words
-land at the end of the box that was open when the take settled, read off the
-seat's record. The comment composer is the exception to a closed box: words
-submitted before the reader closed it reopen the box at the row and line
-that began the take, where the reader sees them. The edit and feedback boxes
-are drawn only while open, so their words are dropped rather than written
-where the reader is not, and a notice about a take this page never watched
-is not placed at all. The push-to-talk key is honoured while a box is open,
+feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
+on the focused mic) opens the dictation settings panel for that box; and the
+take's bar takes the box's own line while the take runs. When the take
+settles, the words are appended to the end of the box that began it, read
+off the seat's record. If the block comment composer was submitted and then
+closed or moved before the words landed, the page reopens the composer on
+the block and line where the take began, with the words in it. The edit and
+feedback boxes are not reopened: a take whose box is closed drops its words
+rather than writing them into another box. Words from a take this page did
+not begin - another view's take, or one from before a reload - are not
+placed here at all. The push-to-talk key is honoured while a box is open,
 the same press and release the composer's box reads.
 
-**One feedback box is the description and the note.** The docked deck carries
+**One feedback box is the summary and the note.** The docked deck carries
 one box alongside the answers when a hand-off is parked; the deck itself is
 the shared `HandoffAsk`, with the reason row above the box. Its words ride
-the submit as the round's summary and the `answer_document_hand_off` as the
+the submit, when the drafts file a round, as the round's summary
+(`submit_review`'s `summary`), and the `answer_document_hand_off` as the
 note, so the reader's words reach the agent on either ending - and on a
 **Not now** with words, as a prompt under the answer before the decline.
 Approve may go with it empty; send feedback requires words, and the row says
@@ -490,9 +497,9 @@ row stays to press again.
 - **The shell**: the shared hand-off bar at the top (`document hand-off ·
   <name>` from an ask's Open, `document · <name>` on a deep link, the path as
   its subtitle), the canvas filling the window between with its own scroll,
-  and the bottom slot. The canvas is full-bleed: no centred sheet, no desk
-  margin and no rounded card; prose is capped at a reading measure and
-  structured blocks span the column. A PDF takes the window.
+  and the bottom slot. The canvas is full-bleed: no centred 1400px column,
+  no outer margin and no rounded card; prose is capped at a reading measure
+  and structured blocks span the column. A PDF takes the window.
 - **A readable markdown or text document**: its rendered targets, each one a
   comment target with a `+` in the left margin at its first line shown on
   hover or focus, its
@@ -529,8 +536,9 @@ row stays to press again.
 - **A thread with nowhere to draw**: its own section at the document's end,
   with the captured lines and the sentence naming the line it was written at
   and how many this version has.
-- **Plain text**: wrapping rows, decoded once and each one a comment target
-  with its own `+`; markup in it stays text.
+- **Plain text**: each source line is one comment target with its own `+`,
+  wrapped to the canvas width and drawn as plain text; markup in it stays
+  text.
 - **A PDF**: the platform's embed over a blob of the bytes, sized to the
   window. On the phone, pdf.js renders each page to a canvas at the column's
   width; a failure in that render draws its own line rather than an empty
@@ -570,8 +578,8 @@ row stays to press again.
 - **An SVG refusal**: a standalone `.svg` with no `<svg>` root draws `This
   .svg document has no <svg> root, so it cannot be drawn.` and one whose
   markup does not parse draws `This .svg document could not be parsed, so it
-  cannot be drawn.`; no host is attached, nothing paints, and the answer row
-  still draws.
+  cannot be drawn.`; no host is attached, nothing paints, and the bottom slot
+  still draws (the deck for a parked call, or the `done` row on a deep link).
 - **The margin track at a wide layout**: the 340px track beside the host
   lists the cards in document order whenever at least one thread or draft is
   placed and the track is open; with none, or with the track closed from the
@@ -636,7 +644,8 @@ row stays to press again.
 
 ## The pieces it takes from the pages beside it
 
-- The shared `.pending` line, from every page.
+- The waiting line, a `p.pending` paragraph that every page uses for its
+  loading and refusal states: `Opening <path>...` while the read is out.
 - `Prose`, `renderProse` and `renderProseTargets` are the chat's own: one
   markdown upstream (`markdown-it`, raw HTML off), one set of `.prose`
   rules, so a document and a quote from one render alike - and the targets a
@@ -658,9 +667,11 @@ row stays to press again.
   `HandoffBar` and `HandoffAsk` from `client/src/handoff/`, the same
   components the browser and terminal surfaces wear, and the dock's one
   `HandoffCard` for the ask before the viewer opens.
-- The call's own chat row draws under the **documents** family - the name's
-  first segment is the family, so `mcp__forge__documents__hand_off` gets
-  its glyph and its row line like every other forge tool.
+- The call's own chat row draws under the **documents** family: a forge tool
+  name is `mcp__<server>__<family>__<verb>`, so `mcp__forge__documents__hand_off`
+  carries the `documents` family segment (the segment after `forge`) and
+  draws the family's `handed the reader <name>` card - the file's leaf name -
+  with the answer prose beside it.
 - The page's own classes are `doc-*` under a `.doc-page` scope - the HTML and
   SVG path adds `doc-html-*` - and the designed document's classes are the
   viewer-shipped `d-*` vocabulary.
@@ -671,7 +682,7 @@ row stays to press again.
 `100dvh` with the bar, the canvas and the bottom slot stacked; the canvas is
 its own scroller (`flex: 1 1 auto`, `min-height: 0`) wearing the theme's one
 scrollbar skin, its corner included. The canvas is full-bleed: no centred
-1400px sheet, no desk margin and no rounded card. `.doc-body` stays the
+1400px column, no outer margin and no rounded card. `.doc-body` stays the
 inline-size container the wide layout and the client's measurement read;
 padding has one owner per kind - markdown and text take `30px 38px 40px` on
 the canvas body; HTML and SVG take `30px 38px 40px` on `.doc-html-main`
@@ -679,9 +690,8 @@ the canvas body; HTML and SVG take `30px 38px 40px` on `.doc-html-main`
 track, so nothing gets double padding. Running prose (`p`, `li`) is capped
 at `72ch`; headings, tables, code fences, callouts and the other structured
 blocks span the content column. The chat's own table rule stacks a table
-when its column is narrower than 760px; above that a table draws as a table,
-and the phone's canvas keeps the stack. At 430 the canvas body takes `28px
-20px 30px`, a Markdown table stacks at its container width, and long tokens
+when its container is narrower than 760px; above that a table draws as a
+table. Below 760px the canvas body takes `28px 20px 30px`, and long tokens
 wrap (`anywhere`) - the canvas has no sideways scroller and this page brings
 none.
 
@@ -730,6 +740,7 @@ and focus returns to the control that opened it. The margin markers are
 buttons named for their target, reached in the tab order, with Enter or
 Space opening the composer on that target; cards are focusable groups whose
 Enter or Space highlights and scrolls their anchor, with their inner acts on
-their own buttons. The read-only states carry only the answer row (the
-platform PDF viewer's own chrome is the viewer's); a read-only HTML or SVG
-document draws no comment doors at all.
+their own buttons. The read-only states carry only the bottom slot - the
+deck for a parked call, or the `done` row on a deep link (the platform PDF
+viewer's own chrome is the viewer's); a read-only HTML or SVG document
+draws no comment doors at all.
