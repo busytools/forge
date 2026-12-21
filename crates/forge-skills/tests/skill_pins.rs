@@ -1490,8 +1490,12 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
     for (token, why) in [
         ("Selection by diff", "the axis selection uses the review loop's diff table"),
         ("Selection by risk", "the axis selection uses the review loop's risk table"),
-        ("skill-level axes", "the pointer names the skill-level axes where they apply"),
-        ("do not list", "the pointer notes the selection tables do not list those axes"),
+        ("skill axes", "the pointer names the skill axes where they apply"),
+        (
+            "name a skill rather than an agent",
+            "the pointer defines a skill axis as one that names a skill rather than an agent",
+        ),
+        ("tables do not list", "the pointer notes the selection tables do not list those axes"),
         ("forge-code-reviewer", "the docs, config and other-language axis"),
         ("forge-readiness-reviewer", "the plan, spec and brief axis"),
         ("forge-comprehension-reviewer", "the plan, spec and brief fresh-reader axis"),
@@ -1670,6 +1674,10 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
             "forge-unified-review",
             &[
                 ("Name the type on every dispatch", "the dispatch type rule"),
+                (
+                    "always-on forge rules",
+                    "the pointer attributes the type rule to the always-on forge rules",
+                ),
                 ("implementer family", "the edit-dispatch family"),
                 ("forge-rust-implementer", "the Rust implementer type"),
                 ("forge-ts-implementer", "the TypeScript implementer type"),
