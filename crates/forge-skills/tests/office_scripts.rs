@@ -366,6 +366,14 @@ const SLIDE_RELS_TAGS_ANGLE_IN_NAME: &str = r#"<?xml version="1.0" encoding="UTF
 </Relationships>
 "#;
 
+const SLIDE_RELS_VALID_THEN_CRAFTED_TAGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag1.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags" Target="../tags/tag%22%3E%3CInjected.xml"/>
+</Relationships>
+"#;
+
 const TAGS_PART: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tag name="x" val="y"/></p:tagLst>
 "#;
@@ -388,6 +396,16 @@ const DOC_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalo
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>
+"#;
+
+const TRUNCATED_DOC_CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="xml" ContentType="application/xml"/>
+"#;
+
+const MALFORMED_COMMENTS_EXTENDED: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">
+  <w15:commentEx w15:paraId="1A2B3C4D" w15:done="0">
 "#;
 
 const DOC_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -879,6 +897,27 @@ fn add_slide_refuses_xml_metacharacters_in_tags_part_names() -> TestResult<()> {
         if hits.trim() != "0" {
             return Err(format!("{label} injected element found in {hits} zip entries").into());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn add_slide_refuses_crafted_tags_after_valid_tags_without_mutating_the_package() -> TestResult<()>
+{
+    let o = Office::new()?;
+    let base = o.work("add_slide_tags_atomic")?;
+    let presentation =
+        presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
+    let deck = base.join("deck");
+    write_deck(&deck, &presentation, true)?;
+    write_file(&deck, "ppt/slides/_rels/slide1.xml.rels", SLIDE_RELS_VALID_THEN_CRAFTED_TAGS)?;
+    write_file(&deck, "ppt/tags/tag1.xml", TAGS_PART)?;
+    let before = snapshot(&deck)?;
+    let deck_s = path_str(&deck)?;
+    let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, "slide1.xml"], &deck)?;
+    assert_refused(&output, "valid then crafted tags", 1, &["contains XML metacharacters"])?;
+    if snapshot(&deck)? != before {
+        return Err("refused add_slide mutated the package".into());
     }
     Ok(())
 }
@@ -1783,6 +1822,40 @@ fn comment_refuses_escaping_relationship_without_mutating_the_package() -> TestR
     }
     if doc.join("word/comments.xml").exists() {
         return Err("refused comment left word/comments.xml".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_malformed_content_types_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("comment_malformed_ct")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    write_file(&doc, "[Content_Types].xml", TRUNCATED_DOC_CONTENT_TYPES)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "hello"], &base)?;
+    assert_refused(&output, "malformed content types", 1, &[])?;
+    if snapshot(&doc)? != before {
+        return Err("refused comment mutated the package".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn comment_refuses_malformed_comments_extended_without_mutating_the_package() -> TestResult<()> {
+    let o = Office::new()?;
+    let base = o.work("comment_malformed_ext")?;
+    let doc = base.join("doc");
+    write_docx(&doc)?;
+    write_file(&doc, "word/commentsExtended.xml", MALFORMED_COMMENTS_EXTENDED)?;
+    let before = snapshot(&doc)?;
+    let doc_s = path_str(&doc)?;
+    let output = o.script(&o.docx_script("comment.py"), &[&doc_s, "hello"], &base)?;
+    assert_refused(&output, "malformed commentsExtended", 1, &[])?;
+    if snapshot(&doc)? != before {
+        return Err("refused comment mutated the package".into());
     }
     Ok(())
 }

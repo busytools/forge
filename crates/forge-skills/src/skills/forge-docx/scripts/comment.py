@@ -197,6 +197,17 @@ def _validate_comment_relationships(unpacked_dir: Path) -> None:
         )
 
 
+def _validate_comment_parts(unpacked_dir: Path) -> None:
+    content_types = unpacked_dir / "[Content_Types].xml"
+    if content_types.exists():
+        defusedxml.minidom.parseString(content_types.read_text(encoding="utf-8"))
+    word = unpacked_dir / "word"
+    for _, target in _COMMENT_RELS:
+        part = word / target
+        if part.exists():
+            defusedxml.minidom.parseString(part.read_text(encoding="utf-8"))
+
+
 def _ensure_comment_relationships(unpacked_dir: Path) -> None:
     rels_path = unpacked_dir / "word" / "_rels" / "document.xml.rels"
     if not rels_path.exists():
@@ -274,6 +285,7 @@ def add_comment(
         raise FileNotFoundError(f"{word} not found (not an unpacked .docx?)")
 
     _validate_comment_relationships(unpacked_dir)
+    _validate_comment_parts(unpacked_dir)
 
     comments = word / "comments.xml"
     if comment_id is None:

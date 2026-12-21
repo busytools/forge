@@ -169,6 +169,7 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
             lambda m: "" if NOTES_SLIDE_TYPE_RE.search(m.group(0)) else m.group(0),
             rels_content,
         )
+        _validate_tags_relationships(unpacked_dir, rels_content, f"ppt/slides/{dest}")
         rels_content = RELATIONSHIP_RE.sub(
             lambda m: _with_own_tags_part(unpacked_dir, m.group(0), f"ppt/slides/{dest}")
             if TAGS_TYPE_RE.search(m.group(0)) else m.group(0),
@@ -192,6 +193,31 @@ def duplicate_slide(unpacked_dir: Path, source: str, after: str | None = None) -
             f"(they are referenced, not copied) - editing those parts changes both slides"
         )
     return dest
+
+
+def _validate_tags_relationships(unpacked_dir: Path, rels_content: str, slide_part: str) -> None:
+    content_types_checked = False
+    for match in RELATIONSHIP_RE.finditer(rels_content):
+        relationship = match.group(0)
+        if not TAGS_TYPE_RE.search(relationship):
+            continue
+        target = re.search(r"""Target=["']([^"']*)["']""", relationship)
+        try:
+            source = opc_target(target.group(1), slide_part) if target else None
+        except ValueError:
+            source = None
+        if source is None:
+            continue
+        source_rel = (unpacked_dir / source).relative_to(unpacked_dir).as_posix()
+        if not source_rel.startswith("ppt/tags/"):
+            _die(f"tags part {source_rel!r} is not under ppt/tags/ - refusing to add a slide")
+        if any(ch in source_rel for ch in "<>&\"'"):
+            _die(f"tags part {source_rel!r} contains XML metacharacters - refusing to add a slide")
+        if not (unpacked_dir / source).is_file():
+            continue
+        if not content_types_checked:
+            (unpacked_dir / "[Content_Types].xml").read_text(encoding="utf-8")
+            content_types_checked = True
 
 
 def _with_own_tags_part(unpacked_dir: Path, relationship: str, slide_part: str) -> str:
