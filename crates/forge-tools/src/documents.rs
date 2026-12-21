@@ -755,6 +755,32 @@ mod tests {
         }
     }
 
+    /// **One name for the project's documents directory, on every surface.**
+    /// Both descriptions and the schema use the project's documents
+    /// directory and none carries a stale name.
+    #[test]
+    fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let path = spec.schema["properties"]["path"]["description"]
+            .as_str()
+            .expect("the path description is a string");
+        let surfaces = [
+            ("description", DESCRIPTION),
+            ("description without review", DESCRIPTION_WITHOUT_REVIEW),
+            ("schema", path),
+        ];
+        for (surface, text) in surfaces {
+            assert!(
+                text.contains("the project's documents directory"),
+                "the {surface} names the project's documents directory: {text}",
+            );
+            for stale in ["derived documents directory", "seat's project documents directory"] {
+                assert!(!text.contains(stale), "the {surface} uses one name: {stale} in {text}",);
+            }
+        }
+    }
+
     /// **Both descriptions state the reason and the design vocabulary
     /// before the call.** The reason is what the person reads while
     /// deciding, and a document written for a reader uses the shipped `d-*`
