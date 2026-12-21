@@ -26,13 +26,28 @@ fn description(name: &str) -> Option<&'static str> {
     frontmatter.lines().find_map(|line| line.strip_prefix("description: ")).map(str::trim)
 }
 
-/// The prose of one skill body's `## <step>` section, trimmed.
+/// The prose of one skill body's `## <step>` section, trimmed. A named
+/// section matches its heading exactly; a numbered step (`Step 2`) matches
+/// a heading line beginning `## Step 2` followed by end-of-line or ` - `,
+/// so rewording a step's prose title does not break the lookup.
 fn step_section<'a>(body: &'a str, step: &str) -> Option<&'a str> {
-    let marker = format!("## {step}\n");
-    let start = body.find(&marker)? + marker.len();
-    let rest = &body[start..];
-    let end = rest.find("\n## ").unwrap_or(rest.len());
-    Some(rest[..end].trim())
+    let marker = format!("## {step}");
+    let mut search_from = 0;
+    while let Some(found) = body[search_from..].find(&marker) {
+        let at = search_from + found;
+        search_from = at + marker.len();
+        let at_line_start = at == 0 || body[..at].ends_with('\n');
+        let after = &body[at + marker.len()..];
+        let heading_end = after.is_empty() || after.starts_with('\n') || after.starts_with(" - ");
+        if !at_line_start || !heading_end {
+            continue;
+        }
+        let next_line = after.find('\n').map_or(body.len(), |end| at + marker.len() + end + 1);
+        let rest = &body[next_line..];
+        let end = rest.find("\n## ").unwrap_or(rest.len());
+        return Some(rest[..end].trim());
+    }
+    None
 }
 
 /// The `SKILL.md` body of one shipped skill.
@@ -1475,7 +1490,10 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
     for (token, why) in [
         ("Selection by diff", "the axis selection uses the review loop's diff table"),
         ("Selection by risk", "the axis selection uses the review loop's risk table"),
-        ("skill-level axes", "the short pointer adds the skill-level axes where they apply"),
+        (
+            "the skill-level axes the tables do not list",
+            "the pointer names the skill-level axes the selection tables omit",
+        ),
         ("forge-code-reviewer", "the docs, config and other-language axis"),
         ("forge-readiness-reviewer", "the plan, spec and brief axis"),
         ("forge-comprehension-reviewer", "the plan, spec and brief fresh-reader axis"),
@@ -1485,6 +1503,69 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
         ("forge-sre-reviewer", "the operational readiness axis"),
     ] {
         assert!(review.contains(token), "the forge-review skill drops '{token}' ({why})");
+    }
+    let axis_mapping: [(&str, &[&str]); 20] = [
+        (
+            "- Rust crate:",
+            &[
+                "forge-rust-soundness-reviewer",
+                "forge-rust-concurrency-reviewer",
+                "forge-rust-api-reviewer",
+            ],
+        ),
+        ("- Go package:", &["forge-api-review"]),
+        (
+            "- TypeScript or Svelte:",
+            &[
+                "forge-ux-review",
+                "forge-accessibility",
+                "forge-touch-and-mobile",
+                "forge-design-reviewer",
+                "forge-review-animations",
+                "forge-interrupt-ui",
+                "forge-animation-performance",
+            ],
+        ),
+        ("- Shell or Nix:", &["forge-shell-reviewer"]),
+        ("- Makefile or justfile:", &["forge-makefile-reviewer"]),
+        (
+            "- Docs, config or another language:",
+            &[
+                "forge-code-reviewer",
+                "forge-readiness-reviewer",
+                "forge-comprehension-reviewer",
+                "forge-claims-auditor",
+            ],
+        ),
+        ("- Data layer or migration:", &["forge-data-reviewer"]),
+        ("- CI workflow:", &["forge-ci-reviewer"]),
+        ("- Operational readiness:", &["forge-sre-reviewer"]),
+        ("- Tests:", &["forge-test-reviewer", "forge-mutation-testing"]),
+        ("- Error or control-flow change:", &["forge-error-patterns"]),
+        ("- Manifest or lockfile:", &["forge-supply-chain-advisory"]),
+        ("- Security surface:", &["forge-security-reviewer", "forge-harden"]),
+        (
+            "- Architecture or boundary move:",
+            &["forge-system-designer", "forge-architecture-review"],
+        ),
+        ("- Performance-sensitive diff:", &["forge-performance-reviewer"]),
+        ("- Numeric or algorithmic change:", &["forge-math-reviewer"]),
+        ("- Financial, medical or high-reliability code:", &["forge-safety-critical-reviewer"]),
+        ("- High risk tier from `forge-risk-classification`:", &["forge-supply-chain-advisory"]),
+        ("- Foreign project with no matching family:", &["forge-unified-review"]),
+        ("- Any family's adjudication:", &["forge-review-judge", "forge-evaluation-framework"]),
+    ];
+    for (prefix, agents) in axis_mapping {
+        let line = review
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the forge-review skill lists the '{prefix}' axis"));
+        for &agent in agents {
+            assert!(
+                line.contains(agent),
+                "the forge-review skill's '{prefix}' axis drops '{agent}': {line}",
+            );
+        }
     }
     assert!(
         !review.contains("one axis list"),
@@ -1590,7 +1671,10 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
         (
             "forge-unified-review",
             &[
-                ("Name the type on every dispatch", "the dispatch type rule"),
+                (
+                    "Name the type on every dispatch, as every forge skill states",
+                    "the dispatch type rule",
+                ),
                 ("implementer family", "the edit-dispatch family"),
                 ("forge-rust-implementer", "the Rust implementer type"),
                 ("forge-ts-implementer", "the TypeScript implementer type"),
@@ -1616,8 +1700,13 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
     let animations =
         body("forge-improve-animations").expect("forge-improve-animations ships SKILL.md");
     let advisor = animations
-        .lines()
-        .find(|line| line.starts_with("An advisor skill modeled on"))
+        .split("\n\n")
+        .find(|paragraph| {
+            !paragraph.starts_with("---")
+                && !paragraph.starts_with("description:")
+                && paragraph.contains("advisor")
+                && paragraph.contains("implementer family")
+        })
         .expect("forge-improve-animations carries the advisor hand-off");
     for (token, why) in [
         ("implementer family", "the advisor hands execution to the implementer family"),
@@ -1657,7 +1746,7 @@ fn the_other_edited_skills_carry_their_dispatch_text() {
     }
     let audit = animations
         .lines()
-        .find(|line| line.starts_with("If the motion surface is too large"))
+        .find(|line| line.contains("Explore for a codebase scan"))
         .expect("forge-improve-animations carries the audit fan-out rule");
     for (token, why) in [
         ("Background every dispatch", "the audit fan-out background rule"),
@@ -2047,8 +2136,7 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
 #[test]
 fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     let document = body("forge-document").expect("forge-document ships SKILL.md");
-    let where_it_goes =
-        step_section(document, "Step 1 - Where it goes").expect("forge-document has Step 1");
+    let where_it_goes = step_section(document, "Step 1").expect("forge-document has Step 1");
     for (token, why) in [
         ("The project's documents directory", "forge-document names the documents directory"),
         ("the system prompt names", "the system prompt is the directory's source"),
@@ -2064,6 +2152,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ("forge-decision-journal", "the decisions journal owner"),
         ("`reports/YYYY-MM-DD-<slug>-prompt.md`", "the UI research prompt path"),
         ("forge-ui-research", "the UI research prompt owner"),
+        ("plain-text prompt", "the UI research prompt is a plain-text prompt"),
         ("`reports/agent-portfolio-ledger.md`", "the portfolio ledger path"),
         ("plain-text note", "the ledger is a plain-text note"),
     ] {
@@ -2078,8 +2167,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "forge-document drops the undefined session-context term",
     );
 
-    let first_screen =
-        step_section(document, "Step 3 - First screen").expect("forge-document has Step 3");
+    let first_screen = step_section(document, "Step 3").expect("forge-document has Step 3");
     for (token, why) in [
         ("Every document except", "the opening TLDR rule's scope"),
         ("plain-text note", "a plain-text note is exempt from the TLDR block"),
@@ -2089,18 +2177,20 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ("Reviewer reports", "reviewer reports follow their own templates"),
         ("forge-readiness-reviewer", "the readiness reviewer template"),
         ("forge-comprehension-reviewer", "the comprehension reviewer template"),
-        ("follow their own templates", "the reviewer reports' own templates"),
+        ("templates", "the reviewer reports' own templates"),
         ("exempt like ledgers", "reviewer reports are exempt like ledgers"),
-        ("Refresh the TLDR at the top", "the TLDR refreshes at the top"),
+        ("settled set", "the document is the settled set, refreshed each round"),
         ("each round", "the refresh cadence is each round"),
     ] {
         assert!(first_screen.contains(token), "forge-document drops '{token}' ({why})");
     }
 
-    let anchors = step_section(document, "Step 4 - Anchors").expect("forge-document has Step 4");
+    let anchors = step_section(document, "Step 4").expect("forge-document has Step 4");
     for (token, why) in [
         ("`data-anchor=\"<stable-slug>\"`", "the anchor attribute placeholder"),
         ("on every section, paragraph, list item, figure, table", "the anchored element set"),
+        ("SVG `<g>`", "SVG group anchors"),
+        ("`<text>`", "SVG text anchors"),
         ("a reader may comment on", "the anchor scope"),
         ("re-attaches a comment by key first", "key-first comment reattachment"),
         ("then by the element's text", "the text fallback"),
@@ -2108,8 +2198,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         assert!(anchors.contains(token), "forge-document drops '{token}' ({why})");
     }
 
-    let skeletons =
-        step_section(document, "Step 5 - Skeletons").expect("forge-document has Step 5");
+    let skeletons = step_section(document, "Step 5").expect("forge-document has Step 5");
     for (token, why) in [
         ("Brief: TLDR table", "the brief skeleton opens with its TLDR table"),
         ("Decision journal: TLDR table", "the decision journal opens with its TLDR table"),
@@ -2129,6 +2218,14 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     ] {
         assert!(skeletons.contains(token), "forge-document drops '{token}' ({why})");
     }
+    let ledger = skeletons
+        .lines()
+        .find(|line| line.starts_with("- Ledger:"))
+        .expect("forge-document carries the ledger skeleton");
+    assert!(
+        ledger.contains("under `reports/`"),
+        "forge-document's ledger skeleton drops its location: {ledger}",
+    );
     let round_handoff = skeletons
         .lines()
         .find(|line| line.starts_with("- Round hand-off report:"))
@@ -2155,8 +2252,9 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     for (token, why) in [
         ("forge-readiness-reviewer", "the readiness reviewer on the plan audit"),
         ("forge-comprehension-reviewer", "the comprehension reviewer on the plan audit"),
-        ("following their own templates", "the audit reports' own templates"),
-        ("exempt from the TLDR block", "the audit reports' exemption"),
+        ("templates", "the audit reports follow their own templates"),
+        ("exempt", "the audit reports' exemption"),
+        ("TLDR block", "the exemption's subject is the TLDR block"),
         ("TLDR block exists", "the readiness TLDR check"),
         ("task index table", "the plan task-index check"),
     ] {
@@ -2172,18 +2270,25 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     ] {
         assert!(document.contains(token), "forge-document drops '{token}' ({why})");
     }
-    let visual =
-        step_section(document, "Step 6 - Visual triggers (automatic, never wait to be asked)")
-            .expect("forge-document has Step 6");
+    let visual = step_section(document, "Step 6").expect("forge-document has Step 6");
     for (token, why) in [
         ("a diagram for any flow", "the diagram trigger"),
         ("state machine, schema or architecture", "the diagram's subject set"),
-        ("TLDR table always", "the TLDR table is always drawn"),
         ("ledger file under `reports/`", "the ledger file's location"),
         ("no fixed headings", "the ledger has no fixed headings"),
         ("needs no diagram", "the ledger needs no diagram"),
     ] {
         assert!(visual.contains(token), "forge-document's visual triggers drop '{token}' ({why})");
+    }
+    for prefix in ["- Spec:", "- Plan:"] {
+        let line = visual
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("forge-document carries the {prefix} visual-trigger line"));
+        assert!(
+            line.contains("TLDR table always"),
+            "forge-document's {prefix} visual-trigger line drops its always-on TLDR table: {line}",
+        );
     }
 
     let handoff = body("forge-handoff").expect("forge-handoff ships SKILL.md");
@@ -2210,7 +2315,8 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ),
         ("self-contained HTML", "the project document format"),
         ("cleaned markdown as its input", "the cleaned markdown is the input"),
-        ("stays Markdown only when plain text is the point", "the Markdown-only exception"),
+        ("Markdown", "the Markdown-only exception"),
+        ("plain text", "the Markdown-only exception's trigger"),
     ] {
         assert!(conversion.contains(token), "forge-document-conversion drops '{token}' ({why})");
     }
@@ -2279,8 +2385,9 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     }
     let plan_audit = body("forge-plan-audit").expect("forge-plan-audit ships SKILL.md");
     for (token, why) in [
-        ("readiness also checks the TLDR block exists", "the readiness TLDR check"),
-        ("for a plan, the task index table", "the plan task-index readiness check"),
+        ("forge-readiness-reviewer", "the readiness reviewer is dispatched"),
+        ("TLDR block", "the readiness TLDR check"),
+        ("task index table", "the plan task-index readiness check"),
     ] {
         assert!(plan_audit.contains(token), "forge-plan-audit drops '{token}' ({why})");
     }

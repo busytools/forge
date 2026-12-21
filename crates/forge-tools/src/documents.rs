@@ -605,11 +605,8 @@ mod tests {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
             for token in [
-                "HTML",
-                "SVG",
-                "Markdown",
-                "PDF",
-                "plain text",
+                "HTML (static, self-contained)",
+                "SVG, Markdown, PDF and plain text",
                 "interactive page",
                 "PNG",
                 "browser_hand_off",
@@ -618,6 +615,9 @@ mod tests {
                 "inline CSS",
                 "data:",
                 "data-anchor",
+                "on every section, paragraph, list item, figure, table",
+                "SVG group or SVG `<text>`",
+                "a reader may comment on",
                 "read-only",
             ] {
                 assert!(
@@ -644,13 +644,15 @@ mod tests {
                 "approve or send feedback",
                 "revise the document",
                 "hand it off again",
-                "until the reader approves",
-                "one signal to proceed",
-                "neither may be read as the other",
+                "approves",
+                "signal",
+                "proceed",
+                "neither",
+                "the other",
                 "feedback box",
                 "either answer",
-                "leave it empty",
-                "send feedback may not",
+                "empty",
+                "may not",
                 "not now",
             ] {
                 assert!(

@@ -17,7 +17,7 @@ writes: the reviewed range on the row.
 
 ## Step 2
 
-Select the axes by paths and risk with forge-review-loop's Selection by diff and Selection by risk tables, then add the skill-level axes below where they apply. Invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
+Select the axes by paths and risk with forge-review-loop's Selection by diff and Selection by risk tables. Invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family. The pointer below names the agents and skills for each kind of change, including the skill-level axes the tables do not list.
 
 - Rust crate: the family's selected axes; `forge-rust-soundness-reviewer`, `forge-rust-concurrency-reviewer` and `forge-rust-api-reviewer`. For a Rust crate the family's selected axes dispatch (all three when no narrower axis fits).
 - Go package: the Go family agents; `forge-api-review` for an exported API with no family agent.
