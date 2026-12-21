@@ -90,4 +90,20 @@ describe('the shared hand-off shell', () => {
     const z = /(?:^|[;{])\s*z-index:\s*(\d+)\s*;/.exec(rule.body)?.[1];
     expect(z, 'the region lost its stacking layer above the composer surface').toBe('61');
   });
+
+  it('truncates the long title on a fine pointer rather than overflowing the bar', () => {
+    const body = baseRule('.hf-title').body;
+    expect(body, 'the title cannot shrink below its content').toMatch(
+      /(?:^|[;{])\s*min-width:\s*0\s*;/,
+    );
+    expect(body, 'the title does not clip what does not fit').toMatch(
+      /(?:^|[;{])\s*overflow:\s*hidden\s*;/,
+    );
+    expect(body, 'the title has no ellipsis for the clipped tail').toMatch(
+      /(?:^|[;{])\s*text-overflow:\s*ellipsis\s*;/,
+    );
+    expect(body, 'the title does not yield space to its neighbours').toMatch(
+      /(?:^|[;{])\s*flex:\s*0 1 auto\s*;/,
+    );
+  });
 });
