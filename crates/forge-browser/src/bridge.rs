@@ -208,7 +208,7 @@ pub(crate) fn navigable(url: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Channels, is_cross_origin, navigable, origin, target_allows};
+    use super::{Channels, MAX_MESSAGE_BYTES, is_cross_origin, navigable, origin, target_allows};
 
     /// **A default port is the same origin**, and a different port is not:
     /// a relay that compares URLs as strings fails both ways.
@@ -353,5 +353,13 @@ mod tests {
         assert!(!navigable("javascript:alert(1)"));
         assert!(!navigable("file:///etc/passwd"));
         assert!(!navigable("not a url"));
+    }
+
+    /// The payload bound is the abuse bound, not a prompt's, and is pinned
+    /// here because the host's enforcement compiles only for macOS: this is
+    /// the bound's only Linux-built user and keeps the constant live there.
+    #[test]
+    fn the_payload_bound_is_a_megabyte() {
+        assert_eq!(MAX_MESSAGE_BYTES, 1024 * 1024);
     }
 }
