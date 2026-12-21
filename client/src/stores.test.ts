@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { runningAt } from './chat/conversation';
 import type { SessionUpdate } from './protocol';
-import { inFlightOf, REPLACES, variantOf } from './session/apply';
+import { applyUpdate, inFlightOf, REPLACES, variantOf } from './session/apply';
+import { sessionFrom } from './session/wire';
 import { Stores } from './stores';
 
 const ORCHESTRATOR = { org: 'TestOrg', project: 'proj', label: 'orchestrator' } as const;
@@ -221,7 +222,11 @@ describe('the stores one connection holds', () => {
     const stores = new Stores();
     const seat = { session: ORCHESTRATOR };
     const store = stores.open(seat);
-    const record = { header: { session_id: 'occ', turn_in_flight: false } };
+    const record = sessionFrom({
+      slot: ORCHESTRATOR,
+      header: { session_id: 'occ', turn_in_flight: false },
+      state: { scan_cwd: '/tmp' },
+    });
     store.set(record);
 
     store.push({ spawning: { key: ORCHESTRATOR } });
@@ -229,13 +234,19 @@ describe('the stores one connection holds', () => {
     expect(store.snapshot(), 'spawning wiped the seat record').toBe(record);
     expect(store.state(), 'spawning put the seat store back to loading').toEqual({ kind: 'ready' });
 
-    // The spawn fails before any `connected`: the store keeps the record it
-    // already held rather than wiping it to loading.
-    store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
-    expect(store.snapshot(), 'the failed spawn left the seat without its record').toBe(record);
-    expect(store.state(), 'the failed spawn put the seat back to loading').toEqual({
-      kind: 'ready',
+    // The spawn fails before any `connected`: the stored frames fold over
+    // the record to keep it and end the prompt the dead CLI left queued.
+    store.push({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u7', source: 'you', text: 'queued words' },
     });
+    store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
+
+    const folded = store.updates().reduce(applyUpdate, record);
+    expect(folded.header, 'the failed spawn dropped the record it held').toEqual(record.header);
+    expect(folded.queue, 'the dead CLI left its queued prompt standing').toEqual([]);
+    expect(folded.queue_ended?.state, 'the dead CLI said nothing of the prompt it dropped').toBe(
+      'not_sent',
+    );
   });
 
   /**
