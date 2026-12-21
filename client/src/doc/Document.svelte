@@ -2360,7 +2360,12 @@
       type="button"
       aria-pressed={layoutWide ? trackOpen : panelOpen}
       onclick={(event) => pressCommentCount(event.currentTarget)}
-      >{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
+      onkeydown={(event) => {
+        // A held Enter or Space is one press, not a toggle storm: the native
+        // button activates on keydown, so preventing the repeat's default
+        // stops the repeated click.
+        if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+      }}>{htmlCommentCount} {htmlCommentCount === 1 ? 'comment' : 'comments'}</button
     >
   {/if}
 {/snippet}

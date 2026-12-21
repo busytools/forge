@@ -5252,6 +5252,32 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  it('ignores a held key on the document comment count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comment count');
+    const first = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    control.dispatchEvent(first);
+    expect(first.defaultPrevented, 'the first press is the native activation').toBe(false);
+    const repeat = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    control.dispatchEvent(repeat);
+    expect(repeat.defaultPrevented, 'a held Enter is not another toggle').toBe(true);
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    control.dispatchEvent(space);
+    expect(space.defaultPrevented, 'a held Space too').toBe(true);
+  });
+
   it('re-measures the composer spacer when the composer grows', async () => {
     const observers: {
       target: Element | null;
