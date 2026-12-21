@@ -1237,31 +1237,63 @@ describe('the home over a connection', () => {
     stop();
   });
 
-  it('draws an old-shape project without last_activity as failed', () => {
-    const forge = fakeConnection();
-    const seen: HomeRead[] = [];
-    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-    const base = idleHome();
-    const old = {
-      ...base,
-      projects: base.projects.map((row) => ({
-        ...row,
-        project: {
-          key: row.project.key,
-          name: row.project.name,
-          org: row.project.org,
-          accounts: row.project.accounts,
-          fallback_accounts: row.project.fallback_accounts,
-          has_model: row.project.has_model,
-          sessions: [],
-        },
+  it('draws a project whose last_activity is missing or unreadable as failed', () => {
+    const cases: {
+      name: string;
+      wireMessage: string;
+      at?: unknown;
+      omit?: boolean;
+    }[] = [
+      {
+        name: 'draws an old-shape project without last_activity as failed',
+        wireMessage: 'an old-shape snapshot drew a wire',
+        omit: true,
+      },
+      ...[-1, 1.5].map((secs_since_epoch) => ({
+        name: 'draws a project whose last_activity is not a readable wire time as failed',
+        wireMessage: 'a malformed snapshot drew a wire',
+        at: { secs_since_epoch, nanos_since_epoch: 0 },
       })),
-    };
-    answer(forge, old);
-    const failure = seen.at(-1)?.failed ?? '';
-    expect(failure).toContain('projects[].project.last_activity');
-    expect(seen.at(-1)?.wire, 'an old-shape snapshot drew a wire').toBeNull();
-    stop();
+      ...[{ secs_since_epoch: 1 }, { secs_since_epoch: '1', nanos_since_epoch: 0 }, 'x', 5].map(
+        (at) => ({
+          name: 'draws a project whose last_activity is the wrong type as failed',
+          wireMessage: 'a malformed snapshot drew a wire',
+          at,
+        }),
+      ),
+    ];
+    for (const c of cases) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = idleHome();
+      answer(forge, {
+        ...base,
+        projects: base.projects.map((row) => ({
+          ...row,
+          project:
+            c.omit === true
+              ? {
+                  key: row.project.key,
+                  name: row.project.name,
+                  org: row.project.org,
+                  accounts: row.project.accounts,
+                  fallback_accounts: row.project.fallback_accounts,
+                  has_model: row.project.has_model,
+                  sessions: [],
+                }
+              : { ...row.project, last_activity: c.at },
+        })),
+      });
+      const failure = seen.at(-1)?.failed ?? '';
+      const accepted =
+        c.omit === true
+          ? 'the old-shape project was accepted'
+          : `last_activity ${JSON.stringify(c.at)} was accepted`;
+      expect(failure, `${c.name}: ${accepted}`).toContain('projects[].project.last_activity');
+      expect(seen.at(-1)?.wire, `${c.name}: ${c.wireMessage}`).toBeNull();
+      stop();
+    }
   });
 
   it('draws a project entry whose project is null or not an object as failed', () => {
@@ -1278,60 +1310,6 @@ describe('the home over a connection', () => {
       const failure = seen.at(-1)?.failed ?? '';
       expect(failure, `project ${JSON.stringify(project)} was accepted`).toContain(
         'projects[].project was missing or not an object',
-      );
-      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
-      stop();
-    }
-  });
-
-  it('draws a project whose last_activity is not a readable wire time as failed', () => {
-    const bad = [
-      { secs_since_epoch: -1, nanos_since_epoch: 0 },
-      { secs_since_epoch: 1.5, nanos_since_epoch: 0 },
-    ];
-    for (const at of bad) {
-      const forge = fakeConnection();
-      const seen: HomeRead[] = [];
-      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-      const base = idleHome();
-      answer(forge, {
-        ...base,
-        projects: base.projects.map((row) => ({
-          ...row,
-          project: { ...row.project, last_activity: at },
-        })),
-      });
-      const failure = seen.at(-1)?.failed ?? '';
-      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
-        'projects[].project.last_activity',
-      );
-      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
-      stop();
-    }
-  });
-
-  it('draws a project whose last_activity is the wrong type as failed', () => {
-    const bad: unknown[] = [
-      { secs_since_epoch: 1 },
-      { secs_since_epoch: '1', nanos_since_epoch: 0 },
-      'x',
-      5,
-    ];
-    for (const at of bad) {
-      const forge = fakeConnection();
-      const seen: HomeRead[] = [];
-      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-      const base = idleHome();
-      answer(forge, {
-        ...base,
-        projects: base.projects.map((row) => ({
-          ...row,
-          project: { ...row.project, last_activity: at },
-        })),
-      });
-      const failure = seen.at(-1)?.failed ?? '';
-      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
-        'projects[].project.last_activity',
       );
       expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
       stop();
