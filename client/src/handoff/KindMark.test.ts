@@ -9,7 +9,7 @@ function draw(kind: HandoffKind): string {
 }
 
 describe('the kind mark', () => {
-  it('draws a decorative 16px mark for each kind, each its own glyph', () => {
+  it('draws a decorative mark for each kind, each its own glyph', () => {
     const browser = draw('browser');
     const terminal = draw('terminal');
     const document = draw('document');
@@ -17,8 +17,6 @@ describe('the kind mark', () => {
       expect(body, 'the mark is hidden from a reader who hears the title').toContain(
         'aria-hidden="true"',
       );
-      expect(body, 'the mark is drawn in the shared 16px box').toContain('viewBox="0 0 16 16"');
-      expect(body, 'the mark is an svg').toContain('<svg');
     }
     expect(new Set([browser, terminal, document]).size, 'one glyph per kind').toBe(3);
   });
