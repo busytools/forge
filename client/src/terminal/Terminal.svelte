@@ -254,9 +254,10 @@
    *  this surface's own `phase` (which is never null). */
   const deckPhase = $derived(takeIn === 'notes' ? rowPhase : null);
 
-  /** The answer's refusal first, then the take's line, in the deck's tone
-   *  vocabulary. */
+  /** The answer's working line while it crosses, its refusal first, then the
+   *  take's line, in the deck's tone vocabulary. */
   const deckLine = $derived.by((): HandoffLine | null => {
+    if (handOff.current?.sending === true) return { tone: 'muted', text: 'sending...' };
     const refused = handOff.current?.line ?? null;
     if (refused !== null) return refused;
     if (dictateLine === null) return null;

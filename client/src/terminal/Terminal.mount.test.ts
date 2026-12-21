@@ -525,6 +525,25 @@ describe('the raised terminal bar and deck', () => {
     ).toEqual(['prompt_under', 'respond_terminal_hand_off']);
   });
 
+  it('draws a sending line in the deck while the answer crosses', async () => {
+    const shared = openParked();
+    shared.deferred = true;
+    const done = buttonNamed('Done');
+    expect(done, 'the deck offers Done').not.toBeNull();
+    done?.click();
+    flushSync();
+
+    const line = document.querySelector('.tn .hf-ask .hf-line');
+    expect(line?.textContent, 'the press shows it is working').toContain('sending...');
+    expect(line?.classList.contains('muted'), 'in the working tone').toBe(true);
+    expect(buttonNamed('Done'), 'and the action row waits while it crosses').toBeNull();
+
+    shared.releaseDispatches();
+    await vi.waitFor(() =>
+      expect(link.hide, 'the surface comes down once the answer lands').toHaveBeenCalled(),
+    );
+  });
+
   it('draws the refusal line and keeps the surface and its words when the dispatch fails', async () => {
     const shared = openParked();
     const field = type('the sudo prompt is waiting');
