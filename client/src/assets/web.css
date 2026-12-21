@@ -1746,6 +1746,13 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   padding-top: var(--safe-top, 0px);
   display: flex; flex-direction: column; background: var(--s1);
   border-bottom: 1px solid var(--line); }
+/* The browser's fixed bar wrapper holds the shared bar and carries the phone's
+   top inset; the wrapper's bottom rule is the bar's one hairline. */
+.takeover-bar > .hf-bar { border-bottom: 0; }
+/* The browser takeover's outer wrapper owns the focus, the keys and the inert
+   walk for both fixed bands; it draws no box of its own and sits out of the
+   composer's flow. */
+.takeover-region { position: fixed; }
 /* **The bar is a stop of its own**: the pane chord lands on the region and a
    Tab from here enters its controls. `:focus-visible` rather than `:focus`:
    the region is click-focusable (tabindex="-1"), and the mount focus on a
@@ -1754,7 +1761,102 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    agrees; programmatic focus after a pointer open draws none. Inset, because
    the bar sits on the viewport's top edge where the global offset ring is
    clipped. */
-.takeover-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.takeover-region:focus-visible > .takeover-bar {
+  outline: 2px solid var(--accent); outline-offset: -2px; }
+/* The docked ask deck: a fixed band at the bottom of the window, carrying the
+   phone's home-indicator inset below the shared ask row. */
+.takeover-deck { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+  padding-bottom: var(--safe-bottom, 0px); background: var(--s2); }
+
+/* ============================================================
+   The shared hand-off shell: HandoffBar and HandoffAsk wear these classes
+   (client/src/handoff/), and the browser, terminal and document surfaces
+   each render the same components. HandoffCard's own body is scoped in its
+   component; the dock's .btn classes are the sheet's.
+   ============================================================ */
+.hf-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+  min-height: 44px; background: var(--s1); border-bottom: 1px solid var(--line); }
+.hf-bar + .hf-bar { border-top: 1px solid var(--line); }
+.hf-kind { width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--s2); display: inline-grid; place-items: center; flex: none;
+  color: var(--muted); }
+.hf-title { font-family: var(--mono); font-size: 12.5px; color: var(--text);
+  white-space: nowrap; }
+.hf-sub { font-size: 13px; color: var(--muted); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hf-state { font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+  white-space: nowrap; }
+.hf-state.muted { color: var(--muted); }
+.hf-state.accent { color: var(--accent); }
+.hf-state.warn { color: var(--warn); }
+.hf-state.bad { color: var(--bad); }
+.hf-state.ok { color: var(--ok); }
+.hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+.hf-nav { display: inline-flex; gap: 4px; }
+.hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: 1px solid color-mix(in srgb, var(--ctl) 90%, var(--text));
+  border-radius: 8px; padding: 4px 11px; min-height: 28px; background: var(--s3);
+  color: var(--text); font-family: var(--ui); font-size: 13px; white-space: nowrap;
+  flex: none; }
+.hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
+.hf-btn.ghost { background: transparent; border-color: var(--ctl); color: var(--muted); }
+.hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+  font-weight: 500; }
+.hf-btn.p.on { background: var(--s3); border-color: var(--accent); color: var(--text);
+  font-weight: 400; }
+.hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+.hf-btn.off { opacity: .45; border-style: dashed; }
+.hf-btn:disabled { opacity: .45; }
+.hf-kbd { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono);
+  font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+.hf-kbd i { font-style: normal; border: 1px solid var(--line); border-radius: 4px;
+  padding: 1px 5px; background: var(--s2); color: var(--muted); }
+.hf-ask { border-top: 1px solid var(--line); background: var(--s2);
+  padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+.hf-reason { display: flex; gap: 8px; align-items: baseline; font-size: 14px;
+  color: var(--text); line-height: 1.5; }
+.hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
+  text-transform: uppercase; letter-spacing: .05em; flex: none; }
+.hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
+  border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
+  font: inherit; font-size: 13.5px; }
+.hf-field.typed { color: var(--text); }
+.hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
+  background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
+  flex: none; }
+.hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
+  flex-wrap: wrap; }
+.hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
+.hf-line.muted { color: var(--muted); }
+.hf-line.bad { color: var(--bad); }
+.hf-line.warn { color: var(--warn); }
+.hf-line.ok { color: var(--ok); }
+.hf-line.accent { color: var(--accent); }
+.hf-hint { font-size: 12px; color: var(--dim); }
+.hf-hint.warn { color: var(--warn); }
+.hf-ring { width: 14px; height: 14px; border-radius: 999px; border: 2px solid var(--line);
+  border-top-color: var(--accent); display: inline-block; margin-right: 8px;
+  vertical-align: -2px; }
+@media (pointer: coarse) {
+  .hf-btn { min-height: 44px; min-width: 44px; padding: 4px 9px; }
+  .hf-mic { width: 44px; height: 44px; }
+  .hf-field { min-height: 44px; }
+}
+@media (pointer: coarse), (max-width: 560px) {
+  .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
+  .hf-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+  .hf-sub { flex-basis: 100%; order: 8; }
+  .hf-acts { margin-left: 0; flex-basis: 100%; order: 10; flex-wrap: wrap; }
+  .hf-state { order: 9; flex-basis: 100%; }
+  .hf-field { flex-basis: 100%; }
+  .hf-acts-row { margin-left: 0; width: 100%; }
+  .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
+  .hf-mic { width: 44px; height: 44px; }
+  .hf-bar .hf-btn { flex: none; }
+}
 .tb-row { display: flex; align-items: center; gap: 10px; padding: 6px 12px;
   min-height: 37px; }
 .tb-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
@@ -3484,7 +3586,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    row is the one the words land in rather than something above it. **A row
    that hosts a take card and is not in this list has no width to give it**:
    the card shrinks to its dot and its own `x` lands on the control beside it. */
-.takeline .tc, .dock .qrow .tc, .tb-feedback .tc, .dock .sendback .tc { align-self: center; margin: 0; border: 0; background: none;
+.takeline .tc, .dock .qrow .tc, .tb-feedback .tc, .hf-ask .tc, .dock .sendback .tc { align-self: center; margin: 0; border: 0; background: none;
   box-shadow: none; padding: 0; flex: 1 1 auto; min-width: 0; }
 /* The graph inside the card takes whatever the readings leave: pinned at the
    pill's 116px it read as a bead between the counts rather than as the meter of
@@ -3496,8 +3598,8 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    ladder hides the wave, in every phase. The takeline card reserves the
    field's own line box (measured offscreen in WebKit, 2026-10-15). */
 .takeline .tc { min-height: calc(1.5 * var(--fs-base)); }
-.takeline .tc .bar, .dock .qrow .tc .bar, .tb-feedback .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
-.takeline .tc .ticks, .dock .qrow .tc .ticks, .tb-feedback .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
+.takeline .tc .bar, .dock .qrow .tc .bar, .tb-feedback .tc .bar, .hf-ask .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
+.takeline .tc .ticks, .dock .qrow .tc .ticks, .tb-feedback .tc .ticks, .hf-ask .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
 /* **One smooth envelope, a deeper track for it** (the maintainer, 2026-10-11, on the
    stretched take): the pill's per-cell bars read as chunks once the graph has
    the row's width, and their 16px track made the readings look flat - the
@@ -3594,7 +3696,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
      take away instead of stopping it. Anchored right, the target stays 44px
      and stops at the card's edge. */
   .takeline .tc .x::after, .dock .qrow .tc .x::after, .tb-feedback .tc .x::after,
-  .dock .sendback .tc .x::after {
+  .hf-ask .tc .x::after, .dock .sendback .tc .x::after {
     left: auto; right: 0; transform: translate(0, -50%); }
 }
 

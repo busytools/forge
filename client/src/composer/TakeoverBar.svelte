@@ -1,25 +1,25 @@
 <script lang="ts">
   /**
-   * The browser takeover's bar: back to chat, the parked ask's words, Done,
-   * Not now, and the note line for what the person wants to say.
+   * The browser takeover's chrome: the shared HandoffBar at the top and the
+   * docked HandoffAsk deck at the bottom while an ask is parked.
    *
    * **Drawn by the composer, outside its own container** (`.surf` is a
    * `container-type`, which makes it the containing block for fixed children),
-   * so the bar sits at the window's top above the page surface. **The ask
-   * rides the bar** because its card is drawn in the chat behind the page: the
-   * words are here whenever the answers are. The note line is the dock's own
+   * so both bands stay above the page surface. **The deck belongs to the ask**
+   * because its card is drawn in the chat behind the page: the reason and the
+   * answer row are here whenever the ask is. The note line is the dock's own
    * words row - the same Field, TakeCard and mic - so dictation here is the
    * composer's, not a second implementation. **What the take is doing is the
-   * bar's to say**: the composer's band and notice rows are behind the
-   * picture while the takeover is up, so the open and a refusal draw above
-   * this row.
+   * deck's to say**: the composer's band and notice rows are behind the
+   * picture while the takeover is up, so the open and a refusal draw there.
+   * The outer `.takeover-region` owns the keyboard across both bands: focus,
+   * the Tab trap, the pane chords, the inert walk and the height observers.
    */
   import { onMount } from 'svelte';
 
   import Icon from '../components/Icon.svelte';
-  import DictateControl from './DictateControl.svelte';
-  import Field from './Field.svelte';
-  import TakeCard from './TakeCard.svelte';
+  import HandoffAsk from '../handoff/HandoffAsk.svelte';
+  import HandoffBar from '../handoff/HandoffBar.svelte';
   import { isPaneChord } from '../browser/chords';
   import { tabRows } from '../browser/host';
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
@@ -53,7 +53,6 @@
     onback,
     onnav = null,
     onfeedback = null,
-    cansend = true,
     onretry = null,
   }: {
     title: string;
@@ -128,8 +127,6 @@
     /** The history arrows' click; their keys are the surface's own. */
     onnav?: ((direction: 'back' | 'forward') => void) | null;
     onfeedback?: ((text: string) => void) | null;
-    /** Whether those words can be sent: only a page the ask names answers. */
-    cansend?: boolean;
     /** Present while the surface failed: the door back to a live page. */
     onretry?: (() => void) | null;
   } = $props();
@@ -137,6 +134,20 @@
   /** The ask's words, or `null` when there are none: an empty reason draws no row. */
   const askWords = $derived(reason === null || reason.trim() === '' ? null : reason);
   let barEl = $state<HTMLDivElement | null>(null);
+  let barWrap = $state<HTMLDivElement | null>(null);
+  let bottomDeck = $state<HTMLDivElement | null>(null);
+
+  /** Whether an answer can be given here: the ask is parked, the page is the ask's and no take is running. */
+  const answers = $derived(ondone !== null && onnotnow !== null && phase === null && !opening);
+
+  /**
+   * Whether an ask is parked at all. **The deck belongs to the ask**: with no
+   * ask the bar carries back-to-chat and the surface's controls alone, as it
+   * always did, rather than a note box with nothing to send it to.
+   */
+  const deckUp = $derived(
+    askWords !== null || onfeedback !== null || ondone !== null || onnotnow !== null,
+  );
 
   /** The element that had the keyboard before the bar took it. */
   let restoreTo: HTMLElement | null = null;
@@ -344,26 +355,45 @@
     return () => window.removeEventListener('forge-file-prompt-closed', takeKeyboardOnFailure);
   });
 
-  // The page area starts under the bar; a row the bar grows by (a take's card)
-  // would otherwise be drawn underneath the picture.
+  // The bar wrapper measures the page's top edge: it includes the phone's
+  // safe-top padding and the bottom border, the inputs the old root carried.
   $effect(() => {
-    const bar = barEl;
-    if (bar === null) return;
+    const el = barWrap;
+    if (el === null) return;
     const set = (): void => {
-      surface.barHeight = bar.getBoundingClientRect().height || 38;
+      surface.barHeight = el.getBoundingClientRect().height || 38;
     };
     set();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(set);
-    observer?.observe(bar);
+    const obs = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(set);
+    obs?.observe(el);
     return () => {
-      observer?.disconnect();
+      obs?.disconnect();
       surface.barHeight = 38;
+    };
+  });
+
+  // The deck is its own fixed band at the bottom; the page canvas stops above it.
+  $effect(() => {
+    const el = bottomDeck;
+    if (el === null) {
+      surface.deckHeight = 0;
+      return;
+    }
+    const set = (): void => {
+      surface.deckHeight = el.getBoundingClientRect().height || 0;
+    };
+    set();
+    const obs = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(set);
+    obs?.observe(el);
+    return () => {
+      obs?.disconnect();
+      surface.deckHeight = 0;
     };
   });
 
   function send(): void {
     // The click and the Enter agree: a line that cannot answer sends nothing.
-    if (!cansend || opening) return;
+    if (!answers) return;
     const text = notes.trim();
     if (text === '' || onfeedback === null) return;
     onfeedback(text);
@@ -418,128 +448,89 @@
 </script>
 
 <div
-  class="takeover-bar"
+  class="takeover-region"
   role="region"
   aria-label="the browser takeover"
   aria-keyshortcuts={surface.pageKeys ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp' : undefined}
   tabindex="-1"
   bind:this={barEl}
 >
-  <div class="tb-row">
-    <button class="tb-btn d" type="button" onclick={onback}>back to chat</button>
-    <span class="tb-nav" role="group" aria-label="the page's history">
-      <button
-        class="tb-btn nav"
-        type="button"
-        aria-label="back"
-        title={shellChords ? 'back (Cmd+[)' : 'back'}
-        disabled={!holding || !nav.can_back}
-        onclick={() => onnav?.('back')}
-      >
-        <Icon name="back" />
-      </button>
-      <button
-        class="tb-btn nav"
-        type="button"
-        aria-label="forward"
-        title={shellChords ? 'forward (Cmd+])' : 'forward'}
-        disabled={!holding || !nav.can_forward}
-        onclick={() => onnav?.('forward')}
-      >
-        <Icon name="forward" />
-      </button>
-    </span>
-    <span class="tb-title">{title}</span>
-    {#if surface.pageKeys}
-      <!-- **The keyboard is in the page and this bar is one chord away.** A
-           keyboard-only reader who cannot see this has to conclude the bar is
-           mouse-only, which is the defect the pane routing fixed. -->
-      <span class="tb-hint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
-    {/if}
-    {#if pageLabel !== null}
-      <!-- **The one page this bar shows, named from the pushed tab list**:
-           one browser instance per slot, so there is no list to switch and a
-           window the person opened follows the surface in. The visible text
-           is the name, so the span carries none of its own. -->
-      <span
-        class="tb-title tb-shown"
-        title={shownRow !== null && shownRow.url !== '' ? shownRow.url : undefined}
-      >
-        {pageLabel}
-      </span>
-    {/if}
-    <span class="tb-acts">
-      {#if surface.phase === 'live'}
-        <button
-          class="tb-btn"
-          type="button"
-          aria-pressed={holding}
-          onclick={() => void takeControl(!holding)}
-        >
-          {holding ? 'release control' : 'take control'}
-        </button>
-      {/if}
-      {#if onretry !== null}
-        <button class="tb-btn" type="button" onclick={onretry}>try again</button>
-      {/if}
-      {#if ondone !== null && onnotnow !== null && phase === null && !opening}
-        <button class="tb-btn" type="button" onclick={() => ondone?.(notes.trim())}>Done</button>
-        {#if onfeedback !== null && notes.trim() !== ''}
-          <button class="tb-btn d" type="button" onclick={send}>send feedback</button>
-        {/if}
-        <button class="tb-btn d" type="button" onclick={() => onnotnow?.(notes.trim())}>
-          Not now
-        </button>
-      {/if}
-    </span>
+  <div class="takeover-bar" bind:this={barWrap}>
+    <HandoffBar kind="browser" {title} subtitle={pageLabel} {onback} controls={barControls} />
   </div>
-  {#if askWords !== null}
-    <!-- **The ask, on the bar that answers it.** The card carrying these
-         words is drawn in the chat behind the browser surface, so with the
-         takeover up this is the only place the person can read what is
-         asked. -->
-    <div class="tb-ask">{askWords}</div>
-  {/if}
-  {#if onfeedback !== null}
-    {#if opening}
-      <!-- The open, in the bar and only past the wait the props doc names:
-           until this page's own take exists there is nothing else on the
-           surface that says the press landed. -->
-      <div class="tb-line opening">
-        <span class="ring" aria-hidden="true"></span>opening the microphone…
-      </div>
-    {:else if takeline !== null}
-      <!-- The reason a take pressed here did not open, in the bar: the
-           composer's own row is behind the picture, so a line drawn there is
-           a press that looks dead. -->
-      <div class="tb-line {takeline.tone}">{takeline.text}</div>
-    {/if}
-    <div class="tb-feedback">
-      {#if phase !== null}
-        <TakeCard {take} {phase} {wire} oncancel={onabandon} {silent} spread />
-      {:else}
-        <Field
-          editor="bar"
-          class="tb-field"
-          bind:value={notes}
-          {field}
-          rows={1}
-          placeholder="an optional note for the agent"
-          oninput={() => ondismiss()}
-          onkeydown={(event: KeyboardEvent) => {
-            event.stopPropagation();
-            if (event.key === 'Enter') send();
-          }}
-        />
-      {/if}
-      {#if dictation && dictate !== null}
-        <DictateControl {dictate} {onpress} holdable={false} />
-      {/if}
-      {#if cansend && phase === null && !opening && notes.trim() !== ''}
-        <button class="sendb" type="button" aria-label="send feedback" onclick={send}>
-          <Icon name="send" />
-        </button>
-      {/if}
+  {#if deckUp}
+    <div class="takeover-deck">
+      <HandoffAsk
+        reason={askWords}
+        bind:notes
+        {field}
+        {dictation}
+        {dictate}
+        {take}
+        {phase}
+        {wire}
+        {silent}
+        {opening}
+        line={takeline === null
+          ? null
+          : { tone: takeline.tone === 'bad' ? 'bad' : 'muted', text: takeline.text }}
+        {answers}
+        primaryLabel="Done"
+        onprimary={(text: string) => ondone?.(text)}
+        onfeedback={onfeedback === null ? null : (text: string) => onfeedback(text)}
+        onnotnow={(text: string) => onnotnow?.(text)}
+        onenter={send}
+        {onpress}
+        holdable={false}
+        {ondismiss}
+        {onabandon}
+        element={(el: HTMLDivElement | null) => {
+          bottomDeck = el;
+        }}
+      />
     </div>
   {/if}
 </div>
+{#snippet barControls()}
+  {#if surface.pageKeys}
+    <!-- **The keyboard is in the page and this bar is one chord away.** A
+         keyboard-only reader who cannot see this has to conclude the bar is
+         mouse-only, which is the defect the pane routing fixed. -->
+    <span class="hf-kbd"><i>Cmd</i><i>Opt</i><i>Down</i> to the bar</span>
+  {/if}
+  <span class="hf-nav" role="group" aria-label="the page's history">
+    <button
+      class="hf-btn sm ghost"
+      type="button"
+      aria-label="back"
+      title={shellChords ? 'back (Cmd+[)' : 'back'}
+      disabled={!holding || !nav.can_back}
+      onclick={() => onnav?.('back')}
+    >
+      <Icon name="back" />
+    </button>
+    <button
+      class="hf-btn sm ghost"
+      type="button"
+      aria-label="forward"
+      title={shellChords ? 'forward (Cmd+])' : 'forward'}
+      disabled={!holding || !nav.can_forward}
+      onclick={() => onnav?.('forward')}
+    >
+      <Icon name="forward" />
+    </button>
+  </span>
+  {#if surface.phase === 'live'}
+    <button
+      class="hf-btn"
+      type="button"
+      aria-pressed={holding}
+      onclick={() => void takeControl(!holding)}
+    >
+      {holding ? 'release control' : 'take control'}
+    </button>
+  {/if}
+  {#if onretry !== null}
+    <button class="hf-btn" type="button" onclick={onretry}>try again</button>
+  {/if}
+{/snippet}

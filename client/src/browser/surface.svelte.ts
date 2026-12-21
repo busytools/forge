@@ -131,6 +131,14 @@ interface Surface {
    */
   barHeight: number;
   /**
+   * The docked ask deck's height, which the page area stops above.
+   *
+   * **The deck is a fixed band at the bottom of the window**; the page canvas
+   * fills the space between the bar and it, so the picture is never drawn
+   * under the answer row. `0` while no deck is docked.
+   */
+  deckHeight: number;
+  /**
    * The refusal words for a download that did not reach a save door, drawn in
    * the takeover's page area until the next download, a close, or a dismiss.
    */
@@ -152,6 +160,7 @@ export const surface: Surface = $state({
   editable: null,
   pageKeys: false,
   barHeight: 38,
+  deckHeight: 0,
   downloadRefusal: null,
 });
 

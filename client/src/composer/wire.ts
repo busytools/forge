@@ -41,7 +41,7 @@ export interface Take {
  * and the record hands back. A closed set, because a value this client does
  * not know is one no surface can own.
  */
-const SURFACES = ['composer', 'review', 'files', 'doc', 'share', 'board'] as const;
+const SURFACES = ['composer', 'review', 'files', 'doc', 'share', 'board', 'terminal'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /**
@@ -335,6 +335,8 @@ export interface DocumentHandOff {
   path: string;
   /** Whether the reader can leave review comments on it. */
   reviewable: boolean;
+  /** What the session needs done, in its own words - shown verbatim. */
+  reason: string;
 }
 
 /** A terminal hand-off: a session asking the person to type into the seat's
@@ -689,6 +691,7 @@ function documentHandOffFrom(value: unknown): Ask {
       id: text(held['id']) ?? '',
       path: text(held['path']) ?? '',
       reviewable: held['reviewable'] === true,
+      reason: text(held['reason']) ?? '',
     },
   };
 }

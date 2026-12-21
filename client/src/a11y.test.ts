@@ -444,7 +444,7 @@ describe('axe over the rendered pages', () => {
         'aria-label="the browser takeover"',
         'aria-label="back"',
         'aria-label="forward"',
-        'class="tb-title tb-shown"',
+        'class="hf-sub"',
         'back to chat',
         'release control',
         'Done',

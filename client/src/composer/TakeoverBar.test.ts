@@ -308,7 +308,7 @@ describe("the takeover bar's page label", () => {
       props: { title, namedTab, onback: () => {} },
     });
     flushSync();
-    return { target, label: target.querySelector('.tb-shown') };
+    return { target, label: target.querySelector('.hf-sub') };
   }
 
   /// **The bar names the one page it is showing and offers no list to pick
@@ -324,9 +324,6 @@ describe("the takeover bar's page label", () => {
       label.getAttribute('aria-label'),
       'the visible text is the name; a generic span cannot be named',
     ).toBeNull();
-    expect(label.getAttribute('title'), "the row's address is the hover title").toBe(
-      'http://127.0.0.1:8799/',
-    );
     expect(target.querySelector('select'), 'no list to pick from').toBeNull();
     expect(target.querySelector('[role="combobox"]'), 'and no combobox either').toBeNull();
   });
@@ -369,7 +366,7 @@ describe("the takeover bar's page label", () => {
 
     surface.tabs = list;
     flushSync();
-    const named = target.querySelector('.tb-shown');
+    const named = target.querySelector('.hf-sub');
     if (named === null) throw new Error('the bar names no page');
     expect(named.textContent?.trim(), 'the row arrived: its words replace the number').toBe(
       'tab 3 · org tabs fixture',
@@ -383,7 +380,7 @@ describe("the takeover bar's page label", () => {
     const { target, label } = await shownLabel(2, list, 2, 'browser hand-off · tab 2');
     if (label === null) throw new Error('the bar names no page');
     expect(label.textContent?.trim()).toBe('· Vault sign-in');
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     expect(bar?.textContent?.replace(/\s+/g, ' ').trim()).toContain(
       'browser hand-off · tab 2 · Vault sign-in',
     );
@@ -460,6 +457,17 @@ describe("the takeover bar's note controls", () => {
     expect(SHEET, 'the shared mic loses its finger floor').toMatch(
       new RegExp(`\\.mic, \\.voice, \\.send, \\.stop \\{ min-height: 44px; min-width: 44px; \\}`),
     );
+    // **The shared deck's buttons and field keep the finger floor too.**
+    expect(SHEET, 'the shared button loses its finger floor').toMatch(
+      new RegExp(
+        `@media \\(pointer: coarse\\) \\{\\n(?: {2}[^\\n]*\\n)*? {2}\\.hf-btn \\{ min-height: 44px; min-width: 44px;`,
+      ),
+    );
+    expect(SHEET, 'the shared field loses its finger floor').toMatch(
+      new RegExp(
+        `@media \\(pointer: coarse\\) \\{\\n(?: {2}[^\\n]*\\n)*? {2}\\.hf-field \\{ min-height: 44px; \\}`,
+      ),
+    );
   });
 
   /// **The take card replaces the field, so it has to take the field's line**,
@@ -473,7 +481,7 @@ describe("the takeover bar's note controls", () => {
     for (const selector of [
       '.takeline .tc',
       '.dock .qrow .tc',
-      '.tb-feedback .tc',
+      '.hf-ask .tc',
       '.dock .sendback .tc',
     ]) {
       const rule = ruleWith(selector);
@@ -487,7 +495,7 @@ describe("the takeover bar's note controls", () => {
     for (const selector of [
       '.takeline .tc .bar',
       '.dock .qrow .tc .bar',
-      '.tb-feedback .tc .bar',
+      '.hf-ask .tc .bar',
       '.dock .sendback .tc .bar',
     ]) {
       const rule = ruleWith(selector);
@@ -502,7 +510,7 @@ describe("the takeover bar's note controls", () => {
     for (const selector of [
       '.takeline .tc .ticks',
       '.dock .qrow .tc .ticks',
-      '.tb-feedback .tc .ticks',
+      '.hf-ask .tc .ticks',
       '.dock .sendback .tc .ticks',
     ]) {
       const rule = ruleWith(selector);
@@ -519,21 +527,27 @@ describe("the takeover bar's note controls", () => {
     }
   });
 
-  /// **What a press on that row is doing is said there**, so the line's three
-  /// looks have to exist: a rule that lost its box or its tone leaves the
-  /// reason drawn as bare text in the bar.
-  it('styles the line the bar says a take by', () => {
-    const base = ruleWith('.tb-line');
-    expect(base, 'no .tb-line rule, so the line draws as bare text').not.toBeNull();
-    expect(base?.body, 'the line lost the band the note row wears').toMatch(
-      /border-top: 1px solid var\(--line\)/,
-    );
-    expect(base?.body, 'the line lost its padding').toMatch(/padding: 7px 12px/);
-    expect(ruleWith('.tb-line.bad')?.body, 'a refusal lost its tone').toMatch(
+  /// **What a press on that row is doing is said there**, so the line's looks
+  /// have to exist: a rule that lost its tone leaves the reason drawn as bare
+  /// text in the deck, and the opening ring and the warning hint are new.
+  it('styles the line the deck says a take by', () => {
+    const base = ruleWith('.hf-line');
+    expect(base, 'no .hf-line rule, so the line draws as bare text').not.toBeNull();
+    expect(base?.body, 'the line lost its mono voice').toMatch(/font-family: var\(--mono\)/);
+    expect(ruleWith('.hf-line.bad')?.body, 'a refusal lost its tone').toMatch(
       /color: var\(--bad\)/,
     );
-    expect(ruleWith('.tb-line.opening')?.body, 'an open lost its tone').toMatch(
+    expect(ruleWith('.hf-line.warn')?.body, 'a warning lost its tone').toMatch(
+      /color: var\(--warn\)/,
+    );
+    expect(ruleWith('.hf-line.muted')?.body, 'an opening lost its tone').toMatch(
       /color: var\(--muted\)/,
+    );
+    expect(ruleWith('.hf-hint.warn')?.body, 'the warning hint has no tone').toMatch(
+      /color: var\(--warn\)/,
+    );
+    expect(ruleWith('.hf-ring')?.body, 'the opening ring lost its accent').toMatch(
+      /border-top-color: var\(--accent\)/,
     );
   });
 
@@ -545,7 +559,7 @@ describe("the takeover bar's note controls", () => {
     for (const selector of [
       '.takeline .tc .x::after',
       '.dock .qrow .tc .x::after',
-      '.tb-feedback .tc .x::after',
+      '.hf-ask .tc .x::after',
       '.dock .sendback .tc .x::after',
     ]) {
       const rule = ruleWith(selector);
@@ -579,13 +593,15 @@ describe("the takeover bar's note controls", () => {
     });
     flushSync();
     expect(
-      target.querySelector('.tb-feedback .mic'),
+      target.querySelector('.hf-ask .mic'),
       'the note line lost the shared DictateControl',
     ).not.toBeNull();
     expect(
-      target.querySelector('.tb-feedback .sendb'),
-      'the line draws its send when the note has words',
-    ).not.toBeNull();
+      [...target.querySelectorAll('.hf-ask .hf-acts-row button')].some(
+        (button) => button.textContent?.trim() === 'send feedback',
+      ),
+      'the deck draws its send when the note has words',
+    ).toBe(true);
   });
 
   /// **The line's send is the note's**: an empty note offers no send, and the
@@ -610,13 +626,12 @@ describe("the takeover bar's note controls", () => {
       },
     });
     flushSync();
-    expect(target.querySelector('.tb-feedback .sendb'), 'an empty note offers no send').toBeNull();
     expect(
-      [...target.querySelectorAll('button')].some((button) =>
-        button.textContent.includes('send feedback'),
+      [...target.querySelectorAll('.hf-ask .hf-acts-row button')].map((button) =>
+        button.textContent?.trim(),
       ),
-      'and the bar offers no feedback door either',
-    ).toBe(false);
+      'an empty note offers Done and Not now alone, no send feedback',
+    ).toEqual(['Done', 'Not now']);
   });
 
   /// **The feedback answer carries the line's words**: the person's note goes
@@ -806,7 +821,7 @@ describe("the takeover bar's note controls", () => {
       },
     });
     flushSync();
-    const line = target.querySelector('.tb-feedback textarea');
+    const line = target.querySelector('.hf-ask textarea');
     if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     expect(line.dataset['editor'], 'the line is its own box in the caret table').toBe('bar');
   });
@@ -854,7 +869,7 @@ describe("the takeover bar's keyboard", () => {
   function controls(target: HTMLElement): HTMLElement[] {
     return [
       ...target.querySelectorAll<HTMLElement>(
-        '.takeover-bar a[href], .takeover-bar button, .takeover-bar textarea, .takeover-bar input, .takeover-bar [tabindex]:not([tabindex="-1"])',
+        '.takeover-region a[href], .takeover-region button, .takeover-region textarea, .takeover-region input, .takeover-region [tabindex]:not([tabindex="-1"])',
       ),
     ].filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
   }
@@ -864,7 +879,7 @@ describe("the takeover bar's keyboard", () => {
     expect(
       document.activeElement,
       'the bar holds focus, so a key cannot land in the chat behind the page',
-    ).toBe(target.querySelector('.takeover-bar'));
+    ).toBe(target.querySelector('.takeover-region'));
   });
 
   it('wraps Tab at both ends, so the keyboard cannot leave the bar', async () => {
@@ -904,13 +919,28 @@ describe("the takeover bar's keyboard", () => {
 
   /**
    * **The note field stops its own keys**, so the bar has to trap them
-   * before that: the field is the last stop, and a Tab from it used to leave
-   * the takeover (#2571).
+   * before that: with no answer row the field is the last stop, and a Tab
+   * from it used to leave the takeover (#2571).
    */
   it('wraps Tab from the note field, whose keys stop inside it', async () => {
-    const target = await full();
-    const field = target.querySelector('.tb-feedback textarea');
+    await stop();
+    surface.viewer = 1;
+    surface.controller = 1;
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    shown = mount(TakeoverBar, {
+      target,
+      props: {
+        title: 'browser hand-off',
+        reason: 'an ask with words on the line',
+        onback: () => {},
+        notes: 'words to keep',
+      },
+    });
+    flushSync();
+    const field = target.querySelector('.hf-ask textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note field');
+    expect(controls(target).at(-1), 'precondition: the field is the last stop').toBe(field);
     // **The field's own handler ends the event for its ancestors**, so the
     // bar only sees a Tab pressed there from the capture phase.
     field.addEventListener('keydown', (event) => event.stopPropagation());
@@ -926,7 +956,7 @@ describe("the takeover bar's keyboard", () => {
   /// would walk backwards out of the bar, so the trap takes it to the last stop.
   it('wraps Shift+Tab from the bar itself to its last control', async () => {
     const target = await full();
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     if (!(bar instanceof HTMLElement)) throw new Error('the bar was not drawn');
     const stops = controls(target);
     bar.focus();
@@ -1008,15 +1038,17 @@ describe("the bar's ask", () => {
   }
 
   it('draws the ask only when it has words', async () => {
-    expect((await drawn(null)).querySelector('.tb-ask'), 'no reason, no row').toBeNull();
+    expect((await drawn(null)).querySelector('.hf-reason'), 'no reason, no row').toBeNull();
     expect(
-      (await drawn('   ')).querySelector('.tb-ask'),
+      (await drawn('   ')).querySelector('.hf-reason'),
       'a blank reason draws no row either',
     ).toBeNull();
-    expect(
-      (await drawn('The sign-in page is showing a CAPTCHA.')).querySelector('.tb-ask')?.textContent,
-      'and words are drawn as they came',
-    ).toBe('The sign-in page is showing a CAPTCHA.');
+    const reason = (await drawn('The sign-in page is showing a CAPTCHA.')).querySelector(
+      '.hf-reason',
+    );
+    expect(reason?.lastElementChild?.textContent, 'and words are drawn as they came').toBe(
+      'The sign-in page is showing a CAPTCHA.',
+    );
   });
 });
 
@@ -1078,11 +1110,11 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   it('takes the keyboard into the bar when the takeover opens on a live page', async () => {
     const target = await canvasBar('live');
     expect(document.activeElement, 'the bar holds focus on open').toBe(
-      target.querySelector('.takeover-bar'),
+      target.querySelector('.takeover-region'),
     );
-    expect(target.querySelector('.tb-hint'), 'the bar has the keys, so no hint').toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'the bar has the keys, so no hint').toBeNull();
     expect(
-      target.querySelector('.takeover-bar')?.getAttribute('aria-keyshortcuts'),
+      target.querySelector('.takeover-region')?.getAttribute('aria-keyshortcuts'),
       'and no chord is announced to the pane that already has them',
     ).toBeNull();
   });
@@ -1092,23 +1124,20 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   /// tree, one the eye can read, and both go once the chord has been used.
   it('announces the pane chord and draws its hint while the page holds the keys', async () => {
     const target = await canvasBar('live');
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     const page = document.createElement('input');
     document.body.appendChild(page);
     page.focus();
     surface.pageKeys = true;
     flushSync();
     expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
-    expect(target.querySelector('.tb-hint')?.textContent, 'the hint is readable').toContain(
-      'to focus the bar',
+    expect(target.querySelector('.hf-kbd')?.textContent, 'the hint is readable').toContain(
+      'to the bar',
     );
     window.dispatchEvent(new Event('forge-bar-focus'));
     flushSync();
     expect(document.activeElement, 'the chord put the keyboard in the bar').toBe(bar);
-    expect(
-      target.querySelector('.tb-hint'),
-      'the chord has been used: the hint is done',
-    ).toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'the chord has been used: the hint is done').toBeNull();
     expect(
       bar?.getAttribute('aria-keyshortcuts'),
       'and the bar that holds the keys announces no move',
@@ -1120,17 +1149,17 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   /// controller whose focus went to the body) advertises no pane move.
   it('draws no hint or chord while the page field does not hold the keys', async () => {
     const target = await canvasBar('live');
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     expect(surface.pageKeys).toBe(false);
-    expect(target.querySelector('.tb-hint'), 'no page pane holds the keys').toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'no page pane holds the keys').toBeNull();
     expect(bar?.getAttribute('aria-keyshortcuts'), 'and none is announced').toBeNull();
     surface.pageKeys = true;
     flushSync();
-    expect(target.querySelector('.tb-hint'), 'the page field has them now').not.toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'the page field has them now').not.toBeNull();
     expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
     surface.pageKeys = false;
     flushSync();
-    expect(target.querySelector('.tb-hint'), 'the field let them go').toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'the field let them go').toBeNull();
     expect(bar?.getAttribute('aria-keyshortcuts')).toBeNull();
   });
 
@@ -1148,14 +1177,14 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     expect(chord.defaultPrevented, 'the pane chord is claimed').toBe(true);
     expect(askBar, 'the controller asks the bar for the keyboard').toHaveBeenCalledTimes(1);
     expect(ask, 'and the page is not asked').not.toHaveBeenCalled();
-    expect(target.querySelector('.takeover-bar'), 'the bar is mounted').not.toBeNull();
+    expect(target.querySelector('.takeover-region'), 'the bar is mounted').not.toBeNull();
   });
 
   /// **A window-targeted chord while the bar holds the keys hands them to
   /// the page**, the other half of the window-level routing.
   it('hands the keyboard to the page from a window chord while the bar holds focus', async () => {
     const target = await canvasBar('live');
-    const bar = target.querySelector<HTMLElement>('.takeover-bar');
+    const bar = target.querySelector<HTMLElement>('.takeover-region');
     if (bar === null) throw new Error('the bar was not drawn');
     bar.focus();
     const chord = new KeyboardEvent('keydown', {
@@ -1189,7 +1218,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     expect(ask, 'no page keyboard to hand over').not.toHaveBeenCalled();
     expect(askBar, 'and no focus to take').not.toHaveBeenCalled();
     expect(document.activeElement, 'the watcher keeps its focus').toBe(outside);
-    expect(target.querySelector('.tb-hint'), 'no hint for a move that does not exist').toBeNull();
+    expect(target.querySelector('.hf-kbd'), 'no hint for a move that does not exist').toBeNull();
   });
 
   it('takes the keyboard when the page hands it over', async () => {
@@ -1197,13 +1226,13 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     window.dispatchEvent(new Event('forge-bar-focus'));
     flushSync();
     expect(document.activeElement, 'the bar took the keys').toBe(
-      target.querySelector('.takeover-bar'),
+      target.querySelector('.takeover-region'),
     );
   });
 
   it('hands the keyboard back to the page on the pane chord, and lets the focus go', async () => {
     const target = await canvasBar('live');
-    const button = target.querySelector<HTMLButtonElement>('.tb-btn');
+    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     const chord = paneChord(button, 'ArrowUp');
@@ -1217,7 +1246,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
 
   it('gives the focus up when the page takes the keyboard back', async () => {
     const target = await canvasBar('live');
-    const button = target.querySelector<HTMLButtonElement>('.tb-btn');
+    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     window.dispatchEvent(new Event('forge-page-focus'));
@@ -1232,7 +1261,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     holds.mockReturnValue(true);
     const target = await canvasBar('live');
     askBar.mockClear();
-    const button = target.querySelector<HTMLButtonElement>('.tb-btn');
+    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     flushSync();
@@ -1245,7 +1274,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   it('asks for nothing where this document already owns the keyboard', async () => {
     holds.mockReturnValue(false);
     const target = await canvasBar('live');
-    const button = target.querySelector<HTMLButtonElement>('.tb-btn');
+    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     flushSync();
@@ -1258,7 +1287,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     const target = await canvasBar('live');
     surface.controller = null;
     flushSync();
-    const button = target.querySelector<HTMLButtonElement>('.tb-btn');
+    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     const chord = paneChord(button, 'ArrowDown');
@@ -1271,7 +1300,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   /// pane chords, so Cmd+A in the field is ordinary editing.
   it('lets the note field keep its own editing chords', async () => {
     const target = await canvasBar('live', true);
-    const field = target.querySelector('.tb-feedback textarea');
+    const field = target.querySelector('.hf-ask textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note field');
     field.focus();
     const chord = new KeyboardEvent('keydown', {
@@ -1292,14 +1321,14 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   it('takes the keyboard when the page failed, with no picture to hold it', async () => {
     const target = await canvasBar('failed');
     expect(document.activeElement, 'the bar is the surface that remains').toBe(
-      target.querySelector('.takeover-bar'),
+      target.querySelector('.takeover-region'),
     );
     // **No page pane means no chord to name**: a failed surface has nothing
     // to move the keyboard to, so the region must not advertise the keys.
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     expect(bar?.getAttribute('aria-keyshortcuts'), 'no pane, no announcement').toBeNull();
     expect(
-      target.querySelector('.tb-hint'),
+      target.querySelector('.hf-kbd'),
       'and no hint for a move that does not exist',
     ).toBeNull();
   });
@@ -1314,12 +1343,12 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     page.focus();
     flushSync();
     expect(document.activeElement, 'the page field holds the keys while it is live').not.toBe(
-      target.querySelector('.takeover-bar'),
+      target.querySelector('.takeover-region'),
     );
     surface.phase = 'failed';
     flushSync();
     expect(document.activeElement, 'the picture is gone, so the bar takes them').toBe(
-      target.querySelector('.takeover-bar'),
+      target.querySelector('.takeover-region'),
     );
   });
 
@@ -1339,7 +1368,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     expect(chord.defaultPrevented, 'the dialog owns its keys').toBe(false);
     expect(askBar, 'the bar behind the modal is not asked for focus').not.toHaveBeenCalled();
     expect(document.activeElement, 'the modal keeps the keyboard').toBe(modal);
-    expect(target.querySelector('.takeover-bar'), 'the bar is still mounted').not.toBeNull();
+    expect(target.querySelector('.takeover-region'), 'the bar is still mounted').not.toBeNull();
   });
 
   /// **A failure under the file prompt waits for the prompt to close**: the
@@ -1348,7 +1377,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   it('takes the keyboard into the failed bar once an open file prompt closes', async () => {
     window.history.replaceState({ base: true }, '', '/');
     const target = await canvasBar('live');
-    const bar = target.querySelector<HTMLElement>('.takeover-bar');
+    const bar = target.querySelector<HTMLElement>('.takeover-region');
     if (bar === null) throw new Error('the bar was not drawn');
     // **The page field the prompt opens over is taken down with the failed
     // picture**, so the prompt's own restore has nowhere to land.
@@ -1396,7 +1425,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
 
   it('keeps the keyboard when the chord has no page to hand it to', async () => {
     const target = await canvasBar('failed');
-    const bar = target.querySelector('.takeover-bar');
+    const bar = target.querySelector('.takeover-region');
     if (bar === null) throw new Error('the bar was not drawn');
     const chord = paneChord(bar, 'ArrowUp');
     expect(ask, 'no picture, no ask').not.toHaveBeenCalled();

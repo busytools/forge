@@ -2409,7 +2409,6 @@
       onfeedback={barLineHolds
         ? (text: string) => void takeoverAnswerWithText('feedback', text)
         : null}
-      cansend={answering}
       onretry={surface.phase === 'failed' ? takeoverRetry : null}
     />
   {/if}

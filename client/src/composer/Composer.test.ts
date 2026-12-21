@@ -608,7 +608,7 @@ function action(label: string): HTMLElement {
 
 /** A button on the takeover's bar, which the composer draws outside the dock. */
 function barAction(label: string): HTMLElement {
-  const found = [...document.querySelectorAll('.takeover-bar .tb-btn')].find((button) =>
+  const found = [...document.querySelectorAll('.takeover-region .hf-btn')].find((button) =>
     button.textContent?.trim().startsWith(label),
   );
   if (!(found instanceof HTMLElement)) throw new Error(`the takeover bar drew no ${label}`);
@@ -617,14 +617,14 @@ function barAction(label: string): HTMLElement {
 
 /** Every label the takeover's bar is drawing, which is what a person can act on. */
 function barButtons(): string[] {
-  return [...document.querySelectorAll('.takeover-bar .tb-btn')].map(
+  return [...document.querySelectorAll('.takeover-region .hf-btn')].map(
     (button) => button.textContent?.trim() ?? '',
   );
 }
 
 /** What the takeover's bar itself is saying - never the chat drawn behind it. */
 function barText(): string {
-  return document.querySelector('.takeover-bar')?.textContent ?? '';
+  return document.querySelector('.takeover-region')?.textContent ?? '';
 }
 
 /**
@@ -655,7 +655,7 @@ async function beginBarTake(harness: {
   page: { record: ComposerRecord };
   say: (message: ServerMessage) => void;
 }): Promise<void> {
-  const mic = document.querySelector('.takeover-bar .mic');
+  const mic = document.querySelector('.takeover-region .mic');
   if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
   mic.click();
   await opened();
@@ -665,7 +665,7 @@ async function beginBarTake(harness: {
 
 /** Start a take at the bar's mic and leave it recording. */
 async function startBarTake(): Promise<void> {
-  const mic = document.querySelector('.takeover-bar .mic');
+  const mic = document.querySelector('.takeover-region .mic');
   if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
   mic.click();
   await opened();
@@ -1751,7 +1751,7 @@ describe('the box', () => {
     const active = document.activeElement;
     expect(
       active instanceof HTMLElement &&
-        document.querySelector('.takeover-bar')?.contains(active) === true,
+        document.querySelector('.takeover-region')?.contains(active) === true,
       'the takeover owns the keyboard while it is up',
     ).toBe(true);
     expect(document.activeElement, 'and the box behind it does not').not.toBe(field());
@@ -4504,7 +4504,7 @@ describe('a sent message', () => {
       });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4515,7 +4515,7 @@ describe('a sent message', () => {
         composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
       });
       flushSync();
-      const line = document.querySelector('.takeover-bar textarea');
+      const line = document.querySelector('.takeover-region textarea');
       if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
       expect(line.value, 'precondition: the take landed on the bar').toBe(LANDED.text);
 
@@ -4551,7 +4551,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4608,7 +4608,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4654,7 +4654,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4697,7 +4697,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4710,7 +4710,7 @@ describe('a sent message', () => {
       flushSync();
 
       // The reader blanks the line, lowers the bar, and sends their own words.
-      const line = document.querySelector('.takeover-bar textarea');
+      const line = document.querySelector('.takeover-region textarea');
       if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
       line.value = '';
       line.dispatchEvent(new Event('input', { bubbles: true }));
@@ -4780,7 +4780,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4832,7 +4832,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -4879,7 +4879,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -5051,7 +5051,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -5083,7 +5083,7 @@ describe('a sent message', () => {
       expect(localStorage.getItem(key), 'the bar spent a landing its prompt never carried').toBe(
         ':2',
       );
-      const line = document.querySelector('.takeover-bar textarea');
+      const line = document.querySelector('.takeover-region textarea');
       expect(
         line instanceof HTMLTextAreaElement ? line.value : null,
         'the line the reader built during the crossing was wiped',
@@ -5393,7 +5393,7 @@ describe('a sent message', () => {
       const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) });
       action('Open browser').click();
       await raised();
-      const mic = document.querySelector('.takeover-bar .mic');
+      const mic = document.querySelector('.takeover-region .mic');
       if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
       mic.click();
       await opened();
@@ -10803,7 +10803,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(hideBrowser, "and the lower is the shell's").toHaveBeenCalled();
-    expect(document.querySelector('.takeover-bar'), 'no bar stands over this seat').toBeNull();
+    expect(document.querySelector('.takeover-region'), 'no bar stands over this seat').toBeNull();
     expect(drawn(), 'the ask is drawn where the person is looking').toContain(
       'The sign-in page is showing a CAPTCHA.',
     );
@@ -10826,7 +10826,7 @@ describe('the dock', () => {
     );
     flushSync();
     expect(
-      document.querySelector('.takeover-bar'),
+      document.querySelector('.takeover-region'),
       'and no bar stands over the seat moved to',
     ).toBeNull();
     expect(drawn(), 'the seat moved to draws its own ask').toContain(
@@ -10960,7 +10960,7 @@ describe('the dock', () => {
     flushSync();
 
     const shown = (): string =>
-      document.querySelector('.takeover-bar .tb-shown')?.textContent?.trim() ?? '';
+      document.querySelector('.takeover-region .hf-sub')?.textContent?.trim() ?? '';
     expect(shown(), "the ask's own tab follows the title's `tab 2` alone").toBe('· Vault sign-in');
     expect(barButtons(), 'the ask tab itself answers').toContain('Done');
 
@@ -10974,15 +10974,17 @@ describe('the dock', () => {
     expect(barButtons(), 'the followed window answers for the ask').toContain('Done');
     expect(barButtons(), 'and the deferral is offered').toContain('Not now');
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the popup opened after I signed in';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(
-      document.querySelector('.takeover-bar .sendb'),
+      [...document.querySelectorAll('.takeover-region .hf-acts-row button')].some(
+        (button) => button.textContent?.trim() === 'send feedback',
+      ),
       'the note can be sent from the followed window',
-    ).not.toBeNull();
+    ).toBe(true);
     expect(barButtons(), 'and the bar offers the feedback door').toContain('send feedback');
 
     // A page unrelated to the ask's tab answers nothing.
@@ -10990,7 +10992,7 @@ describe('the dock', () => {
     flushSync();
     expect(barButtons(), 'an unrelated page refuses the answers').not.toContain('Done');
     expect(barButtons(), 'and offers no send either').not.toContain('send feedback');
-    expect(document.querySelector('.takeover-bar .sendb'), 'nor the line send').toBeNull();
+    expect(document.querySelector('.takeover-region .hf-acts-row'), 'nor the line send').toBeNull();
   });
 
   /** **A page that failed is still the ask's page.** The host dying under a
@@ -11009,7 +11011,7 @@ describe('the dock', () => {
       'The sign-in page is showing a CAPTCHA.',
     );
     expect(barButtons(), 'and the person can still answer it').toContain('Done');
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the browser host exited';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11042,7 +11044,7 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     expect(field, 'the bar keeps its note line').not.toBeNull();
     expect(field?.value, "and the take's words land in it").toBe('the words');
   });
@@ -11175,7 +11177,7 @@ describe('the dock', () => {
     await raised();
     flushSync();
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11223,7 +11225,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11250,7 +11252,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = '   ';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11281,7 +11283,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11309,7 +11311,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the page looks right now';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11338,7 +11340,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'come back to this after the deploy';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11370,7 +11372,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11403,7 +11405,7 @@ describe('the dock', () => {
     action('Open browser').click();
     await raised();
     flushSync();
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.value = 'the submit button did nothing';
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11446,7 +11448,7 @@ describe('the dock', () => {
     await raised();
     flushSync();
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     field.focus();
     press('Escape');
@@ -11469,7 +11471,7 @@ describe('the dock', () => {
     // The take ends while the page is opening, and its words come back.
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are on the line while the retry opens the page',
     ).toBe('the words');
     expect(barButtons(), 'a line that cannot answer offers no ending').not.toContain(
@@ -11481,7 +11483,7 @@ describe('the dock', () => {
     land({ profile: 'example', tab: 2 });
     await vi.waitFor(() => expect(surface.phase, 'the retried page is up').toBe('live'));
     flushSync();
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     expect(line.value, 'the words were held for the line the reader spoke them into').toBe(
       'the words',
@@ -11530,7 +11532,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are still on the line',
     ).toBe('the words');
     expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
@@ -11549,7 +11551,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are still on the line',
     ).toBe('the words');
     expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
@@ -11594,7 +11596,7 @@ describe('the dock', () => {
 
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are on the line',
     ).toBe('the words');
     expect(barButtons(), 'and the line offers no ending it cannot honour').not.toContain(
@@ -11625,7 +11627,7 @@ describe('the dock', () => {
     flushSync();
     flushSync();
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the line is empty: the words went to the chat',
     ).toBe('');
 
@@ -11645,7 +11647,7 @@ describe('the dock', () => {
     const harness = await failedPageTaking();
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are on the line',
     ).toBe('the words');
 
@@ -11673,7 +11675,7 @@ describe('the dock', () => {
     await startBarTake();
     landBarTake(harness);
 
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     line.value = '   ';
     line.dispatchEvent(new Event('input', { bubbles: true }));
@@ -11730,7 +11732,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       "the words are still on the seat's line",
     ).toBe('the words');
   });
@@ -12513,7 +12515,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       flushSync();
-      const micButton = document.querySelector('.takeover-bar .mic');
+      const micButton = document.querySelector('.takeover-region .mic');
       if (!(micButton instanceof HTMLElement)) throw new Error('the bar drew no mic');
 
       micButton.click();
@@ -12550,7 +12552,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
 
     line.focus();
@@ -12562,7 +12564,7 @@ describe("the takeover bar's note line", () => {
 
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words land where the key was pressed',
     ).toBe('the words');
   });
@@ -12641,7 +12643,7 @@ describe("the takeover bar's note line", () => {
       [],
     );
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'and the words stay on the line, to be sent again',
     ).toBe('the words');
 
@@ -12667,7 +12669,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const button = document.querySelector('.takeover-bar .mic');
+    const button = document.querySelector('.takeover-region .mic');
     if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
 
     shared.down = true;
@@ -12679,10 +12681,10 @@ describe("the takeover bar's note line", () => {
     }
 
     expect(
-      document.querySelector('.tb-feedback .tc'),
+      document.querySelector('.hf-ask .tc'),
       'the page holds a take, so the bar draws its row',
     ).not.toBeNull();
-    expect(document.querySelector('.tb-field'), 'and the field it replaces is gone').toBeNull();
+    expect(document.querySelector('.hf-field'), 'and the field it replaces is gone').toBeNull();
   });
 
   /** **A take that will not open says so where it was pressed.** The bar's
@@ -12696,7 +12698,7 @@ describe("the takeover bar's note line", () => {
     action('Open browser').click();
     await opened();
     flushSync();
-    const button = document.querySelector('.takeover-bar .mic');
+    const button = document.querySelector('.takeover-region .mic');
     if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
 
     mic.held.refuse = true;
@@ -12708,18 +12710,18 @@ describe("the takeover bar's note line", () => {
     }
 
     expect(
-      document.querySelector('.takeover-bar')?.textContent,
+      document.querySelector('.takeover-region')?.textContent,
       'the bar names the refusal where the press was made',
     ).toContain('the microphone was refused');
     // **The reader's own typing dismisses the line**, as it does the
     // composer's notice: the bar's field is where that typing lands.
-    const field = document.querySelector('.takeover-bar textarea');
+    const field = document.querySelector('.takeover-region textarea');
     if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no field');
     field.value = 'the upload form rejected the file';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(
-      document.querySelector('.takeover-bar')?.textContent,
+      document.querySelector('.takeover-region')?.textContent,
       'and a line typed away does not keep drawing',
     ).not.toContain('the microphone was refused');
   });
@@ -12746,7 +12748,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       flushSync();
-      const button = document.querySelector('.takeover-bar .mic');
+      const button = document.querySelector('.takeover-region .mic');
       if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
 
       button.click();
@@ -12754,18 +12756,18 @@ describe("the takeover bar's note line", () => {
       vi.advanceTimersByTime(179);
       flushSync();
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'an open inside the 180ms wait is the press itself, not a state to flash',
       ).not.toContain('opening the microphone');
 
       vi.advanceTimersByTime(1);
       flushSync();
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'the band the composer draws is behind the picture, so this row says it',
       ).toContain('opening the microphone');
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'and no card claims a take that does not exist yet',
       ).toBeNull();
 
@@ -12775,11 +12777,11 @@ describe("the takeover bar's note line", () => {
         { dictate_stream: { key: SLOT } },
       ]);
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'and the line goes with it',
       ).not.toContain('opening the microphone');
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'the card replaces the line rather than leaving the row empty',
       ).not.toBeNull();
     } finally {
@@ -12806,7 +12808,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       expect(
-        document.querySelector('.takeover-bar textarea'),
+        document.querySelector('.takeover-region textarea'),
         'precondition: the note line is drawn',
       ).not.toBeNull();
       (document.activeElement as HTMLElement | null)?.blur();
@@ -12817,7 +12819,7 @@ describe("the takeover bar's note line", () => {
       key('ControlRight', 'keydown');
       await opened();
 
-      const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+      const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
       expect(
         line,
         'the press opens the bar line, rather than landing where nothing types',
@@ -12856,11 +12858,11 @@ describe("the takeover bar's note line", () => {
       flushSync();
       await startBarTake();
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'precondition: the card replaces the line',
       ).not.toBeNull();
       expect(
-        document.querySelector('.takeover-bar textarea'),
+        document.querySelector('.takeover-region textarea'),
         'precondition: no field holds the caret',
       ).toBeNull();
       (document.activeElement as HTMLElement | null)?.blur();
@@ -12938,7 +12940,7 @@ describe("the takeover bar's note line", () => {
 
     expect(commands(harness), 'the press opens no take under a page with no controls').toEqual([]);
     expect(
-      document.querySelector('.takeover-bar textarea'),
+      document.querySelector('.takeover-region textarea'),
       'the note line stays drawn, but no take begins under a page with no controls',
     ).not.toBeNull();
 
@@ -12970,7 +12972,7 @@ describe("the takeover bar's note line", () => {
       { dictate_stream: { key: SLOT } },
     ]);
     expect(
-      document.querySelector('.tb-feedback .tc'),
+      document.querySelector('.hf-ask .tc'),
       'and the bar draws the take it opened for',
     ).not.toBeNull();
   });
@@ -13108,13 +13110,13 @@ describe("the takeover bar's note line", () => {
     // with the field by then, or the later clear finds nothing to drive it.
     await opened();
     expect(
-      document.querySelector('.takeover-bar textarea'),
+      document.querySelector('.takeover-region textarea'),
       'the card still holds the line while the record transcribes',
     ).toBeNull();
     expect(
       document.activeElement,
       'and the keyboard is in the bar the takeover owns, not the field the card replaced',
-    ).toBe(document.querySelector('.takeover-bar'));
+    ).toBe(document.querySelector('.takeover-region'));
 
     // The record clears a flush later: the field returns with the words.
     harness.page.record = record({
@@ -13127,7 +13129,7 @@ describe("the takeover bar's note line", () => {
     });
     flushSync();
 
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     expect(line, "the line's field returns with the take's words").not.toBeNull();
     expect(line?.value, 'and it holds what was dictated').toBe('the words');
     await vi.waitFor(() =>
