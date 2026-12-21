@@ -3501,9 +3501,6 @@ impl ProdVaultFacade {
                             .search_items(&session, &caller, &keys, &sync, &query, limit, detail)?;
                         (rows, fact)
                     };
-                    if self.reloaded(&session) {
-                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
-                    }
                     Ok((json!({ "items": items }), fact))
                 }
                 .await;
@@ -26837,7 +26834,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reload_during_a_carded_searchs_post_gate_sync_fails_session_changed() {
+    async fn a_reload_during_a_carded_search_post_gate_sync_fails_session_changed() {
         let keys = fixture_unlocked();
         let cipher = encrypted_login(
             &keys,
