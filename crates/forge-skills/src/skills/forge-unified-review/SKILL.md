@@ -17,7 +17,7 @@ writes: the axis list.
 
 ## Step 2
 
-Run each axis in a fresh subagent, all in one parallel dispatch. Every subagent dispatch runs backgrounded (`run_in_background: true`), never foreground, even when the next step waits on the result: a foreground dispatch keeps your turn open and queues every message sent to you until the subagent returns, while a backgrounded one leaves your turn free and its completion notification brings the result. Hold each report as its notification arrives and read none until every subagent has returned, so one lens does not color the next.
+Run each axis in a fresh subagent, all in one parallel dispatch. Name the type on every dispatch: the implementer family for an edit (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, forge-implementer; forge-frontend-builder for a visible UI change), Explore or forge-source-researcher for read-only research, the forge reviewers for review; never general-purpose where a forge agent or Explore fits. Every subagent dispatch runs backgrounded (`run_in_background: true`), never foreground, even when the next step waits on the result: a foreground dispatch keeps your turn open and queues every message sent to you until the subagent returns, while a backgrounded one leaves your turn free and its completion notification brings the result. Hold each report as its notification arrives and read none until every subagent has returned, so one lens does not color the next.
 
 writes: the axis reports.
 
