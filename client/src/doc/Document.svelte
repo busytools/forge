@@ -3129,6 +3129,9 @@
     <p class="doc-left">{finishLine}</p>
   {:else if held.path !== null}
     <div class="doc-bottom">
+      {#if finishState.kind === 'refused'}
+        <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
+      {/if}
       <button
         class="hf-btn p"
         type="button"

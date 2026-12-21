@@ -1369,6 +1369,45 @@ describe('the reviewable document', () => {
     expect(fake.sent, 'a viewer with nothing to release sends nothing').toEqual([]);
   });
 
+  /** **A refused deep-link filing draws its sentence and keeps the drafts.**
+   *  A deep link has no deck to carry the refusal line, so the bottom slot
+   *  states it beside the done row rather than going silent. */
+  it('draws the deep-link filing refusal and keeps the drafts', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: page.connection },
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'a note to file';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { reject: 'the store is not open' };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-bottom .doc-said')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
+    expect(buttonByText('done (1)'), 'the done row still names the draft').toBeDefined();
+    expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+  });
+
   it("draws a refused answer in the core's own words, drafts kept", async () => {
     const page = drawReviewable();
 
