@@ -109,8 +109,9 @@ text (`the socket is not open`, say) or the core's refusal sentence. Either
 way the viewer and the ask stay up. A detached client leaves the call parked,
 and the ask is re-readable when a client returns; the same holds for a
 hand-off raised with no client attached at all. If the agent's waiting call
-goes away before an answer (the waiter drops), the park ends as
-`Abandoned`.
+goes away before an answer (the waiter drops), the ask clears - the deck
+leaves and the bottom slot draws the `done` row - and a torn-down seat clears
+its parked ask the same way.
 
 **The loop lives in the text the agent reads.** The `documents__hand_off`
 tool description and the session's system prompt both state it: feedback
