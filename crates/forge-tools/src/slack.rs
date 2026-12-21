@@ -10571,32 +10571,35 @@ mod tests {
     #[tokio::test]
     async fn a_first_sight_without_an_instant_bounds_at_the_poll_interval() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
-        let old = slack_ts_ago(forge_primitives::slack::DEFAULT_POLL_SECONDS + 700);
-        let older = slack_ts_ago(forge_primitives::slack::DEFAULT_POLL_SECONDS + 800);
+        let old = "1700000000.000000";
+        let older = "1699999900.000000";
         host.seed_history(
             "D1",
             vec![
-                history_message(&old, "U9", "long ago"),
-                history_message(&older, "U9", "longer ago"),
+                history_message(old, "U9", "long ago"),
+                history_message(older, "U9", "longer ago"),
             ],
         );
 
+        let before = slack_ts(SystemTime::now());
         sweep(&host, &host, "acme").await.expect("the sweep");
+        let after = slack_ts(SystemTime::now());
 
         assert_eq!(host.delivered().len(), 0, "both predate the fallback window");
         let mark = host.watermark("acme", "D1").expect("watermark").expect("a seed");
-        // The seed is now minus the fallback pass (one interval), the
-        // listing TTL, the interval's uncertainty and the one-pass slice
-        // cycle, tightly: "now" would sit above the upper bound and the
-        // newest message below the lower one.
+        // The fallback seed is the clock read inside the sweep, moved back
+        // by the poll interval, the listing TTL, the interval's uncertainty
+        // and the one-pass slice cycle, then one microsecond below. That
+        // clock read sits between `before` and `after`, so the seed lies
+        // between the same edge derived from those two observed instants.
         let poll = forge_primitives::slack::DEFAULT_DM_POLL_SECONDS;
-        let back = poll + CONVERSATION_TTL.as_secs() + poll + poll;
-        let lower = slack_ts_ago(back + 2);
-        let upper = slack_ts_ago(back.saturating_sub(1));
+        let back = CONVERSATION_TTL + Duration::from_secs(poll * 3);
+        let lower = just_below(&ts_before(&before, back));
+        let upper = just_below(&ts_before(&after, back));
         assert!(
-            mark > lower && mark < upper,
+            mark >= lower && mark <= upper,
             "the seed is the fallback interval's earlier edge, not the newest message or now: \
-             {mark}",
+             {mark} not in [{lower}, {upper}]",
         );
     }
 
@@ -10710,19 +10713,18 @@ mod tests {
     #[tokio::test]
     async fn a_first_seen_dm_delivers_its_opening_messages() {
         let host = FakeHost::with_subscriptions(vec![sub_dm("acme")]);
-        // Two messages from the last seconds, the shape a DM opened while
-        // forge runs has; the class subscription predates the pass, so the
+        // A fixed synthetic previous pass: two messages arrived in the last
+        // seconds after it; the class subscription predates the pass, so the
         // previous pass start bounds the seed and both are news.
-        let now = SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("the clock is past the epoch");
-        let ts =
-            |ago: u64| format!("{}.{:06}", now.as_secs().saturating_sub(ago), now.subsec_micros());
+        let pass_start = "1700000000.000000";
+        host.set_sweep_instant("acme", "dms", pass_start).expect("seed the instant");
+        let opening_two = ts_before(pass_start, Duration::from_secs(1));
+        let opening_one = ts_before(pass_start, Duration::from_secs(2));
         host.seed_history(
             "D1",
             vec![
-                history_message(&ts(1), "U9", "opening two"),
-                history_message(&ts(2), "U9", "opening one"),
+                history_message(&opening_two, "U9", "opening two"),
+                history_message(&opening_one, "U9", "opening one"),
             ],
         );
 
@@ -10743,13 +10745,18 @@ mod tests {
     /// pass does not replay a DM that predates it.
     #[tokio::test]
     async fn a_first_sight_dm_takes_a_newer_class_subscription_as_its_reach() {
-        let created_at = SystemTime::now() - Duration::from_secs(1_800);
+        // Fixed synthetic instants: the previous pass ran two hours ago, the
+        // subscription was created thirty minutes ago, and the messages sit
+        // an hour and ten minutes before now.
+        let now: u64 = 1_700_000_000;
+        let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(now - 1_800);
         let mut sub = sub_dm("acme");
         sub.created_at = created_at;
         let host = FakeHost::with_subscriptions(vec![sub]);
-        host.set_sweep_instant("acme", "dms", &slack_ts_ago(7_200)).expect("seed the instant");
-        let hour_ago = slack_ts_ago(3_600);
-        let ten_minutes_ago = slack_ts_ago(600);
+        let pass_instant = format!("{}.000000", now - 7_200);
+        host.set_sweep_instant("acme", "dms", &pass_instant).expect("seed the instant");
+        let hour_ago = format!("{}.000000", now - 3_600);
+        let ten_minutes_ago = format!("{}.000000", now - 600);
         host.seed_history(
             "D1",
             vec![

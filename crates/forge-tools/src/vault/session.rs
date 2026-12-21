@@ -2309,13 +2309,24 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let audit = VaultAudit::new(dir.path(), "store").expect("audit");
-        // Write enough lines to force one rotation.
-        let line = "x".repeat(1024 * 1024);
-        for _ in 0..11 {
+        // 2 MiB lines: a 10 MiB file rotates within five writes, so 29 writes
+        // drive seven rotations - enough to evict a `.6` once and prove the
+        // cap holds at six rotated files.
+        let line = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..29 {
             audit.append(&line).expect("append");
         }
         let base = dir.path().join("vault");
-        assert!(base.join("audit-store.jsonl.1").exists(), "the first rotation made .1");
+        for index in 1..=AUDIT_MAX_FILES {
+            assert!(
+                base.join(format!("audit-store.jsonl.{index}")).exists(),
+                "rotation {index} exists",
+            );
+        }
+        assert!(
+            !base.join(format!("audit-store.jsonl.{}", AUDIT_MAX_FILES + 1)).exists(),
+            "the audit keeps at most {AUDIT_MAX_FILES} rotated files; .7 is never written",
+        );
         for name in ["audit-store.jsonl", "audit-store.jsonl.1"] {
             assert_eq!(
                 std::fs::metadata(base.join(name)).expect("metadata").permissions().mode() & 0o777,

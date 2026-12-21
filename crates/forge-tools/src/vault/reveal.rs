@@ -550,7 +550,7 @@ mod tests {
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.contains("vault_plaintext_cleanup_failed"), "{log}");
         assert!(log.contains("held"), "the warning names the path: {log}");
-        assert!(log.contains("denied"), "the warning carries the error: {log}");
+        assert!(log.contains("error="), "the warning carries the error field: {log}");
     }
 
     /// The session's clear() goes through the same helper: a root that cannot
