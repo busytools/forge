@@ -2475,6 +2475,8 @@ describe('the hand-off answers', () => {
 
         release();
         await heldDone;
+        // The async timer advance drains the microtasks the component's wrapped await defers, so the absence assertion is not vacuous.
+        await vi.advanceTimersByTimeAsync(0);
         flushSync();
 
         const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
