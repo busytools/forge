@@ -654,8 +654,9 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 
 ## The pieces it takes from the pages beside it
 
-- The waiting line, a `p.pending` paragraph that every page uses for its
-  loading and refusal states: `Opening <path>...` while the read is out.
+- The waiting line, a `p.pending` paragraph this viewer draws for its loading
+  state: `Opening <path>...` while the read is out; its refusals draw a
+  `p.doc-said` paragraph.
 - `Prose`, `renderProse` and `renderProseTargets` are the chat's own: one
   markdown upstream (`markdown-it`, raw HTML off), one set of `.prose`
   rules, so a document and a quote from one render alike - and the targets a
