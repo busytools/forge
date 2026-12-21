@@ -481,8 +481,8 @@ into the reviewed seat's chat when it seals a round
 here as `Review #N ready on the document - scope doc:<path>. Read it back under that scope.` - so the reader sees the line in the conversation and
 the agent hears it. The line names no review tool and promises no answer
 that follows. A refusal files nothing and answers nothing: a deep link has
-no call to leave parked, the drafts stay where they were, and the `done (n)`
-row stays to press again.
+no call to leave parked, the refusal's words are what the page draws, the
+drafts stay where they were, and the `done (n)` row stays to press again.
 
 ## The states the page can be in
 
