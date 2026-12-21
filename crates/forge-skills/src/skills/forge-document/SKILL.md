@@ -15,17 +15,23 @@ The project's documents directory is the one the system prompt names. Create the
 
 ## Step 2 - Format
 
-One self-contained static HTML file: inline CSS, inline SVG, `data:` URIs only; no scripts, no remote fetches, no sibling assets. Start from `references/document-template.html` beside this skill (token style, TLDR block, anchor attributes, table and figure styles). Markdown is only for notes whose content is plain text; hand-over notes stay in the memory directory. An interactive page (a mockup you drive, a live app) goes to `browser_hand_off`, not this tool.
+One self-contained static HTML file: inline SVG, optional inline CSS, `data:` URIs only; no scripts, no remote fetches, no sibling assets. The viewer ships the design layer for the `d-*` classes, so the template `references/document-template.html` beside this skill uses them and needs no author CSS. Author CSS is optional: the design layer renders each class from the app's tokens, and author CSS, when present, is inline and follows the design layer and wins. Start from the template (header band, TLDR block, anchor attributes, table, figure and code blocks). Markdown is only for notes whose content is plain text; hand-over notes stay in the memory directory. An interactive page (a mockup you drive, a live app) goes to `browser_hand_off`, not this tool.
 
-## Step 3 - First screen
+Vocabulary (every class is styled by the viewer's design layer from the one theme): root `d-doc`; header `d-kicker`, `d-lede`, `d-meta`, `d-pill`; summary `d-tldr`, `d-eyebrow`, `d-facts`; stats `d-kpis`, `d-kpi`; section `d-section`, `d-claim`; blocks `d-cols`, `d-callout` (`info`, `warn`, `decision`, `ok`), `d-steps`, `d-step`, `d-table`, `d-figure`, `d-code`, `d-tag`; SVG diagram classes `d-node`, `d-node-a`, `d-arrow`, `d-arrow-head`, `d-text`, `d-label`.
 
-Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block: 2-4 lines plus one table saying what this is, what changes and what the reader decides or does next. Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
+## Step 3 - Structure, not prose
 
-## Step 4 - Anchors
+Every section opens with a one-line claim (`d-claim`) and carries at least one structured block: `d-kpis`, `d-callout`, `d-steps`, `d-cols`, `d-table`, `d-figure` or `d-code`. Prose paragraphs run two sentences or fewer. A wall of prose in a document is a defect.
+
+## Step 4 - First screen
+
+Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block: 2-4 lines plus a fact list (`d-facts`) saying what this is, what changes and what the reader decides or does next. Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers. Refresh the TLDR at the top each round: the document is the settled set; in-flight discussion and explanations stay in chat.
+
+## Step 5 - Anchors
 
 Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on; keep keys stable across revisions. The viewer re-attaches a comment by key first, then by the element's text; a missing key still falls back to text.
 
-## Step 5 - Skeletons
+## Step 6 - Skeletons
 
 - Brief: TLDR table / ASK (the user's words, dated) / What the user gets / Acceptance criteria (outcome level) / Scope boundary / Non-goals / Constraints / Thread owns (what the thread decides and delivers - the design, the plan, the code and the review).
 - Brainstorm or design (goes to `brainstorms/`): TLDR / What the user asked / What happens today (diagram) / Direction (options table, recommendation) / Agreed decisions (dated) / Out of scope / Success criteria.
@@ -38,11 +44,11 @@ Put `data-anchor="<stable-slug>"` on every section, paragraph, list item, figure
 - Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`; a thread's brainstorm or UI stage writes it, and it carries no design prose - the design doc and its decisions live in `brainstorms/`. Skeleton: TLDR block, then the visual itself, with the anchors a viewer comments on.
 - Ledger: the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings.
 
-## Step 6 - Visual triggers (automatic, never wait to be asked)
+## Step 7 - Visual triggers (automatic, never wait to be asked)
 
-- Brainstorm or design doc (`brainstorms/`) and static mockup (`mockups/`): HTML with diagrams first (today vs proposed, flow, state); minimal text, never prose in boxes.
-- Spec: a diagram for any flow, state machine, schema or architecture change; a before/after structure diagram when crates or ownership move; a blast-radius table when >3 files or 2 crates change; TLDR table always.
-- Plan: a task/commit map when 3+ tasks or parallel slices; TLDR table always; no extra visual for a one-slice plan.
-- Report: verdict table always; a diagram when findings trace a mechanism (race, flow, fan-out); before/after table when comparative; full-structure view for architecture reports.
+- Brainstorm or design doc (`brainstorms/`) and static mockup (`mockups/`): HTML with diagrams first (a `d-figure` with `d-node`, `d-node-a`, `d-arrow`, `d-arrow-head`, `d-text` and `d-label`; today vs proposed, flow, state); minimal text, never prose in boxes.
+- Spec: a diagram for any flow, state machine, schema or architecture change (a `d-figure` with the same diagram classes); a before/after structure diagram when crates or ownership move; a blast-radius table (`d-table`) when >3 files or 2 crates change; TLDR table always (`d-tldr` with `d-facts`).
+- Plan: a task/commit map (`d-table` or `d-steps`) when 3+ tasks or parallel slices; TLDR table always; no extra visual for a one-slice plan.
+- Report: verdict table (`d-table`) always; a diagram (`d-figure`) when findings trace a mechanism (race, flow, fan-out); before/after table (`d-table`) when comparative; full-structure view for architecture reports.
 - Round hand-off report: a long-running multi-round thread (a trim or port loop) writes it under `reports/` at the end of each round, when it reports back, for the user's review - a small "this round" status table plus Done / Removed / Deferred lists; the forge-handoff note is separate and stays in the project memory directory in its own shape.
 - Brief and decision journal: structured text under their fixed headings, no diagram needed; a ledger file under `reports/` has no fixed headings and needs no diagram.

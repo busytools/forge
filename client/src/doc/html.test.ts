@@ -617,7 +617,7 @@ describe('the HTML sanitizer', () => {
     expect(styled.css).toContain('content: "url(http://x)"');
   });
 
-  it('keeps the shipped document template body and style block', () => {
+  it('keeps the shipped document template body with no author CSS', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
@@ -626,22 +626,35 @@ describe('the HTML sanitizer', () => {
     expect(result.refused).toBeNull();
     expect(result.stripped).toBe(false);
     expect(result.reasons).toEqual([]);
+    expect(result.css).toBe('');
     const body = bodyOf(result);
-    expect(body.querySelector('article[data-anchor="document"]')).not.toBeNull();
-    expect(body.querySelector('.tldr table')).not.toBeNull();
-    expect(body.querySelector('figure[data-anchor="diagram"] svg')).not.toBeNull();
-    expect(body.querySelector('figure[data-anchor="data-figure"] table')).not.toBeNull();
-    expect(result.css).not.toBe('');
-    expect(result.css).not.toMatch(/:host/);
+    expect(body.querySelector('article.d-doc[data-anchor="document"]')).not.toBeNull();
+    expect(body.querySelector('.d-tldr .d-facts')).not.toBeNull();
+    expect(body.querySelector('figure[data-anchor="figure"] svg')).not.toBeNull();
+    expect(body.querySelector('table.d-table')).not.toBeNull();
   });
 
-  it('draws template diagram nodes with the muted stroke token', () => {
+  it('keeps the template d-* classes through sanitization', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
     );
-    const node = /\.diagram \.node \{[\s\S]*?\}/.exec(template)?.[0] ?? '';
-    expect(node).toContain('stroke: var(--doc-muted, #6b6b63);');
+    const body = bodyOf(sanitizeDocument(template, 'html'));
+    for (const selector of [
+      '.d-node',
+      '.d-node-a',
+      '.d-arrow',
+      '.d-arrow-head',
+      '.d-text',
+      '.d-label',
+      '.d-kpi',
+      '.d-claim',
+      '.d-callout.decision',
+      '.d-step',
+      '.d-code',
+    ]) {
+      expect(body.querySelector(selector), selector).not.toBeNull();
+    }
   });
 
   it('drops the author style block when it targets the host or shadow parts', () => {
