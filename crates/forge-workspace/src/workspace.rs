@@ -3657,10 +3657,10 @@ impl Workspace {
         };
         let mut views = Vec::with_capacity(config.projects.len());
         for project in project_iter {
-            let key = ProjectKey::new(project.project_key.clone());
+            let catalog_key = ProjectKey::new(Self::live_catalog_key_for(project));
 
             let sessions: Vec<SessionView> = catalog
-                .get(&key)
+                .get(&catalog_key)
                 .map(|entries| {
                     entries
                         .iter()
@@ -3677,7 +3677,7 @@ impl Workspace {
                 .unwrap_or_default();
 
             views.push(ProjectView {
-                key,
+                key: ProjectKey::new(project.project_key.clone()),
                 name: project.name.clone(),
                 org: project.org.clone(),
                 path: project.path.clone(),
@@ -6143,24 +6143,38 @@ impl Workspace {
     /// answer cannot grow with the project's history.
     const RESUME_CANDIDATES: usize = 50;
 
-    /// The catalog key for a session's cwd: the cached `project_key` of the
-    /// loaded project whose path is `cwd`, so a session recorded or read
-    /// from a project's directory sits under the key `list_projects` reads,
-    /// even when the directory does not exist yet and the loaded key
-    /// canonicalized an existing ancestor. A cwd no loaded project claims
-    /// keeps the CLI's on-disk key.
+    /// The catalog key for a loaded project, resolved live from its path: a
+    /// dangling symlink whose target appears after load, or a `..` remainder
+    /// whose missing component appears, keys differently than the load-time
+    /// cache could know.
+    fn live_catalog_key_for(project: &LoadedProject) -> String {
+        crate::config::project_key_for_project_path(&project.path)
+    }
+
+    /// The catalog key for a session's cwd: the live key of the loaded
+    /// project whose path is `cwd`, resolved from the path the way
+    /// `transcript_dir_for` keys its directory, so a session recorded or
+    /// read from a project's directory sits under the key `list_projects`
+    /// reads even when a symlink target or a `..` component appeared after
+    /// load. A cwd no loaded project claims keeps the CLI's on-disk key.
     fn catalog_key_for_cwd(&self, cwd: &str) -> String {
         let path = std::path::Path::new(cwd);
         let config = self.config_arc();
         if let Some(project) = config.projects.iter().find(|project| project.path.as_path() == path)
         {
-            return project.project_key.clone();
+            return Self::live_catalog_key_for(project);
         }
         #[cfg(any(test, feature = "testing"))]
-        if let Some(project) =
-            self.test_extra_projects.lock().iter().find(|project| project.path.as_path() == path)
         {
-            return project.project_key.clone();
+            let key = self
+                .test_extra_projects
+                .lock()
+                .iter()
+                .find(|project| project.path.as_path() == path)
+                .map(Self::live_catalog_key_for);
+            if let Some(key) = key {
+                return key;
+            }
         }
         forge_userdata::catalog::scan::project_key_for_directory(Some(cwd))
     }
@@ -6357,15 +6371,15 @@ impl Workspace {
         Some(self.project_for_slot(slot)?.path.to_string_lossy().into_owned())
     }
 
-    /// Insert (or update) a session entry under the project that
-    /// owns `cwd`, keyed by the loaded project's cached `project_key`
-    /// when a loaded project's path equals `cwd`, else the `claude` CLI's
-    /// on-disk key `project_key_for_directory` derives. Called after every
-    /// `Connected` migration so newly spawned sessions surface in the
-    /// Projects-pane drilldown immediately, without forcing a full
-    /// disk re-scan. The entry is placed at the head of the
-    /// project's session list to match the most-recent-first ordering
-    /// the scan produces.
+    /// Insert (or update) a session entry under the project that owns
+    /// `cwd`, keyed by the live catalog key derived from that loaded
+    /// project's path when a loaded project's path equals `cwd`, else the
+    /// `claude` CLI's on-disk key `project_key_for_directory` derives.
+    /// Called after every `Connected` migration so newly spawned sessions
+    /// surface in the Projects-pane drilldown immediately, without forcing
+    /// a full disk re-scan. The entry is placed at the head of the
+    /// project's session list to match the most-recent-first ordering the
+    /// scan produces.
     pub fn record_connected_session(&self, cwd: &str, session_id: &str, summary: Option<String>) {
         let storage_key = self.catalog_key_for_cwd(cwd);
         let key = ProjectKey::new(storage_key.clone());
@@ -11692,14 +11706,15 @@ impl Workspace {
         self.derived_documents_root_for(&project)
     }
 
-    /// The derived documents directory for `project`: a pure join over the
-    /// project's cached catalog key, so a caller holding a settled project
-    /// snapshot reads no config and touches no filesystem. `None` when the
-    /// joined path is not absolute (a relative config dir), which every
-    /// caller treats as an absent directory.
+    /// The derived documents directory for `project`: keyed on the live
+    /// catalog key resolved from the project's path, so a dangling symlink
+    /// target or a `..` remainder whose missing component appeared after
+    /// load lands under the same key the transcripts and catalog use.
+    /// `None` when the joined path is not absolute (a relative config dir),
+    /// which every caller treats as an absent directory.
     fn derived_documents_root_for(&self, project: &LoadedProject) -> Option<PathBuf> {
         let root = forge_sdk::projects_dir_for(self.config_dir())
-            .join(&project.project_key)
+            .join(Self::live_catalog_key_for(project))
             .join("documents");
         root.is_absolute().then_some(root)
     }
@@ -26253,7 +26268,7 @@ mod thread_respawn_tests {
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.seed_test_project("docraft", "/tmp/doc-craft-respawn-project");
         let expected = forge_sdk::projects_dir_for(dir.path())
-            .join(forge_userdata::catalog::scan::project_key_for_directory(Some(
+            .join(crate::config::project_key_for_project_path(std::path::Path::new(
                 "/tmp/doc-craft-respawn-project",
             )))
             .join("documents");
@@ -32655,6 +32670,183 @@ provider = "anthropic"
         assert!(
             held.iter().any(|info| info.session_id == "seeded-uuid"),
             "the orchestrator's catalog read finds the recorded session: {held:?}",
+        );
+    }
+
+    /// A project configured through a dangling symlink whose target appears
+    /// after load keys its catalog reads, connected-session records and
+    /// derived documents root by the live `project_key_for_directory` key
+    /// (the one `transcript_dir_for` uses), while the view identity stays
+    /// the cached load-time key.
+    #[tokio::test]
+    async fn a_dangling_symlink_target_that_appears_keys_catalog_records_and_documents_live() {
+        use std::os::unix::fs::symlink;
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical base");
+        let target = base.join("target-proj");
+        let link = base.join("link-proj");
+        symlink(&target, &link).expect("dangling symlink");
+        assert!(!target.exists(), "the target directory is absent at load");
+        let toml = format!(
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+            link.display()
+        );
+        fs::write(forge_toml_path(dir.path()), toml).expect("write forge.toml");
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let cached_key = workspace.project_key_for_name("proj").expect("the loaded project");
+        let slot = SessionSlot::orchestrator("Default", "proj");
+        let cwd = workspace.cwd_for_session(&slot).expect("the project's directory");
+        assert_eq!(cwd, link.display().to_string());
+
+        fs::create_dir_all(&target).expect("the symlink target appears");
+        let live_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            target.to_string_lossy().as_ref(),
+        ));
+        assert_ne!(
+            cached_key.as_str(),
+            live_key,
+            "the fixture separates the load-time spelling from the live canonical key",
+        );
+        let transcript_key = workspace
+            .transcript_dir_for(&cwd)
+            .file_name()
+            .expect("the transcript dir names its key")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(transcript_key, live_key, "transcripts key by the live canonical path");
+
+        write_session_fixture(dir.path(), &cwd, "scanned-uuid", None);
+        workspace.record_connected_session(&cwd, "live-uuid", None);
+        ready_catalog(&workspace).await;
+
+        let listed = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "proj")
+            .expect("the project");
+        assert_eq!(listed.key, cached_key, "the view key stays the load-time identity");
+        for id in ["scanned-uuid", "live-uuid"] {
+            assert!(
+                listed.sessions.iter().any(|session| session.session.as_str() == id),
+                "list_projects reads the catalog under the live key and finds {id}: {listed:?}",
+            );
+        }
+        let held = workspace.catalog_sessions_for(&cwd).expect("the catalog scan has landed");
+        for id in ["scanned-uuid", "live-uuid"] {
+            assert!(
+                held.iter().any(|info| info.session_id == id),
+                "catalog_sessions_for finds {id} under the live key: {held:?}",
+            );
+        }
+        let catalog = workspace.catalog.lock();
+        assert!(
+            catalog
+                .get(&ProjectKey::new(live_key.clone()))
+                .is_some_and(|entries| entries.iter().any(|entry| entry.session_id == "live-uuid")),
+            "record_connected_session stores the session under the live key",
+        );
+        drop(catalog);
+        assert_eq!(
+            workspace.documents_root_for_session(&slot),
+            Some(forge_sdk::projects_dir_for(dir.path()).join(&live_key).join("documents")),
+            "the derived documents root joins the live key",
+        );
+    }
+
+    /// A project spelled `/base/a/m/../../proj` with `a` present and `m`
+    /// absent at load keys as `/base/proj` once `m` appears: the catalog
+    /// reads, connected-session record and derived documents root all
+    /// follow that key, and the transcript directory agrees.
+    #[tokio::test]
+    async fn a_dotdot_remainder_whose_missing_component_appears_keys_live() {
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical base");
+        let anchor = base.join("a");
+        fs::create_dir_all(&anchor).expect("anchor dir");
+        let spelled = anchor.join("m").join("..").join("..").join("proj");
+        let intended = base.join("proj");
+        assert!(!anchor.join("m").exists(), "the middle component is absent at load");
+        let toml = format!(
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "proj"
+path = "{}"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#,
+            spelled.display()
+        );
+        fs::write(forge_toml_path(dir.path()), toml).expect("write forge.toml");
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        let slot = SessionSlot::orchestrator("Default", "proj");
+        let cwd = workspace.cwd_for_session(&slot).expect("the project's directory");
+        assert_eq!(cwd, spelled.display().to_string());
+
+        fs::create_dir_all(anchor.join("m")).expect("the missing component appears");
+        fs::create_dir_all(&intended).expect("the intended project dir");
+        let intended_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            intended.to_string_lossy().as_ref(),
+        ));
+        let wrong_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            anchor.join("proj").to_string_lossy().as_ref(),
+        ));
+        assert_ne!(intended_key, wrong_key, "the fixture separates the two keys");
+        let transcript_key = workspace
+            .transcript_dir_for(&cwd)
+            .file_name()
+            .expect("the transcript dir names its key")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(transcript_key, intended_key, "transcripts key by the resolved path");
+
+        write_session_fixture(dir.path(), &cwd, "scanned-uuid", None);
+        workspace.record_connected_session(&cwd, "live-uuid", None);
+        ready_catalog(&workspace).await;
+
+        let listed = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "proj")
+            .expect("the project");
+        for id in ["scanned-uuid", "live-uuid"] {
+            assert!(
+                listed.sessions.iter().any(|session| session.session.as_str() == id),
+                "list_projects finds {id} under the /base/proj key: {listed:?}",
+            );
+        }
+        let held = workspace.catalog_sessions_for(&cwd).expect("the catalog scan has landed");
+        for id in ["scanned-uuid", "live-uuid"] {
+            assert!(
+                held.iter().any(|info| info.session_id == id),
+                "catalog_sessions_for finds {id} under the /base/proj key: {held:?}",
+            );
+        }
+        assert_eq!(
+            workspace.documents_root_for_session(&slot),
+            Some(forge_sdk::projects_dir_for(dir.path()).join(&intended_key).join("documents")),
+            "the derived documents root joins the /base/proj key",
         );
     }
 
