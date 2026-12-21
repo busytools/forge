@@ -361,7 +361,10 @@ the anchored target (8px below its bottom, falling back to the bottom of the
 column when the target draws no rect), its textarea labelled `comment on
 <label>` with `comment on this part...`, `comment`, `cancel` and the mic;
 Enter comments and Shift+Enter is a newline. Focus enters on open and returns
-to the trigger on cancel (the marker when the trigger is gone). Its height
+to the trigger on cancel (the marker when the trigger is gone), and the
+canvas keeps the reader's place: an overlay composer takes focus with
+`preventScroll`, and once placed at its anchor the canvas scrolls only
+enough to bring the composer and its actions into view. Its height
 is reserved by a viewer-owned spacer (`div.doc-forge-pad`) inserted after
 the target's block host in the shadow root and sized inline, and removed
 when the composer closes. A written comment is stored at once and drawn as a
