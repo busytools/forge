@@ -4547,9 +4547,65 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
 
+    // A hardware Back lands on the entry before the panel's own.
+    history.replaceState(null, '', location.href);
     window.dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Back closes the panel').toBeNull();
     expect(document.activeElement, 'and the control gets focus back').toBe(control);
+  });
+
+  it('an open narrow panel owns Escape over a take on the seat', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    const sent = JSON.stringify(page.sent);
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the modal panel closed on Escape',
+    ).toBeNull();
+    expect(sent, 'the take behind the modal was not cancelled').not.toContain('dictate_stop');
+  });
+
+  it('strips file prompt keys from the panel history entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    const state = history.state as Record<string, unknown>;
+    expect(state['base'], 'base state kept').toBe(true);
+    expect(state['docPanel'], 'panel entry pushed').toBe(true);
+    expect(state, 'prompt flag carried').not.toHaveProperty('forgeFilePrompt');
+    expect(state, 'prompt token carried').not.toHaveProperty('forgeFilePromptToken');
+  });
+
+  it('keeps the narrow panel open on a popstate landing on its own entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    control?.click();
+    flushSync();
+    const panelState = history.state as Record<string, unknown>;
+    expect(panelState['docPanel'], 'precondition: panel entry').toBe(true);
+    // A nested overlay closing returns to the panel entry and fires popstate
+    // with the panel's own state still current; the panel must stay.
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'a pop landing on the panel entry closed the panel',
+    ).not.toBeNull();
   });
 });

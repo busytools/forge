@@ -33,6 +33,7 @@
   import { report, type Connection } from '../socket';
   import { mintPromptId } from '../wire/ids';
   import { DOC_PANEL_STATE, goTo, isDocPanelState } from '../routes';
+  import { withoutPromptState } from '../platform/prompt-state';
   import Prose from '../chat/Prose.svelte';
   import { echoes } from '../chat/echoes.svelte';
   import { subjectKey, type DocumentKind, type ServerMessage } from '../protocol';
@@ -645,7 +646,7 @@
   /** A hardware Back closes the narrow panel, as it closes every overlay. */
   $effect(() => {
     const restore = (): void => {
-      if (panelOpen) dropPanel();
+      if (panelOpen && !isDocPanelState(history.state)) dropPanel();
       panelClosing = false;
     };
     window.addEventListener('popstate', restore);
@@ -1081,6 +1082,12 @@
         return;
       }
       if (event.key !== 'Escape') return;
+      if (panelOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closePanel();
+        return;
+      }
       if (dictate.take !== null || dictate.opening || dictate.held) {
         event.preventDefault();
         event.stopPropagation();
@@ -1095,11 +1102,6 @@
         // The box the take's mic belongs to gets the caret back.
         (pressedFeedback ? feedbackField : field)?.focus();
         return;
-      }
-      if (panelOpen) {
-        event.preventDefault();
-        event.stopPropagation();
-        closePanel();
       }
     };
     window.addEventListener('keydown', onDown, true);
@@ -1461,7 +1463,11 @@
     panelOpener =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
-      history.pushState({ ...historyState(), [DOC_PANEL_STATE]: true }, '', location.href);
+      history.pushState(
+        { ...withoutPromptState(historyState()), [DOC_PANEL_STATE]: true },
+        '',
+        location.href,
+      );
       panelClosing = false;
     }
     panelOpen = true;
