@@ -2371,10 +2371,15 @@
           at.releaseOwed = null;
         }
       }
-      if (takeoverAsk === null || takeoverAsk.request.id !== answered) return;
+      if (takeoverAsk === null || takeoverAsk.request.id !== answered) {
+        if (answeredFor === answered) answeredFor = null;
+        return;
+      }
     }
     const sent = await takeoverAnswer(ending);
-    if (!sent) answeredFor = null;
+    if (answeredFor === answered && (!sent || box.answered !== answered)) {
+      answeredFor = null;
+    }
   }
 
   /** Back to chat answers nothing: the hand-off stays parked for the next Open. */

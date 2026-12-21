@@ -11322,9 +11322,157 @@ describe('the dock', () => {
     ).toEqual(['prompt_under', 'respond_browser_hand_off']);
   });
 
+  /// **Closing the takeover while the prompt crosses does not leave its
+  /// answer stuck.** The ending never went out, so reopening the same ask
+  /// from the dock card must not see `sending...` and refuse every press.
+  it('clears the sending state when the takeover closes while the prompt crosses', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releasePrompt = (): void => {};
+    let promptCrossed: () => void = () => {};
+    const promptDone = new Promise<void>((resolve) => {
+      promptCrossed = resolve;
+    });
+    let heldPrompt = false;
+    shared.connection.dispatch = (command, slot) => {
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!heldPrompt && isPrompt) {
+        heldPrompt = true;
+        return new Promise((resolve) => {
+          releasePrompt = () => {
+            void original(command, slot).then(() => {
+              resolve();
+              promptCrossed();
+            });
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    field.value = 'the submit button did nothing';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    barAction('Done').click();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent,
+      'precondition: the answer crosses',
+    ).toContain('sending...');
+
+    barAction('back to chat').click();
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the takeover closed while the prompt crossed').toBe('closed'),
+    );
+    releasePrompt();
+    await promptDone;
+    // Let the prompt's continuation settle before reopening the takeover.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(
+      commands(harness).map((command) => Object.keys(command)[0]),
+      'the prompt crossed and the ending was not sent',
+    ).toEqual(['prompt_under']);
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent ?? '',
+      'the reopened deck does not think the old answer is still crossing',
+    ).not.toContain('sending...');
+    const done = barAction('Done');
+    expect(done.disabled, 'and its doors are live again').toBe(false);
+    done.click();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the reopened deck answers the ask',
+      ).toEqual(['prompt_under', 'respond_browser_hand_off']),
+    );
+  });
+
+  /// **A success that leaves the ask parked does not strand its deck.** The
+  /// ending crossed after the takeover closed, so no answer mark was set and
+  /// the ask stayed parked; reopening it must not see `sending...` and refuse
+  /// every press.
+  it('clears the sending state when a successful ending crosses a closed takeover', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releaseEnding = (): void => {};
+    let endingCrossed: () => void = () => {};
+    const endingDone = new Promise<void>((resolve) => {
+      endingCrossed = resolve;
+    });
+    let heldEnding = false;
+    shared.connection.dispatch = (command, slot) => {
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (!heldEnding && kind === 'respond_browser_hand_off') {
+        heldEnding = true;
+        return new Promise((resolve) => {
+          releaseEnding = () => {
+            void original(command, slot).then(() => {
+              resolve();
+              endingCrossed();
+            });
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    barAction('Done').click();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent,
+      'precondition: the answer crosses',
+    ).toContain('sending...');
+
+    barAction('back to chat').click();
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the takeover closed while the ending crossed').toBe('closed'),
+    );
+    releaseEnding();
+    await endingDone;
+    // Let the ending's continuation settle before reopening the takeover.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(
+      commands(harness).map((command) => Object.keys(command)[0]),
+      'the ending crossed',
+    ).toEqual(['respond_browser_hand_off']);
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent ?? '',
+      'the reopened deck does not think the old answer is still crossing',
+    ).not.toContain('sending...');
+    const done = barAction('Done');
+    expect(done.disabled, 'and its doors are live again').toBe(false);
+    done.click();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the reopened deck answers the ask',
+      ).toEqual(['respond_browser_hand_off', 'respond_browser_hand_off']),
+    );
+  });
+
   /// **The press is drawn as working while the ending crosses.** The deck
-  /// says `sending...` and holds its actions disabled in place, so the
-  /// focused door is not unmounted and focus stays on it until it resolves.
+  /// says `sending...` and holds its actions disabled in place, moving focus
+  /// off the doomed door to its note field rather than letting it fall to the
+  /// page body.
   it('draws sending and disables the deck actions while Done crosses', async () => {
     const shared = wire();
     const original = shared.connection.dispatch;
@@ -11361,7 +11509,9 @@ describe('the dock', () => {
     expect(line?.textContent, 'the press says it is working').toContain('sending...');
     expect(line?.classList.contains('muted'), 'in the working tone').toBe(true);
     expect(barAction('Done'), 'the pressed door stays mounted').toBe(done);
-    expect(document.activeElement, 'and keeps the focus it had').toBe(done);
+    expect(document.activeElement, 'focus moves off the disabled door to the note field').toBe(
+      field,
+    );
     expect(barAction('Done').disabled, 'Done is disabled in place').toBe(true);
     expect(barAction('Not now').disabled, 'and Not now with it').toBe(true);
     expect(barAction('send feedback').disabled, 'and the feedback door').toBe(true);
