@@ -180,6 +180,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     agent.catalog_scan=debug,\
     forge_userdata::catalog::scan=debug,\
     forge_workspace::output_tail=debug,\
+    forge_workspace::documents=debug,\
     forge_workspace::handoff=debug,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
@@ -531,7 +532,7 @@ mod tests {
         // the sites emit under so renaming that constant cannot leave the
         // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        let cases: [(&str, &str); 25] = [
+        let cases: [(&str, &str); 26] = [
             ("app.input=debug", "input submission records stay readable"),
             ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
             (
@@ -575,6 +576,10 @@ mod tests {
             ("app.lifecycle=debug", "the disabled-server record stays readable"),
             ("llama_cpp_2=error", "llama-cpp's chatter is rejected at the filter"),
             ("llama-cpp-2=error", "and under its hyphenated target spelling too"),
+            (
+                "forge_workspace::documents=debug",
+                "the document hand-off record keeps its directive",
+            ),
         ];
         let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();
         for (target, why) in cases {

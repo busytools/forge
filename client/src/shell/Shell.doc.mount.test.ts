@@ -355,6 +355,65 @@ describe('the document viewer through the shell', () => {
     });
   });
 
+  it('leaves a live panel entry open on its own pop and steps over a stale one', async () => {
+    const forge = await openDocument();
+    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    if (control === null) throw new Error('no narrow comments control');
+    control.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
+    const livePanelState = history.state as Record<string, unknown> | null;
+    expect(livePanelState?.['docPanel'], 'precondition: panel entry').toBe(true);
+    expect(
+      typeof livePanelState?.['docPanelToken'],
+      'precondition: the panel entry carries this open token',
+    ).toBe('string');
+
+    // A nested overlay above the panel pushes its own entry; closing it pops
+    // back onto the live panel entry with the panel's own state current.
+    history.pushState({ nested: true }, '', `${location.pathname}${location.search}`);
+    const back = vi.spyOn(history, 'back').mockImplementation(() => {});
+    history.replaceState(livePanelState, '', `${location.pathname}${location.search}`);
+    dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the live panel stays open').not.toBeNull();
+    expect(back, 'the live panel entry is not stepped over').not.toHaveBeenCalled();
+    expect(get(currentRoute), 'the handoff route is kept').toMatchObject({
+      name: 'doc',
+      path: DOC_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    await forge.barrier();
+    expect(forge.reads, 'the document is not read again').toHaveLength(1);
+
+    // A pop landing on the entry below the panel closes it, leaving no live
+    // panel; a stale marked entry reached afterwards is still stepped over.
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+    dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the panel closed').toBeNull();
+    expect(back, 'closing the panel needed no step-over').not.toHaveBeenCalled();
+
+    history.replaceState(
+      { docPanel: true, docPanelToken: 'old-token' },
+      '',
+      hrefFor({ name: 'doc', slot: SLOT, path: DOC_PATH, reviewable: false }),
+    );
+    dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(back, 'the stale panel entry is stepped over').toHaveBeenCalledTimes(1);
+    expect(get(currentRoute), 'and the route does not move to the stale entry').toMatchObject({
+      name: 'doc',
+      slot: SLOT,
+      path: DOC_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    await forge.barrier();
+    expect(forge.reads, 'and the document is not read again').toHaveLength(1);
+  });
+
   it('steps over a stale panel entry when a later Back reaches it', async () => {
     const forge = await openDocument();
     const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');

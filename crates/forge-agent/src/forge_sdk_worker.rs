@@ -2779,6 +2779,13 @@ pub fn session_conduct_prompt_for_testing() -> &'static str {
     FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
 }
 
+/// The documents-directory prompt template, for a cross-crate test that
+/// checks its placeholder and storage-path spelling over the runtime text.
+#[cfg(any(test, feature = "testing"))]
+pub fn documents_directory_prompt_for_testing() -> &'static str {
+    DOCUMENTS_DIRECTORY_PROMPT
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

@@ -788,7 +788,19 @@ fn external_tag(encoded: &Value) -> String {
 /// Representative stream-json wire frames for the chat payload record,
 /// owned here rather than captured from an external CLI: the socket
 /// re-sends the decoded `Message` unchanged inside `chat_appended`, so
-/// this pins the key set a fold sees for each sampled shape.
+/// this pins the key set a fold sees for every documented wire variant of
+/// `Message` in `crates/forge-primitives/src/messages.rs` (only the
+/// forward-compat `Unknown` fallback is absent, because deserialization
+/// never produces it): the system init, status, commands_changed,
+/// compact_boundary, notification, permission_denied, vcs_state_changed,
+/// code_change_published and hook frames; the task lifecycle
+/// (task_started, task_updated, task_progress, task_notification) and
+/// background_tasks_changed; thinking_tokens, turn_duration, tool_progress,
+/// rate_limit_event, command_lifecycle and stream_event; the result and
+/// error frames; and rich assistant and user content with their tool-use
+/// results (the `subagent_stats` and `toolStats` fields ride the result and
+/// user samples). The floor in this file guards the record's path and key
+/// counts against a dropped sample.
 const CHAT_SAMPLES: &[&str] = &[
     r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"u2","session_id":"s"}"#,
     r#"{"type":"system","subtype":"init","session_id":"s","cwd":"/tmp","tools":["Edit","Read"],"mcp_servers":[],"model":"claude-opus-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY"}"#,
@@ -799,6 +811,48 @@ const CHAT_SAMPLES: &[&str] = &[
     r#"{"type":"result","subtype":"success","duration_ms":42,"duration_api_ms":30,"is_error":false,"num_turns":1,"session_id":"s","total_cost_usd":0.0001,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}"#,
     r#"{"type":"stream_event","uuid":"u1","session_id":"s","event":{"type":"message_start"}}"#,
     r#"{"type":"command_lifecycle","command_uuid":"p1","state":"queued","uuid":"e1","session_id":"s"}"#,
+    // System init with every field family the CLI reports on the wire.
+    r#"{"type":"system","subtype":"init","cwd":"/tmp","session_id":"s","tools":["Bash","Read"],"mcp_servers":[{"name":"probe","status":"connected","source":"sdk"}],"model":"claude-opus-5","permissionMode":"default","slash_commands":["review"],"terminal_slash_commands":["doctor"],"apiKeySource":"none","claude_code_version":"2.1.280","output_style":"default","agents":["general-purpose"],"skills":["workflow-authoring"],"plugins":[{"name":"gopls-lsp","path":"/tmp/plugins/gopls-lsp","source":"gopls-lsp@claude-plugins-official","version":"1.0.0"}],"plugin_errors":[{"plugin":"pensive@claude-night-market","type":"dependency-unsatisfied","message":"Dependency gauntlet is not installed"}],"capabilities":["interrupt_receipt_v1"],"analytics_disabled":true,"product_feedback_disabled":true,"uuid":"u3","memory_paths":{"auto":"/tmp/memory/"},"messaging_socket_path":"/tmp/cc.sock","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required"}"#,
+    // System command reload, compaction, status and stop-hook summary.
+    r#"{"type":"system","subtype":"commands_changed","commands":[{"name":"review","description":"Review the diff","argumentHint":"[pr]","aliases":["rv"],"builtin":true}],"uuid":"u4","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"compact_boundary","session_id":"s","uuid":"u5","compact_metadata":{"trigger":"manual","pre_tokens":13590,"post_tokens":2706,"cumulative_dropped_tokens":10884,"duration_ms":43226,"preserved_segment":{"head_uuid":"h1","anchor_uuid":"a1","tail_uuid":"t1"},"preserved_messages":{"anchor_uuid":"a1","uuids":["u1"],"all_uuids":["u1"]}},"logical_parent_uuid":"p1"}"#,
+    r#"{"type":"system","subtype":"status","status":null,"compact_result":"success","permissionMode":"default","session_id":"s","uuid":"u6"}"#,
+    r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookInfos":[{"command":"echo ok","durationMs":4}],"hookErrors":["hook failed"],"hookAdditionalContext":[],"preventedContinuation":false,"stopReason":"","hasOutput":true,"level":"suggestion","toolUseID":"tu1","parent_tool_use_id":null,"session_id":"s","uuid":"u7"}"#,
+    // Hook progress and response frames.
+    r#"{"type":"system","subtype":"hook_progress","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","stdout":"out","stderr":"err","output":"out","uuid":"u12","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","outcome":"success","exit_code":0,"output":"out","stdout":"out","stderr":"err","uuid":"u13","session_id":"s"}"#,
+    // System notices and state changes.
+    r#"{"type":"system","subtype":"notification","key":"stop-hook-error","text":"Stop hook error occurred","priority":"immediate","session_id":"s","uuid":"u8"}"#,
+    r#"{"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"tu2","decision_reason_type":"other","decision_reason":"Contains simple_expansion","message":"Contains simple_expansion","uuid":"u9","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"vcs_state_changed","kind":"commit","branch":"main","cwd":"/tmp/repo","uuid":"u10","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"code_change_published","provider":"github","url":"https://github.com/example/example/pull/123","repo":"example/example","identifier":"123","action":"created","branch":"main","uuid":"u11","session_id":"s"}"#,
+    // Background tasks and the sub-agent task lifecycle.
+    r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"t1","task_type":"local_bash","description":"sleep 30"}],"uuid":"u14","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"task_started","task_id":"t1","tool_use_id":"tu1","description":"Run slow counting bash loop","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":1,"task_type":"local_agent","workflow_name":"ping-pong","prompt":"Run a loop","uuid":"u15","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"task_updated","task_id":"t1","patch":{"status":"killed","end_time":1790162601791},"uuid":"u16","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"task_progress","task_id":"t1","tool_use_id":"tu1","description":"PingPong: ping","usage":{"total_tokens":11046,"tool_uses":0,"duration_ms":987},"last_tool_name":"ping","summary":"Fan out two agents","subagent_type":"workflow","workflow_progress":[{"type":"workflow_phase","index":1,"title":"PingPong"},{"type":"workflow_agent","index":1,"label":"ping","phaseIndex":1,"phaseTitle":"PingPong","agentId":"a1","model":"deepseek-v4.1-flash","state":"done","startedAt":1790163761252,"queuedAt":1790163761251,"attempt":1,"promptPreview":"Return ping","promptFramed":true,"lastProgressAt":1790163761300,"resultPreview":"\"ping\"","tokens":12,"toolCalls":1,"durationMs":100}],"uuid":"u17","session_id":"s"}"#,
+    r#"{"type":"system","subtype":"task_notification","task_id":"t1","status":"completed","output_file":"/tmp/out.txt","summary":"done","uuid":"u18","session_id":"s","tool_use_id":"tu1","usage":{"total_tokens":11046,"tool_uses":0,"duration_ms":987}}"#,
+    // Thinking-token estimate and tool-progress heartbeat frames.
+    r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50,"session_id":"s","uuid":"u19","user_message_uuid":"p1"}"#,
+    r#"{"type":"tool_progress","tool_use_id":"call_1-heartbeat-0","tool_name":"Bash","parent_tool_use_id":"call_1","elapsed_time_seconds":30,"heartbeat":true,"session_id":"s","uuid":"u20"}"#,
+    // Rate-limit snapshot with both unified windows.
+    r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1790168400,"rateLimitType":"five_hour","overageStatus":"allowed","overageResetsAt":1790812800,"isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.51,"resetsAt":1790168400},"seven_day":{"utilization":0.08,"resetsAt":1790179200}}},"uuid":"u21","session_id":"s"}"#,
+    // Assistant envelope with every content block family and tool input key.
+    r#"{"type":"assistant","message":{"id":"msg_1","role":"assistant","model":"claude-opus-5","type":"message","provider":"firstParty","container":null,"context_management":null,"diagnostics":null,"input_transformations":[],"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"usage":{"input_tokens":5,"output_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[{"input_tokens":2,"output_tokens":642,"cache_read_input_tokens":14984,"cache_creation_input_tokens":353,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":353},"type":"message","model":null}],"output_tokens_details":{"thinking_tokens":254},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","speed":"standard"},"content":[{"type":"text","text":"Checking the repo.","citations":[]},{"type":"thinking","thinking":"Let me check.","signature":"sig-1"},{"type":"redacted_thinking","data":"opaque"},{"type":"tool_use","id":"tu_bash","name":"Bash","input":{"command":"ls","description":"List files","timeout":120000,"run_in_background":true},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_edit","name":"Edit","input":{"file_path":"/tmp/a.rs","old_string":"a","new_string":"b","replace_all":false},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_write","name":"Write","input":{"file_path":"/tmp/b.rs","content":"fn main() {}","_redacted":true},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_ask","name":"AskUserQuestion","input":{"questions":[{"question":"Which colour?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}]}]},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_skill","name":"Skill","input":{"skill":"workflow-authoring","args":"minimal"},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_search","name":"ToolSearch","input":{"query":"select:BashOutput","max_results":3},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_plan","name":"ExitPlanMode","input":{"plan":"Add a TODO","planFilePath":"/tmp/plan.md"},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_agent","name":"mcp__forge__agents__spawn","input":{"label":"reviewer","charter":"You are terse.","subagent_type":"general-purpose","prompt":"Review","run_in_background":false},"caller":{"type":"direct"}},{"type":"tool_use","id":"toolu_01UCpUph7upKdPgdHR6evy3X","name":"Monitor","input":{"description":"watch","command":"sleep 1","timeout_ms":60000},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_tell","name":"mcp__forge__agents__send_message","input":{"org":"TestOrg","project":"forge","label":"beta","message":"hello","name":"beta"},"caller":{"type":"direct"}},{"type":"tool_use","id":"tu_workflow","name":"Workflow","input":{"script":"export const meta = {};","name":"ping-pong"},"caller":{"type":"direct"}}]},"session_id":"s","parent_tool_use_id":null,"uuid":"u22","timestamp":"2026-12-21T00:00:00.000Z","request_id":"req_1","apiBlockIndex":0,"effort":"high","perTurnEffort":null,"user_message_uuid":"p1","user_message_uuids":["p1"],"tool_use_meta":[{"id":"tu1","display_name":"Bash","server_display_name":"bash"}],"wire_tool_inputs":{"toolu_01UCpUph7upKdPgdHR6evy3X":{"command":"sleep 1","description":"watch","timeout_ms":60000}},"subagent_type":"general-purpose","task_description":"do the task"}"#,
+    // Extended result with model usage, permission denials, sub-agent stats
+    // and every timing and accounting extra.
+    r#"{"type":"result","subtype":"success","session_id":"s","is_error":false,"num_turns":3,"duration_ms":1000,"duration_api_ms":800,"stop_reason":"end_turn","total_cost_usd":0.0876625,"usage":{"input_tokens":6,"output_tokens":1016,"cache_creation_input_tokens":4173,"cache_read_input_tokens":41005,"cache_creation":{"ephemeral_1h_input_tokens":4173,"ephemeral_5m_input_tokens":0},"inference_geo":"not_available","iterations":[{"input_tokens":2,"output_tokens":642,"cache_read_input_tokens":14984,"cache_creation_input_tokens":353,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":353},"type":"message","model":null}],"output_tokens_details":{"thinking_tokens":254},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","speed":"standard"},"result":"Done.","structured_output":{"answer":42},"modelUsage":{"claude-opus-5[1m]":{"inputTokens":6,"outputTokens":1016,"cacheReadInputTokens":41005,"cacheCreationInputTokens":4173,"webSearchRequests":0,"costUSD":0.0876625,"contextWindow":1000000,"maxOutputTokens":64000,"thinkingTokens":254,"canonicalModel":"claude-opus-5","provider":"firstParty","costBasis":"list"}},"permission_denials":[{"tool_name":"Read","tool_use_id":"tu_r","tool_input":{"file_path":"/tmp/a.txt"}},{"tool_name":"Bash","tool_use_id":"tu_b","tool_input":{"command":"ls","description":"List"}},{"tool_name":"ExitPlanMode","tool_use_id":"tu_p","tool_input":{"plan":"Add a TODO","planFilePath":"/tmp/plan.md"}},{"tool_name":"Write","tool_use_id":"tu_w","tool_input":{"content":"x"}}],"errors":[],"uuid":"u23","terminal_reason":"completed","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","subagent_stats":{"spawned":0,"requested":{"background":0,"foreground":0,"unset":0},"started_in_background":0,"max_depth":0,"spawned_by_subagents":0,"completed":0,"failed":0,"killed":{"parent":0,"user":0,"system":0},"refused":{"depth_limit":0,"concurrency_limit":0,"budget":0},"by_type":{}},"api_error_status":null,"result_index":0,"queued_turn_count":0,"origin":{"kind":"task-notification"},"local_command":"compact","request_sent_wall_ms":1793247290617,"first_content_frame_ms":1585,"time_to_request_ms":21,"ttft_ms":2991,"ttft_stream_ms":1584,"user_message_uuid":"p1","user_message_uuids":["p1"]}"#,
+    // Rich user turn with image content and the union of tool-use result
+    // shapes across file, git, question, stats and usage payloads.
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":[{"type":"text","text":"ok","tool_name":"Bash"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"},"tool_name":"Read"}],"is_error":false},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"hello"}]},"session_id":"s","parent_tool_use_id":null,"uuid":"p2","timestamp":"2026-12-21T00:00:00.000Z","tool_result_meta":[{"id":"tu1","non_execution_kind":"permission-rule"}],"subagent_type":"general-purpose","task_description":"do the task","tool_use_result":{"status":"completed","prompt":"Run echo","agentId":"a1","agentType":"general-purpose","harnessNoteCount":0,"harnessTailCount":0,"harnessSectionHash":"966a","content":[{"type":"text","text":"ok"}],"resolvedModel":"claude-opus-5[1m]","totalDurationMs":3160,"totalTokens":11010,"totalToolUseCount":1,"usage":{"input_tokens":2,"cache_creation_input_tokens":683,"cache_read_input_tokens":10294,"output_tokens":31,"output_tokens_details":{"thinking_tokens":0},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":683},"inference_geo":"not_available","iterations":[{"input_tokens":2,"output_tokens":31,"cache_read_input_tokens":10294,"cache_creation_input_tokens":683,"cache_creation":{"ephemeral_5m_input_tokens":683,"ephemeral_1h_input_tokens":0},"type":"message","model":null}],"speed":"standard"},"toolStats":{"readCount":0,"searchCount":0,"bashCount":1,"editFileCount":0,"linesAdded":0,"linesRemoved":0,"otherToolCount":0},"stdout":"ok","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bm16n672t","isAsync":false,"description":"Run echo","outputFile":"/tmp/out.txt","canReadOutputFile":true,"filePath":"/tmp/a.txt","matches":[],"originalFile":null,"structuredPatch":[],"success":true,"userModified":false,"commandName":"workflow-authoring","query":"select:BashOutput","persistent":false,"timeoutMs":60000,"total_deferred_tools":11,"type":"text","file":{"base64":"AAAA","content":"line\n","type":"image/png","filePath":"/tmp/a.txt","numLines":4,"originalSize":68,"startLine":1,"totalLines":4,"dimensions":{"originalWidth":1,"originalHeight":1,"displayWidth":1,"displayHeight":1}},"gitOperation":{"branch":{"action":"rebased","ref":"main"},"commit":{"branch":"topic2","kind":"committed","sha":"41ede84"},"pr":{"action":"created","number":123,"url":"https://github.com/example/example/pull/123"},"push":{"branch":"main"}},"questions":[{"question":"Which colour do you prefer?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}]}],"answers":{"Which colour do you prefer?":""},"annotations":{"Which colour do you prefer?":{"notes":"test feedback"}},"summary":"done","runId":"wf_1","scriptPath":"/tmp/wf.js","taskId":"t1","taskType":"local_workflow","transcriptDir":"/tmp/tr","workflowName":"ping-pong"}}"#,
+    // Array-form tool-use result with the replay and synthetic markers.
+    r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]},"session_id":"s","parent_tool_use_id":null,"uuid":"p3","timestamp":"2026-12-21T00:00:00.000Z","isReplay":false,"isSynthetic":true,"tool_use_result":[{"type":"text","text":"ok"}]}"#,
+    // Turn-duration summary and the CLI's fatal error frame: the two
+    // remaining documented wire variants. `uuid` is required on
+    // `turn_duration`; without it the untagged system repr falls back to the
+    // generic shape instead of `Message::TurnDuration`.
+    r#"{"type":"system","subtype":"turn_duration","session_id":"s","uuid":"u24","durationMs":42,"messageCount":3}"#,
+    r#"{"type":"error","error":"boom","session_id":"s"}"#,
 ];
 
 /// One decoded wire message, for the sample that stands for the chat
@@ -2931,9 +2985,9 @@ fn floors(built: &Contract) -> Result<(), String> {
     // A floor, not just non-zero: losing a sample (the hook_started frame
     // that keeps the hook keys pinned, for one) would otherwise shrink the
     // record with nothing red. Raise the floor when the sample set grows.
-    if built.chat_paths < 8 || built.chat_keys < 52 {
+    if built.chat_paths < 72 || built.chat_keys < 488 {
         return Err(format!(
-            "the chat record carries {} paths and {} keys, fewer than the 8 paths and 52 keys \
+            "the chat record carries {} paths and {} keys, fewer than the 72 paths and 488 keys \
              the sample set covers, so a sample was dropped and its record coverage went with \
              it",
             built.chat_paths, built.chat_keys,
@@ -2960,7 +3014,7 @@ fn floors(built: &Contract) -> Result<(), String> {
     Ok(())
 }
 
-/// The floor's own red path: a record below the 8-path or 52-key minimum is
+/// The floor's own red path: a record below the 72-path or 488-key minimum is
 /// refused, so a flipped comparison or a dropped term cannot pass quietly.
 #[test]
 fn the_chat_floor_refuses_a_shrunk_record() {
@@ -2974,17 +3028,17 @@ fn the_chat_floor_refuses_a_shrunk_record() {
         chat_nulls: 0,
         chat_empty_arrays: 0,
     };
-    let paths_err = floors(&record(7, 52)).expect_err("7 paths is below the 8-path floor");
+    let paths_err = floors(&record(71, 488)).expect_err("71 paths is below the 72-path floor");
     assert!(
-        paths_err.contains("7 paths") && paths_err.contains("8 paths"),
+        paths_err.contains("71 paths") && paths_err.contains("72 paths"),
         "the error names both counts: {paths_err}"
     );
-    let keys_err = floors(&record(8, 51)).expect_err("51 keys is below the 52-key floor");
+    let keys_err = floors(&record(72, 487)).expect_err("487 keys is below the 488-key floor");
     assert!(
-        keys_err.contains("51 keys") && keys_err.contains("52 keys"),
+        keys_err.contains("487 keys") && keys_err.contains("488 keys"),
         "the error names both counts: {keys_err}"
     );
-    assert!(floors(&record(8, 52)).is_ok(), "the floor itself is accepted");
+    assert!(floors(&record(72, 488)).is_ok(), "the floor itself is accepted");
 }
 
 /// Which lines moved, so a failure names the field rather than the file.

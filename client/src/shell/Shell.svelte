@@ -15,6 +15,7 @@
     serverParameter,
   } from '../connect/remembered';
   import { watchHome, type HomeRead } from '../home/live';
+  import { isLiveDocPanelState } from '../doc/panel-owner';
   import { watchVaultEnrolment } from '../biometric/vault-enrolment';
   import { askState, deliverAsk, deliverWait, rising, waitsRising, waitRows } from '../notify';
   import { rememberBoot } from '../composer/landing';
@@ -304,13 +305,12 @@
     // sits at the document's address, and re-parsing it would drop the
     // hand-off the viewer is already showing.
     const restore = () => {
-      // A document panel entry the viewer left behind is stepped over: when
-      // the route moved while the panel was open its entry stayed buried at
-      // the document's URL, and popping onto it later must not stop the
-      // reader on a phantom document entry or mount a read-only viewer. A
-      // live panel's own close pops back to the entry below this one, whose
-      // state is not the panel's, so only a stale entry reaches this branch.
-      if (isDocPanelState(history.state)) {
+      // A document panel entry is stepped over only when no live viewer owns
+      // it: a stale entry the viewer left buried when the route moved, or an
+      // older panel entry a later open pushed over. A nested overlay closing
+      // pops back onto the live panel entry, and the mounted viewer owns it,
+      // so the page must not step off it or drop the panel.
+      if (isDocPanelState(history.state) && !isLiveDocPanelState(history.state)) {
         history.back();
         return;
       }

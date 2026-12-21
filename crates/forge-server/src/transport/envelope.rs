@@ -539,8 +539,9 @@ pub enum ClientMessage {
     ///
     /// `path` resolves against the seat's working directory, under one of
     /// its project's configured `document_roots` entries, or under the
-    /// project's derived documents directory - the three accepted roots in
-    /// the protocol 61 shape. `reviewable` is what the hand-off asked for -
+    /// seat's documents root (the remembered launch root when present, else
+    /// the project's live derived root) - the three accepted roots in the
+    /// protocol 61 shape. `reviewable` is what the hand-off asked for -
     /// the hand-off's own fact, refused on a PDF because that kind can
     /// never carry a review. Whether the DOCUMENT is reviewable is the
     /// read's own answer, not this flag's echo. The answer is a

@@ -387,15 +387,17 @@ impl ViewSurface {
 
     /// One document for a viewer's route: read out of the seat's own
     /// working tree, its project's configured `document_roots`, or the
-    /// project's derived documents directory.
+    /// seat's documents root.
     ///
     /// `path` resolves against the session's working directory and
     /// `reviewable` is what the hand-off flagged; both go to the read in
     /// `forge_env::documents`, whose refusals are the sentences a
-    /// route draws and a refused hand-off returns. The seat's cwd, its
-    /// project's `document_roots` and its derived documents directory come
-    /// from one `document_access_for_session` snapshot, so a reload cannot
-    /// pair one generation's cwd with another's roots, and a document the
+    /// route draws and a refused hand-off returns. The seat's cwd and its
+    /// project's configured `document_roots` come from one
+    /// `document_access_for_session` snapshot, so a reload cannot pair one
+    /// generation's cwd with another's configured roots, while the seat's
+    /// documents root prefers the root remembered from its launch stamp and
+    /// only falls back to that snapshot's live derived root. A document the
     /// hand-off accepted opens here too. The read is blocking (a file off
     /// disk), so a caller offloads it rather than running it in a handler.
     pub fn read_document(
@@ -957,7 +959,7 @@ mod tests {
     }
 
     /// The viewer's route resolves a relative path under the seat's derived
-    /// documents directory too, the same way the hand-off read does.
+    /// documents root too, the same way the hand-off read does.
     #[test]
     fn the_viewer_route_reads_a_relative_document_under_the_derived_documents_root() {
         let tree = tempfile::tempdir().expect("tempdir");

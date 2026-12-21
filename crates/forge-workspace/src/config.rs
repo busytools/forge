@@ -1147,12 +1147,18 @@ pub(crate) struct LoadedProject {
     /// (e.g. `~/Projects/forge` with `~` un-expanded). Use `path` for
     /// filesystem access; this for human-readable output.
     pub display_path: String,
-    /// The catalog key for the project's path, resolved once at load
-    /// (canonicalized from the longest existing ancestor when the
-    /// directory is not there yet, so a later-appearing directory still
-    /// resolves to the same key, and sanitized the way the CLI's project
-    /// keys are). Documents resolution joins on this instead of
-    /// canonicalizing on every read.
+    /// The project's load-time catalog identity: the key resolved from
+    /// `path` at load (canonicalized from the longest existing ancestor
+    /// when the directory is not there yet, and sanitized the way the
+    /// CLI's project keys are), used as the view key, for thread rows and
+    /// by `project_for_key`. This key is stable for an ordinary missing
+    /// directory tail under an existing (possibly symlinked) ancestor and
+    /// for a `..` remainder, which is resolved lexically at load; a
+    /// dangling symlink whose target appears after load keys to the target
+    /// instead. Catalog reads and records, every new launch stamp, and
+    /// unstamped seats resolve the live key from `path` for that case,
+    /// while a seat already launched keeps the remembered launch root its
+    /// prompt named.
     pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
@@ -1482,26 +1488,22 @@ pub(crate) enum GatewayEnvLayer {
 pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
     [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
 
-/// The catalog key for a configured project path, stable across the
-/// directory appearing after load: canonicalize the longest existing
-/// ancestor and append the missing tail, lexically normalized, before
-/// deriving the key, so a path whose ancestor is a symlink (`/tmp` ->
-/// `/private/tmp`) hashes the same now as `project_key_for_directory` will
-/// once the directory exists. A path that already exists canonicalizes
-/// whole.
-fn project_key_for_project_path(path: &Path) -> String {
+/// The catalog key for a configured project path: canonicalize the longest
+/// existing ancestor and resolve the remainder against it, so an ordinary
+/// missing directory tail under an existing (possibly symlinked) ancestor
+/// (`/tmp` -> `/private/tmp`) hashes the same now as
+/// `project_key_for_directory` will once the directory exists. A `..`
+/// remainder is resolved lexically against that ancestor, so it already
+/// matches its target. A path that already exists canonicalizes whole. The
+/// stability does not extend to a dangling symlink: once its target
+/// appears the path canonicalizes to the target's key, so callers needing
+/// the current key resolve it live.
+pub(crate) fn project_key_for_project_path(path: &Path) -> String {
     let resolved = path.ancestors().find_map(|ancestor| {
         let canonical = ancestor.canonicalize().ok()?;
         match path.strip_prefix(ancestor) {
             Ok(remainder) if remainder.as_os_str().is_empty() => Some(canonical),
-            Ok(remainder) => {
-                let remainder = normalized_remainder(remainder);
-                if remainder.as_os_str().is_empty() {
-                    Some(canonical)
-                } else {
-                    Some(canonical.join(remainder))
-                }
-            }
+            Ok(remainder) => Some(resolved_project_path(&canonical, remainder)),
             Err(_) => None,
         }
     });
@@ -1509,12 +1511,13 @@ fn project_key_for_project_path(path: &Path) -> String {
     forge_userdata::catalog::scan::project_key_for_directory(Some(&resolved.to_string_lossy()))
 }
 
-/// Normalize the part of a path below its longest existing ancestor
-/// lexically: drop `.` and pop `..` against the preceding remainder
-/// component, never climbing past the canonical ancestor it is joined to,
-/// so `/a/b/../c` names `/a/c` whether or not `/a/b` exists yet.
-fn normalized_remainder(remainder: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
+/// Resolve the part of a path below its longest existing ancestor against
+/// that canonical ancestor: drop `.`, pop the preceding component for
+/// `..` (climbing into the canonical path, never above its root), so
+/// `/base/a/m/../../proj` with `a` present and `m` absent names
+/// `/base/proj`.
+fn resolved_project_path(canonical: &Path, remainder: &Path) -> PathBuf {
+    let mut out = canonical.to_path_buf();
     for part in remainder.components() {
         match part {
             std::path::Component::CurDir => {}
@@ -2285,6 +2288,33 @@ provider = "anthropic"
             project_key_for_project_path(&dotted),
             expected,
             "and a `.` component drops out of the remainder",
+        );
+    }
+
+    /// A `..` remainder that climbs above the longest existing ancestor
+    /// pops the canonical ancestor's last component instead of an empty
+    /// buffer: with `/base/a` present and `/base/a/m` absent,
+    /// `/base/a/m/../../proj` names `/base/proj`.
+    #[test]
+    fn project_key_resolves_a_dotdot_remainder_above_the_existing_ancestor() {
+        let dir = tempdir().expect("tempdir");
+        let base = dir.path().canonicalize().expect("canonical");
+        let anchor = base.join("a");
+        fs::create_dir_all(&anchor).expect("anchor dir");
+        let spelled = anchor.join("m").join("..").join("..").join("proj");
+        assert!(!anchor.join("m").exists(), "the middle directory is absent at load");
+        let intended = base.join("proj");
+        let intended_key = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            intended.to_string_lossy().as_ref(),
+        ));
+        let climbed_wrong = forge_userdata::catalog::scan::project_key_for_directory(Some(
+            anchor.join("proj").to_string_lossy().as_ref(),
+        ));
+        assert_ne!(intended_key, climbed_wrong, "the fixture separates the two keys");
+        assert_eq!(
+            project_key_for_project_path(&spelled),
+            intended_key,
+            "a `..` past the remainder pops the canonical ancestor, not an empty buffer",
         );
     }
 
