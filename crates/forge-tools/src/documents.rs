@@ -4,16 +4,18 @@
 //! conversation.
 //!
 //! **The tool answers at the reader's decision, like the browser hand-off.**
-//! The call parks on the ask - **open** or **not now** - and the viewer's
+//! The call parks on the ask and answers when the reader decides:
 //! **approve** or **feedback** releases it with the decision, the note and
-//! the review the finish filed; a review the reader leaves
-//! is filed under the document's own scope and named in the answer, so the
-//! agent reads it back like any review. A session spawned without the
+//! the review the finish filed; a review the reader leaves is filed under
+//! the document's own scope and named in the answer, so the agent reads it
+//! back like any review. **Not now** releases it with the reader's decline.
+//! A bare open is not an answer: a reader who opens the document and
+//! decides nothing leaves the call parked. A session spawned without the
 //! `review` family still hands off, but its description and answer name the
 //! family it lacks instead of telling it to call a tool it does not have.
-//! `NotNow` ends the call with the reader's decline. A detached client - or
-//! no client at all - leaves the call parked, and the ask is re-readable
-//! when a client returns; only the waiter's own drop abandons it.
+//! A detached client - or no client at all - leaves the call parked, and
+//! the ask is re-readable when a client returns; the call is abandoned only
+//! when the session waiting on it goes away before an answer.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
 //! hand a document out of its session tree, its project documents
