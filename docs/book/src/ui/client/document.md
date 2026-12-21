@@ -454,9 +454,9 @@ terminal's own drop is the model** for the line it leaves: the same one-line
 drop, `Review #N ready on the document`, goes into the chat, with the
 document's scope named - so the reader sees the drop in the conversation and
 the agent hears it. The line names no review tool and promises no answer
-that follows. A refusal files nothing and answers nothing: the call stays
-parked, the drafts stay where they were, and the refusal's words are what
-the page draws.
+that follows. A refusal files nothing and answers nothing: a deep link has
+no call to leave parked, the drafts stay where they were, and the `done (n)`
+row stays to press again.
 
 ## The states the page can be in
 
