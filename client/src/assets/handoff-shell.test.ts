@@ -167,4 +167,32 @@ describe('the shared hand-off shell', () => {
       'the coarse comment-action rule sits before the base rule it must override',
     ).toBeGreaterThan(RULES.indexOf(baseRule('.rv-a')));
   });
+
+  it('keeps the mark and title on one row in the narrow parked document bar', () => {
+    const narrow = '@media (pointer: coarse), (max-width: 560px)';
+    const titles = RULES.filter((rule) => rule.selector === '.hf-title' && rule.media === narrow);
+    expect(titles.length, 'the narrow bar has no title rule').toBe(1);
+    const title = titles[0];
+    expect(title?.body, 'the narrow title keeps its auto basis and wraps off the mark row').toMatch(
+      /(?:^|[;{])\s*flex:\s*1 1 0\s*;/,
+    );
+    expect(title?.body, 'the narrow title cannot shrink to share its row').toMatch(
+      /(?:^|[;{])\s*min-width:\s*0\s*;/,
+    );
+
+    const narrowRule = (selector: string): string => {
+      const found = RULES.filter((rule) => rule.selector === selector && rule.media === narrow);
+      expect(found.length, `the narrow bar has no rule for ${selector}`).toBe(1);
+      return found[0]?.body ?? '';
+    };
+    expect(narrowRule('.hf-sub'), 'the subtitle lost its full row').toMatch(
+      /flex-basis:\s*100%;\s*order:\s*8;/,
+    );
+    expect(narrowRule('.hf-state'), 'the state lost its full row').toMatch(
+      /order:\s*9;\s*flex-basis:\s*100%;/,
+    );
+    expect(narrowRule('.hf-acts'), 'the actions lost their full row').toMatch(
+      /flex-basis:\s*100%;\s*order:\s*10;/,
+    );
+  });
 });
