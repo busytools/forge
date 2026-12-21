@@ -1835,6 +1835,10 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
   font: inherit; font-size: 13.5px; }
 .hf-field.typed { color: var(--text); }
+/* The hint takes the theme's quietest ink rather than the UA's default gray,
+   which measures 4.10:1 on the field's `--s1` ground; `--dim` clears AA at
+   4.87:1 there. */
+.hf-field::placeholder { color: var(--dim); }
 .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
   background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
   flex: none; }
@@ -5169,6 +5173,9 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   color: var(--text); border: 1px solid var(--ctl); border-radius: 7px;
   font-family: var(--ui); font-size: var(--fs-base); padding: 6px 8px; resize: vertical; }
 .rv-txarea:focus { outline: none; border-color: var(--accent); }
+/* The UA's placeholder gray fails AA on the box's `--s1` ground (4.10:1);
+   `--dim` clears it at 4.87:1. */
+.rv-txarea::placeholder { color: var(--dim); }
 /* The comment box holds a take's settings panel, so it is the card the panel
    hangs off - the composer's own arrangement, over a box of this page's. */
 .rv-thread.comment { position: relative; }
@@ -5544,6 +5551,9 @@ details[open] > summary .arw { opacity: 1; }
   background: var(--bg); color: var(--text); border: 1px solid var(--ctl);
   border-radius: var(--r); padding: 8px 10px; font-family: var(--ui);
   font-size: var(--fs-base); }
+/* The UA's placeholder gray fails AA on the composer's `--bg` ground (4.42:1);
+   `--dim` clears it at 5.26:1. */
+.doc-page .doc-compose textarea::placeholder { color: var(--dim); }
 .doc-page .doc-compose-acts { display: flex; gap: 8px; justify-content: flex-end; }
 /* The mic sits where the composer's does: at the far end of the controls. */
 .doc-page .doc-compose-acts .mic { margin-left: auto; }
