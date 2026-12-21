@@ -141,11 +141,10 @@ the path's extension, so the refusal happens on the read before any viewer
 draws it: an address read back from the URL carries no `reviewable` flag,
 and the viewer asks with `reviewable: true` only when the route came from an
 ask's Open, which a PDF hand-off can never carry. A
-PDF rides the platform's own viewer: WKWebView renders one natively (the
-desktop app; measured), every browser does (Chromium measured), and the
-Android WebView is the one surface with no PDF viewer of its own, where
-pdf.js draws the pages from the same bytes the read answered with. Safari
-is the same WebKit engine that was measured; Firefox ships its own pdf.js.
+PDF rides the platform's own viewer: the desktop app's WKWebView and every
+browser render one natively, and the Android WebView is the one surface with
+no PDF viewer of its own, where pdf.js draws the pages from the same bytes
+the read answered with. Safari uses WebKit; Firefox ships its own pdf.js.
 
 **Markdown keeps raw HTML off (`html: false`).** The chat's `markdown-it`
 configuration is unchanged, so markup inside a `.md` document never reaches
@@ -245,16 +244,16 @@ document's tokens - `--doc-text` to `--text`, `--doc-muted` to `--muted`,
 `table`, and the `[data-forge-active]` outline (2px solid `--doc-accent`,
 2px offset). The design style follows, then author CSS, so the author's
 equal-specificity rules win. Every style is a `<style>` element built in the
-client, so a future web CSP needs `style-src 'unsafe-inline'` for this
-surface.
+client, so any CSP over this page must allow `style-src 'unsafe-inline'` for
+it.
 
 **The viewer ships a design layer for the `d-*` vocabulary.** The style stack
 is the app style, then `DESIGN_STYLE`, then the author's CSS. The design
 layer's selectors are class-only - every selector names a `.d-` class, with no
 bare element selector, no `url(`, no `@import`, no host selector and no
-backslash - so a document using none of the classes renders exactly as it
-did before, and the layer passes the same style-safety checks as author CSS.
-Author CSS follows it and still wins.
+backslash - so a document using none of the classes is unaffected by it, and
+the layer passes the same style-safety checks as author CSS. Author CSS
+follows it and still wins.
 
 The vocabulary, every class styled from the theme tokens with zero author CSS:
 
@@ -446,7 +445,7 @@ land at the end of the box that was open when the take settled, read off the
 seat's record. The comment composer is the exception to a closed box: words
 submitted before the reader closed it reopen the box at the row and line
 that began the take, where the reader sees them. The edit and feedback boxes
-no longer draw once closed, so their words are dropped rather than written
+are drawn only while open, so their words are dropped rather than written
 where the reader is not, and a notice about a take this page never watched
 is not placed at all. The push-to-talk key is honoured while a box is open,
 the same press and release the composer's box reads.
