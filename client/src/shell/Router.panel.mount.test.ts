@@ -77,6 +77,7 @@ function live(): { connection: Connection; say: (message: ServerMessage) => void
       onBrowserRole: quiet,
       onProfilesChanged: quiet,
       takeBrowserRole: () => {},
+      onAsk: quiet,
       onMessage: (fn: (message: ServerMessage) => void) => {
         listeners.add(fn);
         return () => {

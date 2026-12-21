@@ -74,6 +74,7 @@ export function refusingConnection(
     browserFileAnswer: refuse,
     onBrowserFrame: refuse,
     onMessage: refuse,
+    onAsk: refuse,
     onStatus: refuse,
     store: refuse,
     settings: refuse,
@@ -90,14 +91,16 @@ export function refusingConnection(
 
 /**
  * A connection the server render never reaches: the session page subscribes
- * in an effect, and `render` from `svelte/server` runs none. Every method
- * throws so a page that did reach it fails loudly rather than drawing on
- * nothing.
+ * in an effect, and `render` from `svelte/server` runs none.
+ *
+ * Every method throws so a page that did reach it fails loudly rather than
+ * drawing on nothing, except the three readings that answer an idle link
+ * rather than refusing the page: `serverProtocol`, which the rail's footer
+ * reads as it renders, and `lastHeard` and `onHeard`, which the shell's
+ * silence line seeds and watches the link's inbound clock through.
  */
 export function untouched(): Connection {
   return refusingConnection('the server render reached the connection', {
-    // The rail's footer reads the protocol pair as it RENDERS, so this one
-    // answers: refusing it would be refusing the page, not the connection.
     serverProtocol: () => PROTOCOL_VERSION,
     lastHeard: () => null,
     onHeard: () => () => {},
@@ -122,6 +125,7 @@ export function connectionStub(): Connection {
       dispatch: () => Promise.resolve(null),
       more: () => false,
       onMessage: quiet,
+      onAsk: quiet,
       onStatus: (fn: (status: ConnectionStatus) => void) => {
         fn('open');
         return () => {};

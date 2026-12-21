@@ -62,6 +62,7 @@ it('draws the patches the seat could not place, and says it is catching up', () 
       frame: () => false,
       browserInput: () => false,
       onBrowserFrame: quiet,
+      onAsk: quiet,
       onMessage: (fn: (message: ServerMessage) => void) => {
         listeners.add(fn);
         return () => {

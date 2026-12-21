@@ -60,6 +60,7 @@ function connection(): Connection {
     release: () => {},
     dispatch: () => Promise.resolve(null),
     onMessage: () => () => {},
+    onAsk: () => () => {},
     onStatus: () => () => {},
     settings: () => null,
     serverProtocol: () => PROTOCOL_VERSION,

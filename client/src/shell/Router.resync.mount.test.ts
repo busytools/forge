@@ -79,6 +79,7 @@ describe('the return probe, mounted', () => {
         frame: () => false,
         browserInput: () => false,
         onBrowserFrame: quiet,
+        onAsk: quiet,
         onMessage: (fn: (message: ServerMessage) => void) => {
           listeners.add(fn);
           return () => {

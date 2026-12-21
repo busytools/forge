@@ -147,6 +147,7 @@ function connection(): Connection {
     dispatch: () => null,
     more: () => false,
     onMessage: quiet,
+    onAsk: quiet,
     onStatus: (fn: (status: ConnectionStatus) => void) => {
       fn('open');
       return () => {};
