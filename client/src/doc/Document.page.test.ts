@@ -5079,6 +5079,34 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  /** **A link inside an HTML target is the link's.** A press on it navigates
+   *  and opens no composer over it; a press on the paragraph itself still
+   *  opens its composer. The sanitizer strips a fragment-only href from an
+   *  anchor, leaving an inert `<a>` that the click guard does not treat as a
+   *  link, so the live link the guard protects is an absolute one. */
+  it('leaves a link inside an HTML target alone', () => {
+    mountHtml('<p data-anchor="p"><a href="https://example.com/x">link</a> words</p>');
+    const link = shadowRoot().querySelector('a');
+    expect(link?.getAttribute('href'), 'the link survives the sanitizer').toBe(
+      'https://example.com/x',
+    );
+    link?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the link press opens no composer',
+    ).toBeNull();
+
+    const para = shadowRoot().querySelector('p');
+    expect(para, 'the anchored paragraph rendered').not.toBeNull();
+    para?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'a press on the paragraph opens its composer',
+    ).not.toBeNull();
+  });
+
   it('opens the composer from the + door of a target', () => {
     mountHtml(SAMPLE_HTML);
 
