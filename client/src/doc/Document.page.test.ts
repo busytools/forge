@@ -2679,6 +2679,15 @@ describe('the hand-off answers', () => {
     page.submitAnswer = { body: { id: 'r1', number: 1, summary: null, created_at: 'x' } };
     release();
     await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some((command) => {
+          const nudge = command['prompt_under'] as { text?: unknown } | undefined;
+          return typeof nudge?.text === 'string' && nudge.text.includes('Review #1');
+        }),
+        'the moved filing lands and announces Review #1',
+      ).toBe(true);
+    });
     flushSync();
 
     buttonByText('Approve').click();
