@@ -2173,9 +2173,7 @@ describe('the hand-off answers', () => {
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
       const line = document.querySelector('.hf-ask .hf-line');
-      expect(line?.textContent ?? '', 'the deck says the press is working').toContain(
-        'sending...',
-      );
+      expect(line?.textContent ?? '', 'the deck says the press is working').toContain('sending...');
       expect(line?.classList.contains('muted'), 'in the quiet working tone').toBe(true);
       expect(buttonByText('Not now').disabled, 'and the press is held').toBe(true);
 
@@ -2296,10 +2294,7 @@ describe('the hand-off answers', () => {
     field.value = 'a note';
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
-    expect(
-      document.querySelector('.hf-ask .hf-line'),
-      'the old answer refusal is gone',
-    ).toBeNull();
+    expect(document.querySelector('.hf-ask .hf-line'), 'the old answer refusal is gone').toBeNull();
   });
 
   /** **Not now sends the words that changed.** A refusal keeps the note, and
@@ -2365,10 +2360,7 @@ describe('the hand-off answers', () => {
       buttonByText('Approve').click();
       await vi.advanceTimersByTimeAsync(0);
       flushSync();
-      expect(
-        document.querySelector('.doc-left'),
-        'the confirmation beat starts',
-      ).not.toBeNull();
+      expect(document.querySelector('.doc-left'), 'the confirmation beat starts').not.toBeNull();
 
       page.emit({
         kind: 'error',
@@ -5493,7 +5485,9 @@ describe('the HTML and SVG document viewer', () => {
         'Not sent - the connection is down.',
       );
     });
-    expect(field.value, 'the note stays in the box after the refusal').toBe('wait for the next one');
+    expect(field.value, 'the note stays in the box after the refusal').toBe(
+      'wait for the next one',
+    );
     expect(document.querySelector('.hf-ask .hf-line')?.classList.contains('bad')).toBe(true);
     expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
   });
