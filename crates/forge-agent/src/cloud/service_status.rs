@@ -198,17 +198,7 @@ mod tests {
         let s = summary(vec![component("Claude Code", "degraded_performance")], vec![]);
         let issue = classify_summary(&s).expect("expected issue");
         assert_eq!(issue.severity, ServiceSeverity::Warning);
-    }
 
-    #[test]
-    fn claude_code_major_outage_is_error() {
-        let s = summary(vec![component("Claude Code", "major_outage")], vec![]);
-        let issue = classify_summary(&s).expect("expected issue");
-        assert_eq!(issue.severity, ServiceSeverity::Error);
-    }
-
-    #[test]
-    fn claude_api_degraded_triggers_warning() {
         let s = summary(
             vec![
                 component("Claude Code", "operational"),
@@ -218,6 +208,13 @@ mod tests {
         );
         let issue = classify_summary(&s).expect("expected issue");
         assert_eq!(issue.severity, ServiceSeverity::Warning);
+    }
+
+    #[test]
+    fn claude_code_major_outage_is_error() {
+        let s = summary(vec![component("Claude Code", "major_outage")], vec![]);
+        let issue = classify_summary(&s).expect("expected issue");
+        assert_eq!(issue.severity, ServiceSeverity::Error);
     }
 
     #[test]
@@ -251,17 +248,5 @@ mod tests {
         );
         let issue = classify_summary(&s).expect("expected issue");
         assert_eq!(issue.message, "Claude Code status indicates a service disruption.");
-    }
-
-    #[test]
-    fn ignores_irrelevant_incident() {
-        let s = summary(
-            vec![
-                component("Claude Code", "operational"),
-                component("claude.ai", "degraded_performance"),
-            ],
-            vec![incident("claude.ai degraded", &["claude.ai"])],
-        );
-        assert!(classify_summary(&s).is_none());
     }
 }

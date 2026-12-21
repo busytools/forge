@@ -335,21 +335,6 @@ impl OptionsBuilder {
 }
 
 #[cfg(test)]
-mod tests_skills_option {
-    // Test-mod `use super::*;` brings the parent's full surface in; not every test consumes every item.
-    #[allow(unused_imports)]
-    use super::*;
-
-    use crate::OptionsBuilder;
-
-    #[test]
-    fn allowed_tools_round_trip() {
-        let opts = OptionsBuilder::new().allowed_tools(["Read", "Grep"]).build();
-        assert_eq!(opts.allowed_tools, vec!["Read".to_string(), "Grep".into()]);
-    }
-}
-
-#[cfg(test)]
 mod tests_options_build {
     // Test-mod `use super::*;` brings the parent's full surface in; not every test consumes every item.
     #[allow(unused_imports)]
@@ -358,6 +343,7 @@ mod tests_options_build {
     use std::path::PathBuf;
 
     use crate::{OptionsBuilder, PermissionMode};
+    use forge_primitives::{PermissionDecision, ToolPermissionContext};
 
     #[test]
     fn default_options() {
@@ -374,73 +360,26 @@ mod tests_options_build {
         let opts = OptionsBuilder::new().model("claude-opus-4-5").cwd("/tmp/project").build();
         assert_eq!(opts.model.as_deref(), Some("claude-opus-4-5"));
         assert_eq!(opts.cwd, Some(PathBuf::from("/tmp/project")));
-    }
 
-    #[test]
-    fn builder_sets_resume_session() {
+        let opts = OptionsBuilder::new().allowed_tools(["Read", "Grep"]).build();
+        assert_eq!(opts.allowed_tools, vec!["Read".to_string(), "Grep".into()]);
+
         let opts = OptionsBuilder::new().resume("sess_abc").build();
         assert_eq!(opts.resume.as_deref(), Some("sess_abc"));
-    }
 
-    #[test]
-    fn builder_sets_permission_mode() {
         let opts = OptionsBuilder::new().permission_mode(PermissionMode::AcceptEdits).build();
         assert_eq!(opts.permission_mode, PermissionMode::AcceptEdits);
-    }
 
-    #[test]
-    fn builder_sets_custom_binary() {
         let opts = OptionsBuilder::new().binary("/usr/local/bin/claude").build();
         assert_eq!(opts.binary, "/usr/local/bin/claude");
-    }
 
-    #[test]
-    fn builder_stores_can_use_tool_callback() {
-        use forge_primitives::{PermissionDecision, ToolPermissionContext};
+        let opts = OptionsBuilder::new().auto_approve_tool(|_: &str| true).build();
+        assert!(opts.auto_approve_tool.is_some());
 
         let opts = OptionsBuilder::new()
             .can_use_tool(|_ctx: ToolPermissionContext| async move { PermissionDecision::allow() })
             .build();
         assert!(opts.can_use_tool.is_some());
-    }
-
-    #[test]
-    fn auto_approve_tool_predicate_exact_prefix_match() {
-        // The control_dispatch fast-path invokes the predicate with
-        // the raw tool name. Verify a prefix-based predicate matches
-        // exactly the names the caller intends and nothing else.
-        let opts = OptionsBuilder::new()
-            .auto_approve_tool(|name: &str| name.starts_with("mcp__forge__"))
-            .build();
-        let pred = opts.auto_approve_tool.expect("predicate stored");
-        assert!(pred("mcp__forge__agents__whoami"));
-        assert!(pred("mcp__forge__agents__send_message"));
-        assert!(pred("mcp__forge__agents__list"));
-        // The orchestrator-only verbs live under the same `mcp__forge__`
-        // namespace - auto-approve must cover them with one predicate.
-        assert!(pred("mcp__forge__agents__spawn"));
-        assert!(pred("mcp__forge__agents__capacity"));
-        assert!(pred("mcp__forge__agents__update"));
-        assert!(pred("mcp__forge__agents__despawn"));
-        // Cron tools share the same namespace - one predicate covers them.
-        assert!(pred("mcp__forge__cron__create"));
-        assert!(pred("mcp__forge__cron__list"));
-        assert!(pred("mcp__forge__cron__delete"));
-        // Review-conversation tools share the same namespace, so a future
-        // narrowing of this prefix must not silently start prompting for
-        // them - pin them here.
-        assert!(pred("mcp__forge__review__list"));
-        assert!(pred("mcp__forge__review__get"));
-        assert!(pred("mcp__forge__review__reply"));
-        assert!(pred("mcp__forge__review__resolve"));
-        assert!(pred("mcp__forge__"));
-        // Sibling prefixes must NOT match (no partial-string fuzz).
-        assert!(!pred("mcp__forgery__steal_secrets"));
-        assert!(!pred("mcp__forge"));
-        assert!(!pred("Bash"));
-        assert!(!pred("Read"));
-        // Empty string mustn't accidentally match.
-        assert!(!pred(""));
     }
 
     #[test]

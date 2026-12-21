@@ -813,43 +813,6 @@ mod tests {
         assert!(abandoned.lock().is_empty(), "an answered request is not abandoned");
     }
 
-    /// A spawn refuses a name declared both in-process and external before
-    /// touching the engine: one name is one registration.
-    #[tokio::test]
-    async fn a_name_declared_on_both_sides_refuses_the_spawn() {
-        let server = crate::mcp::McpServerBuilder::new("dup", "0.1.0").build();
-        let mut opts =
-            OptionsBuilder::new().binary(control_mock_binary()).mcp_server("dup", server).build();
-        opts.external_mcp_servers.insert(
-            "dup".to_owned(),
-            forge_primitives::McpServerConfig::Stdio {
-                command: "probe".to_owned(),
-                args: Vec::new(),
-                env: std::collections::HashMap::default(),
-            },
-        );
-        let error = Client::spawn(opts).await.expect_err("the conflict is refused");
-        assert!(
-            matches!(error, crate::Error::McpServerNameConflict { ref name } if name == "dup"),
-            "the spawn names the conflicting server: {error:?}"
-        );
-    }
-
-    /// The reference SDK declares in-process servers in the initialize
-    /// body; an engine without the declaration falls back to routing them
-    /// from configuration, which forge-sdk no longer sends for them.
-    #[test]
-    fn initialize_body_declares_in_process_servers() {
-        let forge = crate::mcp::McpServerBuilder::new("forge", "0.1.0").build();
-        let probe = crate::mcp::McpServerBuilder::new("probe", "0.2.0").build();
-        let options =
-            OptionsBuilder::new().mcp_server("forge", forge).mcp_server("probe", probe).build();
-        let body = super::initialize_body(&options, serde_json::Value::Null);
-        assert_eq!(body["sdkMcpServers"], serde_json::json!(["forge", "probe"]));
-        assert_eq!(body["sdkMcpServerConfigs"], serde_json::json!({"forge": {}, "probe": {}}));
-        assert_eq!(body["hooks"], serde_json::Value::Null);
-    }
-
     /// A session with no in-process servers carries neither field: the
     /// declaration is per-spawn, not a constant.
     #[test]

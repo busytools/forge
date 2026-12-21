@@ -19,7 +19,7 @@ fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
 }
 
-async fn capture_init(apply: impl FnOnce(OptionsBuilder) -> OptionsBuilder) -> Value {
+async fn capture_init_raw(apply: impl FnOnce(OptionsBuilder) -> OptionsBuilder) -> String {
     let dir = tempfile::tempdir().expect("tempdir");
     let dump = dir.path().join("init.json");
     let mut builder = OptionsBuilder::new().binary(fixture("mock_claude_capture_init.sh"));
@@ -28,7 +28,11 @@ async fn capture_init(apply: impl FnOnce(OptionsBuilder) -> OptionsBuilder) -> V
     let opts = builder.build();
     let (client, _events) = Client::spawn(opts).await.expect("spawn");
     client.disconnect().await.expect("disconnect");
-    let body = fs::read_to_string(&dump).expect("init captured");
+    fs::read_to_string(&dump).expect("init captured")
+}
+
+async fn capture_init(apply: impl FnOnce(OptionsBuilder) -> OptionsBuilder) -> Value {
+    let body = capture_init_raw(apply).await;
     let value: Value = serde_json::from_str(&body).expect("decode");
     value.get("request").cloned().expect("request field present")
 }
@@ -72,8 +76,8 @@ async fn exclude_dynamic_sections_via_preset_is_included() {
     assert_eq!(req["excludeDynamicSections"], true);
 }
 
-#[test]
-fn initialize_body_field_order_matches_python_insertion_order() {
+#[tokio::test]
+async fn initialize_body_field_order_matches_python_insertion_order() {
     // Pins the wire-byte invariant: with `serde_json/preserve_order`
     // enabled in the workspace, our `init_body` Map (which inserts
     // `subtype` first, `hooks` second) must serialize with `subtype`
@@ -81,15 +85,14 @@ fn initialize_body_field_order_matches_python_insertion_order() {
     // `_internal/query.py:196-200`. Without preserve_order the
     // default `BTreeMap` would sort alphabetically (`hooks` first),
     // breaking the byte-identical-wire-compatibility invariant.
-    let mut init_body = serde_json::Map::new();
-    init_body.insert("subtype".into(), serde_json::Value::String("initialize".into()));
-    init_body.insert("hooks".into(), serde_json::Value::Null);
-    let serialized = serde_json::to_string(&init_body).expect("serialize");
-    let subtype_idx = serialized.find("\"subtype\"").expect("subtype present");
-    let hooks_idx = serialized.find("\"hooks\"").expect("hooks present");
+    let raw = capture_init_raw(|b| b).await;
+    let request_at = raw.find("\"request\"").expect("request field present");
+    let request = &raw[request_at..];
+    let subtype_idx = request.find("\"subtype\"").expect("subtype present");
+    let hooks_idx = request.find("\"hooks\"").expect("hooks present");
     assert!(
         subtype_idx < hooks_idx,
         "expected subtype before hooks (preserve_order feature must be enabled), \
-         got: {serialized}"
+         got: {raw}"
     );
 }
