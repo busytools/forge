@@ -307,7 +307,7 @@
       <div class="hf-bar">
         <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
         <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
-        <span class="hf-state muted tn-state" role="status">taking control...</span>
+        <span class="hf-state muted tn-state" role="status">view only</span>
         <span class="hf-acts"><button class="hf-btn tn-control" disabled>taking control...</button></span>
       </div>
     </div>
@@ -327,9 +327,10 @@
       <span class="mono">the shell exited</span>, <span class="mono">the terminal closed</span>,
       <span class="mono">opening the terminal</span>). The fixed <span class="mono">tn-state</span>
       slot keeps taking or giving up the keyboard from reflowing the bar; a longer refusal widens it for its own
-      sentence. A take or release is drawn while the server answers - <b>taking control...</b>,
-      <b>releasing...</b>, disabled until it lands - and a refusal replaces the state line in the server's own
-      words until the terminal hand-off ask ends, the control push lands or a fresh repaint arrives. The door is
+      sentence. While the server answers a take or release, the state word keeps the current state and the
+      control door reads <b>taking control...</b> or <b>releasing...</b>, disabled until it lands; a refusal
+      replaces the state line in the server's own words until the terminal hand-off ask ends, the control push
+      lands or a fresh repaint arrives. The door is
       drawn whenever the surface is live - a parked hand-off included - and not while it is opening or failed.</div>
   </div>
 
