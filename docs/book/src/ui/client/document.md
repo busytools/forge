@@ -44,8 +44,11 @@ SVG: any other kind, a commentable code extension included, draws read-only
 as the unrendered line - `This is a .rs document; the viewer draws HTML,
 SVG, markdown, PDFs and text.` (the path's own extension in place of `.rs`),
 or `This document has no extension, and the viewer draws HTML, SVG,
-markdown, PDFs and text.` when the path carries no extension. A PDF opens
-read-only, with no comment affordance anywhere.
+markdown, PDFs and text.` when the path carries no extension. A commentable
+code extension therefore reads `reviewable: true` while the viewer draws it
+read-only with no comment targets or chrome: the read's flag is the
+hand-off's commentable set, and the drawing policy is the viewer's own. A
+PDF opens read-only, with no comment affordance anywhere.
 
 ## What it draws
 
@@ -531,15 +534,17 @@ row stays to press again.
   their attributes.
 - **Read-only HTML**: the sanitized shadow render with no comment chrome -
   no margin markers, selection pill, composer, track, inline cards or list -
-  whenever an answer carries `reviewable: false`; the stripped notice still
-  sits above it when anything was removed. The server reports HTML as
-  reviewable, so a deep-link read answers `reviewable: true` and draws the
-  reviewable chrome.
+  when an answer carries `reviewable: false`, with the stripped notice above
+  it when anything was removed. The server reports every HTML read
+  `reviewable: true`, deep links included, so the current server never
+  answers this state; the viewer keeps the branch for an answer that carries
+  `reviewable: false`.
 - **Read-only SVG**: the same sanitized shadow render with one `<svg>` root
-  and no comment chrome whenever an answer carries `reviewable: false`; the
-  stripped notice sits above it when anything was removed. The server reports
-  SVG as reviewable, so a deep-link read answers `reviewable: true` and draws
-  the reviewable chrome.
+  and no comment chrome when an answer carries `reviewable: false`, with the
+  stripped notice above it when anything was removed. The server reports
+  every SVG read `reviewable: true`, deep links included, so the current
+  server never answers this state; the viewer keeps the branch for an answer
+  that carries `reviewable: false`.
 - **A sanitized notice**: `viewed as a static document; scripts removed`
   above the host - or the reasons the sanitizer recorded, joined with `, `
   (`scripts removed`, `active content removed`, `unsupported markup removed`,
