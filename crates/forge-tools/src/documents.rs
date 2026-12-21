@@ -110,10 +110,11 @@ be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Whether a document can carry a review is the document's own fact by kind, \
-not this flag: Markdown, text, HTML, SVG and commentable code files such \
-as `.rs` or `.toml` are reviewable whoever opened them, a deep link \
-included; a PDF is not, and opens read-only. Set `reviewable: true` to \
+Whether a document offers comments is the document's own fact by kind, \
+not this flag: Markdown, text, HTML and SVG documents offer comments, \
+whoever opened them, a deep link included (the flag does not gate that); \
+a PDF opens read-only; any other kind, such as `.rs` or `.toml`, opens by \
+name only, with no comment targets. Set `reviewable: true` to \
 ask the reader for a review: the flag is recorded on the pending ask, \
 where the reader's card says the session asked for comments, and the \
 review the reader files arrives under the document's own scope. Passing \
@@ -156,10 +157,11 @@ be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Whether a document can carry a review is the document's own fact by kind, \
-not this flag: Markdown, text, HTML, SVG and commentable code files such \
-as `.rs` or `.toml` are reviewable whoever opened them, a deep link \
-included; a PDF is not, and opens read-only. Set `reviewable: true` to \
+Whether a document offers comments is the document's own fact by kind, \
+not this flag: Markdown, text, HTML and SVG documents offer comments, \
+whoever opened them, a deep link included (the flag does not gate that); \
+a PDF opens read-only; any other kind, such as `.rs` or `.toml`, opens by \
+name only, with no comment targets. Set `reviewable: true` to \
 ask the reader for a review: the flag is recorded on the pending ask, \
 where the reader's card says the session asked for comments, and the \
 review the reader files arrives under the document's own scope. Passing \
@@ -214,16 +216,17 @@ impl Tool for HandOffTool {
                 "reviewable": {
                     "type": "boolean",
                     "description": "Ask the reader for a review of this document. Whether a \
-                                    document can carry a review is the document's own fact by \
-                                    kind, not this flag: Markdown, text, HTML, SVG and \
-                                    commentable code files such as `.rs` or `.toml` are \
-                                    reviewable whoever opened them, a deep link included; a PDF \
-                                    is not, and opens read-only. The flag is recorded on the \
-                                    pending ask, where the reader's card says the session asked \
-                                    for comments, and the review the reader files arrives under \
-                                    the document's own scope. Passing `reviewable: true` for a \
-                                    PDF is refused at the hand-off, before any ask, with \"a PDF \
-                                    opens read-only; it cannot be handed reviewable\".",
+                                    document offers comments is the document's own fact by kind, \
+                                    not this flag: Markdown, text, HTML and SVG documents offer \
+                                    comments, whoever opened them, a deep link included (the flag \
+                                    does not gate that); a PDF opens read-only; any other kind, \
+                                    such as `.rs` or `.toml`, opens by name only, with no comment \
+                                    targets. The flag is recorded on the pending ask, where the \
+                                    reader's card says the session asked for comments, and the \
+                                    review the reader files arrives under the document's own scope. \
+                                    Passing `reviewable: true` for a PDF is refused at the \
+                                    hand-off, before any ask, with \"a PDF opens read-only; it \
+                                    cannot be handed reviewable\".",
                 },
                 "reason": {
                     "type": "string",
@@ -696,16 +699,18 @@ mod tests {
         }
     }
 
-    /// **`reviewable` is stated once, accurately, on every surface.** The
-    /// read's `reviewable` is a fact about the document by kind, whoever
-    /// opened it; the request's `reviewable: true` is the session's ask,
-    /// recorded on the pending ask, and refused for a PDF.
+    /// **`reviewable` is stated once, accurately, on every surface.** Comments
+    /// are the document's own fact by kind, whoever opened it; the request's
+    /// `reviewable: true` is the session's ask, recorded on the pending ask,
+    /// and refused for a PDF.
     #[test]
     fn both_descriptions_and_the_schema_state_what_reviewable_means() {
         let shared = [
-            "Whether a document can carry a review is the document's own fact by kind",
-            "Markdown, text, HTML, SVG and commentable code files such as `.rs` or `.toml` are \
-             reviewable whoever opened them, a deep link included",
+            "Whether a document offers comments is the document's own fact by kind, not this flag",
+            "Markdown, text, HTML and SVG documents offer comments, whoever opened them, a deep \
+             link included (the flag does not gate that)",
+            "a PDF opens read-only; any other kind, such as `.rs` or `.toml`, opens by name only, \
+             with no comment targets",
             "recorded on the pending ask, where the reader's card says the session asked for \
              comments",
             "and the review the reader files arrives under the document's own scope",
