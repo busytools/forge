@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hideBrowser, onModifier, onModifierChord, showBrowser } from '../browser/link';
 import { openSurface, selectTab, surface } from '../browser/surface.svelte';
 import { repoPath } from '../repo';
-import { surface as terminalSurface } from '../terminal/surface.svelte';
+import { handOff, surface as terminalSurface } from '../terminal/surface.svelte';
 // One frame shared with forge-server's decode test, so the dock's literal and
 // the Rust decoder cannot drift into different nesting.
 import vaultAnswerFrames from './vault-answer-frames.json';
@@ -16140,5 +16140,144 @@ describe('the images a draft carries', () => {
     expect(drawn(), 'and the line promises no retry of words that do not exist').toContain(
       'The image stays in the box; there are no words for the pile to retry.',
     );
+  });
+});
+
+/**
+ * The terminal hand-off's answer path: the parked ask's deck sends its note
+ * as a prompt before the ending, and a failure leaves the surface and ask up
+ * with the refusal line above the note row.
+ */
+describe('the terminal hand-off answer', () => {
+  const commands = (harness: { sent: { command: Record<string, unknown> }[] }) =>
+    harness.sent.map((entry) => entry.command);
+
+  it('sends the note as prompt_under before the feedback ending and closes the surface', async () => {
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) });
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('feedback', '  the sudo prompt is waiting  ');
+
+    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
+    const [prompt, answer] = commands(harness);
+    const under = prompt?.['prompt_under'] as Record<string, unknown>;
+    expect(under['key']).toEqual(SLOT);
+    expect(under['text']).toBe('the sudo prompt is waiting');
+    expect(under['attachments']).toEqual([]);
+    expect(under['source']).toBe('you');
+    expect(
+      echoes.owns(boxKey(SLOT), under['uuid'] as string),
+      'the note is a send this client made',
+    ).toBe(true);
+    expect(answer).toEqual({
+      respond_terminal_hand_off: {
+        key: SLOT,
+        id: '0192e1c0-0000-7000-8000-0000000000ee',
+        answer: { ending: { type: 'feedback' }, source: 'feedback' },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(terminalSurface.phase, 'the surface closes with the answer').toBe('closed'),
+    );
+  });
+
+  it('keeps the ask answerable after a failed dispatch and sends on retry', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    shared.down = true;
+    current.respond('feedback', 'the sudo prompt is waiting');
+
+    await vi.waitFor(() =>
+      expect(handOff.current?.line, 'the refusal line is drawn').toEqual({
+        tone: 'bad',
+        text: 'Not sent - the connection is down.',
+      }),
+    );
+    expect(handOff.current?.sending, 'the failed send is no longer in flight').toBe(false);
+    expect(handOff.current?.id, 'the ask stays parked').toBe(
+      '0192e1c0-0000-7000-8000-0000000000ee',
+    );
+    expect(commands(harness), 'nothing reached the wire').toEqual([]);
+
+    shared.down = false;
+    current.respond('feedback', 'the sudo prompt is waiting');
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the retry sends the words and then the ending',
+      ).toEqual(['prompt_under', 'respond_terminal_hand_off']),
+    );
+  });
+
+  it('sends one answer while the first crosses, across a record re-read', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    const held = { release: (): void => {} };
+    const gate = new Promise<void>((resolve) => {
+      held.release = () => resolve();
+    });
+    let gated = false;
+    let sent = 0;
+    shared.connection.dispatch = (command, slot) => {
+      sent += 1;
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!gated && isPrompt) {
+        gated = true;
+        return gate.then(() => original(command, slot));
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+
+    current.respond('feedback', 'the sudo prompt is waiting');
+    current.respond('feedback', 'the sudo prompt is waiting');
+    flushSync();
+    expect(sent, 'a second press starts no second send').toBe(1);
+    expect(handOff.current?.sending, 'the answer is crossing').toBe(true);
+
+    // The record re-reads the same ask as a new object while the prompt crosses.
+    harness.page.record = record({ pending_asks: [terminalHandOffAsk()] });
+    flushSync();
+    expect(handOff.current?.sending, 'the re-read keeps the crossing send').toBe(true);
+    expect(sent, 'and starts nothing new').toBe(1);
+
+    held.release();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'one prompt and one ending, not two of each',
+      ).toEqual(['prompt_under', 'respond_terminal_hand_off']),
+    );
+    expect(sent, 'exactly two dispatches: the prompt and the ending').toBe(2);
+  });
+
+  it('starts another ask clear and drops the store when the ask leaves', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    shared.down = true;
+    current.respond('done');
+    await vi.waitFor(() =>
+      expect(handOff.current?.line?.text, 'precondition: the refusal is drawn').toBe(
+        'Not sent - the connection is down.',
+      ),
+    );
+
+    shared.down = false;
+    harness.page.record = record({ pending_asks: [terminalHandOffAsk({ id: 'a-new-ask' })] });
+    flushSync();
+    expect(handOff.current?.id, 'the store follows the new ask').toBe('a-new-ask');
+    expect(handOff.current?.line, 'whose line starts clear').toBeNull();
+    expect(handOff.current?.sending, 'and whose send is idle').toBe(false);
+
+    harness.page.record = record();
+    flushSync();
+    expect(handOff.current, 'the ask leaving clears the store').toBeNull();
   });
 });

@@ -1791,6 +1791,10 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 .hf-state.warn { color: var(--warn); }
 .hf-state.bad { color: var(--bad); }
 .hf-state.ok { color: var(--ok); }
+/* The terminal's fixed slot, so taking or giving up the keyboard does not
+   reflow the bar: 238px is the widest routine state (another client has the
+   keyboard); a refusal longer than that widens it for its own sentence. */
+.hf-state.tn-state { min-width: 238px; white-space: nowrap; }
 .hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
 .hf-nav { display: inline-flex; gap: 4px; }
 .hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;

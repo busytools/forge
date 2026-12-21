@@ -211,7 +211,10 @@ function mountTerminal(): void {
   };
   const target = document.createElement('div');
   document.body.appendChild(target);
-  app = mount(Terminal, { target });
+  app = mount(Terminal, {
+    target,
+    props: { connection: fakeConnection(), seat: SEAT },
+  });
   flushSync();
 }
 
@@ -298,7 +301,7 @@ describe('an overlay entry over a file prompt entry', () => {
 
   it('strips the file prompt keys from the terminal entry', async () => {
     mountTerminal();
-    expect(document.querySelector('.tn-bar'), 'the terminal did not draw').not.toBeNull();
+    expect(document.querySelector('.tn .hf-bar'), 'the terminal did not draw').not.toBeNull();
 
     expectStripped('forgeTerminal');
 

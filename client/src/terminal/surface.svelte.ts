@@ -13,6 +13,7 @@
 
 import { SvelteSet } from 'svelte/reactivity';
 
+import type { HandoffLine } from '../handoff/ask';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import {
@@ -142,14 +143,18 @@ export function onOutput(listener: (frame: TerminalOutput) => void): () => void 
 
 /**
  * The terminal hand-off the composer is drawing, so the raised surface's bar
- * can carry its Done and Not now: the dock is behind the surface while it is
- * up, and a parked ask with no reachable answer is a session held for ever.
+ * and deck can answer it: the dock is behind the surface while it is up, and
+ * a parked ask with no reachable answer is a session held for ever.
  */
 export const handOff = $state<{
   current: {
     id: string;
     reason: string;
-    respond: (ending: 'done' | 'not_now') => void;
+    /** The ask's terminal number, for the bar title. */
+    terminal: number | null;
+    line: HandoffLine | null;
+    sending: boolean;
+    respond: (ending: 'done' | 'not_now' | 'feedback', text?: string) => void;
   } | null;
 }>({ current: null });
 

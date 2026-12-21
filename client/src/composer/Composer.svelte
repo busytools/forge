@@ -8,6 +8,7 @@
   import { drawsSurface, navigateBrowser } from '../browser/link';
   import { closeSurface, openSurface, surface } from '../browser/surface.svelte';
   import { clearControlRefusal, closeTerminal, handOff } from '../terminal/surface.svelte';
+  import { REFUSED_ANSWER } from '../handoff/ask';
   import Icon from '../components/Icon.svelte';
   import { ASK_MARKS } from './ask-mark';
   import { slotOf, subjectKey } from '../protocol';
@@ -625,38 +626,111 @@
 
   /** The hand-off this page last drew, so its ending can be told from its absence. */
   let drawnHandOff: string | null = null;
+  /** The terminal ask currently on the shared store, so a record re-read of
+   *  the same ask keeps its in-flight send and its failure line. */
+  let terminalShown: string | null = null;
+  /** The terminal ask an answer is crossing for, so a second press sends
+   *  nothing and a failure can be retried. */
+  let terminalAnsweredFor: string | null = null;
+
   /**
-   * **The raised terminal's bar carries the answer.** The dock is behind the
-   * surface while it is up, so a parked terminal hand-off with no reachable
-   * Done would hold the session for ever; the bar reads this and draws them.
+   * Answer one terminal hand-off: the note goes as a prompt before the
+   * ending, so the session reads it beside the answer. A failed dispatch
+   * leaves the surface and ask up, the line above the note row, and the
+   * note's words in the terminal's own field.
+   */
+  async function terminalAnswer(
+    id: string,
+    ending: 'done' | 'not_now' | 'feedback',
+    text: string,
+  ): Promise<void> {
+    const current = handOff.current;
+    if (current === null || current.id !== id) return;
+    if (current.sending || terminalAnsweredFor === id) return;
+    const trimmed = text.trim();
+    terminalAnsweredFor = id;
+    current.sending = true;
+    try {
+      if (trimmed !== '') {
+        const uuid = mintPromptId();
+        echoes.remember(boxKey(slot), uuid);
+        await connection.dispatch(
+          { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
+          slot,
+        );
+      }
+      await connection.dispatch(
+        {
+          respond_terminal_hand_off: {
+            key: slot,
+            id,
+            answer: {
+              ending: { type: ending },
+              source: ending === 'feedback' ? 'feedback' : 'takeover',
+            },
+          },
+        },
+        slot,
+      );
+    } catch (error) {
+      if (terminalAnsweredFor === id) terminalAnsweredFor = null;
+      const held = handOff.current;
+      if (held !== null && held.id === id) {
+        held.line = REFUSED_ANSWER;
+        held.sending = false;
+      }
+      report('the answer was not sent', error);
+      return;
+    }
+    // A different ask replaced this one while the answer crossed; the ending
+    // already landed, and only this one's surface comes down.
+    if (handOff.current !== null && handOff.current.id !== id) return;
+    remember(id);
+    void closeTerminal();
+  }
+
+  /**
+   * **The raised terminal's bar and deck carry the answer.** The dock is
+   * behind the surface while it is up, so a parked terminal hand-off with no
+   * reachable answer would hold the session for ever; the surface reads this
+   * and draws the shared bar and deck.
    */
   $effect(() => {
     const held = ask;
     if (held !== null && held.kind === 'terminal_hand_off') {
       const id = held.request.id;
       drawnHandOff = id;
-      handOff.current = {
-        id,
-        reason: held.request.reason,
-        respond: (ending) => {
-          remember(id);
-          try {
-            void connection.dispatch(
-              {
-                respond_terminal_hand_off: {
-                  key: slot,
-                  id,
-                  answer: { ending: { type: ending }, source: 'takeover' },
-                },
-              },
-              slot,
-            );
-          } catch (error) {
-            report('the answer was not sent', error);
-          }
-          void closeTerminal();
-        },
-      };
+      if (terminalShown !== id) {
+        terminalShown = id;
+        terminalAnsweredFor = null;
+        handOff.current = {
+          id,
+          reason: held.request.reason,
+          terminal: held.request.terminal,
+          line: null,
+          sending: false,
+          respond: (ending, text = '') => {
+            void terminalAnswer(id, ending, text);
+          },
+        };
+      } else {
+        const current = untrack(() => handOff.current);
+        if (current !== null && current.id === id) {
+          current.reason = held.request.reason;
+          current.terminal = held.request.terminal;
+        } else {
+          handOff.current = {
+            id,
+            reason: held.request.reason,
+            terminal: held.request.terminal,
+            line: null,
+            sending: false,
+            respond: (ending, text = '') => {
+              void terminalAnswer(id, ending, text);
+            },
+          };
+        }
+      }
     } else {
       // **The ask leaving the record is its ending**: whatever the bar drew
       // for it - a take's refusal included - stops being true.
@@ -664,6 +738,8 @@
         drawnHandOff = null;
         clearControlRefusal();
       }
+      terminalShown = null;
+      terminalAnsweredFor = null;
       handOff.current = null;
     }
   });
