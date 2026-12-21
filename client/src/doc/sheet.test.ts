@@ -5,10 +5,10 @@ import { describe, expect, it } from 'vitest';
 /**
  * The document route's layout, read off the sheet.
  *
- * **Read off the declarations, not the DOM.** The route's width, its
- * scroller and its touch targets are CSS facts; a markup assertion cannot
- * see any of them, and jsdom applies no layout. The drawing beside
- * `docs/book/src/ui/client/document.md` carries the look at 1600 and 430.
+ * **Read off the declarations, not the DOM.** The route's shell, its full-bleed
+ * canvas, its margin track and its touch targets are CSS facts; a markup
+ * assertion cannot see any of them, and jsdom applies no layout. The drawing
+ * beside `docs/book/src/ui/client/document.md` carries the look at 1600 and 430.
  *
  * Comments are stripped first: the patterns below read everything between
  * `}` and `{` as a selector, and the document block's own comments name
@@ -18,327 +18,289 @@ function readable(raw: string): string {
   return raw.replace(/\/\*[\s\S]*?\*\//g, '');
 }
 
-const SHEET = readable(readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8'));
+const RAW = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
+const SHEET = readable(RAW);
+
+/** The document viewer's section alone, from its header to the share sheet. */
+function docSection(raw: string): string {
+  const start = raw.indexOf('/* ---------- the document viewer ---------- */');
+  const end = raw.indexOf('/* ---------- the share sheet ---------- */');
+  if (start < 0 || end < 0 || end <= start) throw new Error('the document section was not found');
+  return raw.slice(start, end);
+}
+
+const DOC = readable(docSection(RAW));
 
 /** Every rule whose selector mentions `fragment`, with its declarations. */
-function rulesFor(fragment: string): { selector: string; body: string }[] {
+function rulesFor(fragment: string, source = DOC): { selector: string; body: string }[] {
   const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const rules = new RegExp(`([^{}]*${escaped}[^{}]*)\\{([^{}]*)\\}`, 'g');
-  return [...SHEET.matchAll(rules)].map((hit) => ({
+  return [...source.matchAll(rules)].map((hit) => ({
     selector: hit[1] ?? '',
     body: hit[2] ?? '',
   }));
 }
 
 /** Every at-rule block with this header, its body read by brace matching. */
-function mediaBlocks(header: string): string[] {
-  const blocks: string[] = [];
+function blocks(header: string, source = DOC): string[] {
+  const found: string[] = [];
   let from = 0;
   for (;;) {
-    const start = SHEET.indexOf(header, from);
-    if (start < 0) return blocks;
-    const open = SHEET.indexOf('{', start);
-    if (open < 0) return blocks;
+    const start = source.indexOf(header, from);
+    if (start < 0) return found;
+    const open = source.indexOf('{', start);
+    if (open < 0) return found;
     let depth = 0;
-    for (let at = open; at < SHEET.length; at += 1) {
-      if (SHEET[at] === '{') depth += 1;
-      else if (SHEET[at] === '}') {
+    for (let at = open; at < source.length; at += 1) {
+      if (source[at] === '{') depth += 1;
+      else if (source[at] === '}') {
         depth -= 1;
         if (depth === 0) {
-          blocks.push(SHEET.slice(open + 1, at));
+          found.push(source.slice(open + 1, at));
           from = at + 1;
           break;
         }
       }
     }
-    if (from <= open) return blocks;
+    if (from <= open) return found;
   }
 }
 
 describe('the document sheet', () => {
-  /** **The sheet is a wide centred page.** The page background stays full
-   *  width, the body uses the space at a wide cap and is centred, and prose
-   *  runs the sheet's whole width rather than a narrow measure. */
-  it('centres a wide sheet, with prose filling it', () => {
-    const page = rulesFor('.doc-page');
+  /** **The canvas is full-bleed, not a centred sheet on a desk.** The body
+   *  takes the whole width with no border, radius or margin; the padding is
+   *  the canvas body's own, and running prose is capped at a reading measure
+   *  while structured blocks span the column. */
+  it('draws a full-bleed canvas with a reading measure for prose', () => {
+    expect(DOC, 'no centred 1400px sheet remains').not.toMatch(/max-width:\s*1400px/);
+    const body = rulesFor('.doc-page .doc-canvas .doc-body').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-canvas .doc-body',
+    );
+    expect(body, 'the canvas body rule exists').toBeDefined();
+    expect(body?.body, 'no max-width').toMatch(/max-width:\s*none/);
+    expect(body?.body, 'no desk margin').toMatch(/margin:\s*0/);
+    expect(body?.body, 'no card border').toMatch(/border:\s*0/);
+    expect(body?.body, 'no rounded card').toMatch(/border-radius:\s*0/);
+    expect(body?.body, 'the canvas padding has one owner').toMatch(/padding:\s*30px 38px 40px/);
+    const prose = rulesFor('.doc-page .doc-canvas .doc-body :is(p, li)').find((rule) =>
+      rule.selector.includes(':is(p, li)'),
+    );
+    expect(prose?.body, 'prose runs the column at a reading measure').toMatch(/max-width:\s*72ch/);
+    const container = rulesFor('.doc-page .doc-body').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-body',
+    );
+    expect(container?.body, 'the body stays the layout container').toMatch(
+      /container-type:\s*inline-size/,
+    );
+    expect(DOC, 'the canvas itself is not a container-type').not.toMatch(
+      /\.doc-canvas\s*\{[^}]*container-type/,
+    );
+  });
+
+  /** The shell is the flex column and the canvas is its own scroller. */
+  it('draws the shell and lets the canvas scroll under the theme bar skin', () => {
+    const shell = rulesFor('.doc-page.doc-shell').find(
+      (rule) => rule.selector.trim() === '.doc-page.doc-shell',
+    );
+    expect(shell, 'the shell rule exists').toBeDefined();
+    expect(shell?.body, 'the shell takes the window').toMatch(/height:\s*100dvh/);
+    expect(shell?.body, 'and clips so only the canvas scrolls').toMatch(/overflow:\s*hidden/);
+    expect(shell?.body, 'as a column').toMatch(/display:\s*flex/);
+    expect(shell?.body, 'with the bar, canvas and deck stacked').toMatch(
+      /flex-direction:\s*column/,
+    );
+    const canvas = rulesFor('.doc-page .doc-canvas').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-canvas',
+    );
+    expect(canvas, 'the canvas scroller rule exists').toBeDefined();
+    expect(canvas?.body, 'the canvas takes the remaining height').toMatch(/flex:\s*1 1 auto/);
+    expect(canvas?.body, 'and can shrink').toMatch(/min-height:\s*0/);
+    expect(canvas?.body, 'the canvas is the scroller').toMatch(/overflow-y:\s*auto/);
+
+    const skin = rulesFor('.doc-page .doc-canvas::-webkit-scrollbar', SHEET).find((rule) =>
+      rule.selector.includes('.doc-page .doc-canvas::-webkit-scrollbar'),
+    );
+    expect(skin?.body, 'the canvas wears the theme scrollbar width').toMatch(/width:\s*8px/);
+    const track = rulesFor('.doc-page .doc-canvas::-webkit-scrollbar-track', SHEET);
+    expect(track.some((rule) => /background:\s*transparent/.test(rule.body))).toBe(true);
+    const thumb = rulesFor('.doc-page .doc-canvas::-webkit-scrollbar-thumb', SHEET);
+    expect(thumb.some((rule) => /background:\s*var\(--s3\)/.test(rule.body))).toBe(true);
     expect(
-      page.some(
-        (rule) => rule.selector.trim() === '.doc-page' && /max-width:\s*none/.test(rule.body),
+      rulesFor('.doc-page::-webkit-scrollbar', SHEET).some((rule) =>
+        rule.selector.includes('.doc-page'),
       ),
-      'the page background stays full width',
+      'the route keeps its own skin entry',
     ).toBe(true);
-
-    const bodies = rulesFor('.doc-page .doc-body');
-    expect(
-      bodies.some(
-        (rule) =>
-          rule.selector.trim() === '.doc-page .doc-body' &&
-          /max-width:\s*1400px/.test(rule.body) &&
-          /margin-inline:\s*auto/.test(rule.body),
-      ),
-      'the document body is a wide centred sheet',
-    ).toBe(true);
-
-    const prose = rulesFor('.doc-page .doc-body :is(h1, h2, h3, p, li, blockquote)');
-    expect(
-      prose.some((rule) => /max-width:/.test(rule.body)),
-      'prose runs the sheet, not a narrow measure',
-    ).toBe(false);
   });
 
-  /** The body of the grouped rule that names this scroller part. */
-  function skinBody(part: string): string | undefined {
-    const token = `.doc-page::-webkit-scrollbar${part}`;
-    return rulesFor(token).find(
-      (rule) => rule.selector.includes(`${token},`) || rule.selector.trim().endsWith(token),
-    )?.body;
-  }
+  /** **HTML and SVG are full-bleed with a 340px margin track beside them
+   *  when wide, folding to one column when there is nothing to show.** */
+  it('lays the HTML host beside a 340px track when wide and a single column below', () => {
+    expect(DOC, 'no 320px rail survives').not.toContain('320px');
+    expect(DOC, 'no numbered badge rule survives').not.toContain('doc-html-badge');
+    expect(DOC, 'no old rail rule survives').not.toContain('doc-html-rail');
+    expect(DOC, 'no fixed comments pill survives').not.toContain('doc-html-comments');
+    expect(DOC, 'no old exit block survives').not.toContain('doc-exit');
 
-  /** **The route is its own scroller, under the one theme skin.** The page
-   *  scrolls itself rather than the platform drawing a bar at the window's
-   *  edge, and every part of that bar - corner included - carries the
-   *  theme's declarations, so no white block survives at the bottom-right. */
-  it('scrolls its own route under the theme scrollbar skin', () => {
-    const page = rulesFor('.doc-page');
-    expect(
-      page.some(
-        (rule) =>
-          rule.selector.trim() === '.doc-page' &&
-          /overflow-y:\s*auto/.test(rule.body) &&
-          /height:\s*100dvh/.test(rule.body),
-      ),
-      'the document route is the scroller',
-    ).toBe(true);
-    expect(skinBody(''), 'the bar is the theme width').toMatch(/width:\s*8px/);
-    expect(skinBody('-track'), 'the track is the ground').toMatch(/background:\s*transparent/);
-    expect(skinBody('-corner'), 'the corner is the ground').toMatch(/background:\s*transparent/);
-    expect(skinBody('-thumb'), 'the thumb is the theme thumb').toMatch(/background:\s*var\(--s3\)/);
-  });
-
-  /** **A finger's targets are the hover `+` and the answers.** Both join
-   *  the 44px floor the page's other controls carry, inside the
-   *  coarse-pointer gate, and the `+` is drawn always there because a finger
-   *  has no hover to reveal it. */
-  it('gives the hover target and the answers a 44px target under a coarse pointer', () => {
-    // The `+`'s rules are shared with the files reader's rendered markdown,
-    // so the selector list names both pages; the document's own name is what
-    // this test is about.
-    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
-      block.includes('.doc-add'),
-    );
-    expect(coarse, 'the floor is gated on a coarse pointer').toBeDefined();
-    if (coarse === undefined) throw new Error('the coarse block did not land');
-    // **The document's name is pinned on the `+` rule itself**, not anywhere
-    // in the media block: the answers' own selector also carries
-    // `.doc-page`, so a `toContain` on the whole block stays green when the
-    // shared `:is()` is narrowed to the files reader alone.
-    const addRules = [
-      ...coarse.matchAll(
-        /([^{}]*)\.doc-add[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px[^{}]*\}/g,
-      ),
-    ];
-    expect(addRules.length, 'the `+` takes the 44px floor').toBeGreaterThan(0);
-    expect(
-      addRules.every((hit) => (hit[1] ?? '').includes('.doc-page')),
-      'the document page is on the shared `+` rule',
-    ).toBe(true);
-    expect(coarse, 'the answers share the hover target rule').toContain(
-      '.doc-page .doc-answer-btn',
-    );
-    expect(coarse, 'and the rule is the 44px floor').toMatch(/min-height:\s*44px/);
-    expect(coarse, 'the `+` is always drawn for a finger').toMatch(/opacity:\s*1/);
-    expect(coarse, 'the `+` itself takes the 44px floor, not any neighbour').toMatch(
-      /\.doc-add\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/,
-    );
-  });
-
-  /** **The `+` is a plain margin mark, revealed by hover or focus.** No chip,
-   *  no rule; the block under the pointer shows it, focus-within covers the
-   *  keyboard, and the base rule keeps it out of sight otherwise. */
-  it('reveals a plain + on hover or focus', () => {
-    // The `+`'s rules are shared with the files reader's rendered markdown,
-    // so the base rule is the one carrying the mark's own declarations.
-    const base = rulesFor('.doc-add').find(
-      (rule) => rule.selector.includes('.doc-page') && /position:\s*absolute/.test(rule.body),
-    );
-    expect(base, 'the base rule exists').toBeDefined();
-    expect(base?.body, 'the `+` is hidden until the block is under the pointer').toMatch(
-      /opacity:\s*0/,
-    );
-    expect(base?.body, 'the `+` is a mark, not a chip').toMatch(/border:\s*0/);
-    expect(base?.body, 'with no ground of its own').toMatch(/background:\s*none/);
-    expect(base?.body, 'and no circle').not.toMatch(/border-radius/);
-    const reveal = rulesFor('.doc-add').find(
-      (rule) =>
-        /\.doc-block:hover\s+\.doc-add/.test(rule.selector) &&
-        /\.doc-block:focus-within\s+\.doc-add/.test(rule.selector),
-    );
-    expect(reveal, 'hover and focus share the reveal rule').toBeDefined();
-    expect(reveal?.body, 'and the reveal is drawn').toMatch(/opacity:\s*1/);
-
-    const hover = rulesFor('.doc-block:hover').find((rule) =>
-      rule.selector.includes('.doc-block:hover'),
-    );
-    expect(hover, 'the block highlight rule exists').toBeDefined();
-    expect(hover?.body, 'the highlight is neutral, with no accent bar').not.toMatch(
-      /--accent|box-shadow/,
-    );
-
-    const block = rulesFor('.doc-block').find(
-      (rule) => rule.selector.includes('.doc-page') && /padding:\s*0 12px/.test(rule.body),
-    );
-    expect(block?.body, 'the highlight band gives both sides air').toMatch(/padding:\s*0 12px/);
-    expect(block?.body, 'and is the same width on both sides').toMatch(/margin:\s*0 -12px/);
-  });
-
-  /** **A table's first column keeps room to read as a name.** Auto layout
-   *  otherwise ribbons it while the prose columns take the width. */
-  it("gives a table's first column a name-width floor", () => {
-    const cells = rulesFor('.doc-block :is(th, td):first-child').find(
-      (rule) => rule.selector.includes('.doc-page') && rule.selector.includes(':first-child'),
-    );
-    expect(cells, 'the first-column rule exists').toBeDefined();
-    expect(cells?.body, 'a minimum width').toMatch(/min-width:\s*11rem/);
-    expect(cells?.body, 'and a share of the table').toMatch(/width:\s*20%/);
-  });
-
-  /** **The answer row sits in the same column as the sheet.** Its width and
-   *  padding follow the sheet's, the phone inset follows the sheet's own
-   *  padding, and a refusal draws where the buttons are. */
-  it('aligns the answer row to the reading column', () => {
-    const exit = rulesFor('.doc-exit').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-exit',
-    );
-    expect(exit, 'the exit rule exists').toBeDefined();
-    expect(exit?.body, 'the exit keeps the sheet width').toMatch(/max-width:\s*1400px/);
-    expect(exit?.body, 'and is centred with the sheet').toMatch(/margin-inline:\s*auto/);
-    expect(exit?.body, "and carries the sheet's inset").toMatch(/padding:\s*14px 48px 0/);
-
-    const phone = mediaBlocks('@media (max-width: 760px)').find((block) =>
-      block.includes('.doc-page .doc-exit'),
-    );
-    expect(phone, 'the phone inset follows the sheet').toMatch(/padding-inline:\s*20px/);
-
-    const refused = rulesFor('.doc-exit .doc-said').find((rule) =>
-      rule.selector.includes('.doc-exit .doc-said'),
-    );
-    expect(refused?.body, 'a refused answer is drawn at the buttons').toMatch(/margin-top:\s*0/);
-  });
-
-  /** **An HTML/SVG document lays out as host plus sticky rail when the body
-   *  is wide**, and the rail collapses to a fixed panel below 1100px. The
-   *  notice sits above the host; badges and doors overlay in the body's own
-   *  coordinates. */
-  it('lays the HTML host beside a sticky rail when wide and a fixed panel below', () => {
-    const layout = rulesFor('.doc-html-layout').find(
+    const layout = rulesFor('.doc-page .doc-html-layout').find(
       (rule) =>
         rule.selector.trim() === '.doc-page .doc-html-layout' && /display:\s*grid/.test(rule.body),
     );
     expect(layout, 'the layout is a grid').toBeDefined();
-    expect(layout?.body, 'one main column below the breakpoint').toMatch(
+    expect(layout?.body, 'one column below the breakpoint').toMatch(
       /grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     );
-
-    const wide = mediaBlocks('@container (min-width: 1100px)');
-    expect(wide.length, 'the wide rules are a container query on the body').toBeGreaterThan(0);
-    const wideText = wide.join('\n');
-    expect(wideText, 'the rail takes a 320px column').toContain('minmax(0, 1fr) 320px');
-    expect(wideText, 'the rail is sticky').toMatch(/\.doc-html-rail\s*\{[^}]*position:\s*sticky/);
-    expect(wideText, 'the rail is a column of cards').toMatch(
-      /\.doc-html-rail\s*\{[^}]*display:\s*flex/,
+    const track = rulesFor('.doc-page .doc-html-track').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-track',
     );
+    expect(track?.body, 'the track is hidden below the breakpoint').toMatch(/display:\s*none/);
 
-    const host = rulesFor('.doc-html-host').find(
+    const wide = blocks('@container (min-width: 1100px)').join('\n');
+    expect(wide, 'the wide layout is a container query on the body').not.toBe('');
+    expect(wide, 'the grid gives the track 340px').toMatch(
+      /\.doc-html-layout:not\(\.no-rail\)\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) 340px/,
+    );
+    expect(wide, 'the track draws in the wide layout').toMatch(
+      /\.doc-html-layout:not\(\.no-rail\)\s+\.doc-html-track\s*\{[^}]*display:\s*block/,
+    );
+    expect(wide, 'the track is a positioned column').toMatch(
+      /\.doc-html-track\s*\{[^}]*position:\s*relative/,
+    );
+    expect(wide, 'the track has its own left rule').toMatch(
+      /\.doc-html-track\s*\{[^}]*border-left:\s*1px solid var\(--line\)/,
+    );
+    expect(wide, 'the track owns its padding').toMatch(
+      /\.doc-html-track\s*\{[^}]*padding:\s*30px 16px 40px 20px/,
+    );
+    expect(wide, 'no-rail collapses to one column').toMatch(
+      /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+  });
+
+  /** **Padding has one owner per kind.** Markdown and text pad the canvas
+   *  body; HTML and SVG pad the main column and the track, so nothing gets
+   *  double padding. */
+  it('owns padding on the canvas body for markdown and on the main column for HTML', () => {
+    const htmlBody = rulesFor('.doc-page .doc-canvas .doc-body.doc-html-body').find((rule) =>
+      /padding:\s*0/.test(rule.body),
+    );
+    expect(htmlBody, 'the HTML body carries no padding').toBeDefined();
+    expect(htmlBody?.body, 'and no border or radius').toMatch(/border:\s*0/);
+    expect(htmlBody?.body).toMatch(/border-radius:\s*0/);
+    const main = rulesFor('.doc-page .doc-canvas .doc-html-main').find((rule) =>
+      /position:\s*relative/.test(rule.body),
+    );
+    expect(main, 'the main column is the positioning origin').toBeDefined();
+    expect(main?.body, 'and owns the HTML padding').toMatch(
+      /padding:\s*30px var\(--doc-marker-gutter\) 40px 38px/,
+    );
+    const host = rulesFor('.doc-page .doc-html-host').find(
       (rule) => rule.selector.includes('.doc-page') && /display:\s*block/.test(rule.body),
     );
     expect(host, 'the shadow host occupies its column').toBeDefined();
-    const notice = rulesFor('.doc-html-notice').find((rule) => rule.selector.includes('.doc-page'));
-    expect(notice, 'the stripped notice draws above the host').toBeDefined();
-    expect(notice?.body).toMatch(/border-left:\s*2px solid var\(--warn\)/);
-    const panel = rulesFor('.doc-html-panel').find((rule) => rule.selector.includes('.doc-page'));
-    expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
-    expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
-    const badge = rulesFor('.doc-html-badge').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
+  });
+
+  /** New viewer classes: selection pill, composer overlay, inline layer,
+   *  track and inline cards, and the bottom slot. */
+  it('draws the pill, anchor composer, inline layer, cards and bottom slot', () => {
+    const pill = rulesFor('.doc-page .doc-html-pill').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-pill',
     );
-    expect(badge, 'the badge is an overlay button').toBeDefined();
-    expect(badge?.body).toMatch(/position:\s*absolute/);
-    const active = rulesFor('.doc-html-badge.is-active').find((rule) =>
-      rule.selector.includes('.doc-html-badge.is-active'),
+    expect(pill, 'the selection pill is drawn').toBeDefined();
+    expect(pill?.body, 'it rides above its selection').toMatch(/transform:\s*translateY\(-100%\)/);
+    expect(pill?.body).toMatch(/position:\s*absolute/);
+
+    const compose = rulesFor('.doc-page .doc-html-compose').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-compose',
     );
-    expect(active?.body, 'the selected badge carries the accent').toMatch(
-      /background:\s*var\(--accent\)/,
+    expect(compose, 'the composer overlay is drawn').toBeDefined();
+    expect(compose?.body, 'it spans the main column').toMatch(/left:\s*38px;[^}]*right:\s*38px/);
+    expect(compose?.body, 'and sits above the document content').toMatch(/z-index:\s*6/);
+    expect(compose?.body, 'no old flow margin remains').not.toMatch(/margin:\s*12px/);
+    const inner = rulesFor('.doc-page .doc-html-compose .doc-compose').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-compose .doc-compose',
     );
-    const add = rulesFor('.doc-html-add').find(
+    expect(inner?.body, 'the inner composer has no flow margin').toMatch(/margin:\s*0/);
+
+    const layer = rulesFor('.doc-page .doc-inline-layer').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-inline-layer',
+    );
+    expect(layer?.body, 'the inline layer covers the main column').toMatch(/inset:\s*0/);
+    expect(layer?.body, 'and lets clicks through to the document').toMatch(
+      /pointer-events:\s*none/,
+    );
+    const trackCard = rulesFor('.doc-page .doc-track-card').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-track-card',
+    );
+    expect(trackCard?.body, 'track cards sit absolutely in the track').toMatch(
+      /position:\s*absolute/,
+    );
+    expect(trackCard?.body).toMatch(/left:\s*20px/);
+    expect(trackCard?.body).toMatch(/right:\s*16px/);
+    const inlineCard = rulesFor('.doc-page .doc-inline-card').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-inline-card',
+    );
+    expect(inlineCard?.body, 'inline cards sit in the main column').toMatch(/position:\s*absolute/);
+    expect(inlineCard?.body).toMatch(/left:\s*38px/);
+    expect(inlineCard?.body).toMatch(/right:\s*38px/);
+    expect(inlineCard?.body, 'and take their own pointers').toMatch(/pointer-events:\s*auto/);
+    const bottom = rulesFor('.doc-page .doc-bottom').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-bottom',
+    );
+    expect(bottom?.body, 'the bottom slot is a flex row').toMatch(/display:\s*flex/);
+    expect(bottom?.body).toMatch(/padding:\s*10px 12px/);
+    expect(bottom?.body).toMatch(/border-top:\s*1px solid var\(--line\)/);
+    expect(bottom?.body).toMatch(/background:\s*var\(--s2\)/);
+    const deck = rulesFor('.doc-page.doc-shell > .hf-ask').find(
+      (rule) => rule.selector.includes('.hf-ask') && /border-top/.test(rule.body),
+    );
+    expect(deck, 'the docked deck keeps its top hairline').toBeDefined();
+  });
+
+  /** **A finger's targets take the 44px floor** and no affordance is
+   *  hover-only. The marker and the selection pill are drawn for touch; the
+   *  phone reserves the marker gutter on the main column. */
+  it('gives the HTML markers and selection pill a 44px target under a coarse pointer', () => {
+    const coarse = blocks('@media (pointer: coarse)').find((block) =>
+      block.includes('.doc-html-scroll'),
+    );
+    expect(coarse, 'the floor is gated on a coarse pointer').toBeDefined();
+    if (coarse === undefined) throw new Error('the coarse block did not land');
+    expect(coarse, 'the pill joins the floor').toMatch(
+      /\.doc-html-pill\s*\{[^{}]*min-height:\s*44px/,
+    );
+    expect(coarse, 'the door is 44px square').toMatch(
+      /\.doc-html-scroll[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
+    );
+    expect(coarse, 'the marker is drawn always and 44px square').toMatch(
+      /\.doc-html-add,\s*\.doc-page \.doc-html-scroll\s*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px;[^{}]*opacity:\s*1/,
+    );
+    expect(coarse, 'the coarse marker gutter widens').toMatch(
+      /\.doc-body\.doc-html-body\s*\{[^{}]*--doc-marker-gutter:\s*48px/,
+    );
+    const add = rulesFor('.doc-page .doc-html-add').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
     );
-    expect(add, 'the + door is an overlay button').toBeDefined();
-    expect(add?.body).toMatch(/position:\s*absolute/);
-    expect(add?.body, 'hidden until the target is active or focused').toMatch(/opacity:\s*0/);
-    const scroll = rulesFor('.doc-html-scroll').find((rule) =>
-      rule.selector.includes('.doc-page .doc-html-scroll'),
+    expect(add?.body, 'the marker is 24px on fine pointers').toMatch(/width:\s*24px/);
+    expect(add?.body).toMatch(/height:\s*24px/);
+    expect(add?.body, 'hidden until the target is active or hovered').toMatch(/opacity:\s*0/);
+    expect(add?.body, 'anchored outside the target by its left edge').toMatch(
+      /transform:\s*translateY\(-50%\)/,
     );
-    expect(scroll, 'the sideways door is an overlay button').toBeDefined();
-    expect(scroll?.body).toMatch(/position:\s*absolute/);
+    expect(add?.body).not.toMatch(/translate\(|translateX/);
   });
 
-  /** **The wide main column reserves room for the markers that hang past a
-   *  target's right edge.** Without the gutter a full-width target puts its
-   *  24px (fine) or 44px (coarse) door and badge over the 320px rail; the
-   *  gutter holds the whole marker and the grid gap then clears the rail. */
-  it('reserves a marker gutter on the wide main column so markers clear the rail', () => {
-    const body = rulesFor('.doc-body.doc-html-body').find((rule) =>
-      /--doc-marker-gutter:\s*\d+px/.test(rule.body),
+  /** The phone keeps the gutter for markers and the block's own `+`. */
+  it('keeps the phone gutter on the main column and the block + inside', () => {
+    const phone = blocks('@media (max-width: 760px)').join('\n');
+    expect(phone, 'the phone body padding is widened to the narrower inset').toMatch(
+      /\.doc-page \.doc-canvas \.doc-body\s*\{[^}]*padding:\s*28px 20px 30px/,
     );
-    expect(body, 'the HTML body declares its marker gutter').toBeDefined();
-    const fineGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(body?.body ?? '')?.[1] ?? 0);
-
-    const wide = mediaBlocks('@container (min-width: 1100px)');
-    const wideText = wide.join('\n');
-    expect(wideText, 'the rail keeps its 320px column').toContain('minmax(0, 1fr) 320px');
-    expect(wideText, 'the wide main column reserves the marker gutter').toMatch(
-      /\.doc-html-main\s*\{[^}]*padding-right:\s*var\(--doc-marker-gutter\)/,
+    expect(phone, 'the main column keeps the marker gutter').toMatch(
+      /\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding-right:\s*56px/,
     );
-
-    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
-      block.includes('--doc-marker-gutter'),
-    );
-    expect(coarse, 'the coarse pointer widens the marker gutter').toBeDefined();
-    const coarseGutter = Number(/--doc-marker-gutter:\s*(\d+)px/.exec(coarse ?? '')?.[1] ?? 0);
-
-    const layout = rulesFor('.doc-html-layout').find(
-      (rule) =>
-        rule.selector.trim() === '.doc-page .doc-html-layout' && /gap:\s*\d+px/.test(rule.body),
-    );
-    expect(layout, 'the layout declares the gap between main and rail').toBeDefined();
-    const gap = Number(/gap:\s*(\d+)px/.exec(layout?.body ?? '')?.[1] ?? 0);
-    expect(gap, 'the grid gap is real').toBeGreaterThan(0);
-
-    const fineMarker = 24;
-    const coarseMarker = 44;
-    const markerGap = 4;
-    expect(fineGutter, 'the fine marker fits inside the main column').toBeGreaterThanOrEqual(
-      markerGap + fineMarker,
-    );
-    expect(coarseGutter, 'the coarse marker fits inside the main column').toBeGreaterThanOrEqual(
-      markerGap + coarseMarker,
-    );
-    const fineClearance = gap + fineGutter - (markerGap + fineMarker);
-    const coarseClearance = gap + coarseGutter - (markerGap + coarseMarker);
-    expect(fineClearance, 'fine markers stop before the rail box').toBeGreaterThan(0);
-    expect(coarseClearance, 'coarse markers stop before the rail box').toBeGreaterThan(0);
-  });
-
-  /** **A wide document with no comments keeps no empty rail column.** The
-   *  grid collapses to the one column and the main column gives its marker
-   *  gutter back to the sheet. */
-  it('collapses the wide HTML layout to one full-width column when no comments exist', () => {
-    const wideText = mediaBlocks('@container (min-width: 1100px)').join('\n');
-    expect(wideText, 'the no-rail grid takes the single full-width column').toMatch(
-      /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
-    );
-    expect(wideText, 'the no-rail main column gives its gutter back to the sheet').toMatch(
-      /\.doc-html-layout\.no-rail\s+\.doc-html-main\s*\{[^}]*padding-right:\s*0/,
+    expect(phone, 'the block keeps room for its +').toMatch(
+      /\.doc-page \.doc-block\s*\{[^}]*padding-left:\s*2\.1rem/,
     );
   });
 
@@ -360,102 +322,59 @@ describe('the document sheet', () => {
     );
   });
 
-  /** A finger's targets: badges, the `+` door, the sideways door and the
-   *  narrow comments control all take the 44px floor, and the doors are
-   *  drawn always because a finger has no hover. */
-  it('gives the HTML badges and doors a 44px target under a coarse pointer', () => {
-    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
-      block.includes('.doc-html-scroll'),
+  /** The narrow panel stays the comments list opened from the bar count. */
+  it('keeps the narrow comments panel fixed to the bottom', () => {
+    const panel = rulesFor('.doc-page .doc-html-panel').find((rule) =>
+      rule.selector.includes('.doc-page'),
     );
-    expect(coarse, 'the floor is gated on a coarse pointer').toBeDefined();
-    if (coarse === undefined) throw new Error('the coarse block did not land');
-    expect(coarse, 'the badges and controls join the floor').toMatch(
-      /\.doc-html-badge[^{}]*\{[^{}]*min-height:\s*44px/,
-    );
-    expect(coarse, 'the door is 44px square').toMatch(
-      /\.doc-html-scroll[^{}]*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
-    );
-    const rules = [...coarse.matchAll(/([^{}]*)\{([^{}]*)\}/g)].map((hit) => ({
-      selector: hit[1] ?? '',
-      body: hit[2] ?? '',
-    }));
-    const floor = rules.find(
+    expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
+    expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
+    expect(panel?.body, 'above the document').toMatch(/z-index:\s*40/);
+    const cards = rulesFor('.doc-html-track .doc-note').find(
       (rule) =>
-        rule.selector.includes('.doc-html-add') &&
-        rule.selector.includes('.doc-html-comments') &&
-        /min-height:\s*44px/.test(rule.body) &&
-        /min-width:\s*44px/.test(rule.body),
+        rule.selector.includes('.doc-html-track .doc-note') &&
+        rule.selector.includes('.doc-inline-layer .doc-note') &&
+        rule.selector.includes('.doc-html-panel .doc-note'),
     );
-    expect(floor, 'the + door and narrow comments control take the 44px floor').toBeDefined();
-    const drawn = rules.find(
+    expect(cards?.body, 'cards in the track, inline layer and panel carry no flow margins').toMatch(
+      /margin:\s*0/,
+    );
+  });
+
+  /** The old `+` mark and table column floor the block path keeps are still
+   *  in the sheet, shared with the files reader. */
+  it('keeps the block + mark and the first-column floor', () => {
+    const base = rulesFor('.doc-add').find(
+      (rule) => rule.selector.includes('.doc-page') && /position:\s*absolute/.test(rule.body),
+    );
+    expect(base, 'the block + rule exists').toBeDefined();
+    expect(base?.body, 'the + is hidden until the block is under the pointer').toMatch(
+      /opacity:\s*0/,
+    );
+    expect(base?.body, 'the + is a mark, not a chip').toMatch(/border:\s*0/);
+    expect(base?.body, 'with no ground of its own').toMatch(/background:\s*none/);
+    expect(base?.body, 'and no circle').not.toMatch(/border-radius/);
+    const reveal = rulesFor('.doc-add').find(
       (rule) =>
-        rule.selector.includes('.doc-html-add') &&
-        /width:\s*44px/.test(rule.body) &&
-        /height:\s*44px/.test(rule.body) &&
-        /opacity:\s*1/.test(rule.body),
+        /\.doc-block:hover\s+\.doc-add/.test(rule.selector) &&
+        /\.doc-block:focus-within\s+\.doc-add/.test(rule.selector),
     );
-    expect(drawn, 'the + door is 44px square and drawn always for a finger').toBeDefined();
-    expect(drawn?.selector, 'the always-drawn rule names the + door').toContain('.doc-html-add');
+    expect(reveal?.body, 'hover and focus share the reveal').toMatch(/opacity:\s*1/);
+    const coarse = blocks('@media (pointer: coarse)').find((block) => block.includes('.doc-add'));
+    expect(coarse, 'the coarse block exists').toBeDefined();
+    expect(coarse, 'the + takes the 44px floor').toMatch(
+      /\.doc-add\s*\{[^{}]*width:\s*44px;[^{}]*height:\s*44px/,
+    );
+    const cells = rulesFor('.doc-block :is(th, td):first-child').find(
+      (rule) => rule.selector.includes('.doc-page') && rule.selector.includes(':first-child'),
+    );
+    expect(cells?.body, 'a minimum width').toMatch(/min-width:\s*11rem/);
+    expect(cells?.body, 'and a share of the table').toMatch(/width:\s*20%/);
   });
 
-  /** **The coarse `+` door and badge do not overlap.** Fine boxes are 24px on
-   *  a 28px drop (4px clear); the coarse boxes are 44px, so the badge steps
-   *  further down - centers 48px apart - and the boxes clear by 4px. */
-  it('separates the coarse HTML + door and badge so their 44px boxes do not overlap', () => {
-    const coarse = mediaBlocks('@media (pointer: coarse)').find((block) =>
-      block.includes('.doc-html-badge'),
-    );
-    expect(coarse, 'the coarse HTML block exists').toBeDefined();
-    if (coarse === undefined) throw new Error('the coarse block did not land');
-    const shift =
-      /\.doc-html-badge\s*\{[^}]*transform:\s*translateY\(calc\(-50% \+ (\d+)px\)\)/.exec(coarse);
-    expect(shift, 'the coarse badge takes a downward transform shift').not.toBeNull();
-    const drop = Number(shift?.[1] ?? '0');
-    // The badge's inline top is 28px below the + door's; each box is 44px
-    // tall and both are centred on their own top, so the gap is 28 + shift - 44.
-    expect(28 + drop - 44, 'the coarse boxes overlap').toBeGreaterThanOrEqual(0);
-  });
-
-  /** Fine pointers still meet the 24px WCAG target floor, and the badge and
-   *  `+` door centers sit far enough apart not to overlap. */
-  it('gives the HTML badge and + door 24px hit boxes on fine pointers', () => {
-    const badge = rulesFor('.doc-html-badge').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-html-badge',
-    );
-    expect(badge, 'the badge rule exists').toBeDefined();
-    expect(badge?.body, 'the badge is at least 24px wide').toMatch(/min-width:\s*24px/);
-    expect(badge?.body, 'and at least 24px tall').toMatch(/min-height:\s*24px/);
-    const add = rulesFor('.doc-html-add').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-html-add',
-    );
-    expect(add, 'the + door rule exists').toBeDefined();
-    expect(add?.body, 'the + door is 24px wide').toMatch(/width:\s*24px/);
-    expect(add?.body, 'and 24px tall').toMatch(/height:\s*24px/);
-  });
-
-  /** **The overlay markers sit outside their target's right edge.** The
-   *  inline `left` is the target's right edge plus a gap, so the markers may
-   *  not be horizontally centred over that point - a tall scaled SVG text
-   *  box would lie under them - and the phone body reserves the gutter they
-   *  sit in so they stay inside the sheet. */
-  it('anchors the HTML markers outside the target right edge with a reserved gutter', () => {
-    for (const selector of ['.doc-page .doc-html-add', '.doc-page .doc-html-badge']) {
-      const rule = rulesFor(selector.split('.').at(-1) ?? '').find(
-        (hit) => hit.selector.trim() === selector,
-      );
-      expect(rule, `${selector} exists`).toBeDefined();
-      expect(rule?.body, `${selector} is anchored by its left edge`).toMatch(
-        /transform:\s*translateY\(-50%\)/,
-      );
-      expect(rule?.body, `${selector} has no horizontal centring`).not.toMatch(
-        /translate\(|translateX/,
-      );
-    }
-    const phone = mediaBlocks('@media (max-width: 760px)').find((block) =>
-      block.includes('.doc-html-body'),
-    );
-    expect(phone, 'the phone sheet reserves the marker gutter').toMatch(
-      /\.doc-html-body[^{}]*\{[^}]*padding-right:\s*56px/,
-    );
+  /** The old `.tb-*` rules are dead once browser and terminal moved to the
+   *  shared hand-off shell. */
+  it('has no dead .tb-* rules left in the sheet', () => {
+    expect(RAW).not.toMatch(/\.tb-(row|title|hint|shown|acts|btn|nav|ask|feedback|line|field)\b/);
   });
 });

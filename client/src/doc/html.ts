@@ -1403,6 +1403,84 @@ export function collectTargets(root: ParentNode): HtmlTarget[] {
   return targets;
 }
 
+/** The target whose element contains the node (for a selection inside it), or null. */
+export function targetForNode(
+  targets: readonly HtmlTarget[],
+  node: Node | null,
+): HtmlTarget | null {
+  let el: Element | null =
+    node === null
+      ? null
+      : node.nodeType === Node.TEXT_NODE
+        ? node.parentElement
+        : node instanceof Element
+          ? node
+          : null;
+  while (el !== null) {
+    const hit = targets.find((target) => target.element === el);
+    if (hit !== undefined) return hit;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+const BLOCK_FLOW = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'blockquote',
+  'pre',
+  'figcaption',
+  'dt',
+  'dd',
+  'figure',
+  'table',
+  'ul',
+  'ol',
+  'dl',
+  'section',
+  'article',
+  'div',
+  'header',
+  'footer',
+  'aside',
+  'main',
+  'details',
+]);
+const RESTRICTED_PARENT = new Set([
+  'tr',
+  'tbody',
+  'thead',
+  'tfoot',
+  'table',
+  'ul',
+  'ol',
+  'dl',
+  'colgroup',
+  'svg',
+  'p',
+]);
+
+/** The block-level element the narrow inline note spacer follows. */
+export function blockHostOf(el: Element): Element {
+  let cur: Element | null = el;
+  while (cur !== null && cur.parentElement !== null) {
+    if (
+      BLOCK_FLOW.has(cur.localName.toLowerCase()) &&
+      !RESTRICTED_PARENT.has(cur.parentElement.localName.toLowerCase())
+    ) {
+      return cur;
+    }
+    cur = cur.parentElement;
+  }
+  return el;
+}
+
 function streamOf(targets: readonly HtmlTarget[]): string {
   return targets.map((target) => target.quote).join(' ');
 }

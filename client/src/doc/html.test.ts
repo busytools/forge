@@ -8,12 +8,14 @@ import type { ReviewThreadRecord } from '../session/wire';
 import {
   DESIGN_STYLE,
   adoptIntoHost,
+  blockHostOf,
   captureAnchor,
   collectTargets,
   placeHtmlThreads,
   resolveHtmlTarget,
   sanitizeDocument,
   styleSafe,
+  targetForNode,
   wideBlockCandidates,
 } from './html';
 import type { HtmlAnchor, HtmlTarget, SanitizeResult } from './html-types';
@@ -2219,5 +2221,76 @@ describe('placing HTML threads', () => {
       stale: true,
       why: 'no HTML anchor on this thread',
     });
+  });
+});
+
+describe('the selection target and block host helpers', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('walks from a selection node up through nested inline elements to its target', () => {
+    const targets = targetsOf(
+      '<article><p data-anchor="p1">Hello <em><strong>world</strong></em></p></article>',
+    );
+    const paragraph = targets.find((target) => target.key === 'p1');
+    expect(paragraph, 'the anchored paragraph is a target').toBeDefined();
+    const strong = paragraph?.element.querySelector('strong') ?? null;
+    const strongText = strong?.firstChild ?? null;
+    expect(strongText, 'the nested inline text exists').not.toBeNull();
+    expect(targetForNode(targets, strongText)).toBe(paragraph);
+    expect(targetForNode(targets, strong)).toBe(paragraph);
+    expect(targetForNode(targets, null)).toBeNull();
+    expect(targetForNode(targets, document.createTextNode('outside'))).toBeNull();
+  });
+
+  it('returns null for a node outside every target', () => {
+    const targets = targetsOf('<article><p data-anchor="p1">One</p><div>loose</div></article>');
+    const paragraph = targets.find((target) => target.key === 'p1');
+    expect(paragraph, 'the anchored paragraph is a target').toBeDefined();
+    const loose = paragraph?.element.parentElement?.querySelector('div')?.firstChild ?? null;
+    expect(loose, 'the loose node exists').not.toBeNull();
+    expect(targetForNode(targets, loose)).toBeNull();
+  });
+
+  it('follows a block to the element the inline spacer follows', () => {
+    const result = sanitizeDocument(
+      '<article><p data-anchor="p1"><span id="inline">one</span></p>' +
+        '<ul><li><a id="anchor-link" href="#x">two</a></li></ul>' +
+        '<table><tbody><tr><td id="cell">three</td></tr></tbody></table></article>',
+      'html',
+    );
+    const body = bodyOf(result);
+    const p = body.querySelector('p');
+    const span = body.querySelector('#inline');
+    const li = body.querySelector('li');
+    const link = body.querySelector('#anchor-link');
+    const cell = body.querySelector('#cell');
+    expect(p).not.toBeNull();
+    expect(span).not.toBeNull();
+    expect(li).not.toBeNull();
+    expect(link).not.toBeNull();
+    expect(cell).not.toBeNull();
+    const ul = body.querySelector('ul');
+    expect(ul, 'the list wrapper exists').not.toBeNull();
+    if (p !== null) expect(blockHostOf(p)).toBe(p);
+    if (span !== null && p !== null) expect(blockHostOf(span)).toBe(p);
+    if (li !== null && ul !== null) expect(blockHostOf(li)).toBe(ul);
+    if (link !== null && ul !== null) expect(blockHostOf(link)).toBe(ul);
+    if (cell !== null) expect(blockHostOf(cell)?.localName).toBe('table');
+  });
+
+  it('uses the enclosing block for an SVG text node', () => {
+    const result = sanitizeDocument(
+      '<article><p>caption</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+        '<g><text data-anchor="n">Flow</text></g></svg></article>',
+      'html',
+    );
+    const body = bodyOf(result);
+    const text = body.querySelector('text');
+    const article = body.querySelector('article');
+    expect(text).not.toBeNull();
+    expect(article).not.toBeNull();
+    if (text !== null && article !== null) expect(blockHostOf(text)).toBe(article);
   });
 });

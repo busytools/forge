@@ -82,6 +82,7 @@
    `--s1`. `scrollbar-gutter: stable` stays each scroller's own concern. */
 html::-webkit-scrollbar,
 .doc-page::-webkit-scrollbar,
+.doc-page .doc-canvas::-webkit-scrollbar,
 .rail .scroll::-webkit-scrollbar,
 .conv::-webkit-scrollbar,
 .slot::-webkit-scrollbar,
@@ -102,6 +103,7 @@ html::-webkit-scrollbar,
 }
 html::-webkit-scrollbar-track,
 .doc-page::-webkit-scrollbar-track,
+.doc-page .doc-canvas::-webkit-scrollbar-track,
 .rail .scroll::-webkit-scrollbar-track,
 .conv::-webkit-scrollbar-track,
 .slot::-webkit-scrollbar-track,
@@ -122,6 +124,7 @@ html::-webkit-scrollbar-track,
 }
 html::-webkit-scrollbar-corner,
 .doc-page::-webkit-scrollbar-corner,
+.doc-page .doc-canvas::-webkit-scrollbar-corner,
 .rail .scroll::-webkit-scrollbar-corner,
 .conv::-webkit-scrollbar-corner,
 .slot::-webkit-scrollbar-corner,
@@ -142,6 +145,7 @@ html::-webkit-scrollbar-corner,
 }
 html::-webkit-scrollbar-thumb,
 .doc-page::-webkit-scrollbar-thumb,
+.doc-page .doc-canvas::-webkit-scrollbar-thumb,
 .rail .scroll::-webkit-scrollbar-thumb,
 .conv::-webkit-scrollbar-thumb,
 .slot::-webkit-scrollbar-thumb,
@@ -163,6 +167,7 @@ html::-webkit-scrollbar-thumb,
 }
 html::-webkit-scrollbar-thumb:hover,
 .doc-page::-webkit-scrollbar-thumb:hover,
+.doc-page .doc-canvas::-webkit-scrollbar-thumb:hover,
 .rail .scroll::-webkit-scrollbar-thumb:hover,
 .conv::-webkit-scrollbar-thumb:hover,
 .slot::-webkit-scrollbar-thumb:hover,
@@ -182,6 +187,7 @@ html::-webkit-scrollbar-thumb:hover,
 }
 html::-webkit-scrollbar-thumb:active,
 .doc-page::-webkit-scrollbar-thumb:active,
+.doc-page .doc-canvas::-webkit-scrollbar-thumb:active,
 .rail .scroll::-webkit-scrollbar-thumb:active,
 .conv::-webkit-scrollbar-thumb:active,
 .slot::-webkit-scrollbar-thumb:active,
@@ -1861,64 +1867,6 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   .hf-mic { width: 44px; height: 44px; }
   .hf-bar .hf-btn { flex: none; }
 }
-.tb-row { display: flex; align-items: center; gap: 10px; padding: 6px 12px;
-  min-height: 37px; }
-.tb-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* **The pane chord's own door**, drawn only while the page holds the keys:
-   the title row says how to bring the keyboard into the bar. */
-.tb-hint { display: inline-flex; align-items: center; gap: 4px; flex: none;
-  font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-  white-space: nowrap; }
-/* The page the bar shows: a label, not a picker - one slot has one browser
-   instance, so there is nothing to pick between. */
-.tb-shown { color: var(--text); }
-.tb-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-.tb-btn { border: 1px solid color-mix(in srgb, var(--ctl) 90%, var(--text));
-  border-radius: 8px; padding: 4px 11px;
-  background: var(--s3); color: var(--text); font-family: var(--ui); font-size: var(--fs-data); }
-.tb-btn.d { color: var(--muted); background: transparent; }
-/* A finger's targets: the bar's buttons take both axes here; the note row's
-   mic takes the shared `.mic` floor, its send the `.sendb` one. */
-@media (pointer: coarse) {
-  .tb-btn { min-height: 44px; min-width: 44px; padding: 4px 9px; }
-}
-/* **The wrap is a width's, not a pointer's**: a hand-off's row - back,
-   arrows, title, take control, Done, send feedback, Not now - is wider
-   than a 393-point phone, and a narrow window overflows it the same way. One
-   non-wrapping row pushed Not now off the edge where no finger could reach
-   it; the actions take a line of their own and stay right-aligned. */
-@media (pointer: coarse), (max-width: 560px) {
-  .tb-row { flex-wrap: wrap; row-gap: 4px; }
-  .tb-title { flex: 1 1 auto; }
-  .tb-shown { flex-basis: 100%; }
-  .tb-acts { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; }
-}
-/* The page's own history: two arrows beside back to chat. Disabled is the
-   server's history push saying there is nowhere to go; the arrow keeps its
-   space so the bar does not jump as the page moves. */
-.tb-nav { display: flex; align-items: center; gap: 4px; }
-.tb-btn.nav { display: inline-flex; align-items: center; justify-content: center;
-  padding: 3px 6px; }
-.tb-btn:disabled { opacity: .45; }
-@media (pointer: coarse) { .tb-btn.nav { min-width: 44px; min-height: 44px; } }
-/* The parked ask's words, on the bar that answers it: the card carrying them
-   is behind the browser surface, so this row is where they are read. It
-   scrolls rather than taking the page's room. */
-.tb-ask { padding: 5px 12px 8px; border-top: 1px solid var(--line);
-  background: var(--s2); color: var(--text); font-size: var(--fs-data);
-  white-space: pre-wrap; max-height: 6.5em; overflow-y: auto; }
-.tb-feedback { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-  border-top: 1px solid var(--line); background: var(--s2); }
-/* What a take pressed from the bar is doing, above the row its mic lives in:
-   the composer's own band and notice rows are behind the picture while the
-   takeover is up, so a line drawn there is a press that looks dead. */
-.tb-line { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-  border-top: 1px solid var(--line); background: var(--s2); font-size: var(--fs-data); }
-.tb-line.bad { color: var(--bad); }
-.tb-line.opening { color: var(--muted); }
-.tb-field { flex: 1; font: inherit; font-size: var(--fs-data); padding: 5px 10px;
-  border: 1px solid var(--ctl); border-radius: 8px; background: var(--s1); color: var(--text); }
 .takeover-page { position: absolute; inset: 0; display: flex;
   flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
 /* The picture: the server's frames painted on the page's canvas on every
@@ -3590,7 +3538,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    row is the one the words land in rather than something above it. **A row
    that hosts a take card and is not in this list has no width to give it**:
    the card shrinks to its dot and its own `x` lands on the control beside it. */
-.takeline .tc, .dock .qrow .tc, .tb-feedback .tc, .hf-ask .tc, .dock .sendback .tc { align-self: center; margin: 0; border: 0; background: none;
+.takeline .tc, .dock .qrow .tc, .hf-ask .tc, .dock .sendback .tc { align-self: center; margin: 0; border: 0; background: none;
   box-shadow: none; padding: 0; flex: 1 1 auto; min-width: 0; }
 /* The graph inside the card takes whatever the readings leave: pinned at the
    pill's 116px it read as a bead between the counts rather than as the meter of
@@ -3602,8 +3550,8 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    ladder hides the wave, in every phase. The takeline card reserves the
    field's own line box (measured offscreen in WebKit, 2026-10-15). */
 .takeline .tc { min-height: calc(1.5 * var(--fs-base)); }
-.takeline .tc .bar, .dock .qrow .tc .bar, .tb-feedback .tc .bar, .hf-ask .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
-.takeline .tc .ticks, .dock .qrow .tc .ticks, .tb-feedback .tc .ticks, .hf-ask .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
+.takeline .tc .bar, .dock .qrow .tc .bar, .hf-ask .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
+.takeline .tc .ticks, .dock .qrow .tc .ticks, .hf-ask .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
 /* **One smooth envelope, a deeper track for it** (the maintainer, 2026-10-11, on the
    stretched take): the pill's per-cell bars read as chunks once the graph has
    the row's width, and their 16px track made the readings look flat - the
@@ -3699,7 +3647,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
      hit-tested above that button: a tap on the mic's left edge could throw the
      take away instead of stopping it. Anchored right, the target stays 44px
      and stops at the card's edge. */
-  .takeline .tc .x::after, .dock .qrow .tc .x::after, .tb-feedback .tc .x::after,
+  .takeline .tc .x::after, .dock .qrow .tc .x::after,
   .hf-ask .tc .x::after, .dock .sendback .tc .x::after {
     left: auto; right: 0; transform: translate(0, -50%); }
 }
@@ -5412,27 +5360,25 @@ details[open] > summary .arw { opacity: 1; }
 }
 
 /* ---------- the document viewer ---------- */
-/* **The route is the scroller and the desk, and the sheet is a wide centred
-   page.** The page background stays the window's width; the document sits on
-   it as one wide centred sheet that uses the space, rather than a narrow
-   column with a desk of empty room beside it. Prose runs the sheet's whole
-   width (the maintainer, 2026-11-04: the centred column was right in direction and
-   wrong in measure). The scroller wears the sheet's one scrollbar skin (the
-   group at the top), corner included - the platform's unstyled corner is the
-   white block this page used to show at its bottom-right. */
-.doc-page { max-width: none; margin: 0; height: 100dvh; overflow-y: auto;
-  overflow-x: hidden; scrollbar-gutter: stable; }
-/* **The sheet** (the maintainer, the look): the document rests on the app like a page
-   on a desk - one wide centred panel, and the space around it is the desk
-   rather than emptiness. The typography inside is the chat's own rules under
-   the doc scope, carrying the reading scale the drawing settled on: a
-   hairline over every section, tighter leading, one type scale for both the
-   rendered prose and the reviewable blocks (whose HTML is bare elements, so
-   the same rules reach them). */
-.doc-page .doc-body { max-width: 1400px; margin-inline: auto; background: var(--s1);
+/* **Full window: a shell with the shared bar on top, the canvas between it
+   and the bottom slot.** The route keeps `doc-page` for its descendant rules;
+   the shell is the flex column and the canvas is the scroller, wearing the
+   sheet's one scrollbar skin (the group at the top), corner included. */
+.doc-page { max-width: none; margin: 0; }
+.doc-page.doc-shell { height: 100dvh; overflow: hidden; display: flex;
+  flex-direction: column; background: var(--s1); }
+.doc-page .doc-canvas { flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  overflow-x: hidden; scrollbar-gutter: stable; background: var(--s1); }
+/* **Full-bleed canvas**: no centred sheet, no desk margin and no rounded card.
+   The body stays the inline-size container the wide layout and the client's
+   measurement read; padding has one owner per kind - markdown and text on
+   the canvas body, HTML and SVG on the main column and the track. */
+.doc-page .doc-body { background: var(--s1);
   /* The document's own width, which its stacked tables guard on. */
-  container-type: inline-size;
-  border: 1px solid var(--line); border-radius: 10px; padding: 46px 48px 40px; }
+  container-type: inline-size; }
+.doc-page .doc-canvas .doc-body { max-width: none; margin: 0; border: 0;
+  border-radius: 0; padding: 30px 38px 40px; }
+.doc-page .doc-canvas .doc-body :is(p, li) { max-width: 72ch; }
 .doc-page .doc-body h1 { font-size: 30px; line-height: 1.25; font-weight: 500;
   letter-spacing: -0.01em; margin: 0 0 18px; }
 .doc-page .doc-body h2 { font-size: 19px; font-weight: 500; letter-spacing: -0.005em;
@@ -5440,9 +5386,10 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-body h3 { font-size: 16px; font-weight: 500; margin: 26px 0 8px; }
 .doc-page .doc-body p, .doc-page .doc-body li { font-size: 15px; line-height: 1.72; }
 /* The PDF state is not a document body to typeset: the platform's viewer
-   IS the page, so the sheet stands down and the embed takes the window. */
-.doc-page.wide .doc-body { background: none; border: 0; border-radius: 0;
-  padding: 0; max-width: none; }
+   IS the page, so the sheet stands down and the embed takes the canvas. */
+.doc-page.wide .doc-canvas { padding: 8px 10px 10px; }
+.doc-page.wide .doc-canvas .doc-body { background: none; border: 0;
+  border-radius: 0; padding: 0; max-width: none; }
 /* A refusal, an unsupported kind and an empty document: the same line the
    other pages state a state in. */
 .doc-page .doc-said { margin-top: 10vh; color: var(--muted); font-size: var(--fs-base);
@@ -5458,12 +5405,9 @@ details[open] > summary .arw { opacity: 1; }
    boxed panel read as "does not open up a full page"), so the PDF state
    gives up the column's padding and the embed takes the window down to its
    own done row - nothing between them but the hairline. */
-.doc-page.wide { padding: 8px 10px 10px; }
 .doc-page .doc-pdf { width: 100%; height: 78dvh; border: 1px solid var(--line);
   border-radius: var(--r); background: var(--s1); }
 .doc-page.wide .doc-pdf { height: calc(100dvh - 104px); }
-.doc-page.wide .doc-exit { max-width: none; margin-top: 8px; padding: 8px 0 0;
-  border-top: 0; }
 /* pdf.js draws to canvases at the container's width; the page behind them
    is the paper the document was written on, not this theme's. */
 .doc-page .doc-pdf-js { display: flex; flex-direction: column; gap: 14px; }
@@ -5589,6 +5533,7 @@ details[open] > summary .arw { opacity: 1; }
    off it - the box that drew the mic is the box the panel anchors to. */
 .doc-page .doc-compose { margin: 4px 0 10px 2.2rem; display: flex; flex-direction: column;
   gap: 8px; position: relative; }
+.doc-page .doc-html-compose .doc-compose { margin: 0; }
 .doc-page .doc-compose textarea { width: 100%; min-height: 64px; resize: vertical;
   background: var(--bg); color: var(--text); border: 1px solid var(--ctl);
   border-radius: var(--r); padding: 8px 10px; font-family: var(--ui);
@@ -5622,45 +5567,36 @@ details[open] > summary .arw { opacity: 1; }
   color: var(--muted); background: var(--bg); border: 1px solid var(--line);
   border-radius: 8px; padding: 6px 8px; white-space: pre-wrap;
   overflow-wrap: anywhere; }
-/* The exit, at the document's end - **in every state**, the same width as
-   the sheet it closes. A parked hand-off draws one feedback box above two
-   answers, approve and send feedback; a deep link has no call to answer and
-   draws the one done that files the round and returns. */
-.doc-page .doc-exit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px;
-  max-width: 1400px; margin-inline: auto; margin-top: 26px;
-  padding: 14px 48px 0; border-top: 1px solid var(--line); }
+/* The bottom slot: the docked deck while an ask is parked, the finish line
+   after an answer, or a deep link's one done row. */
+.doc-page .doc-bottom { display: flex; gap: 8px; align-items: center;
+  padding: 10px 12px; border-top: 1px solid var(--line); background: var(--s2); }
 .doc-page .doc-left { color: var(--ok); font-family: var(--ui); font-size: var(--fs-base); }
-/* The feedback box's requirement, said in words: approve may carry it empty,
-   send feedback may not. The warning tone is the empty press's answer. */
-.doc-page .doc-hint { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); }
-.doc-page .doc-hint.warn { color: var(--warn); }
-/* An answer's refusal is drawn where the buttons are, not 10vh below them. */
-.doc-page .doc-exit .doc-said { margin-top: 0; text-align: left; }
+.doc-page.doc-shell > .doc-left { margin: 0; padding: 10px 12px;
+  border-top: 1px solid var(--line); background: var(--s2); }
+.doc-page.doc-shell > .hf-bar,
+.doc-page.doc-shell > .hf-ask,
+.doc-page.doc-shell > .doc-bottom,
+.doc-page.doc-shell > .doc-left { flex: none; }
+.doc-page.doc-shell > .hf-ask { border-top: 1px solid var(--line); }
 
 /* ---------- an HTML/SVG document: the sanitized shadow host ---------- */
 /* The document renders sanitized inside a shadow root: a quiet notice above
    when active content or a remote asset was removed, the host in the main
-   column, the comment rail beside it when the body is wide enough, and the
-   badges and doors overlaid in the body's own coordinates. */
-.doc-page .doc-body.doc-html-body { position: relative; --doc-marker-gutter: 28px; }
+   column, the comment track beside it when the body is wide enough, and the
+   markers, selection pill and wide-block doors overlaid in the body's own
+   coordinates. */
+.doc-page .doc-canvas .doc-body.doc-html-body { position: relative; padding: 0;
+  border: 0; border-radius: 0; --doc-marker-gutter: 38px; }
 .doc-page .doc-html-notice { margin: 0 0 14px; padding: 6px 10px;
   border-left: 2px solid var(--warn); background: var(--s2); color: var(--muted);
   font-family: var(--mono); font-size: var(--fs-label); }
 .doc-page .doc-html-layout { display: grid; grid-template-columns: minmax(0, 1fr);
   gap: 20px; align-items: start; }
-.doc-page .doc-html-main { min-width: 0; }
+.doc-page .doc-canvas .doc-html-main { position: relative; min-width: 0;
+  padding: 30px var(--doc-marker-gutter) 40px 38px; }
 .doc-page .doc-html-host { display: block; min-width: 0; }
-.doc-page .doc-html-rail { display: none; }
 .doc-page .doc-html-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
-.doc-page .doc-html-badge { position: absolute; pointer-events: auto;
-  transform: translateY(-50%); min-width: 24px; min-height: 24px; height: 24px;
-  padding: 0 5px;
-  display: inline-grid; place-items: center; border: 1px solid var(--accent);
-  border-radius: 999px; background: var(--s1); color: var(--text);
-  font-family: var(--mono); font-size: var(--fs-label); line-height: 1;
-  cursor: pointer; }
-.doc-page .doc-html-badge.is-active { background: var(--accent); color: var(--s1); }
 .doc-page .doc-html-add { position: absolute; pointer-events: auto;
   transform: translateY(-50%); width: 24px; height: 24px;
   display: grid; place-items: center; padding: 0; border: 0; background: none;
@@ -5673,20 +5609,28 @@ details[open] > summary .arw { opacity: 1; }
   transform: translateY(-50%); padding: 4px 8px; border: 1px solid var(--ctl);
   border-radius: 999px; background: var(--s1); color: var(--text);
   font-family: var(--mono); font-size: var(--fs-label); cursor: pointer; }
-.doc-page .doc-html-comments { position: fixed; right: 16px;
-  bottom: calc(16px + env(safe-area-inset-bottom, 0px)); z-index: 39;
-  padding: 8px 14px; border: 1px solid var(--ctl); border-radius: 999px;
-  background: var(--s1); color: var(--text); font-family: var(--mono);
-  font-size: var(--fs-label); cursor: pointer; }
+.doc-page .doc-html-pill { position: absolute; pointer-events: auto; z-index: 7;
+  transform: translateY(-100%); display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 10px; border-radius: 8px; border: 1px solid var(--ctl);
+  background: var(--s3); color: var(--text); font-family: var(--mono);
+  font-size: var(--fs-label); white-space: nowrap; cursor: pointer;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.35); }
+.doc-page .doc-html-pill .plus { color: var(--accent); }
+.doc-page .doc-html-compose { position: absolute; left: 38px; right: 38px; z-index: 6;
+  border: 1px solid var(--ctl); border-radius: 10px; background: var(--s1); padding: 10px; }
+.doc-page .doc-inline-layer { position: absolute; inset: 0; pointer-events: none; }
+.doc-page .doc-track-card { position: absolute; left: 20px; right: 16px; }
+.doc-page .doc-inline-card { position: absolute; left: 38px; right: 38px; pointer-events: auto; }
+.doc-page .doc-html-track { display: none; }
 .doc-page .doc-html-panel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40;
   display: flex; flex-direction: column; gap: 8px; max-height: 70dvh;
   overflow-y: auto; padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   background: var(--s1); border-top: 1px solid var(--line);
   border-radius: 14px 14px 0 0; box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3); }
-.doc-page .doc-html-panel .doc-note, .doc-page .doc-html-rail .doc-note {
-  margin-left: 0; }
+.doc-page .doc-html-track .doc-note, .doc-page .doc-inline-layer .doc-note,
+.doc-page .doc-html-panel .doc-note { margin: 0; }
 .doc-page .doc-html-card { cursor: pointer; }
-/* A card whose target sits inside a closed fold keeps its rail place with a
+/* A card whose target sits inside a closed fold keeps its place with a
    dashed muted left edge - the same edge the cards carry - so the hidden
    state is drawn and not only named in the label. Style and colour only:
    widths stay the cards' own, so layout and touch targets do not move. */
@@ -5695,20 +5639,12 @@ details[open] > summary .arw { opacity: 1; }
   border-left-style: dashed; border-left-color: var(--dim); }
 .doc-page .doc-html-card.is-active,
 .doc-page .doc-html-resolved.is-active { border-left-color: var(--accent); background: var(--s2); }
-.doc-page .doc-html-compose { margin: 12px 0 0; }
 @container (min-width: 1100px) {
-  .doc-page .doc-html-layout { grid-template-columns: minmax(0, 1fr) 320px; }
-  /* The markers sit outside their target's right edge (inline left is the
-     target's right edge + 4px): reserve that gutter inside the main column
-     so a full-width target's 24px door and badge stop at the column edge
-     and the grid gap keeps them clear of the rail. With no rail the column
-     is the whole sheet and the body's own padding holds the markers. */
-  .doc-page .doc-html-main { padding-right: var(--doc-marker-gutter); }
+  .doc-page .doc-html-layout:not(.no-rail) { grid-template-columns: minmax(0, 1fr) 340px; }
+  .doc-page .doc-html-layout:not(.no-rail) .doc-html-track { display: block;
+    position: relative; border-left: 1px solid var(--line);
+    padding: 30px 16px 40px 20px; }
   .doc-page .doc-html-layout.no-rail { grid-template-columns: minmax(0, 1fr); }
-  .doc-page .doc-html-layout.no-rail .doc-html-main { padding-right: 0; }
-  .doc-page .doc-html-rail { display: flex; flex-direction: column; gap: 8px;
-    position: sticky; top: 16px; max-height: calc(100dvh - 32px); overflow-y: auto; }
-  .doc-page .doc-html-comments { display: none; }
 }
 
 @media (pointer: coarse) {
@@ -5733,28 +5669,23 @@ details[open] > summary .arw { opacity: 1; }
   :is(.doc-page, .files-reader)
     .doc-blocks > .doc-block:not(:has(~ .doc-block)) { margin-bottom: 0; }
   .doc-page .doc-note, .doc-page .doc-compose { margin-left: 1.8rem; }
-  .doc-page .doc-html-add, .doc-page .doc-html-badge, .doc-page .doc-html-scroll,
-  .doc-page .doc-html-comments { min-height: 44px; min-width: 44px; }
+  .doc-page .doc-html-add, .doc-page .doc-html-scroll,
+  .doc-page .doc-html-pill { min-height: 44px; min-width: 44px; }
   .doc-page .doc-html-add, .doc-page .doc-html-scroll { width: 44px; height: 44px; opacity: 1; }
-  /* The coarse markers are 44px wide, so the wide column reserves a wider
-     gutter (4px gap + 44px marker) to keep them off the rail. */
-  .doc-page .doc-body.doc-html-body { --doc-marker-gutter: 48px; }
-  /* The badge's inline top is 28px below the + door's; 44px boxes on that
-     drop would overlap, so it steps 20px further down (centers 48px apart). */
-  .doc-page .doc-html-badge { transform: translateY(calc(-50% + 20px)); }
+  /* The coarse markers are 44px wide, so the main column reserves a wider
+     gutter (4px gap + 44px marker) to keep them off the track. */
+  .doc-page .doc-canvas .doc-body.doc-html-body { --doc-marker-gutter: 48px; }
 }
 
-/* The phone's page: the sheet keeps its padding, but it cannot keep the
+/* The phone's page: the body keeps its padding, but it cannot keep the
    desk's 60px either side of a 430 window - the document would read in a
    sliver. The `+` moves inside the sheet and its block keeps room for it,
-   so no target hangs past the viewport's edge; the answer row keeps the
-   same padding as the body it aligns to. */
+   so no target hangs past the viewport's edge. */
 @media (max-width: 760px) {
-  .doc-page .doc-body { padding: 28px 20px 30px; }
-  /* The overlay markers sit outside their target's right edge; the sheet
-     reserves that gutter so the body stays unclipped on a phone. */
-  .doc-page .doc-body.doc-html-body:has(> .doc-html-overlay) { padding-right: 56px; }
-  .doc-page .doc-exit { padding-inline: 20px; }
+  .doc-page .doc-canvas .doc-body { padding: 28px 20px 30px; }
+  /* The overlay markers sit outside their target's right edge; the main
+     column reserves that gutter so the page stays unclipped on a phone. */
+  .doc-page .doc-canvas .doc-html-main { padding-right: 56px; }
   .doc-page .doc-block { padding-left: 2.1rem; margin-left: 0; }
   .doc-page .doc-add { left: 0; }
 }
@@ -5764,6 +5695,10 @@ details[open] > summary .arw { opacity: 1; }
 @media (pointer: coarse) and (max-width: 760px) {
   .doc-page .doc-block { padding-left: 3rem; }
   .doc-page .doc-add { width: 44px; height: 44px; left: 0; top: 0.1rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-page .doc-add, .doc-page .doc-html-add { transition: none; }
 }
 
 /* ---------- the share sheet ---------- */

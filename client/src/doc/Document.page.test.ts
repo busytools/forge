@@ -23,9 +23,33 @@ function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
 }
 
+/** The pending document ask the route's id matches, as the record carries it. */
+let pendingAsks: unknown[] = [];
+
+function documentAsk(
+  id = 'h-1',
+  reason = 'Read the plan and approve it or send it back with what is off.',
+  path = PATH,
+): unknown {
+  return {
+    kind: 'document_hand_off',
+    request: { id, path, reviewable: true, reason },
+  };
+}
+
+/** Push a seat read carrying the parked document ask. */
+function pushAsk(id = 'h-1', reason?: string, path = PATH): void {
+  pendingAsks = [documentAsk(id, reason, path)];
+  push({
+    wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks },
+    refused: null,
+  });
+  flushSync();
+}
+
 /** The seat's record for the page's take: idle, a take running, or its words. */
 function dictateSeat(composer: unknown): unknown {
-  return { wire: { composer }, refused: null };
+  return { wire: { composer, pending_asks: pendingAsks }, refused: null };
 }
 const DICTATE_IDLE = {
   take: null,
@@ -108,6 +132,7 @@ afterEach(async () => {
   if (app !== null) await unmount(app);
   app = null;
   document.body.innerHTML = '';
+  pendingAsks = [];
   vi.restoreAllMocks();
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
@@ -293,9 +318,10 @@ describe('the cold open', () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
 
     expect(blockTarget('line two'), 'the same door a cold open draws').toBeDefined();
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')).not.toBeNull();
     });
@@ -339,6 +365,7 @@ function drawReviewable(
     },
   });
   flushSync();
+  if (handoff !== null) pushAsk(handoff);
   return fake;
 }
 
@@ -357,6 +384,11 @@ function buttonByText(text: string): HTMLButtonElement {
   );
   if (!(found instanceof HTMLButtonElement)) throw new Error(`no button reads "${text}"`);
   return found;
+}
+
+/** The bar's comments control: its count names the comments on the page. */
+function commentsControl(): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>('.hf-bar .hf-btn.sm');
 }
 
 describe('the reviewable document', () => {
@@ -571,7 +603,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -609,14 +641,14 @@ describe('the reviewable document', () => {
     const send = buttonByText('send feedback');
     expect(send.disabled, 'the button stays in the tab order').toBe(false);
     expect(
-      document.querySelector('.doc-exit .doc-hint')?.textContent,
+      document.querySelector('.hf-ask .hf-hint')?.textContent,
       'the requirement is visible before the press',
     ).toContain('send feedback needs words');
 
     send.click();
     flushSync();
     expect(
-      document.querySelector('.doc-hint.warn')?.textContent,
+      document.querySelector('.hf-hint.warn')?.textContent,
       'an empty press draws the requirement',
     ).toContain('write what is off');
     expect(
@@ -634,8 +666,8 @@ describe('the reviewable document', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    expect(document.querySelector('.doc-hint.warn'), 'words clear the warning').toBeNull();
-    expect(buttonByText('approve').disabled, 'approve never needed them').toBe(false);
+    expect(document.querySelector('.hf-hint.warn'), 'words clear the warning').toBeNull();
+    expect(buttonByText('Approve').disabled, 'approve never needed them').toBe(false);
   });
 
   /**
@@ -817,7 +849,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -1077,7 +1109,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -1205,7 +1237,7 @@ describe('the reviewable document', () => {
     });
 
     expect(document.querySelector('embed'), 'the PDF itself is drawn').not.toBeNull();
-    expect(buttonByText('approve'), 'a PDF answers the parked hand-off').toBeDefined();
+    expect(buttonByText('Approve'), 'a PDF answers the parked hand-off').toBeDefined();
     expect(buttonByText('send feedback'), 'with the explicit other answer').toBeDefined();
     expect(
       document.querySelector('textarea[placeholder="feedback on the document..."]'),
@@ -1233,6 +1265,7 @@ describe('the reviewable document', () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
     expect(document.querySelector('.doc-said')?.textContent, 'the refusal is drawn').toContain(
       'no document at',
     );
@@ -1264,10 +1297,9 @@ describe('the reviewable document', () => {
     );
   });
 
-  /** **The feedback box draws only when it has a job.** A parked call always
-   *  carries it as the answer note; a deep link has no call, so the box is
-   *  the review's description and appears only once a draft needs one. */
-  it('draws the feedback box on a deep link only when there is a review to describe', () => {
+  /** **A deep link has no deck and no feedback box.** Its only door is the
+   *  one done row, which names the drafts it would file. */
+  it('draws no deck or feedback box on a deep link and keeps done (n)', () => {
     const fake = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -1279,10 +1311,18 @@ describe('the reviewable document', () => {
       props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
     });
     flushSync();
+    expect(document.querySelector('.hf-ask'), 'a bare deep link has no deck').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'a bare deep link has no box',
+      'and no feedback box',
     ).toBeNull();
+    expect(buttonByText('done'), 'the done row is drawn').toBeDefined();
+    expect(
+      [...document.querySelectorAll('button')].some(
+        (button) => button.textContent?.trim() === 'done (0)',
+      ),
+      'the done row carries no count without drafts',
+    ).toBe(false);
 
     blockTarget('line two').click();
     flushSync();
@@ -1294,14 +1334,12 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
+    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'a draft gives the description a box',
-    ).not.toBeNull();
-    expect(
-      document.querySelector('.doc-hint'),
-      'a deep link has no send feedback to require words',
+      'and no feedback box after a draft',
     ).toBeNull();
+    expect(buttonByText('done (1)'), 'the done row names the draft').toBeDefined();
   });
 
   /** Nothing to release (a deep link): the one door is still the way back,
@@ -1344,7 +1382,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { reject: 'the store is not open' };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('the store is not open');
     });
@@ -1737,7 +1775,7 @@ describe('the hand-off answers', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -1769,12 +1807,12 @@ describe('the hand-off answers', () => {
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
     page.answerReject = 'the call is gone';
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-said')?.textContent).toContain('the call is gone');
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
     });
 
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -1803,9 +1841,11 @@ describe('the hand-off answers', () => {
     const page = drawReviewable();
     page.answerRefusal = 'that document hand-off is no longer waiting';
 
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-said')?.textContent).toContain('no longer waiting');
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
     });
     await new Promise((resolve) => setTimeout(resolve, 1400));
 
@@ -1833,7 +1873,7 @@ describe('the hand-off answers', () => {
       (command) => 'answer_document_hand_off' in command,
     );
     expect(answered, 'the call is still parked').toBeUndefined();
-    expect(buttonByText('approve'), 'both answers are still drawn').toBeDefined();
+    expect(buttonByText('Approve'), 'both answers are still drawn').toBeDefined();
     expect(buttonByText('send feedback')).toBeDefined();
   });
 
@@ -1857,14 +1897,16 @@ describe('the hand-off answers', () => {
     flushSync();
 
     page.submitAnswer = { reject: 'the store is not open' };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     flushSync();
     expect(buttonByText('approving...'), 'the approval is drawn in flight').toBeDefined();
 
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-said')?.textContent).toContain('the store is not open');
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the store is not open',
+      );
     });
-    expect(buttonByText('approve').disabled, 'approve is live again').toBe(false);
+    expect(buttonByText('Approve').disabled, 'approve is live again').toBe(false);
     expect(buttonByText('send feedback').disabled, 'and so is the other answer').toBe(false);
   });
 });
@@ -1897,6 +1939,7 @@ describe("the block's own take", () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
     return page;
   }
 
@@ -1960,14 +2003,14 @@ describe("the block's own take", () => {
     push(dictateSeat(DICTATE_IDLE));
 
     const feedbackMic = (): HTMLButtonElement => {
-      const found = document.querySelector<HTMLButtonElement>('.doc-exit .mic');
+      const found = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
       if (found === null) throw new Error('the feedback box drew no mic');
       return found;
     };
     feedbackMic().click();
     await vi.waitFor(
       () => {
-        expect(document.querySelector('.doc-exit .takeline'), "the take's bar").not.toBeNull();
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
       },
       { timeout: 2000 },
     );
@@ -1978,7 +2021,7 @@ describe("the block's own take", () => {
     feedbackMic().click();
     await vi.waitFor(
       () => {
-        expect(document.querySelector('.doc-exit .takeline'), 'the bar goes').toBeNull();
+        expect(document.querySelector('.hf-ask .tc'), 'the card goes').toBeNull();
       },
       { timeout: 2000 },
     );
@@ -1990,7 +2033,7 @@ describe("the block's own take", () => {
       'the second line reads well',
     );
 
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -2436,6 +2479,7 @@ describe('the HTML and SVG document viewer', () => {
       },
     });
     flushSync();
+    if ((options.handoff ?? null) !== null) pushAsk(options.handoff ?? 'h-1', undefined, path);
     return page;
   }
 
@@ -2471,9 +2515,10 @@ describe('the HTML and SVG document viewer', () => {
     expect(root.querySelector('p')?.textContent).toBe('The model bills per seat.');
     expect(document.querySelector('.doc-html-notice'), 'clean HTML has no notice').toBeNull();
     expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-track')).toBeNull();
+    expect(document.querySelector('.doc-inline-layer')).toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-comments')).toBeNull();
+    expect(document.querySelector('.doc-html-pill')).toBeNull();
     expect(document.querySelector('.doc-compose')).toBeNull();
   });
 
@@ -2501,9 +2546,10 @@ describe('the HTML and SVG document viewer', () => {
     expect(root.querySelector('text')?.textContent).toBe('Flow');
     expect(document.querySelector('.doc-html-notice'), 'clean SVG has no notice').toBeNull();
     expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-track')).toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-comments')).toBeNull();
+    expect(document.querySelector('.doc-inline-layer')).toBeNull();
+    expect(document.querySelector('.doc-html-pill')).toBeNull();
     expect(document.querySelector('.doc-compose')).toBeNull();
   });
 
@@ -2524,9 +2570,9 @@ describe('the HTML and SVG document viewer', () => {
     expect(root.querySelector('svg'), 'the SVG still renders').not.toBeNull();
     expect(root.querySelector('text')?.textContent).toBe('Flow');
     expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-track')).toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-comments')).toBeNull();
+    expect(document.querySelector('.doc-html-pill')).toBeNull();
     expect(document.querySelector('.doc-compose')).toBeNull();
   });
 
@@ -2545,7 +2591,7 @@ describe('the HTML and SVG document viewer', () => {
     );
     expect(document.querySelector('.doc-compose'), 'no composer opens').toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-track')).toBeNull();
   });
 
   it('draws a reviewable HTML document with its targets and comment doors', () => {
@@ -2577,7 +2623,7 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
-    expect(document.querySelector('.doc-html-rail'), 'no empty rail column').toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'no empty track column').toBeNull();
     expect(
       document.querySelector('aside[aria-label="document comments"]'),
       'no empty landmark',
@@ -2604,8 +2650,10 @@ describe('the HTML and SVG document viewer', () => {
     const root = shadowRoot();
     expect(root.querySelectorAll('svg')).toHaveLength(1);
     expect(root.querySelector('text')?.textContent).toBe('Flow');
-    const badge = document.querySelector('.doc-html-badge');
-    expect(badge?.getAttribute('aria-label')).toBe('Comment on Document · text');
+    expect(
+      document.querySelector('.doc-html-add')?.getAttribute('aria-label'),
+      'the margin marker names its target',
+    ).toBe('comment on Document · text');
     expect(document.querySelector('.doc-html-card')?.textContent).toContain('from before');
   });
 
@@ -2677,9 +2725,10 @@ describe('the HTML and SVG document viewer', () => {
     const card = document.querySelector('.doc-html-card');
     expect(card?.textContent).toContain('from before');
     expect(card?.textContent, 'the old ordinal is named').toContain('moved from 1');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(
+      document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
+      'the moved target keeps its margin marker',
+    ).not.toBeNull();
     expect(document.querySelector('.doc-stale'), 'nothing was unplaceable').toBeNull();
   });
 
@@ -2736,7 +2785,7 @@ describe('the HTML and SVG document viewer', () => {
       { threads: [other, later, earlier], wide: true },
     );
 
-    const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')];
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card')];
     expect(cards.map((card) => card.textContent ?? '')).toEqual([
       expect.stringContaining('model earlier'),
       expect.stringContaining('model later'),
@@ -2751,20 +2800,17 @@ describe('the HTML and SVG document viewer', () => {
     expect(target?.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
       true,
     );
-    const supportBadge = document.querySelector<HTMLButtonElement>(
-      '.doc-html-badge[data-ordinal="3"]',
-    );
     expect(
-      supportBadge?.classList.contains('is-active'),
-      'the pressed card activates its badge',
-    ).toBe(true);
-    expect(
-      document.querySelectorAll('.doc-html-badge.is-active'),
-      'only the matching badge is active',
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'the pressed card activates the target marker',
     ).toHaveLength(1);
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('aria-label'),
+      'the active marker is the one for the pressed card',
+    ).toBe('comment on Pricing · p');
   });
 
-  it('names badges for their targets and opens the panel on Enter, Escape closes to the badge', () => {
+  it('names the bar count, opens the panel from it, and Escape closes to the control', () => {
     const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
     mountHtml(
@@ -2780,56 +2826,42 @@ describe('the HTML and SVG document viewer', () => {
       },
     );
 
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(badges.map((badge) => badge.getAttribute('aria-label'))).toEqual([
-      '2 comments on Pricing · p',
-      'Comment on Pricing · p',
+    const markers = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-add')];
+    expect(markers.map((marker) => marker.getAttribute('aria-label'))).toEqual([
+      'comment on Document · h2',
+      'comment on Pricing · p',
+      'comment on Pricing · p',
     ]);
-    expect(badges.map((badge) => badge.textContent?.trim())).toEqual(['1', '2']);
     expect(
-      badges.every((badge) => badge.tagName === 'BUTTON' && badge.tabIndex >= 0),
-      'every badge is a keyboard-reachable button',
+      markers.every((marker) => marker.tagName === 'BUTTON' && marker.tabIndex >= 0),
+      'every marker is a keyboard-reachable button',
     ).toBe(true);
-    const targetOrder = [...shadowRoot().querySelectorAll('[data-anchor]')]
-      .map((target, index) => ({ target, ordinal: index + 1 }))
-      .filter(({ target }) => target.localName === 'p')
-      .map(({ ordinal }) => ordinal);
-    expect(targetOrder, 'the two commented targets sit in document order').toEqual([2, 3]);
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badges exist').toBeNull();
     expect(
-      badges.map((badge) => Number(badge.getAttribute('data-ordinal'))),
-      'badge DOM order follows target document order',
-    ).toEqual(targetOrder);
+      document.querySelector('.doc-inline-layer .doc-html-card'),
+      'narrow cards draw inline under their anchors',
+    ).not.toBeNull();
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    expect(control?.textContent?.trim(), 'the narrow control counts every comment').toBe(
-      '3 comments',
-    );
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar count names every comment').toBe('3 comments');
     control?.click();
     flushSync();
     expect(document.querySelectorAll('.doc-html-panel .doc-html-card')).toHaveLength(3);
+    expect(document.querySelector('.doc-html-panel')?.textContent).toContain('second note');
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).toBeNull();
 
-    badges[0]?.focus();
-    badges[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    control?.click();
     flushSync();
     const panel = document.querySelector('.doc-html-panel');
-    expect(panel, 'Enter on a badge opens the panel').not.toBeNull();
-    expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(2);
-    expect(panel?.textContent).toContain('second note');
+    expect(panel, 'the control opens the panel').not.toBeNull();
+    expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(3);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Escape closes the panel').toBeNull();
-    expect(document.activeElement, 'and returns focus to the badge').toBe(badges[0]);
-
-    badges[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    flushSync();
-    expect(
-      document.querySelectorAll('.doc-html-panel .doc-html-card'),
-      'Space opens the badge it is on',
-    ).toHaveLength(1);
+    expect(document.activeElement, 'and returns focus to the control').toBe(control);
   });
 
   it('measures the wide layout on the content box, not the padded box', () => {
@@ -2851,21 +2883,22 @@ describe('the HTML and SVG document viewer', () => {
       });
       const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
       mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-      expect(document.querySelector('.doc-html-comments'), 'the fallback is wide').toBeNull();
+      expect(document.querySelector('.doc-html-track'), 'the fallback is wide').not.toBeNull();
 
       callbacks.at(-1)?.([{ contentRect: { width: 1090 } } as ResizeObserverEntry]);
       flushSync();
       expect(
-        document.querySelector('.doc-html-comments'),
+        document.querySelector('.doc-html-track'),
         'a content box under 1100 takes the narrow layout',
-      ).not.toBeNull();
+      ).toBeNull();
+      expect(document.querySelector('.doc-inline-layer'), 'and draws cards inline').not.toBeNull();
 
       callbacks.at(-1)?.([{ contentRect: { width: 1100 } } as ResizeObserverEntry]);
       flushSync();
       expect(
-        document.querySelector('.doc-html-comments'),
+        document.querySelector('.doc-html-track'),
         'a content box at 1100 takes the wide layout',
-      ).toBeNull();
+      ).not.toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2928,32 +2961,35 @@ describe('the HTML and SVG document viewer', () => {
     window.dispatchEvent(new Event('resize'));
     flushSync();
     expect(
-      document.querySelector('.doc-html-comments'),
+      document.querySelector('.doc-html-track'),
       'padding box 1180 minus 96px padding is a 1084px content box',
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
-  it('gives a collapsed resolved marker its ordinal and active state on badge press', () => {
+  it('draws a collapsed resolved marker in the comments list, naming its ordinal', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('t1', anchor, { line: 2, status: 'Resolved' })],
     });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(badge, 'a resolved-only target still has a badge').not.toBeNull();
-    badge?.click();
+    commentsControl()?.click();
     flushSync();
 
     const marker = document.querySelector('.doc-html-panel')?.querySelector('.doc-html-resolved');
     expect(marker, 'the panel draws the collapsed marker').not.toBeNull();
     expect(marker?.getAttribute('data-ordinal')).toBe('2');
-    expect(marker?.classList.contains('is-active'), 'the marker takes the active state').toBe(true);
     expect(marker?.querySelector('.rv-marker')?.textContent).toContain('from before');
+    marker?.querySelector<HTMLButtonElement>('.rv-marker')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel')?.textContent,
+      'opening the marker draws the resolved card',
+    ).toContain('reopen');
   });
 
-  it('reaches an HTML rail card from the keyboard and highlights its target', () => {
+  it('reaches an HTML track card from the keyboard and highlights its target', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
-    const card = document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
     expect(card?.getAttribute('role')).toBe('group');
     expect(card?.getAttribute('tabindex')).toBe('0');
     expect(card?.getAttribute('aria-label')).toBe('Show Pricing · p on the page');
@@ -2972,7 +3008,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(target?.hasAttribute('data-forge-active'), 'Space also activates the card').toBe(true);
   });
 
-  it('acts as a rail on a wide sheet: a badge press highlights its card and opens no panel', () => {
+  it('toggles the margin track from the bar count on a wide sheet', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -2983,13 +3019,23 @@ describe('the HTML and SVG document viewer', () => {
       threads: [htmlThread('t1', anchor, { line: 2 })],
     });
 
-    expect(document.querySelector('.doc-html-comments'), 'no narrow control at wide').toBeNull();
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    badge?.click();
+    expect(document.querySelector('.doc-html-track'), 'the track draws at wide').not.toBeNull();
+    const control = commentsControl();
+    expect(control?.textContent?.trim()).toBe('1 comment');
+    control?.click();
     flushSync();
+    expect(document.querySelector('.doc-html-track'), 'the count hides the track').toBeNull();
+    expect(
+      document.querySelector('.doc-html-layout')?.classList.contains('no-rail'),
+      'the layout takes the one-column state',
+    ).toBe(true);
     expect(document.querySelector('.doc-html-panel'), 'no panel opens at wide').toBeNull();
-    expect(badge?.classList.contains('is-active')).toBe(true);
-    expect(document.querySelector('.doc-html-card')?.classList.contains('is-active')).toBe(true);
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'a second press brings it back',
+    ).not.toBeNull();
   });
 
   it('opens the composer from an anchored element and carries the HTML anchor', () => {
@@ -3032,9 +3078,10 @@ describe('the HTML and SVG document viewer', () => {
       label: 'Pricing · p',
       path: 'article:nth-of-type(1) > p[data-anchor="pricing-model"]',
     });
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(
+      document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
+      'the margin marker remains for the target',
+    ).not.toBeNull();
   });
 
   it('lands dictation in the HTML composer opened from the + door', async () => {
@@ -3093,7 +3140,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     const edit = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
     ].find((button) => button.textContent?.trim() === 'edit');
     if (edit === undefined) throw new Error('the draft drew no edit act');
     edit.click();
@@ -3174,7 +3221,7 @@ describe('the HTML and SVG document viewer', () => {
 
     // Edit the draft's words.
     const edit = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
     ].find((button) => button.textContent?.trim() === 'edit');
     edit?.click();
     flushSync();
@@ -3196,7 +3243,7 @@ describe('the HTML and SVG document viewer', () => {
     // Reply: edit a filed turn and save the same thread back.
     const openCard = (): HTMLElement => {
       const card = [
-        ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card:not(.doc-draft)'),
+        ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card:not(.doc-draft)'),
       ].find((candidate) => candidate.getAttribute('data-ordinal') === '2');
       if (card === undefined) throw new Error('no open thread card');
       return card;
@@ -3230,7 +3277,7 @@ describe('the HTML and SVG document viewer', () => {
     marker?.click();
     flushSync();
     const resolvedCard = [
-      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+      ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card'),
     ].find((candidate) => candidate.textContent?.includes('settled before'));
     [...(resolvedCard?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
       .find((button) => button.textContent?.trim() === 'reopen')
@@ -3239,7 +3286,7 @@ describe('the HTML and SVG document viewer', () => {
 
     // Delete a thread through its confirm.
     const deleteCard = [
-      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+      ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card'),
     ].find((candidate) => candidate.textContent?.includes('to delete'));
     deleteCard
       ?.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')
@@ -3280,7 +3327,7 @@ describe('the HTML and SVG document viewer', () => {
     feedback.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -3339,9 +3386,9 @@ describe('the HTML and SVG document viewer', () => {
     expect(after, 'an unchanged content re-read keeps the same shadow DOM').toBe(before);
     expect(document.querySelector('.doc-draft')?.textContent).toContain('a note');
     expect(
-      document.querySelector('.doc-html-badge'),
-      'the draft keeps its badge after the re-read',
-    ).not.toBeNull();
+      commentsControl()?.textContent?.trim(),
+      'the draft stays counted after the re-read',
+    ).toBe('1 comment');
 
     const revised =
       '<article><h1 data-anchor="title">Pricing</h1>' +
@@ -3596,14 +3643,22 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(badges).toHaveLength(2);
-    badges[0]?.click();
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar count names both comments').toBe('2 comments');
+    control?.click();
     flushSync();
     expect(
       document.querySelector('.doc-html-panel')?.textContent,
-      'the panel opens on the model target',
+      'the panel lists both comments',
     ).toContain('model note');
+    const modelCard = document.querySelector<HTMLElement>(
+      '.doc-html-panel .doc-html-card[data-ordinal="2"]',
+    );
+    modelCard?.click();
+    flushSync();
+    expect(modelCard?.classList.contains('is-active'), 'pressing the model card selects it').toBe(
+      true,
+    );
 
     page.emit({
       kind: 'document_read',
@@ -3636,21 +3691,11 @@ describe('the HTML and SVG document viewer', () => {
       introTarget?.hasAttribute('data-forge-active'),
       'the target now holding the old ordinal is not highlighted',
     ).toBe(false);
-    const after = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(
-      after[0]?.classList.contains('is-active'),
-      'the first badge follows the selected model target',
-    ).toBe(true);
-    expect(after[1]?.classList.contains('is-active'), 'and the support badge is not active').toBe(
-      false,
-    );
     const panel = document.querySelector('.doc-html-panel');
-    expect(
-      panel?.querySelectorAll('.doc-html-card'),
-      'the panel keeps its target filtered',
-    ).toHaveLength(1);
-    expect(panel?.textContent, 'and shows the selected target card').toContain('model note');
-    expect(panel?.textContent, 'not the support card').not.toContain('support note');
+    const active = panel?.querySelectorAll('.doc-html-card.is-active') ?? [];
+    expect(active, 'the selected card follows its target').toHaveLength(1);
+    expect(active[0]?.textContent, 'and is the model card').toContain('model note');
+    expect(panel?.textContent, 'the list keeps both comments').toContain('support note');
   });
 
   it('ages a stale HTML placement even though the server resolution is null', () => {
@@ -3734,9 +3779,7 @@ describe('the HTML and SVG document viewer', () => {
       'the existing thread is not mistaken for the draft echo',
     ).toContain('from before');
     expect(document.querySelectorAll('.doc-html-card')).toHaveLength(2);
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      '2 comments on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('2 comments');
   });
 
   it('re-places an HTML draft after a revision moves its anchor', () => {
@@ -3750,11 +3793,9 @@ describe('the HTML and SVG document viewer', () => {
     });
     const page = mountHtml(SAMPLE_HTML, { wide: true });
     const card = (): HTMLElement | null =>
-      document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card.doc-draft');
+      document.querySelector<HTMLElement>('.doc-html-track .doc-html-card.doc-draft');
     expect(card()?.getAttribute('data-ordinal'), 'the draft starts on target 2').toBe('2');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('1 comment');
 
     // The revision inserts a target before the draft's target and drops its
     // data-anchor key; the quote is still unique, so the anchor scoring finds
@@ -3778,9 +3819,7 @@ describe('the HTML and SVG document viewer', () => {
 
     expect(card()?.getAttribute('data-ordinal'), 'the card follows the placed target').toBe('3');
     expect(card()?.textContent, 'and names where it moved from').toContain('moved from 2');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('1 comment');
     expect(document.querySelector('.doc-stale'), 'nothing is unplaceable').toBeNull();
 
     card()?.click();
@@ -3827,7 +3866,11 @@ describe('the HTML and SVG document viewer', () => {
     expect(stale?.textContent, 'with the reason').toContain('text not found');
     expect(stale?.textContent, 'marked outdated').toContain('outdated');
     expect(document.querySelector('.doc-html-badge'), 'no badge for an unplaced draft').toBeNull();
-    expect(document.querySelector('.doc-html-rail .doc-draft'), 'no rail card').toBeNull();
+    expect(document.querySelector('.doc-inline-layer .doc-draft'), 'no inline card').toBeNull();
+    expect(
+      commentsControl()?.textContent?.trim(),
+      'the bar count still names the unplaced draft',
+    ).toBe('1 comment');
   });
 
   it('suppresses a stale or moved HTML draft echo while the drafts draw where they place', () => {
@@ -3860,7 +3903,7 @@ describe('the HTML and SVG document viewer', () => {
       'neither echo draws as a thread card',
     ).toHaveLength(0);
     const railDraft = document.querySelector<HTMLElement>(
-      '.doc-html-rail .doc-html-card.doc-draft',
+      '.doc-html-track .doc-html-card.doc-draft',
     );
     expect(railDraft?.getAttribute('data-ordinal'), 'the moved draft follows its target').toBe('2');
     expect(railDraft?.textContent, 'and names where it moved from').toContain('moved from 1');
@@ -3870,9 +3913,7 @@ describe('the HTML and SVG document viewer', () => {
       'stale words',
     );
     expect(staleSection?.textContent).toContain('text not found');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('2 comments');
     const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
       (command) => 'set_review_thread_status' in command,
     );
@@ -3892,9 +3933,9 @@ describe('the HTML and SVG document viewer', () => {
       'the closed details target earns no + door',
     ).toHaveLength(1);
     expect(
-      document.querySelector('.doc-html-badge'),
-      'and its thread draws no overlay badge',
-    ).toBeNull();
+      document.querySelector('.doc-inline-layer .doc-html-card.doc-html-card-hidden'),
+      'its card draws in the hidden state',
+    ).not.toBeNull();
     const details = shadowRoot().querySelector('details');
     if (details === null) throw new Error('the details did not render');
 
@@ -3905,7 +3946,10 @@ describe('the HTML and SVG document viewer', () => {
         document.querySelectorAll('.doc-html-add'),
         'opening the details re-measures and adds its door',
       ).toHaveLength(2);
-      expect(document.querySelector('.doc-html-badge'), 'and its badge').not.toBeNull();
+      expect(
+        document.querySelector('.doc-html-card.doc-html-card-hidden'),
+        'and its card leaves the hidden state',
+      ).toBeNull();
     });
   });
 
@@ -3916,7 +3960,7 @@ describe('the HTML and SVG document viewer', () => {
         '<p data-anchor="shown">Shown</p></article>',
       { threads: [htmlThread('h1', hidden, { line: 1, text: 'hidden note' })] },
     );
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     expect(control?.textContent?.trim(), 'the count includes the hidden target comment').toBe(
       '1 comment',
     );
@@ -3944,12 +3988,8 @@ describe('the HTML and SVG document viewer', () => {
     expect(scrolled, 'the target scrolls after the reveal').toHaveBeenCalledTimes(1);
     await vi.waitFor(() => {
       expect(
-        document.querySelector('.doc-html-badge'),
-        'the revealed target gains its badge',
-      ).not.toBeNull();
-      expect(
         document.querySelectorAll('.doc-html-add'),
-        'both targets draw their doors',
+        'both targets draw their markers',
       ).toHaveLength(2);
     });
   });
@@ -4140,22 +4180,19 @@ describe('the HTML and SVG document viewer', () => {
     expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
   });
 
-  it('separates the HTML + door and badge centers by at least 24px outside the right edge', () => {
+  it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
     const door = document.querySelector<HTMLButtonElement>(
       '.doc-html-add[aria-label="comment on Pricing · p"]',
     );
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(door, 'the + door draws').not.toBeNull();
-    expect(badge, 'the badge draws').not.toBeNull();
-    expect(door?.style.top, 'the door centers on the target top').toBe('0px');
-    expect(badge?.style.top, 'the badge sits 28px below the door center').toBe('28px');
-    expect(door?.style.left, 'the door starts 4px outside the target right edge').toBe('4px');
-    expect(badge?.style.left, 'the badge starts 4px outside the target right edge').toBe('4px');
+    expect(door, 'the marker draws').not.toBeNull();
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badge draws').toBeNull();
+    expect(door?.style.top, 'the marker centers on the target top').toBe('0px');
+    expect(door?.style.left, 'the marker starts 4px outside the target right edge').toBe('4px');
   });
 
-  it('places the + door and badge outside the right edge of a tall SVG text target', async () => {
+  it('places the + door outside the right edge of a tall SVG text target', async () => {
     const anchor = anchorFor('n', 'Flow', 'Document · text');
     mountHtml(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
@@ -4195,14 +4232,11 @@ describe('the HTML and SVG document viewer', () => {
       const door = document.querySelector<HTMLButtonElement>(
         '.doc-html-add[aria-label="comment on Document · text"]',
       );
-      const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
       expect(door, 'the + door draws').not.toBeNull();
-      expect(badge, 'the badge draws').not.toBeNull();
       expect(door?.style.left, 'the + door sits outside the text right edge').toBe('284px');
-      expect(badge?.style.left, 'the badge sits outside the text right edge').toBe('284px');
       expect(door?.style.top, 'the + door centers on the target top').toBe('20px');
-      expect(badge?.style.top, 'the badge sits 28px below it').toBe('48px');
     });
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badge draws').toBeNull();
   });
 
   it('does not open the composer when the press toggles a details summary', () => {
@@ -4248,8 +4282,8 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    expect(control, 'the narrow control draws').not.toBeNull();
+    const control = commentsControl();
+    expect(control, 'the bar count draws').not.toBeNull();
     expect(
       control?.closest('.doc-body'),
       'a fixed control outside the body is positioned against the viewport',
@@ -4264,7 +4298,7 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('renders one draft editor in the narrow panel and focuses it', () => {
+  it('draws a narrow card inline and opens the panel from the bar count for its draft editor', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     addDraft(docScope(HTML_PATH), {
       id: 'draft-narrow',
@@ -4275,18 +4309,18 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
-    expect(document.querySelector('.doc-html-rail'), 'no hidden rail at narrow width').toBeNull();
     expect(
-      document.querySelectorAll('.doc-html-card'),
-      'no cards draw while the panel is closed',
-    ).toHaveLength(0);
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+      document.querySelectorAll('.doc-inline-layer .doc-inline-card .doc-html-card'),
+      'narrow cards draw inline under their anchors',
+    ).toHaveLength(1);
+    expect(document.querySelector('.doc-html-panel'), 'the panel is closed').toBeNull();
+    const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
     control?.click();
     flushSync();
     expect(
-      document.querySelectorAll('.doc-html-card'),
-      'the panel draws the card once',
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'the panel lists the card once',
     ).toHaveLength(1);
     const edit = [
       ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
@@ -4303,7 +4337,7 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     const panel = document.querySelector<HTMLElement>('.doc-html-panel');
@@ -4342,9 +4376,9 @@ describe('the HTML and SVG document viewer', () => {
     const page = mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('t-1', anchor, { line: 2 })],
     });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    if (badge === null) throw new Error('no badge');
-    badge.click();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
     flushSync();
     const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
     if (card === null) throw new Error('no panel card');
@@ -4375,8 +4409,8 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
-    expect(document.querySelector('.doc-html-badge'), 'the badge unmounted').toBeNull();
-    expect(document.querySelector('.doc-html-comments'), 'the narrow control unmounted').toBeNull();
+    expect(document.querySelector('.doc-html-card'), 'the card unmounted').toBeNull();
+    expect(commentsControl(), 'the comments control unmounted').toBeNull();
 
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
@@ -4399,8 +4433,9 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    badges[0]?.click();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
     flushSync();
     const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
     if (card === null) throw new Error('no panel card');
@@ -4429,10 +4464,9 @@ describe('the HTML and SVG document viewer', () => {
     });
     flushSync();
     expect(
-      document.querySelectorAll('.doc-html-badge'),
-      'the deleted target badge is gone',
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'the deleted card is gone from the list',
     ).toHaveLength(1);
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
     expect(control?.textContent?.trim(), 'one comment remains').toBe('1 comment');
 
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
@@ -4444,7 +4478,7 @@ describe('the HTML and SVG document viewer', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).not.toBeNull();
     expect((window.history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);
@@ -4458,7 +4492,7 @@ describe('the HTML and SVG document viewer', () => {
   it('leaves no popstate listener when unmounted with a buried panel entry', async () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     // Another entry at the same address buries the panel entry: the current
     // history state is no longer the panel's, so the viewer cannot step back
@@ -4481,7 +4515,7 @@ describe('the HTML and SVG document viewer', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).not.toBeNull();
 
@@ -4494,47 +4528,29 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     expect(document.querySelector('.doc-html-panel'), 'the narrow panel goes away').toBeNull();
-    expect(
-      document.querySelector('.doc-html-comments'),
-      'and the narrow control is hidden',
-    ).toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'and the wide track draws').not.toBeNull();
     expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
-  it('ignores repeated keydown events on a badge so holding does not toggle the panel', () => {
+  it('opens the panel from the bar count and closes it on a second press', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(badge).not.toBeNull();
-    badge?.focus();
-
-    badge?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
-    );
-    flushSync();
-    expect(
-      document.querySelector('.doc-html-panel'),
-      'a repeat does not open the panel',
-    ).toBeNull();
-
-    badge?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const control = commentsControl();
+    expect(control).not.toBeNull();
+    control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the first press opens it').not.toBeNull();
-
-    badge?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
-    );
+    control?.click();
     flushSync();
-    expect(
-      document.querySelector('.doc-html-panel'),
-      'a held key does not close it',
-    ).not.toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the second press closes it').toBeNull();
+    expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
-  it('counts one comment in the singular on the narrow control', () => {
+  it('counts one comment in the singular on the bar control', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
   });
 
@@ -4542,7 +4558,7 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
@@ -4551,5 +4567,339 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Back closes the panel').toBeNull();
     expect(document.activeElement, 'and the control gets focus back').toBe(control);
+  });
+
+  it('draws the full-window shell, bar and canvas, and back to chat leaves for the seat', () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+
+    const shell = document.querySelector('.doc-shell.doc-page');
+    expect(shell, 'the page is a document shell').not.toBeNull();
+    expect(shell?.getAttribute('data-kind')).toBe('html');
+    expect(shell?.querySelector(':scope > .hf-bar'), 'the shared bar is at the top').not.toBeNull();
+    expect(
+      shell?.querySelector(':scope > .doc-canvas'),
+      'the canvas fills the middle',
+    ).not.toBeNull();
+    expect(shell?.querySelector(':scope > .hf-ask'), 'the deck docks at the bottom').not.toBeNull();
+    const bar = shell?.querySelector('.hf-bar');
+    expect(bar?.querySelector('.hf-title')?.textContent).toBe('document hand-off · spec.html');
+    expect(bar?.querySelector('.hf-sub')?.textContent).toBe(HTML_PATH);
+    const back = [...(bar?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'back to chat',
+    );
+    expect(back, 'back to chat is on the bar').toBeDefined();
+    back?.click();
+    flushSync();
+    expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+  });
+
+  it('draws the deck reason from the matched pending ask', () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    expect(document.querySelector('.hf-ask .hf-reason')?.textContent).toContain(
+      'Read the plan and approve it',
+    );
+    expect(document.querySelector('.hf-ask .hf-btn.p')?.textContent?.trim()).toBe('Approve');
+    expect(buttonByText('send feedback')).toBeDefined();
+    expect(buttonByText('Not now')).toBeDefined();
+
+    pushAsk('h-other');
+    expect(document.querySelector('.hf-ask'), 'an ask for another id draws no deck').toBeNull();
+  });
+
+  it('hides the reason row when the pending ask carries no reason', () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    pushAsk('h-1', '');
+    expect(document.querySelector('.hf-ask')).not.toBeNull();
+    expect(document.querySelector('.hf-ask .hf-reason')).toBeNull();
+  });
+
+  it('names a deep link by its own title and draws the done row with no deck', () => {
+    mountHtml(SAMPLE_HTML);
+    const bar = document.querySelector('.doc-shell > .hf-bar');
+    expect(bar?.querySelector('.hf-title')?.textContent).toBe('document · spec.html');
+    expect(bar?.querySelector('.hf-sub')?.textContent).toBe(HTML_PATH);
+    expect(document.querySelector('.hf-ask')).toBeNull();
+    expect(document.querySelector('.doc-bottom .hf-btn')?.textContent?.trim()).toBe('done');
+  });
+
+  it('sends the note under Not now, answers not_now, and returns to the seat', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('Not now').click();
+    await vi.waitFor(() => expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT }));
+
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const prompt = sent.find((command) => 'prompt_under' in command)?.['prompt_under'];
+    expect(prompt, 'the note rides as a prompt under the answer').toMatchObject({
+      key: SLOT,
+      text: 'not this one, wait for the next',
+      attachments: [],
+      source: 'you',
+    });
+    const answered = sent.find((command) => 'answer_document_hand_off' in command)?.[
+      'answer_document_hand_off'
+    ];
+    expect(answered).toEqual({ key: SLOT, id: 'h-1', answer: 'not_now' });
+    expect(
+      sent.findIndex((command) => 'prompt_under' in command),
+      'the prompt leaves before the answer',
+    ).toBeLessThan(sent.findIndex((command) => 'answer_document_hand_off' in command));
+  });
+
+  it('draws the refusal and stays when Not now cannot be sent', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    expect(document.querySelector('.hf-ask .hf-line')?.classList.contains('bad')).toBe(true);
+    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+  });
+
+  /** A selection range inside the shadow root's first match, in viewport terms
+   *  (jsdom drops a shadow-root range from its Selection, so the spy stands in
+   *  for the browser's selection while keeping the real Range). */
+  function selectShadowText(selector: string, start: number, end: number): void {
+    const target = shadowRoot().querySelector(selector)?.firstChild;
+    if (target === null || target === undefined) throw new Error(`no text in ${selector}`);
+    const range = document.createRange();
+    range.setStart(target, start);
+    range.setEnd(target, end);
+    const text = target.textContent ?? '';
+    const sel = {
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: target,
+      anchorOffset: start,
+      focusNode: target,
+      focusOffset: end,
+      toString: () => text.slice(start, end),
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return range;
+      },
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(sel as unknown as Selection);
+  }
+
+  it('raises the selection pill above a selection and opens the composer at that target', () => {
+    const page = mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+    selectShadowText('p', 4, 12);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+
+    const pill = document.querySelector<HTMLButtonElement>('.doc-html-pill');
+    expect(pill, 'the pill draws above the selection').not.toBeNull();
+    expect(pill?.textContent?.replace(/\s+/g, ' ').trim()).toBe('+ comment');
+    pill?.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-pill'), 'the pill clears on open').toBeNull();
+    const compose = document.querySelector<HTMLElement>('.doc-html-main > .doc-html-compose');
+    expect(compose, 'the composer renders inside the main column').not.toBeNull();
+    const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
+    expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
+    expect(document.activeElement, 'focus enters the anchor composer').toBe(box);
+    expect(compose?.getAttribute('style'), 'the composer carries its anchor top').toContain('top:');
+
+    if (box !== null) {
+      box.value = 'a note on the selection';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    expect(
+      thread?.['anchor'],
+      'the selection draft anchors to its containing target',
+    ).toMatchObject({
+      line: 2,
+      html: { key: 'pricing-model', quote: 'The model bills per seat.' },
+    });
+  });
+
+  it('returns focus to the target marker when a pill-opened composer cancels', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    document.querySelector('.doc-html-host')?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-pill')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose')).toBeNull();
+    expect(document.activeElement, 'the target marker takes focus back').toBe(
+      document.querySelector('.doc-html-add[data-ordinal="2"]'),
+    );
+  });
+
+  it('does not open the composer on a target press while a selection sits inside it', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    host?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill')).not.toBeNull();
+
+    const p = shadowRoot().querySelector('p');
+    p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the pill owns a selection press, not the target composer',
+    ).toBeNull();
+  });
+
+  it('clears the selection pill on canvas scroll', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    document.querySelector('.doc-html-host')?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill')).not.toBeNull();
+
+    document.querySelector('.doc-canvas')?.dispatchEvent(new Event('scroll'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'scrolling clears the pill').toBeNull();
+  });
+
+  it('focuses the anchor composer, pads its block host, and returns focus to the marker on cancel', () => {
+    mountHtml(SAMPLE_HTML);
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('no margin marker');
+    door.click();
+    flushSync();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(document.activeElement, 'focus enters the composer').toBe(box);
+    const pad = shadowRoot().querySelector('.doc-forge-pad');
+    expect(pad, 'a spacer reserves the composer height').not.toBeNull();
+    expect(pad?.previousElementSibling?.localName, 'the spacer follows its block host').toBe('p');
+    expect(pad?.getAttribute('style')).toContain('height:');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'cancel closes the composer').toBeNull();
+    expect(shadowRoot().querySelector('.doc-forge-pad'), 'the spacer goes with it').toBeNull();
+    expect(document.activeElement, 'cancel returns focus to the trigger').toBe(door);
+  });
+
+  it('highlights the card whose anchor opens the composer', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+    const p = shadowRoot().querySelector('p');
+    p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-card')?.classList.contains('is-active'),
+      'opening on the anchor highlights its card',
+    ).toBe(true);
+  });
+
+  it('positions wide track cards by their anchors with collision clamping', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [
+        htmlThread('t1', model, { line: 2, text: 'first note' }),
+        htmlThread('t2', model, { line: 2, text: 'second note' }),
+      ],
+      wide: true,
+    });
+    const track = document.querySelector<HTMLElement>('.doc-html-track');
+    const target = shadowRoot().querySelector('p');
+    if (track === null || target === null) throw new Error('no track or target');
+    const box = (top: number, height: number): DOMRect => ({
+      top,
+      left: 0,
+      width: 100,
+      height,
+      right: 100,
+      bottom: top + height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(track, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(0, 500),
+    });
+    Object.defineProperty(target, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(40, 20),
+    });
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-track-card')];
+    expect(cards, 'both cards draw in the track').toHaveLength(2);
+    expect(cards[0]?.textContent).toContain('first note');
+    expect(cards[1]?.textContent).toContain('second note');
+    for (const card of cards) {
+      Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 50 });
+    }
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(cards[0]?.style.top).toBe('40px');
+      expect(cards[1]?.style.top, 'the second card clamps below the first plus the gap').toBe(
+        '102px',
+      );
+    });
+  });
+
+  it('reserves narrow inline card height with a shadow-root spacer', async () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', model, { line: 2 })] });
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-inline-card')];
+    expect(cards, 'the card draws inline').toHaveLength(1);
+    Object.defineProperty(cards[0] as HTMLElement, 'offsetHeight', {
+      configurable: true,
+      value: 70,
+    });
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(shadowRoot().querySelector('.doc-forge-pad')?.getAttribute('style')).toContain(
+        'height: 82px',
+      );
+    });
   });
 });

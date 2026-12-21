@@ -126,13 +126,13 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.dock .btn', SHEET), "the dock's permission buttons").toBe(CONTROL);
     expect(boundaryOf('.cp', SHEET), 'the copy button').toBe(CONTROL);
     expect(boundaryOf('.models-page .find', SHEET), "the models page's search").toBe(CONTROL);
-    expect(boundaryOf('.tb-btn', SHEET), "the tab bar's buttons").toBe(LIFTED);
+    expect(boundaryOf('.hf-btn', SHEET), 'the hand-off bar and deck buttons').toBe(LIFTED);
     expect(boundaryOf('.mine .retry', SHEET), "the refused echo's retry").toBe(CONTROL);
     expect(boundaryOf('.fleet-open', SHEET), "the fleet row's way to the board").toBe(CONTROL);
     expect(boundaryOf('header.top.pagetop .back', SHEET), "the page header's way back").toBe(
       CONTROL,
     );
-    expect(boundaryOf('.tb-field', SHEET), "the takeover's field").toBe(CONTROL);
+    expect(boundaryOf('.hf-field', SHEET), "the hand-off deck's field").toBe(CONTROL);
     expect(boundaryOf('.pop .dev', SHEET), "the device popover's row").toBe(CONTROL);
     expect(boundaryOf('.pop .chip', SHEET), "the dictation panel's chips").toBe(CONTROL);
     expect(boundaryOf('.rv-marker', SHEET), "the review thread's marker").toBe(CONTROL);
