@@ -1854,6 +1854,9 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   vertical-align: -2px; }
 @media (pointer: coarse) {
   .hf-btn { min-height: 44px; min-width: 44px; padding: 4px 9px; }
+  /* The compact bar buttons carry a two-class selector, so the base .hf-btn
+     floor cannot lift them; the same classes here meet the finger floor. */
+  .hf-btn.sm { min-height: 44px; min-width: 44px; padding: 4px 9px; }
   .hf-mic { width: 44px; height: 44px; }
   .hf-field { min-height: 44px; }
 }

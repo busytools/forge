@@ -106,4 +106,29 @@ describe('the shared hand-off shell', () => {
       /(?:^|[;{])\s*flex:\s*0 1 auto\s*;/,
     );
   });
+
+  it('gives the small bar buttons the finger floor under a coarse pointer', () => {
+    const baseSmall = baseRule('.hf-btn.sm');
+    expect(baseSmall.body, 'the fine-pointer small button lost its compact height').toMatch(
+      /(?:^|[;{])\s*min-height:\s*24px\s*;/,
+    );
+
+    const coarseSmall = within('(pointer: coarse)', '.hf-btn.sm');
+    expect(coarseSmall.length, 'no coarse rule lifts .hf-btn.sm off its 24px height').toBeGreaterThan(
+      0,
+    );
+    const lifted = coarseSmall.at(-1);
+    expect(lifted?.body, 'the coarse small button lost its 44px height').toMatch(
+      /(?:^|[;{])\s*min-height:\s*44px\s*;/,
+    );
+    expect(lifted?.body, 'the coarse small button lost its 44px width').toMatch(
+      /(?:^|[;{])\s*min-width:\s*44px\s*;/,
+    );
+    const baseIndex = RULES.indexOf(baseSmall);
+    const coarseIndex = RULES.indexOf(lifted ?? baseSmall);
+    expect(
+      coarseIndex,
+      'the coarse small-button rule sits before the base rule it must override',
+    ).toBeGreaterThan(baseIndex);
+  });
 });
