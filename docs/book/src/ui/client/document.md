@@ -102,9 +102,11 @@ it. Both carry the one feedback box's words, which reach the agent verbatim
 with the answer, and the review the finish filed; approval is the one signal
 the agent may proceed on, and send feedback sends the document back to be
 revised and handed off again. An empty press on send feedback draws the
-requirement and sends nothing rather than disabling the button. A refused
-send draws `Not sent - the connection is down.` in the deck's own line and
-leaves the viewer and the ask up. A detached client leaves the call parked,
+requirement and sends nothing rather than disabling the button. A failed
+**Not now** send draws `Not sent - the connection is down.` in the deck's own
+line; a failed **Approve** or **send feedback** draws the dispatch's own error
+text (`the socket is not open`, say) or the core's refusal sentence. Either
+way the viewer and the ask stay up. A detached client leaves the call parked,
 and the ask is re-readable when a client returns; the same holds for a
 hand-off raised with no client attached at all. If the agent's waiting call
 goes away before an answer (the waiter drops), the park ends as
