@@ -521,7 +521,7 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **An answer sending**: the pressed button says `approving...` or
   `sending...`, both disable and **Not now** disables while the round files
   and the call is answered.
-- **A refused answer**: the core's own words in the deck's line and both
+- **A refused answer**: the core's own words in the deck's line and all three
   buttons live again. A refused FILING keeps the drafts exactly where they
   were; a refused answer after the filing keeps the review it filed and its
   id, so the next press still names it.
