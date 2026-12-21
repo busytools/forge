@@ -535,8 +535,11 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **An answer sending**: pressing **Approve** or **send feedback** relabels
   that button `approving...` or `sending...`, and all three answer buttons
   disable while the round files and the call is answered; pressing **Not
-  now** draws `sending...` in the deck's line during its beat while the three
-  buttons stay disabled.
+  now** draws `sending...` in the deck's line while the three buttons stay
+  disabled. After a settled **Approve** or **send feedback** the viewer holds
+  the finish line for a short confirmation beat (1.2 s) and then returns to
+  the session; **Not now** holds its `sending...` line for the same beat
+  before returning.
 - **A new parked ask replaces the deck**: a new hand-off parking in the
   viewer resets the deck to its own reason and an empty note, with its answers
   live at once; the old ask's refusal, deck line, finish line, filed review
