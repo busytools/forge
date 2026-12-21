@@ -171,6 +171,15 @@ mod tests {
             AccountKey("Anthropic".to_owned()),
             "the walk skips accounts that do not declare the model",
         );
+
+        let state = pool_with(&[
+            ("Anthropic", Provider::Anthropic, LoadingState::Ready, None, vec!["claude-opus-5"]),
+            ("Zai", Provider::Zai, LoadingState::Ready, None, vec!["glm-5.3-flash"]),
+        ]);
+        let selected =
+            select_account(&state, &pin(&["Anthropic", "Zai"], &[]), "Default", "glm-5.3-flash")
+                .expect("a declaring account is in the walk");
+        assert_eq!(selected, AccountKey("Zai".to_owned()));
     }
 
     #[test]
@@ -204,18 +213,6 @@ mod tests {
             AccountKey("Zai".to_owned()),
             "first in walk order, not a guessed best",
         );
-    }
-
-    #[test]
-    fn a_non_declaring_account_is_skipped() {
-        let state = pool_with(&[
-            ("Anthropic", Provider::Anthropic, LoadingState::Ready, None, vec!["claude-opus-5"]),
-            ("Zai", Provider::Zai, LoadingState::Ready, None, vec!["glm-5.3-flash"]),
-        ]);
-        let selected =
-            select_account(&state, &pin(&["Anthropic", "Zai"], &[]), "Default", "glm-5.3-flash")
-                .expect("a declaring account is in the walk");
-        assert_eq!(selected, AccountKey("Zai".to_owned()));
     }
 
     #[test]

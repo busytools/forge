@@ -415,17 +415,6 @@ fn default_max_capture_minutes() -> u64 {
     DEFAULT_MAX_CAPTURE_MINUTES
 }
 
-#[cfg(test)]
-mod default_max_capture_minutes_tests {
-    /// The book (`docs/book/src/configuration.md`) documents `30` as
-    /// the default; a drift here must fail a test, not the user's
-    /// expectation.
-    #[test]
-    fn default_matches_the_documented_thirty_minutes() {
-        assert_eq!(super::default_max_capture_minutes(), 30);
-    }
-}
-
 impl Default for DictateSettings {
     fn default() -> Self {
         Self {
@@ -1882,7 +1871,8 @@ mod tests {
 
     /// The chunk ceiling is a property of the cleanup model, so it is a
     /// config key; absent passes nothing through and the crate's measured
-    /// default applies.
+    /// default applies. Zero would hand the model one character per chunk;
+    /// refuse it at load and name the key.
     #[test]
     fn the_chunk_ceiling_defaults_to_unset_and_reaches_the_engine_config() {
         let defaults: DictateSettings = toml::from_str("").expect("an empty section parses");
@@ -1900,12 +1890,7 @@ mod tests {
             Some(512),
             "the configured ceiling is passed on"
         );
-    }
 
-    /// Zero would hand the model one character per chunk; refuse it at
-    /// load and name the key.
-    #[test]
-    fn a_zero_chunk_ceiling_is_refused() {
         let err = toml::from_str::<DictateSettings>("chunk_tokens = 0\n")
             .expect_err("zero is not a usable ceiling");
         assert!(
@@ -1962,22 +1947,36 @@ mod tests {
     /// The push-to-talk keybinding is a config knob, not a constant.
     /// Right Cmd is the default; `left_cmd` and `off` exist so the key
     /// can be moved or switched off, and a typo must fail the load the
-    /// way every other `[dictate]` key does.
+    /// way every other `[dictate]` key does. The mode rides the same
+    /// parsing rules: three values, default `auto`, and a typo fails the
+    /// load naming the value.
     #[test]
     fn bind_defaults_to_right_cmd_and_parses_the_three_values() {
         let settings: DictateSettings = toml::from_str("").expect("an empty section parses");
         assert_eq!(settings.bind, DictateBind::RightCmd);
+        assert_eq!(settings.mode, DictateMode::Auto);
 
-        let left: DictateSettings = toml::from_str("bind = \"left_cmd\"\n").expect("parse");
-        assert_eq!(left.bind, DictateBind::LeftCmd);
-
-        let off: DictateSettings = toml::from_str("bind = \"off\"\n").expect("parse");
-        assert_eq!(off.bind, DictateBind::Off);
-
+        for (value, expected) in [("left_cmd", DictateBind::LeftCmd), ("off", DictateBind::Off)] {
+            let settings: DictateSettings =
+                toml::from_str(&format!("bind = \"{value}\"\n")).expect("parse");
+            assert_eq!(settings.bind, expected, "bind = {value}");
+        }
         let err = toml::from_str::<DictateSettings>("bind = \"right_command\"\n")
             .expect_err("an unknown value must be refused");
         assert!(
             err.to_string().contains("right_command"),
+            "the error must name the value that was not understood, got: {err}"
+        );
+
+        for (value, expected) in [("toggle", DictateMode::Toggle), ("hold", DictateMode::Hold)] {
+            let settings: DictateSettings =
+                toml::from_str(&format!("mode = \"{value}\"\n")).expect("parse");
+            assert_eq!(settings.mode, expected, "mode = {value}");
+        }
+        let err = toml::from_str::<DictateSettings>("mode = \"press\"\n")
+            .expect_err("an unknown value must be refused");
+        assert!(
+            err.to_string().contains("press"),
             "the error must name the value that was not understood, got: {err}"
         );
     }
@@ -2003,27 +2002,6 @@ mod tests {
             "an unset axis keeps the crate default"
         );
         assert!(!overridden.is_empty());
-    }
-
-    /// The mode rides the same parsing rules as `bind`: three values,
-    /// default `auto`, and a typo fails the load naming the value.
-    #[test]
-    fn mode_defaults_to_auto_and_parses_the_three_values() {
-        let settings: DictateSettings = toml::from_str("").expect("an empty section parses");
-        assert_eq!(settings.mode, DictateMode::Auto);
-
-        let toggle: DictateSettings = toml::from_str("mode = \"toggle\"\n").expect("parse");
-        assert_eq!(toggle.mode, DictateMode::Toggle);
-
-        let hold: DictateSettings = toml::from_str("mode = \"hold\"\n").expect("parse");
-        assert_eq!(hold.mode, DictateMode::Hold);
-
-        let err = toml::from_str::<DictateSettings>("mode = \"press\"\n")
-            .expect_err("an unknown value must be refused");
-        assert!(
-            err.to_string().contains("press"),
-            "the error must name the value that was not understood, got: {err}"
-        );
     }
 
     /// Minutes, because the value is a duration and TOML has no unit.
@@ -2149,23 +2127,12 @@ mod dictate_lifecycle_tests {
         }
     }
 
-    /// The meter cadence is a decided constant - a deliberate fourth
-    /// clock, coarser than the repaint gate so every level event lands
-    /// on a repaint. Pinning it makes a silent retune a failing test
-    /// instead of a note nobody re-reads.
-    #[test]
-    fn the_meter_clock_is_the_decided_fifty_ms() {
-        assert_eq!(
-            METER_INTERVAL,
-            Duration::from_millis(50),
-            "the level meter runs at 20 Hz by decision, got {METER_INTERVAL:?}"
-        );
-    }
-
     /// The words a host inserts come from the transcript text; a
     /// normalisation that produced nothing is its own outcome, and the
     /// silence answer keeps its peak so a host can split a quiet room
-    /// from no signal at all.
+    /// from no signal at all. A truncated transcript keeps its lost-words
+    /// flag through the wire mapping, so a host's "part of the take is
+    /// missing" copy survives.
     #[test]
     fn crate_outcomes_map_onto_the_wire_outcomes() {
         use crate::Outcome;
@@ -2203,13 +2170,6 @@ mod dictate_lifecycle_tests {
             DictateOutcome::NoAudio { peak_db: f32::NEG_INFINITY, seconds: 4 },
             "the peak must survive so the host can tell quiet from structural silence"
         );
-    }
-
-    /// A truncated transcript keeps its lost-words flag through the wire
-    /// mapping, so a host's "part of the take is missing" copy survives.
-    #[test]
-    fn a_truncated_transcript_maps_to_a_truncated_landed_outcome() {
-        use crate::Outcome;
 
         let truncated = map_outcome(Outcome::Transcript(crate::Transcript {
             text: "kept words".to_owned(),

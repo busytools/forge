@@ -256,11 +256,9 @@ fn window_from_entry(entry: &QuotaLimitEntry) -> Option<UsageWindow> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::time::Duration;
-
-    use async_trait::async_trait;
 
     use super::*;
+    use crate::test_hosts::{LocalHost, UnreachableHost};
 
     fn env_with_base(base: &str) -> HashMap<String, String> {
         let mut env = HashMap::new();
@@ -487,48 +485,6 @@ mod tests {
             "896 of 28000 credits is 3.2%, got {}",
             five.utilization,
         );
-    }
-
-    struct LocalHost;
-
-    #[async_trait]
-    impl ProviderHost for LocalHost {
-        fn http_client(&self, timeout: Duration) -> Result<reqwest::Client, String> {
-            reqwest::Client::builder().timeout(timeout).build().map_err(|e| e.to_string())
-        }
-
-        fn streaming_http_client(
-            &self,
-            _connect_timeout: Duration,
-            _idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            unreachable!("no probe streams a response")
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            unreachable!("the zai monitor probe sends no User-Agent header")
-        }
-    }
-
-    struct UnreachableHost;
-
-    #[async_trait]
-    impl ProviderHost for UnreachableHost {
-        fn http_client(&self, _timeout: Duration) -> Result<reqwest::Client, String> {
-            unreachable!("the probe must not build a client for a missing base url")
-        }
-
-        fn streaming_http_client(
-            &self,
-            _connect_timeout: Duration,
-            _idle_timeout: Duration,
-        ) -> Result<reqwest::Client, String> {
-            unreachable!("the probe must not build a client for a missing base url")
-        }
-
-        async fn user_agent(&self) -> Result<String, String> {
-            unreachable!("the probe must not resolve a UA for a missing base url")
-        }
     }
 
     /// The verified after-usage shape maps credit arithmetic to window

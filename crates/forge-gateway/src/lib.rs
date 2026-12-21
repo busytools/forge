@@ -25,6 +25,8 @@ pub mod pool;
 pub mod rotation;
 pub mod selection;
 pub mod splice;
+#[cfg(test)]
+mod test_hosts;
 mod zai;
 
 use std::collections::HashMap;

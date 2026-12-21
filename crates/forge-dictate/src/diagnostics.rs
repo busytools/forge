@@ -672,7 +672,9 @@ mod tests {
     /// A take names the models that made it: both roles' resolved specs
     /// by the three fields a spec declares, plus whether the cleanup pass
     /// ran, the language, and the release. This is what makes the archive
-    /// usable for comparing models.
+    /// usable for comparing models. With no normalizer configured, the
+    /// spec is null and the take says no cleanup ran; an autodetecting
+    /// run records no language either.
     #[test]
     fn a_take_names_the_models_that_made_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -711,6 +713,22 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             "the release the take was made under"
         );
+
+        let stages = Stages::default();
+        let models = stub_models(None, None);
+        let record = take_record(&models, &audio, &windows, "", "first take", &stages);
+        capture_take(dir.path(), 8, &record, &CancelToken::new());
+        let meta: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("take-0000000000008/meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(meta["normalizer"].is_null(), "no configured cleanup names no model");
+        assert_eq!(meta["normalizer_ran"], false, "no normalize stage means it did not run");
+        assert!(meta["language"].is_null(), "autodetect records no language");
+        assert_eq!(
+            meta["asr"]["file"], "asr-stub.gguf",
+            "the transcribing spec is named whatever the cleanup role is"
+        );
     }
 
     /// The chunked normalize pass's accounting reaches the record:
@@ -740,32 +758,6 @@ mod tests {
             meta["normalization"]["reasons"],
             serde_json::json!(["budget", "repetition"]),
             "each fallback's reason is recorded in order"
-        );
-    }
-
-    /// The nullable shape: with no normalizer configured, the spec is
-    /// null and the take says no cleanup ran. An autodetecting run
-    /// records no language either.
-    #[test]
-    fn a_take_with_the_normalizer_off_names_no_cleanup_model() {
-        let dir = tempfile::tempdir().unwrap();
-        let audio = vec![0.5; 16];
-        let stages = Stages::default();
-        let windows = vec![];
-        let models = stub_models(None, None);
-        let record = take_record(&models, &audio, &windows, "", "first take", &stages);
-        capture_take(dir.path(), 8, &record, &CancelToken::new());
-
-        let meta: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.path().join("take-0000000000008/meta.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(meta["normalizer"].is_null(), "no configured cleanup names no model");
-        assert_eq!(meta["normalizer_ran"], false, "no normalize stage means it did not run");
-        assert!(meta["language"].is_null(), "autodetect records no language");
-        assert_eq!(
-            meta["asr"]["file"], "asr-stub.gguf",
-            "the transcribing spec is named whatever the cleanup role is"
         );
     }
 

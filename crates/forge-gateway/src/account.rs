@@ -858,10 +858,41 @@ mod tests {
 
     #[test]
     fn is_rate_limited_fires_on_either_window() {
-        assert!(is_rate_limited(&snapshot(Some(100.0), Some(0.0))));
-        assert!(is_rate_limited(&snapshot(Some(0.0), Some(100.0))));
-        assert!(is_rate_limited(&snapshot(Some(100.0), Some(100.0))));
-        assert!(!is_rate_limited(&snapshot(Some(99.9), Some(99.9))));
+        for (case, snap, expected) in [
+            ("5h alone at cap", snapshot(Some(100.0), Some(0.0)), true),
+            ("7d alone at cap", snapshot(Some(0.0), Some(100.0)), true),
+            ("both at cap", snapshot(Some(100.0), Some(100.0)), true),
+            ("both below cap", snapshot(Some(99.9), Some(99.9)), false),
+        ] {
+            assert_eq!(is_rate_limited(&snap), expected, "{case}");
+        }
+
+        // 5h at 100% + still in window; 7d below cap. Either window
+        // can keep the account out of the pool while it's in its
+        // hold-down period.
+        let future = SystemTime::now() + std::time::Duration::from_secs(60);
+        let one_window =
+            snapshot_with_resets(Some((100.0, Some(future))), Some((30.0, Some(future))));
+        assert!(is_rate_limited(&one_window), "5h cap with 7d healthy and still in window");
+
+        // Max-plan reality: shared 5h + 7d windows healthy, opus-7d or
+        // sonnet-7d at cap. The selection walk must classify as
+        // rate-limited or the account keeps getting selected and trips
+        // API 429s; a future short-circuit on `seven_day` would silently
+        // break classification. Each cap self-clears once its reset passes.
+        assert!(
+            is_rate_limited(&plan_window_capped_snapshot(PlanWindow::Opus, 100.0, Some(future))),
+            "opus 7d cap (alone) must be detected",
+        );
+        assert!(
+            is_rate_limited(&plan_window_capped_snapshot(PlanWindow::Sonnet, 100.0, Some(future))),
+            "sonnet 7d cap (alone) must be detected",
+        );
+        let past = SystemTime::now() - std::time::Duration::from_secs(60);
+        assert!(
+            !is_rate_limited(&plan_window_capped_snapshot(PlanWindow::Opus, 100.0, Some(past))),
+            "stale opus window must self-clear like any other",
+        );
     }
 
     /// Build a snapshot with explicit `resets_at` values per window. The
@@ -906,109 +937,46 @@ mod tests {
         assert!(!is_rate_limited(&snap), "stale 100% reading must not strand the account");
     }
 
-    #[test]
-    fn is_rate_limited_true_when_only_one_window_is_capped_and_still_in_window() {
-        // 5h at 100% + still in window; 7d below cap. Either window
-        // can keep the account out of the pool while it's in its
-        // hold-down period.
-        let future = SystemTime::now() + std::time::Duration::from_secs(60);
-        let snap = snapshot_with_resets(Some((100.0, Some(future))), Some((30.0, Some(future))));
-        assert!(is_rate_limited(&snap));
+    #[derive(Clone, Copy)]
+    enum PlanWindow {
+        Opus,
+        Sonnet,
     }
 
-    /// Build a snapshot exercising the opus-specific 7-day window.
-    /// Max-plan accounts hit the opus cap independently of the
-    /// shared 7-day envelope, and `is_rate_limited` must walk every
-    /// window in the four-tuple - a future short-circuit on
-    /// `seven_day` would silently break Max-plan classification.
-    fn opus_only_capped_snapshot(util: f64, resets_at: Option<SystemTime>) -> UsageSnapshot {
-        UsageSnapshot {
-            source: UsageSourceKind::Oauth,
-            fetched_at: SystemTime::UNIX_EPOCH,
-            five_hour: Some(UsageWindow {
+    /// Build a snapshot whose shared 5h and 7d windows are healthy and
+    /// whose named plan-specific 7-day window is set by the caller.
+    fn plan_window_capped_snapshot(
+        window: PlanWindow,
+        util: f64,
+        resets_at: Option<SystemTime>,
+    ) -> UsageSnapshot {
+        let healthy = || {
+            Some(UsageWindow {
                 utilization: 30.0,
                 resets_at: Some(SystemTime::now() + std::time::Duration::from_secs(3600)),
                 reset_description: None,
                 status: None,
-            }),
-            seven_day: Some(UsageWindow {
-                utilization: 30.0,
-                resets_at: Some(SystemTime::now() + std::time::Duration::from_secs(3600)),
-                reset_description: None,
-                status: None,
-            }),
-            seven_day_opus: Some(UsageWindow {
+            })
+        };
+        let capped = || {
+            Some(UsageWindow {
                 utilization: util,
                 resets_at,
                 reset_description: None,
                 status: None,
-            }),
-            seven_day_sonnet: None,
-            extra_usage: None,
-            spend: None,
-            balance: None,
-        }
-    }
-
-    /// Sister of `opus_only_capped_snapshot` for the sonnet 7-day
-    /// window. Same rationale: a sonnet-only cap must bubble through
-    /// `is_rate_limited` even when no other window is at the limit.
-    fn sonnet_only_capped_snapshot(util: f64, resets_at: Option<SystemTime>) -> UsageSnapshot {
+            })
+        };
         UsageSnapshot {
             source: UsageSourceKind::Oauth,
             fetched_at: SystemTime::UNIX_EPOCH,
-            five_hour: Some(UsageWindow {
-                utilization: 30.0,
-                resets_at: Some(SystemTime::now() + std::time::Duration::from_secs(3600)),
-                reset_description: None,
-                status: None,
-            }),
-            seven_day: Some(UsageWindow {
-                utilization: 30.0,
-                resets_at: Some(SystemTime::now() + std::time::Duration::from_secs(3600)),
-                reset_description: None,
-                status: None,
-            }),
-            seven_day_opus: None,
-            seven_day_sonnet: Some(UsageWindow {
-                utilization: util,
-                resets_at,
-                reset_description: None,
-                status: None,
-            }),
+            five_hour: healthy(),
+            seven_day: healthy(),
+            seven_day_opus: if matches!(window, PlanWindow::Opus) { capped() } else { None },
+            seven_day_sonnet: if matches!(window, PlanWindow::Sonnet) { capped() } else { None },
             extra_usage: None,
             spend: None,
             balance: None,
         }
-    }
-
-    #[test]
-    fn is_rate_limited_fires_on_opus_only_capped_window() {
-        // Max-plan reality: shared 5h + 7d windows healthy, opus-7d
-        // at cap. The selection walk must classify as rate-limited or
-        // the account keeps getting selected and trips API 429s.
-        let future = SystemTime::now() + std::time::Duration::from_secs(60);
-        let snap = opus_only_capped_snapshot(100.0, Some(future));
-        assert!(is_rate_limited(&snap), "opus 7d cap (alone) must be detected");
-    }
-
-    #[test]
-    fn is_rate_limited_fires_on_sonnet_only_capped_window() {
-        // Symmetry with opus: sonnet-7d at cap must also bubble up.
-        let future = SystemTime::now() + std::time::Duration::from_secs(60);
-        let snap = sonnet_only_capped_snapshot(100.0, Some(future));
-        assert!(is_rate_limited(&snap), "sonnet 7d cap (alone) must be detected");
-    }
-
-    #[test]
-    fn is_rate_limited_false_when_opus_capped_but_reset_passed() {
-        // Stale opus-window snapshot - resets_at has come and gone.
-        // Must classify as NOT rate-limited so the selection walk
-        // reconsiders the account; the same self-clearing applies
-        // per-window.
-        let past = SystemTime::now() - std::time::Duration::from_secs(60);
-        let snap = opus_only_capped_snapshot(100.0, Some(past));
-        assert!(!is_rate_limited(&snap), "stale opus window must self-clear like any other");
     }
 
     #[test]
@@ -1021,19 +989,6 @@ mod tests {
     }
 
     #[test]
-    fn has_just_cleared_cap_window_true_when_cached_window_reset_passed() {
-        // Cache snapshot has util 100% with resets_at in the past:
-        // the scheduler hook must fire so a fresh probe overwrites
-        // the stale bar.
-        let past = SystemTime::now() - std::time::Duration::from_secs(60);
-        let stale = snapshot_with_resets(Some((100.0, Some(past))), Some((30.0, Some(past))));
-        let mut map = AccountStateMap::new(&[make_account("Gateway")]);
-        let k = AccountKey("Gateway".to_owned());
-        map.set_usage(&k, stale);
-        assert!(map.has_just_cleared_cap_window(&k));
-    }
-
-    #[test]
     fn has_just_cleared_cap_window_false_when_window_still_in_cap() {
         // Cap window still active: hook must not fire (the existing
         // `should_probe_now` gate covers normal cadence).
@@ -1042,29 +997,15 @@ mod tests {
         let mut map = AccountStateMap::new(&[make_account("Gateway")]);
         let k = AccountKey("Gateway".to_owned());
         map.set_usage(&k, live);
-        assert!(!map.has_just_cleared_cap_window(&k));
-    }
+        assert!(!map.has_just_cleared_cap_window(&k), "cap window still live");
 
-    #[test]
-    fn has_just_cleared_cap_window_false_when_no_snapshot_cached() {
-        // Cold cache - nothing to compare against. Hook returns false;
-        // the normal cold-cache `should_probe_now == true` already
-        // schedules the first probe.
-        let map = AccountStateMap::new(&[make_account("Gateway")]);
-        assert!(!map.has_just_cleared_cap_window(&AccountKey("Gateway".to_owned())));
-    }
-
-    #[test]
-    fn has_just_cleared_cap_window_false_when_below_cap() {
         // Below-cap snapshot with a past resets_at: NOT a freshly
         // cleared cap, just a stale-but-irrelevant timestamp. The
         // hook only cares about the at-cap transition.
         let past = SystemTime::now() - std::time::Duration::from_secs(60);
-        let snap = snapshot_with_resets(Some((50.0, Some(past))), Some((30.0, Some(past))));
-        let mut map = AccountStateMap::new(&[make_account("Gateway")]);
-        let k = AccountKey("Gateway".to_owned());
-        map.set_usage(&k, snap);
-        assert!(!map.has_just_cleared_cap_window(&k));
+        let below_cap = snapshot_with_resets(Some((50.0, Some(past))), Some((30.0, Some(past))));
+        map.set_usage(&k, below_cap);
+        assert!(!map.has_just_cleared_cap_window(&k), "below-cap stale reset is not a cleared cap");
     }
 
     #[test]
@@ -1152,10 +1093,7 @@ mod tests {
         assert!(map.should_probe_now(&k));
         assert!(!map.has_just_cleared_cap_window(&k));
         assert!(map.scheduler_should_probe(&k), "OR true via should_probe_now");
-    }
 
-    #[test]
-    fn scheduler_should_probe_fires_via_hook_alone_during_active_backoff() {
         // The signature override scenario from the planner: a stale
         // cached snapshot (util=100, resets_at in the past) paired
         // with an active backoff timer from a recent 429. The hook
@@ -1177,10 +1115,7 @@ mod tests {
         assert!(!map.should_probe_now(&k), "backoff active");
         assert!(map.has_just_cleared_cap_window(&k), "armed + stale reset");
         assert!(map.scheduler_should_probe(&k), "OR fires when hook alone is true");
-    }
 
-    #[test]
-    fn scheduler_should_probe_skips_when_both_predicates_false() {
         // Backoff active AND the snapshot has a future resets_at (no
         // stale state). Both sides of the OR return false; the
         // account is skipped this cycle and waits for the backoff
@@ -1223,13 +1158,9 @@ mod tests {
         // or Bailed).
         let map = AccountStateMap::new(&[make_account("Gateway")]);
         assert_eq!(map.loading_state(&key("Gateway")), LoadingState::Loading);
-    }
 
-    #[test]
-    fn loading_state_returns_loading_for_unknown_key() {
         // Defensive: a caller may hold a key that hasn't been registered
         // yet; treat unknown keys as Loading rather than panicking.
-        let map = AccountStateMap::new(&[make_account("Gateway")]);
         assert_eq!(map.loading_state(&key("NotRegistered")), LoadingState::Loading);
     }
 
@@ -1247,31 +1178,21 @@ mod tests {
         // Subsumes the PR #238 three-strike test. Single Unauthorized
         // (not three) now flips loading to Bailed and clears the
         // cached usage, so no stale bar is drawn and the account reads
-        // bailed. The 60 s usage poller re-probes the account.
-        let mut map = AccountStateMap::new(&[make_account("Personal")]);
-        let k = key("Personal");
-        map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
-        assert!(map.usage(&k).is_some(), "cache primed");
-        assert_eq!(map.loading_state(&k), LoadingState::Ready);
+        // bailed. The 60 s usage poller re-probes the account. Expired
+        // is in the same auth-recovery family and drives the same
+        // Bailed transition.
+        for status in [UsageFetchStatus::Unauthorized, UsageFetchStatus::Expired] {
+            let mut map = AccountStateMap::new(&[make_account("Personal")]);
+            let k = key("Personal");
+            map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
+            assert!(map.usage(&k).is_some(), "cache primed for {status:?}");
+            assert_eq!(map.loading_state(&k), LoadingState::Ready);
 
-        map.set_last_error(&k, UsageFetchStatus::Unauthorized, None);
+            map.set_last_error(&k, status, None);
 
-        assert_eq!(map.loading_state(&k), LoadingState::Bailed);
-        assert!(map.usage(&k).is_none(), "Bailed clears usage by construction");
-    }
-
-    #[test]
-    fn set_last_error_expired_transitions_to_bailed_and_clears_usage() {
-        // Expired is in the same auth-recovery family as Unauthorized;
-        // both drive the same Bailed transition.
-        let mut map = AccountStateMap::new(&[make_account("Personal")]);
-        let k = key("Personal");
-        map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
-
-        map.set_last_error(&k, UsageFetchStatus::Expired, None);
-
-        assert_eq!(map.loading_state(&k), LoadingState::Bailed);
-        assert!(map.usage(&k).is_none());
+            assert_eq!(map.loading_state(&k), LoadingState::Bailed, "{status:?}");
+            assert!(map.usage(&k).is_none(), "Bailed clears usage by construction: {status:?}");
+        }
     }
 
     /// **A rate-limited response's windows are a reading, not an absence:**
@@ -1324,30 +1245,19 @@ mod tests {
         // RateLimited is a probe-side throttle, not an auth failure;
         // loading state must NOT transition to Bailed. The cached
         // usage is also preserved so a view keeps showing the last
-        // known-good bars while the probe backs off.
-        let mut map = AccountStateMap::new(&[make_account("Gateway")]);
-        let k = key("Gateway");
-        map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
-        assert_eq!(map.loading_state(&k), LoadingState::Ready);
+        // known-good bars while the probe backs off. Network errors
+        // are likewise transient and unknown.
+        for status in [UsageFetchStatus::RateLimited, UsageFetchStatus::NetworkFailed] {
+            let mut map = AccountStateMap::new(&[make_account("Gateway")]);
+            let k = key("Gateway");
+            map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
+            assert_eq!(map.loading_state(&k), LoadingState::Ready);
 
-        map.set_last_error(&k, UsageFetchStatus::RateLimited, None);
+            map.set_last_error(&k, status, None);
 
-        assert_eq!(map.loading_state(&k), LoadingState::Ready, "RateLimited preserves Ready");
-        assert!(map.usage(&k).is_some(), "cache preserved under RateLimited");
-    }
-
-    #[test]
-    fn set_last_error_network_failed_leaves_loading_unchanged() {
-        // Network errors are transient and unknown - the loading state
-        // stays at whatever it was, and the cache is preserved.
-        let mut map = AccountStateMap::new(&[make_account("Gateway")]);
-        let k = key("Gateway");
-        map.set_usage(&k, snapshot(Some(30.0), Some(40.0)));
-
-        map.set_last_error(&k, UsageFetchStatus::NetworkFailed, None);
-
-        assert_eq!(map.loading_state(&k), LoadingState::Ready);
-        assert!(map.usage(&k).is_some());
+            assert_eq!(map.loading_state(&k), LoadingState::Ready, "{status:?} preserves Ready",);
+            assert!(map.usage(&k).is_some(), "cache preserved under {status:?}");
+        }
     }
 
     #[test]
@@ -1402,16 +1312,10 @@ mod tests {
     fn all_loaded_true_for_empty_map() {
         let map = AccountStateMap::empty_for_test();
         assert!(map.all_loaded(), "empty map is vacuously all-loaded");
-    }
 
-    #[test]
-    fn all_loaded_false_when_any_loading() {
         let map = AccountStateMap::new(&[make_account("Gateway"), make_account("Personal")]);
         assert!(!map.all_loaded(), "fresh accounts start in Loading; gate must stay closed");
-    }
 
-    #[test]
-    fn all_loaded_true_when_mix_of_ready_and_bailed() {
         let mut map = AccountStateMap::new(&[make_account("Gateway"), make_account("Personal")]);
         map.set_usage(&key("Gateway"), snapshot(Some(10.0), Some(20.0)));
         map.set_last_error(&key("Personal"), UsageFetchStatus::Unauthorized, None);
