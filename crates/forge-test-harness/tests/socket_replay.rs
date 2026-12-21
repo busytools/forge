@@ -788,10 +788,18 @@ fn external_tag(encoded: &Value) -> String {
 /// Representative stream-json wire frames for the chat payload record,
 /// owned here rather than captured from an external CLI: the socket
 /// re-sends the decoded `Message` unchanged inside `chat_appended`, so
-/// this pins the key set a fold sees for every documented message shape:
-/// system init, compact boundary, status, stats and hook frames, the task
-/// lifecycle, rate limits, extended results and rich assistant and user
-/// content with their tool-use results.
+/// this pins the key set a fold sees for every documented wire variant of
+/// `Message` in `crates/forge-primitives/src/messages.rs` (only the
+/// forward-compat `Unknown` fallback is absent, because deserialization
+/// never produces it): the system init, status, commands_changed,
+/// compact_boundary, notification, permission_denied, vcs_state_changed,
+/// code_change_published and hook frames; the task lifecycle
+/// (task_started, task_updated, task_progress, task_notification) and
+/// background_tasks_changed; thinking_tokens, turn_duration, tool_progress,
+/// rate_limit_event, command_lifecycle and stream_event; the result and
+/// error frames; and rich assistant and user content with their tool-use
+/// results (the stats keys ride the result sample). The floor in this file
+/// guards the record's path and key counts against a dropped sample.
 const CHAT_SAMPLES: &[&str] = &[
     r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"u2","session_id":"s"}"#,
     r#"{"type":"system","subtype":"init","session_id":"s","cwd":"/tmp","tools":["Edit","Read"],"mcp_servers":[],"model":"claude-opus-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY"}"#,
@@ -836,6 +844,12 @@ const CHAT_SAMPLES: &[&str] = &[
     r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":[{"type":"text","text":"ok","tool_name":"Bash"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"},"tool_name":"Read"}],"is_error":false},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"hello"}]},"session_id":"s","parent_tool_use_id":null,"uuid":"p2","timestamp":"2026-12-21T00:00:00.000Z","tool_result_meta":[{"id":"tu1","non_execution_kind":"permission-rule"}],"subagent_type":"general-purpose","task_description":"do the task","tool_use_result":{"status":"completed","prompt":"Run echo","agentId":"a1","agentType":"general-purpose","harnessNoteCount":0,"harnessTailCount":0,"harnessSectionHash":"966a","content":[{"type":"text","text":"ok"}],"resolvedModel":"claude-opus-5[1m]","totalDurationMs":3160,"totalTokens":11010,"totalToolUseCount":1,"usage":{"input_tokens":2,"cache_creation_input_tokens":683,"cache_read_input_tokens":10294,"output_tokens":31,"output_tokens_details":{"thinking_tokens":0},"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":683},"inference_geo":"not_available","iterations":[{"input_tokens":2,"output_tokens":31,"cache_read_input_tokens":10294,"cache_creation_input_tokens":683,"cache_creation":{"ephemeral_5m_input_tokens":683,"ephemeral_1h_input_tokens":0},"type":"message","model":null}],"speed":"standard"},"toolStats":{"readCount":0,"searchCount":0,"bashCount":1,"editFileCount":0,"linesAdded":0,"linesRemoved":0,"otherToolCount":0},"stdout":"ok","stderr":"","interrupted":false,"isImage":false,"noOutputExpected":false,"backgroundTaskId":"bm16n672t","isAsync":false,"description":"Run echo","outputFile":"/tmp/out.txt","canReadOutputFile":true,"filePath":"/tmp/a.txt","matches":[],"originalFile":null,"structuredPatch":[],"success":true,"userModified":false,"commandName":"workflow-authoring","query":"select:BashOutput","persistent":false,"timeoutMs":60000,"total_deferred_tools":11,"type":"text","file":{"base64":"AAAA","content":"line\n","type":"image/png","filePath":"/tmp/a.txt","numLines":4,"originalSize":68,"startLine":1,"totalLines":4,"dimensions":{"originalWidth":1,"originalHeight":1,"displayWidth":1,"displayHeight":1}},"gitOperation":{"branch":{"action":"rebased","ref":"main"},"commit":{"branch":"topic2","kind":"committed","sha":"41ede84"},"pr":{"action":"created","number":123,"url":"https://github.com/example/example/pull/123"},"push":{"branch":"main"}},"questions":[{"question":"Which colour do you prefer?","header":"Colour","multiSelect":false,"options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cool"}]}],"answers":{"Which colour do you prefer?":""},"annotations":{"Which colour do you prefer?":{"notes":"test feedback"}},"summary":"done","runId":"wf_1","scriptPath":"/tmp/wf.js","taskId":"t1","taskType":"local_workflow","transcriptDir":"/tmp/tr","workflowName":"ping-pong"}}"#,
     // Array-form tool-use result with the replay and synthetic markers.
     r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"ok"}]},"session_id":"s","parent_tool_use_id":null,"uuid":"p3","timestamp":"2026-12-21T00:00:00.000Z","isReplay":false,"isSynthetic":true,"tool_use_result":[{"type":"text","text":"ok"}]}"#,
+    // Turn-duration summary and the CLI's fatal error frame: the two
+    // remaining documented wire variants. `uuid` is required on
+    // `turn_duration`; without it the untagged system repr falls back to the
+    // generic shape instead of `Message::TurnDuration`.
+    r#"{"type":"system","subtype":"turn_duration","session_id":"s","uuid":"u24","durationMs":42,"messageCount":3}"#,
+    r#"{"type":"error","error":"boom","session_id":"s"}"#,
 ];
 
 /// One decoded wire message, for the sample that stands for the chat
@@ -2968,9 +2982,9 @@ fn floors(built: &Contract) -> Result<(), String> {
     // A floor, not just non-zero: losing a sample (the hook_started frame
     // that keeps the hook keys pinned, for one) would otherwise shrink the
     // record with nothing red. Raise the floor when the sample set grows.
-    if built.chat_paths < 72 || built.chat_keys < 485 {
+    if built.chat_paths < 72 || built.chat_keys < 488 {
         return Err(format!(
-            "the chat record carries {} paths and {} keys, fewer than the 72 paths and 485 keys \
+            "the chat record carries {} paths and {} keys, fewer than the 72 paths and 488 keys \
              the sample set covers, so a sample was dropped and its record coverage went with \
              it",
             built.chat_paths, built.chat_keys,
@@ -2997,7 +3011,7 @@ fn floors(built: &Contract) -> Result<(), String> {
     Ok(())
 }
 
-/// The floor's own red path: a record below the 72-path or 485-key minimum is
+/// The floor's own red path: a record below the 72-path or 488-key minimum is
 /// refused, so a flipped comparison or a dropped term cannot pass quietly.
 #[test]
 fn the_chat_floor_refuses_a_shrunk_record() {
@@ -3011,17 +3025,17 @@ fn the_chat_floor_refuses_a_shrunk_record() {
         chat_nulls: 0,
         chat_empty_arrays: 0,
     };
-    let paths_err = floors(&record(71, 485)).expect_err("71 paths is below the 72-path floor");
+    let paths_err = floors(&record(71, 488)).expect_err("71 paths is below the 72-path floor");
     assert!(
         paths_err.contains("71 paths") && paths_err.contains("72 paths"),
         "the error names both counts: {paths_err}"
     );
-    let keys_err = floors(&record(72, 484)).expect_err("484 keys is below the 485-key floor");
+    let keys_err = floors(&record(72, 487)).expect_err("487 keys is below the 488-key floor");
     assert!(
-        keys_err.contains("484 keys") && keys_err.contains("485 keys"),
+        keys_err.contains("487 keys") && keys_err.contains("488 keys"),
         "the error names both counts: {keys_err}"
     );
-    assert!(floors(&record(72, 485)).is_ok(), "the floor itself is accepted");
+    assert!(floors(&record(72, 488)).is_ok(), "the floor itself is accepted");
 }
 
 /// Which lines moved, so a failure names the field rather than the file.

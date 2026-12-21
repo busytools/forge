@@ -118,12 +118,20 @@ carry.
 
 `chat.json` carries the key set of the `Message` shapes in the harness's
 own representative sample set (`CHAT_SAMPLES` in `tests/socket_replay.rs`).
-The samples cover every documented message shape - the system init, compact
-boundary, status and hook frames, the task lifecycle, rate limits, extended
-results, and rich assistant and user content with their tool-use results - so
-a renamed field on one of them stops matching a name a page reads, and the
-floor in the same test refuses a record below the sample set's path and key
-counts rather than letting a dropped sample shrink it quietly.
+The samples cover every documented wire variant of `Message`, whose shapes
+and variants are defined in `crates/forge-primitives/src/messages.rs`,
+leaving out only the forward-compat `Unknown` fallback that deserialization
+never produces - the system init, status, commands_changed,
+compact_boundary, notification, permission_denied, vcs_state_changed,
+code_change_published and hook frames; the task lifecycle (task_started,
+task_updated, task_progress, task_notification) and
+background_tasks_changed; thinking_tokens, turn_duration, tool_progress,
+rate_limit_event, command_lifecycle and stream_event; the result and error
+frames; and rich assistant and user content with their tool-use results
+(the stats keys ride the result sample) - so a renamed field on one of them
+stops matching a name a page reads, and the floor in
+`tests/socket_replay.rs` refuses a record below the sample set's path and
+key counts rather than letting a dropped sample shrink it quietly.
 `frames.json` also carries the path-and-key shape of the sampled frames - the
 `chat_appended` update and a `page` with one turn in it - so the paging
 fields a client reads are pinned rather than declared.
