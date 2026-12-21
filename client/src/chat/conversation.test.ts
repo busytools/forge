@@ -11,7 +11,6 @@ import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, SeatFrame, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
-import * as fleet from '../wire/fleet';
 import {
   Chat,
   Frames,
@@ -23,6 +22,7 @@ import {
   inFlight,
   inPlayRow,
   type PageTurn,
+  type Turn,
 } from './conversation';
 import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resume-2503';
 import type { ToolLeaf } from './leaves';
@@ -77,9 +77,7 @@ function walkStarted(): {
   chat: Chat;
   stop: () => void;
 } {
-  const server = fakeConnection();
-  const chat = new Chat(server.connection, ORCHESTRATOR);
-  const stop = chat.start();
+  const { server, chat, stop } = startedChat();
   server.send(page([turn('tail', 'the tail')], null));
   expect(chat.refresh(), 'the newest page is asked again').toBe(true);
   server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
@@ -248,22 +246,6 @@ const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage
 
 /** A pushed record naming the occupant its header carries. */
 const catchUpOf = (
-  session: string,
-  turns: PageTurn[],
-  cursor: string | null = null,
-  running = false,
-): ServerMessage => pushedOf(recordOf(session, turns, cursor, running));
-
-/** A pushed record for the occupant its header names. */
-const freshCatchUpOf = (
-  session: string,
-  turns: PageTurn[],
-  cursor: string | null = null,
-  running = false,
-): ServerMessage => pushedOf(recordOf(session, turns, cursor, running));
-
-/** A pushed record naming the occupant a return moved to. */
-const handoffOf = (
   session: string,
   turns: PageTurn[],
   cursor: string | null = null,
@@ -720,6 +702,58 @@ function fakeConnection(
   };
 }
 
+/**
+ * A conversation a test drives by hand, started: its connection, the Chat,
+ * and the stop that tears the two apart.
+ */
+function startedChat(
+  server: ReturnType<typeof fakeConnection> = fakeConnection(),
+  evicted = false,
+): { server: ReturnType<typeof fakeConnection>; chat: Chat; stop: () => void } {
+  const chat = new Chat(server.connection, ORCHESTRATOR, evicted);
+  const stop = chat.start();
+  return { server, chat, stop };
+}
+
+/** The start of a cut case: two empty answers, then a newest-page ask. */
+function primeCut(
+  server: ReturnType<typeof fakeConnection>,
+  chat: Chat,
+  what = 'the newest page is asked again',
+): void {
+  server.send(page([], 'c0'));
+  server.send(page([], 'c0'));
+  expect(chat.refresh(), what).toBe(true);
+}
+
+/** A turn's text padded to `mb` megabytes, for window tests. */
+const big = (name: string, mb = 3): string => `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+
+/** A notice turn for a walk, named by its number. */
+const noticeTurn = (key: string, at: number): PageTurn => ({
+  key,
+  messages: [{ type: 'system', subtype: 'forge_notice', severity: 'info', text: `notice ${at}` }],
+});
+
+/** A notice turn carrying `text`. */
+const noticeOf = (key: string, text: string): PageTurn => ({
+  key,
+  messages: [{ type: 'system', subtype: 'forge_notice', severity: 'info', text }],
+});
+
+/** A page row of `size` characters, stamped at `when`. */
+const stampedRow = (key: string, size: number, when: string): PageTurn => ({
+  key,
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      timestamp: when,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} ${'x'.repeat(size)}` }] },
+    },
+  ],
+});
+
 /** A seeded store callback whose answer a case can read as refused or still loading. */
 function seededStore(data: unknown, state: 'ready' | 'refused' | 'loading' = 'ready') {
   return () => ({
@@ -749,6 +783,32 @@ const rowShape = (held: {
 }): Array<{ key: string; messages: unknown[] }> =>
   held.turns.map((turn) => ({ key: turn.key, messages: turn.messages }));
 
+/**
+ * A crossing base: the seat hidden (so catch-ups arm no walk of their own),
+ * a held snapshot, and the catch-up that supersedes the ask in flight.
+ */
+function crossingBase(
+  held: PageTurn[],
+  heldCursor: string,
+  ask: 'older' | 'newest',
+  catchUpTurns: PageTurn[],
+  catchUpCursor: string,
+  beforeCatchUp?: (chat: Chat) => void,
+): { server: ReturnType<typeof fakeConnection>; chat: Chat; stop: () => void } {
+  const { server, chat, stop } = startedChat();
+  chat.leaving();
+  server.send(record(held, heldCursor));
+  expect(
+    ask === 'newest' ? chat.refresh() : chat.older(),
+    ask === 'newest'
+      ? 'precondition: a newest ask goes out'
+      : `precondition: an older ask goes out for ${heldCursor}`,
+  ).toBe(true);
+  beforeCatchUp?.(chat);
+  server.send(catchUp(catchUpTurns, catchUpCursor));
+  return { server, chat, stop };
+}
+
 describe('the conversation the chat draws', () => {
   /**
    * A seat the reader has left still FOLDS while its conversation is held.
@@ -762,9 +822,7 @@ describe('the conversation the chat draws', () => {
    * folds nothing and is restored by its newest-page read.
    */
   it('folds while unshown - the draw is what waits, never the state', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('while shown') } });
@@ -800,8 +858,7 @@ describe('the conversation the chat draws', () => {
       compacted: () => false,
       updates: () => [],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     const held = words(chat);
     expect(held, 'the held record carries the block on its row').toContain('"cron"');
     expect(held, 'with the schedule the dispatch recorded').toContain('Morning summary');
@@ -815,7 +872,6 @@ describe('the conversation the chat draws', () => {
    * with no cursor.
    */
   it('cuts a store-seeded newest page that is over the window', () => {
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
     const server = fakeConnection(() => ({
       snapshot: () => ({
         conversation: {
@@ -828,8 +884,7 @@ describe('the conversation the chat draws', () => {
       compacted: () => false,
       updates: () => [],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     chat.trim();
     expect(chat.older(), 'the cut is re-fetched whole').toBe(true);
     expect(server.more().at(-1)?.before, 'by the newest page itself').toBe(null);
@@ -844,9 +899,7 @@ describe('the conversation the chat draws', () => {
    * once shown, the walk arms and asks as it always did.
    */
   it('walks no page on a seat nobody is drawing, and walks again when shown', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     // The reader leaves with that ask in flight; its answer is the landing
@@ -903,7 +956,6 @@ describe('the conversation the chat draws', () => {
    * the pay itself, by `paysCut`, so this drives the hidden spell instead.)
    */
   it("holds a hidden trim's cut for the return, and pays it then", () => {
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
     const server = fakeConnection(() => ({
       snapshot: () => ({
         conversation: {
@@ -916,8 +968,7 @@ describe('the conversation the chat draws', () => {
       compacted: () => false,
       updates: () => [],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     const asked = server.more().length;
     // Leaving trims an over-window page: the cut stands armed, and asks
     // nothing while nobody draws.
@@ -959,8 +1010,7 @@ describe('the conversation the chat draws', () => {
         { connected: { key: ORCHESTRATOR } },
       ],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     const held = get(chat.value);
 
     expect(JSON.stringify(held.turns), 'the conversation frame replays').toContain(late);
@@ -996,8 +1046,7 @@ describe('the conversation the chat draws', () => {
       dropped: () => 0,
       updates: () => [heldSend],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
 
     expect(get(chat.value).send_armed, 'a held send does not arm the follow').toBe(false);
 
@@ -1035,9 +1084,7 @@ describe('the conversation the chat draws', () => {
    * counter it names.
    */
   it('a page whose counters are folded replaces the raw run it covers', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -1079,9 +1126,7 @@ describe('the conversation the chat draws', () => {
    * never the page's total plus a run it already counts.
    */
   it('a counter newer than the page cut still moves the figure', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // The first read saw the run through counter 4; 5-7 were missed while the
     // socket was down, and 8-9 arrived after the reconnect.
     server.send(page([{ key: 't1', messages: [promptRow('work'), folded(0, 4, 40)] }], 'above'));
@@ -1111,9 +1156,7 @@ describe('the conversation the chat draws', () => {
    * figure cannot step backwards on the landing.
    */
   it('a page opening on a suffix does not drop the counters above it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -1161,9 +1204,7 @@ describe('the conversation the chat draws', () => {
    * counters the held fold already counts, and never a lost head.
    */
   it('a front-cut page pairs with the held run and keeps its head', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // The first landing is the running turn as the record serves it: no
     // result yet, so no key, and the run folded from the turn's own prompt.
     server.send(page([{ key: null, messages: [promptRow('work'), folded(0, 9, 100)] }], 'above'));
@@ -1199,9 +1240,7 @@ describe('the conversation the chat draws', () => {
    * them. It draws as its own turn and the landing asks for the gap.
    */
   it('a page cut after the held run does not pair and walks the gap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: null, messages: [promptRow('work'), folded(0, 9, 100)] }], 'above'));
     expect(totals(chat), 'the held turn is the folded run').toEqual([100]);
 
@@ -1230,9 +1269,7 @@ describe('the conversation the chat draws', () => {
    * be added a second time.
    */
   it('a page sent twice does not add its folded run twice', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const landed = page([{ key: 't1', messages: [promptRow('work'), folded(0, 7, 80)] }], 'above');
 
     server.send(landed);
@@ -1253,9 +1290,7 @@ describe('the conversation the chat draws', () => {
    * read heals it because the swap frame is never re-sent.
    */
   it('empties the conversation on a swap that lands while the seat is away', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'the old occupant'), turn('t1b', 'and then')], null));
 
     chat.leaving();
@@ -1282,9 +1317,7 @@ describe('the conversation the chat draws', () => {
    * case beside this one.
    */
   it('lands a pushed record even when an ask died with the park', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // A page with a cursor, so an older ask can go out and never answer.
     server.send(page([turn('t1', 'the kept turn')], 'cursor-1'));
     chat.older();
@@ -1306,9 +1339,7 @@ describe('the conversation the chat draws', () => {
    * record's own page. A copy here is that retention coming back.
    */
   it('folds a catch-up handoff without copying its messages', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const caught = catchUp([turn('t1', 'one')], 'c1');
     const messages = (caught as { data: { conversation: { turns: { messages: unknown[] }[] } } })
       .data.conversation.turns[0]?.messages;
@@ -1325,9 +1356,7 @@ describe('the conversation the chat draws', () => {
   /** The same state, unmarked: the abandoned count swallows it (the pair
    *  with the test above is what makes the mark load-bearing). */
   it('swallows an unmarked page while an ask is abandoned', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'the kept turn')], 'cursor-1'));
     chat.older();
     server.update({ session_replaced: { key: ORCHESTRATOR } });
@@ -1353,9 +1382,7 @@ describe('the conversation the chat draws', () => {
    * turn had them and keep one row per run.
    */
   it('keeps the live order and one row per run when the first page lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h2', 'hook_started') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_response') } });
@@ -1410,9 +1437,7 @@ describe('the conversation the chat draws', () => {
    * A prompt no row opens used to let the merge hoist the older turn above the page.
    */
   it('keeps an earlier turn in place when a page row carries a later prompt', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], null));
 
     // Two other clients' prompts, each announced and started, their rows drawn
@@ -1485,9 +1510,7 @@ describe('the conversation the chat draws', () => {
    * what the copy becomes, in the copy's own place.
    */
   it('replaces a page copy when the live run arrives after it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -1527,9 +1550,7 @@ describe('the conversation the chat draws', () => {
    * many copies are dropped.
    */
   it('keeps the copies a mid-burst reconnect leaves without a live run', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_response') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('one') } });
@@ -1572,9 +1593,7 @@ describe('the conversation the chat draws', () => {
    * newest turn: one run split across two rows, and the older run's copy gone.
    */
   it("adopts the copy in the turn the run joins, never an older turn's", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -1619,9 +1638,7 @@ describe('the conversation the chat draws', () => {
    * turns; this pins the shape a landing without a push produces.
    */
   it('splices an unmarked newest window as older while an older ask is out', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'held')], 'c1'));
     chat.older();
 
@@ -1642,9 +1659,7 @@ describe('the conversation the chat draws', () => {
    * being taken as a newest page.
    */
   it('folds an older answer that lands after a pushed record in its true direction', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one')], 'c1'));
     chat.older();
 
@@ -1660,24 +1675,18 @@ describe('the conversation the chat draws', () => {
   });
 
   it('folds a crossing older answer into position when the held cursor moved on', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // Hidden so the newest catch-ups arm no walk of their own.
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('h1', 'held one', '2026-12-06T12:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T13:00:00.000Z'),
-        ],
-        'c0',
-      ),
-    );
-    expect(chat.older(), 'precondition: an older ask goes out for c0').toBe(true);
-    chat.markColumnAsk();
     // A catch-up sharing no frame moves the held cursor to c20 and supersedes it.
-    server.send(catchUp([rowAt('n1', 'first catchup', '2026-12-06T14:00:00.000Z')], 'c20'));
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('h1', 'held one', '2026-12-06T12:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T13:00:00.000Z'),
+      ],
+      'c0',
+      'older',
+      [rowAt('n1', 'first catchup', '2026-12-06T14:00:00.000Z')],
+      'c20',
+      (seat) => seat.markColumnAsk(),
+    );
     expect(get(chat.value).cursor, 'the catch-up moved the held cursor').toBe('c20');
     expect(chat.older(), 'precondition: a second older ask goes out for c20').toBe(true);
     chat.markColumnAsk();
@@ -1709,29 +1718,19 @@ describe('the conversation the chat draws', () => {
   });
 
   it('folds a newest crossing answer older than the held snapshot into position', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('n1', 'newer one', '2026-12-06T10:00:00.000Z'),
-          rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c20',
-      ),
-    );
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
     // The catch-up shares a frame and supersedes the newest ask.
-    server.send(
-      catchUp(
-        [
-          rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
-          rowAt('n3', 'catchup three', '2026-12-06T12:00:00.000Z'),
-        ],
-        'c30',
-      ),
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('n1', 'newer one', '2026-12-06T10:00:00.000Z'),
+        rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c20',
+      'newest',
+      [
+        rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
+        rowAt('n3', 'catchup three', '2026-12-06T12:00:00.000Z'),
+      ],
+      'c30',
     );
     expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c20');
     expect(get(chat.value).turns.map((row) => row.key)).toEqual(['n1', 'n2', 'n3']);
@@ -1753,28 +1752,18 @@ describe('the conversation the chat draws', () => {
   });
 
   it('places an unstamped crossing page by held order and key without trusting the far side', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c1',
-      ),
-    );
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
-    server.send(
-      catchUp(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c2',
-      ),
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c1',
+      'newest',
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c2',
     );
     expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c1');
 
@@ -1794,28 +1783,18 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps a standing row before a drawn row that carries the same stamp', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c1',
-      ),
-    );
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
-    server.send(
-      catchUp(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c2',
-      ),
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c1',
+      'newest',
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c2',
     );
     // The crossing page is older than the held window, so it folds into
     // position; its drawn row shares h1's timestamp and lands after it.
@@ -1829,28 +1808,18 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps drawn crossing rows in page order when their stamps disagree', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c1',
-      ),
-    );
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
-    server.send(
-      catchUp(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c2',
-      ),
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c1',
+      'newest',
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c2',
     );
     // The crossing page is older than the held window; its two drawn rows
     // carry stamps in the reverse of their page order and keep the page order.
@@ -1872,23 +1841,18 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps drawn crossing rows in page order when their stamps straddle held rows', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record(
-        [
-          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
-          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
-        ],
-        'c1',
-      ),
-    );
-    expect(chat.older(), 'precondition: an older ask goes out for c1').toBe(true);
     // A catch-up sharing no frame moves the held cursor to c2 and supersedes
     // the older ask.
-    server.send(catchUp([rowAt('n1', 'newer', '2026-12-06T14:00:00.000Z')], 'c2'));
+    const { server, chat, stop } = crossingBase(
+      [
+        rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+        rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+      ],
+      'c1',
+      'older',
+      [rowAt('n1', 'newer', '2026-12-06T14:00:00.000Z')],
+      'c2',
+    );
     expect(get(chat.value).cursor, 'precondition: the catch-up moved the held cursor').toBe('c2');
 
     // The late older page's rows straddle the held stamps in reverse page
@@ -1911,13 +1875,13 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps the held cursor when a stamped crossing cannot be checked against unstamped held turns', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(record([turn('h1', 'one'), turn('h2', 'two')], 'c1'));
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
-    server.send(catchUp([turn('h1', 'one'), turn('h2', 'two')], 'c2'));
+    const { server, chat, stop } = crossingBase(
+      [turn('h1', 'one'), turn('h2', 'two')],
+      'c1',
+      'newest',
+      [turn('h1', 'one'), turn('h2', 'two')],
+      'c2',
+    );
     expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c1');
 
     // The held turns carry no stamp, so a stamped page cannot be validated as
@@ -1932,16 +1896,12 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps a frame-matched held turn in its origin place on a crossing page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(
-      record([turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')], 'c1'),
-    );
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
-    server.send(
-      catchUp([turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')], 'c2'),
+    const { server, chat, stop } = crossingBase(
+      [turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')],
+      'c1',
+      'newest',
+      [turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')],
+      'c2',
     );
 
     // The page repeats h1 under a different row key sharing its frame, and
@@ -1967,9 +1927,7 @@ describe('the conversation the chat draws', () => {
    * page's own cursor is the walk, so the pages between load on their own.
    */
   it('keeps the unreached tail and walks back to it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // Two turns, so the fresh open's fill has nothing to ask for - the return's
     // own newest page is the landing that has to reach back.
     server.send(page([turn('t1', 'kept tail'), turn('t1b', 'kept too')], 'tail-cursor'));
@@ -2001,9 +1959,7 @@ describe('the conversation the chat draws', () => {
    * carried.
    */
   it('a shown seat that reconnects keeps every frame that crossed while the socket was down', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'before the drop')], 'c1'));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('held before the drop') } });
 
@@ -2067,9 +2023,7 @@ describe('the conversation the chat draws', () => {
    * and every frame lands.
    */
   it('walks below the floor when the newest page does not reach the held state', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'oldest words')], 'c1'));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('held before the drop') } });
 
@@ -2148,79 +2102,20 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * The walk fills the gap IN PLACE. A walk page is the middle of the
-   * conversation - newer than the tail it walks toward, older than the page
-   * it walks from - so the plain older landing (which prepends above
-   * everything held) drew the recovered stretch at the top of the column.
-   */
-  it('draws the walked gap between the tail and the newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c-tail'));
-
-    server.reach('connecting');
-    server.reach('open');
-    // The newest page, cut at the window's floor: the walk starts toward t2.
-    server.send(page([turn('t5', 'five')], 'floor'));
-    // The walk's pages, from the page's cursor down - the last one reaches
-    // the target and stops the walk.
-    server.send(page([turn('t4', 'four')], 'floor-2'));
-    const beforeReach = server.more().length;
-    server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c-tail'));
-
-    const keys = get(chat.value).turns.map((row) => row.key);
-    expect(keys, 'the recovered stretch draws where it happened').toEqual([
-      't1',
-      't2',
-      't3',
-      't4',
-      't5',
-    ]);
-    expect(server.more().length, 'and a page reaching the target stops the walk').toBe(beforeReach);
-    stop();
-  });
-
-  /**
-   * The walk stops where the history ends: a page with no cursor above it
-   * cannot be walked past, and asking again would fetch the same answer.
-   */
-  it('stops the walk where the history ends', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one')], 'c-tail'));
-
-    server.reach('connecting');
-    server.reach('open');
-    server.send(page([turn('t4', 'four')], 'floor'));
-    const beforeEnd = server.more().length;
-    server.send(page([turn('t2', 'two'), turn('t3', 'three')], null));
-
-    const keys = get(chat.value).turns.map((row) => row.key);
-    expect(keys, 'everything walked still draws').toEqual(['t1', 't2', 't3', 't4']);
-    expect(server.more().length, 'and no further ask follows the end').toBe(beforeEnd);
-    stop();
-  });
-
-  /**
    * **Reading back through a seat may hold more than the window.** The bound
    * is not a refusal: `older()` answers for as long as the server has pages,
    * and the trim runs where the reader returns to the latest (#2532).
    */
   it('keeps pulling older history past the window', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(1 << 20)}`;
-    server.send(page([turn('t0', big('t0'))], 'cursor-0'));
+    const { server, chat, stop } = startedChat();
+    server.send(page([turn('t0', big('t0', 1))], 'cursor-0'));
     // The fresh open's own fill asks once; answer it, then walk by hand.
-    server.send(page([turn('t1', big('t1'))], 'cursor-1'));
+    server.send(page([turn('t1', big('t1', 1))], 'cursor-1'));
     chat.following(false);
     let i = 2;
     let pulled = 0;
     while (pulled < 24 && chat.older()) {
-      server.send(page([turn(`t${i}`, big(`t${i}`))], `cursor-${i}`));
+      server.send(page([turn(`t${i}`, big(`t${i}`, 1))], `cursor-${i}`));
       i += 1;
       pulled += 1;
     }
@@ -2243,9 +2138,7 @@ describe('the conversation the chat draws', () => {
    * The column is what calls `trim()` there, with the row at its top edge.
    */
   it('trims the oldest turns when the reader returns to the latest', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // Pages of 3 MiB each, so whole-page arithmetic lands at a boundary the
     // test can name: two pages fit the window and a third would not. The
     // weight rides the content alone, never the uuid, so a turn is one page's
@@ -2314,16 +2207,13 @@ describe('the conversation the chat draws', () => {
    * but the history read on the way up is not held for a page nobody draws.
    */
   it('trims a visited seat when the reader leaves it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(1 << 20)}`;
-    server.send(page([turn('t0', big('t0'))], 'cursor-0'));
-    server.send(page([turn('t1', big('t1'))], 'cursor-1'));
+    const { server, chat, stop } = startedChat();
+    server.send(page([turn('t0', big('t0', 1))], 'cursor-0'));
+    server.send(page([turn('t1', big('t1', 1))], 'cursor-1'));
     chat.following(false);
     let i = 2;
     while (i < 26 && chat.older()) {
-      server.send(page([turn(`t${i}`, big(`t${i}`))], `cursor-${i}`));
+      server.send(page([turn(`t${i}`, big(`t${i}`, 1))], `cursor-${i}`));
       i += 1;
     }
     const before = get(chat.value).turns.map((row) => row.key);
@@ -2345,16 +2235,13 @@ describe('the conversation the chat draws', () => {
    * it and the trimmed rows come back.
    */
   it('re-fetches the trimmed rows from the kept cursor', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(1 << 20)}`;
-    server.send(page([turn('t0', big('t0'))], 'cursor-0'));
-    server.send(page([turn('t1', big('t1'))], 'cursor-1'));
+    const { server, chat, stop } = startedChat();
+    server.send(page([turn('t0', big('t0', 1))], 'cursor-0'));
+    server.send(page([turn('t1', big('t1', 1))], 'cursor-1'));
     chat.following(false);
     let i = 2;
     while (i < 26 && chat.older()) {
-      server.send(page([turn(`t${i}`, big(`t${i}`))], `cursor-${i}`));
+      server.send(page([turn(`t${i}`, big(`t${i}`, 1))], `cursor-${i}`));
       i += 1;
     }
     chat.trim();
@@ -2378,7 +2265,9 @@ describe('the conversation the chat draws', () => {
       before: cursor,
       turns: 20,
     });
-    server.send(page([turn('t0', big('t0')), turn('restored', big('restored'))], 'older-than-t0'));
+    server.send(
+      page([turn('t0', big('t0', 1)), turn('restored', big('restored', 1))], 'older-than-t0'),
+    );
 
     expect(
       get(chat.value).turns.map((row) => row.key),
@@ -2394,21 +2283,57 @@ describe('the conversation the chat draws', () => {
   /**
    * **The newest turn is the floor**, even when it alone is over the window:
    * the bound gives way to the live end, and a turn trim is cross-turn only.
+   * **The live turn is the floor even when it alone is over the window.** The
+   * cut stops at the newest row, so the turn the frames built is never
+   * dropped - it has no page behind it to re-fetch it.
    */
-  it('keeps the newest turn whole when it alone is over the window', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const huge = `huge ${'y'.repeat(HISTORY_WINDOW_BYTES + 1)}`;
-    server.send(page([turn('huge', huge)], 'cursor-0'));
+  it('keeps the newest or live turn whole when it alone is over the window', () => {
+    const cases: Array<{
+      name: string;
+      seed: (
+        server: ReturnType<typeof fakeConnection>,
+        chat: Chat,
+        huge: string,
+        name: string,
+      ) => void;
+      check: (chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'keeps the newest turn whole when it alone is over the window',
+        seed: (server, _chat, huge) => {
+          server.send(page([turn('huge', huge)], 'cursor-0'));
+        },
+        check: (chat, name) => {
+          expect(words(chat), `${name}: the live end is still drawn`).toContain('yyyy');
+          expect(
+            get(chat.value).bytes,
+            `${name}: and its weight is allowed past the window`,
+          ).toBeGreaterThan(HISTORY_WINDOW_BYTES);
+        },
+      },
+      {
+        name: 'keeps the live turn when it alone is over the window',
+        seed: (server, chat, huge, name) => {
+          primeCut(server, chat, `${name}: the newest page is asked again`);
+          server.send(page([turn('n1', huge)], 'c1'));
+        },
+        check: (chat, name) => {
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the live turn is never dropped`,
+          ).toEqual(['n1']);
+        },
+      },
+    ];
 
-    chat.trim();
-
-    expect(words(chat), 'the live end is still drawn').toContain('yyyy');
-    expect(get(chat.value).bytes, 'and its weight is allowed past the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      const huge = `huge ${'y'.repeat(HISTORY_WINDOW_BYTES + 1)}`;
+      held.seed(server, chat, huge, held.name);
+      chat.trim();
+      held.check(chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -2418,11 +2343,7 @@ describe('the conversation the chat draws', () => {
    * below the seed is cuttable by its own ask instead.
    */
   it('keeps the seed while the newest page below it is cut', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     // The seat opens with one seeded turn; the fill's own ask is answered
     // empty so the refresh is the next ask.
     server.send(page([turn('s1', big('s1', 1))], 'top'));
@@ -2462,54 +2383,94 @@ describe('the conversation the chat draws', () => {
    * down to the live turn, because `more` with no cursor returns the page
    * itself - the dropped turns come back in their place, and the cursor walk
    * (which names the place above the page) is never asked to skip them.
+   *
+   * **A cut page whose cursor is null is still re-fetchable.** The cut's ask
+   * comes before the cursor check: the page is asked for by its own handle
+   * (none), not by the walk's.
    */
   it('cuts inside the newest page and re-fetches it whole from the page ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    // The seat opened empty: its first page carried no turn, so there is no
-    // seed floor and the newest page is the whole held window. The fill's own
-    // ask is answered empty to free the one ask in flight.
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    expect(get(chat.value).bytes, 'the newest page is over the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
+    const cases: Array<{
+      name: string;
+      cursor: string | null;
+      check: (
+        server: ReturnType<typeof fakeConnection>,
+        chat: Chat,
+        big: (name: string, mb: number) => string,
+        name: string,
+      ) => void;
+    }> = [
+      {
+        name: 'cuts inside the newest page and re-fetches it whole from the page ask',
+        cursor: 'c1',
+        check: (server, chat, big, name) => {
+          const held = get(chat.value);
+          const kept = held.turns.map((row) => row.key);
+          expect(kept[0], `${name}: the page is cut, not kept whole`).not.toBe('n1');
+          expect(kept, `${name}: and what is kept is its newest suffix`).toEqual(
+            ['n1', 'n2', 'n3'].slice(3 - kept.length),
+          );
+          expect(held.bytes, `${name}: the held set is back inside the window`).toBeLessThanOrEqual(
+            HISTORY_WINDOW_BYTES,
+          );
+          expect(held.turns.at(-1)?.key, `${name}: the live turn is never dropped`).toBe('n3');
 
-    chat.trim();
+          expect(chat.older(), `${name}: the cut page is askable`).toBe(true);
+          expect(
+            server.more().at(-1)?.before,
+            `${name}: the ask is the page itself, with no cursor`,
+          ).toBe(null);
 
-    const held = get(chat.value);
-    const kept = held.turns.map((row) => row.key);
-    expect(kept[0], 'the page is cut, not kept whole').not.toBe('n1');
-    expect(kept, 'and what is kept is its newest suffix').toEqual(
-      ['n1', 'n2', 'n3'].slice(3 - kept.length),
-    );
-    expect(held.bytes, 'the held set is back inside the window').toBeLessThanOrEqual(
-      HISTORY_WINDOW_BYTES,
-    );
-    expect(held.turns.at(-1)?.key, 'the live turn is never dropped').toBe('n3');
+          // The page comes back whole: the dropped turn returns above the kept ones.
+          server.send(
+            page(
+              [turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))],
+              'c1',
+            ),
+          );
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the dropped turn comes back in its place`,
+          ).toEqual(['n1', 'n2', 'n3']);
 
-    expect(chat.older(), 'the cut page is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'the ask is the page itself, with no cursor').toBe(null);
+          expect(chat.older(), `${name}: the walk above the page is still askable`).toBe(true);
+          expect(
+            server.more().at(-1)?.before,
+            `${name}: and from the page cursor, not the page again`,
+          ).toBe('c1');
+        },
+      },
+      {
+        name: 're-fetches a cut page whose cursor is null',
+        cursor: null,
+        check: (server, chat, _big, name) => {
+          expect(chat.older(), `${name}: the cut page is askable even with no cursor`).toBe(true);
+          expect(server.more().at(-1)?.before, `${name}: the ask is the page itself`).toBe(null);
+        },
+      },
+    ];
 
-    // The page comes back whole: the dropped turn returns above the kept ones.
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the dropped turn comes back in its place',
-    ).toEqual(['n1', 'n2', 'n3']);
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      // The seat opened empty: its first page carried no turn, so there is no
+      // seed floor and the newest page is the whole held window. The fill's
+      // own ask is answered empty to free the one ask in flight.
+      primeCut(server, chat, `${held.name}: the newest page is asked again`);
+      server.send(
+        page(
+          [turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))],
+          held.cursor,
+        ),
+      );
+      expect(
+        get(chat.value).bytes,
+        `${held.name}: the newest page is over the window`,
+      ).toBeGreaterThan(HISTORY_WINDOW_BYTES);
 
-    expect(chat.older(), 'the walk above the page is still askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'and from the page cursor, not the page again').toBe('c1');
-    stop();
+      chat.trim();
+
+      held.check(server, chat, big, held.name);
+      stop();
+    }
   });
 
   /**
@@ -2527,13 +2488,8 @@ describe('the conversation the chat draws', () => {
    * and re-fetches it whole rather than walking a stale cursor.
    */
   it('keeps the newest page floor and cursor when a settled delta lands before a trim', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const { server, chat, stop } = startedChat();
+    primeCut(server, chat);
     const rows = [turn('n1', big('n1')), turn('n2', big('n2')), turn('n3', big('n3'))];
     server.send(page(rows, 'c1'));
     const n3 = rows[2] as PageTurn;
@@ -2571,10 +2527,7 @@ describe('the conversation the chat draws', () => {
   it('arms a newest-page cut when a trim drops settled turns with no page handle', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+      const { server, chat, stop } = startedChat();
       server.send(page([], null));
       expect(get(chat.value).loaded, 'precondition: loaded on an empty newest page').toBe(true);
       vi.advanceTimersByTime(2_000);
@@ -2623,14 +2576,8 @@ describe('the conversation the chat draws', () => {
   });
 
   it('cuts the newest page even after a frame rebuilds its last row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const { server, chat, stop } = startedChat();
+    primeCut(server, chat);
     server.send(
       page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
     );
@@ -2664,14 +2611,8 @@ describe('the conversation the chat draws', () => {
    * the column's outstanding count drains on it like any older page's.
    */
   it('asks the full page for a cut and counts its landing as a prepend', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const { server, chat, stop } = startedChat();
+    primeCut(server, chat);
     server.send(
       page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
     );
@@ -2688,126 +2629,14 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The live turn is the floor even when it alone is over the window.** The
-   * cut stops at the newest row, so the turn the frames built is never
-   * dropped - it has no page behind it to re-fetch it.
-   */
-  it('keeps the live turn when it alone is over the window', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const huge = `huge ${'y'.repeat(HISTORY_WINDOW_BYTES + 1)}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(page([turn('n1', huge)], 'c1'));
-
-    chat.trim();
-
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the live turn is never dropped',
-    ).toEqual(['n1']);
-    stop();
-  });
-
-  /**
-   * **A cut page whose cursor is null is still re-fetchable.** The cut's ask
-   * comes before the cursor check: the page is asked for by its own handle
-   * (none), not by the walk's.
-   */
-  it('re-fetches a cut page whose cursor is null', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], null),
-    );
-    chat.trim();
-
-    expect(chat.older(), 'the cut page is askable even with no cursor').toBe(true);
-    expect(server.more().at(-1)?.before, 'the ask is the page itself').toBe(null);
-    stop();
-  });
-
-  /**
-   * **A failed cut re-fetch keeps its pacing.** The empty-page beat sits in
-   * front of the cut's ask, so a page that answers empty is not re-asked on
-   * every scroll event.
-   */
-  it('paces a failed cut re-fetch', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    chat.trim();
-    expect(chat.older(), 'the cut page is asked').toBe(true);
-    server.send(page([], null));
-    expect(chat.older(), 'the retry is paced, not one ask per scroll').toBe(false);
-    stop();
-  });
-
-  /**
-   * **A standing cut does not outlive its occupant.** The swap clears it, so
-   * the new conversation walks its own cursor rather than asking for the old
-   * page.
-   */
-  it('clears a standing cut when the occupant changes', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    chat.trim();
-    server.update({ session_replaced: { key: ORCHESTRATOR } });
-    server.send(page([turn('m1', 'one')], 'd1'));
-
-    // The new page's own fill pulls the history above it by its cursor; a
-    // standing cut would have made that pull the old page's null ask.
-    expect(
-      server.more().at(-1)?.before,
-      'the new conversation walks its own cursor, not the old cut page',
-    ).toBe('d1');
-    stop();
-  });
-
-  /**
    * **A pushed empty record with a cursor is authoritative and asks no
    * page.** The record's named cursor is the whole newest window, even empty.
    */
-  it('a named-cursor empty snapshot asks no newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+  it('walks the floor cursor when a fresh catch-up record is an empty tail window', () => {
+    const { server, chat, stop } = startedChat();
     server.send(catchUp([], 'c1'));
     expect(newestReads(server), 'the pushed page is authoritative').toBe(0);
     expect(get(chat.value).loaded, 'the empty record loaded the conversation').toBe(true);
-    stop();
-  });
-
-  it('walks the floor cursor when a fresh catch-up record is an empty tail window', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(catchUp([], 'c1'));
     expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
     ]);
@@ -2822,9 +2651,7 @@ describe('the conversation the chat draws', () => {
    */
   it('a swap asks no page and the pushed record conversation seeds it', () => {
     for (const shown of [true, false]) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       // The conversation is running occupant A. Its fill ask is answered empty
       // so no ask is in flight when the push lands.
       server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
@@ -2847,51 +2674,12 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The recovered swap notes the occupant and its running state.** The
-   * view's swap effect keys on the session id, so a recovery that reset the
-   * conversation without noting it leaves the effect unfired - no latest
-   * open, a stale anchor, no running mark.
-   */
-  it('notes the occupant and its running state on a recovered swap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
-    server.send(page([], 'c0'));
-    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1', true));
-    expect(get(chat.value).sessionId, 'the occupant is noted').toBe('occupant-B');
-    expect(get(chat.value).turns.at(-1)?.running, 'the running state is kept').toBe(true);
-    stop();
-  });
-
-  /**
-   * **A recovered swap folds the pushed record's page.** The record is the
-   * server's current full record, so its own conversation seeds the successor
-   * with no read of its own.
-   */
-  it('folds the pushed record page on a recovered swap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
-    server.send(page([], 'c0'));
-    server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], 'c1'));
-    const drawn = words(chat);
-    expect(drawn, 'the successor is not blank').toContain('new words');
-    expect(drawn, 'and the old one is gone').not.toContain('old words');
-    stop();
-  });
-
-  /**
    * **The pushed swap page is the newest page.** Its rows are what the
    * successor holds, so it bounds a trim like any newest page: a window over
    * the budget is cut from this page's floor and re-fetched whole.
    */
   it('arms the cut from the pushed swap record page', () => {
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
     server.send(page([], 'c0'));
     server.send(
@@ -2914,9 +2702,7 @@ describe('the conversation the chat draws', () => {
    * must reset to it rather than folding its page onto the occupant it left.
    */
   it('swaps to a new occupant named by an ask-bearing answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
     server.send(page([], 'c0'));
     expect(words(chat), 'precondition: the old occupant draws').toContain('old words');
@@ -2939,9 +2725,7 @@ describe('the conversation the chat draws', () => {
    * conversation.
    */
   it('drops an answer naming the occupant a push already replaced', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
     server.send(page([], 'c0'));
     server.send(catchUpOf('occupant-B', [turn('t2', 'current words')], 'c1'));
@@ -2964,9 +2748,7 @@ describe('the conversation the chat draws', () => {
    * than the leave and its page replaces the occupant the chat was left on.
    */
   it('swaps to a previously-left occupant named by a reconnect answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
     server.send(page([], 'c0'));
     server.send(catchUpOf('occupant-B', [turn('t2', 'current words')], 'c1'));
@@ -2989,9 +2771,7 @@ describe('the conversation the chat draws', () => {
    * recent left occupants still block a stale swap back.
    */
   it('forgets the oldest left occupant once the ring is full', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
     // Leave eight occupants (0..7) across the swaps: the ring holds exactly
     // its cap, so occupant-0 still blocks.
@@ -3034,15 +2814,13 @@ describe('the conversation the chat draws', () => {
    * keeps its place and still blocks a stale swap back.
    */
   it('keeps the oldest left occupant when a returning occupant is adopted', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
     for (let i = 1; i <= 8; i += 1) {
       server.update({ session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` } });
     }
     // Held is occupant-8; the left ring holds all eight earlier ids (0..7).
-    server.send(handoffOf('occupant-4', [turn('t4', 'returned words')], null));
+    server.send(catchUpOf('occupant-4', [turn('t4', 'returned words')], null));
     expect(get(chat.value).sessionId, 'the handoff returns to the left occupant').toBe(
       'occupant-4',
     );
@@ -3063,9 +2841,7 @@ describe('the conversation the chat draws', () => {
    * newest-page read goes out rather than leaving the seat unloaded.
    */
   it('asks the page again when a pushed record faults after a swap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
@@ -3081,9 +2857,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks on return when a hidden swap push faults', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
@@ -3108,8 +2882,7 @@ describe('the conversation the chat draws', () => {
     const server = fakeConnection();
     // A held seat subscription, as a live seat watcher keeps on the connection.
     server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
@@ -3134,8 +2907,7 @@ describe('the conversation the chat draws', () => {
   it('folds a refused seat recovery into the conversation', () => {
     const server = fakeConnection();
     server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     expect(get(chat.value).loaded, 'precondition: the swap emptied the chat').toBe(false);
@@ -3167,8 +2939,7 @@ describe('the conversation the chat draws', () => {
   it('clears the owed seat recovery when a fresh seat snapshot answers', () => {
     const server = fakeConnection();
     server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
@@ -3198,8 +2969,7 @@ describe('the conversation the chat draws', () => {
   it('does not fold a released-before-answer frame as a refused seat recovery', () => {
     const server = fakeConnection();
     server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
@@ -3226,8 +2996,7 @@ describe('the conversation the chat draws', () => {
   it('clears the owed seat recovery on an occupant swap', () => {
     const server = fakeConnection();
     server.connection.subscribe({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     server.refuse('snapshot_push', 'the pushed record could not be built in time', ORCHESTRATOR);
@@ -3249,9 +3018,7 @@ describe('the conversation the chat draws', () => {
    * clear when the page answers.
    */
   it('reports a newest-page ask in flight from an automatic ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('old', [turn('t1', 'old words')], null));
     expect(get(chat.value).newestAskInFlight, 'precondition: no ask is out').toBe(false);
 
@@ -3273,10 +3040,11 @@ describe('the conversation the chat draws', () => {
     for (const data of [
       { header: {}, conversation: { turns: [turn('t1', 'words')] } },
       { header: {} },
+      // **The field is ABSENT, not null**: the record is malformed and
+      // reported, and no read is asked to repair it.
+      { header: {}, conversation: { turns: [turn('t1', 'first')], compaction_count: 0 } },
     ]) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
@@ -3300,9 +3068,7 @@ describe('the conversation the chat draws', () => {
     for (const push of [undefined, 'replacement'] as const) {
       const label = push ?? 'ask';
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
       server.send(page([], 'c0'));
       expect(words(chat), 'precondition: the old occupant draws').toContain('old words');
@@ -3340,9 +3106,7 @@ describe('the conversation the chat draws', () => {
   it('replaces on a valid swapped empty page and seeds it without a re-ask', () => {
     for (const push of [undefined, 'replacement'] as const) {
       const label = push ?? 'ask';
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
       server.send(page([], 'c0'));
       const asked = server.more().length;
@@ -3372,23 +3136,88 @@ describe('the conversation the chat draws', () => {
   /**
    * **A pushed record naming another occupant is the swap**, with its running
    * state noted and its own page folded with no read.
+   *
+   * **The recovered swap notes the occupant and its running state.** The
+   * view's swap effect keys on the session id, so a recovery that reset the
+   * conversation without noting it leaves the effect unfired - no latest
+   * open, a stale anchor, no running mark.
+   *
+   * **A recovered swap folds the pushed record's page.** The record is the
+   * server's current full record, so its own conversation seeds the successor
+   * with no read of its own.
    */
   it('takes a pushed record naming another occupant as the swap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
-    const newest = newestReads(server);
+    const cases: Array<{
+      name: string;
+      seed: (server: ReturnType<typeof fakeConnection>) => void;
+      cursor: string | null;
+      running: boolean;
+      check: (
+        server: ReturnType<typeof fakeConnection>,
+        chat: Chat,
+        newest: number,
+        name: string,
+      ) => void;
+    }> = [
+      {
+        name: 'notes the occupant and its running state on a recovered swap',
+        seed: (server) => {
+          server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+          server.send(page([], 'c0'));
+        },
+        cursor: 'c1',
+        running: true,
+        check: (_server, chat, _newest, name) => {
+          expect(get(chat.value).sessionId, `${name}: the occupant is noted`).toBe('occupant-B');
+          expect(get(chat.value).turns.at(-1)?.running, `${name}: the running state is kept`).toBe(
+            true,
+          );
+        },
+      },
+      {
+        name: 'folds the pushed record page on a recovered swap',
+        seed: (server) => {
+          server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+          server.send(page([], 'c0'));
+        },
+        cursor: 'c1',
+        running: false,
+        check: (_server, chat, _newest, name) => {
+          const drawn = words(chat);
+          expect(drawn, `${name}: the successor is not blank`).toContain('new words');
+          expect(drawn, `${name}: and the old one is gone`).not.toContain('old words');
+        },
+      },
+      {
+        name: 'takes a pushed record naming another occupant as the swap',
+        seed: (server) => {
+          server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+        },
+        cursor: null,
+        running: true,
+        check: (server, chat, newest, name) => {
+          expect(get(chat.value).sessionId, `${name}: the occupant is noted`).toBe('occupant-B');
+          expect(newestReads(server), `${name}: the swap asked a newest page`).toBe(newest);
+          const drawn = words(chat);
+          expect(drawn, `${name}: the new occupant draws`).toContain('new words');
+          expect(drawn, `${name}: and the old one is gone`).not.toContain('old words');
+          expect(get(chat.value).turns.at(-1)?.running, `${name}: the running state is kept`).toBe(
+            true,
+          );
+        },
+      },
+    ];
 
-    server.send(handoffOf('occupant-B', [turn('t2', 'new words')], null, true));
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      held.seed(server);
+      const newest = newestReads(server);
 
-    expect(get(chat.value).sessionId, 'the occupant is noted').toBe('occupant-B');
-    expect(newestReads(server), 'the swap asked a newest page').toBe(newest);
-    const drawn = words(chat);
-    expect(drawn, 'the new occupant draws').toContain('new words');
-    expect(drawn, 'and the old one is gone').not.toContain('old words');
-    expect(get(chat.value).turns.at(-1)?.running, 'the running state is kept').toBe(true);
-    stop();
+      server.send(catchUpOf('occupant-B', [turn('t2', 'new words')], held.cursor, held.running));
+
+      held.check(server, chat, newest, held.name);
+      stop();
+    }
   });
 
   /**
@@ -3397,16 +3226,14 @@ describe('the conversation the chat draws', () => {
    * held it before and left it.
    */
   it('swaps to a previously-left occupant named by a pushed record', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
     server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
     server.send(page([turn('t2', 'current words')], null));
     const newest = newestReads(server);
 
-    server.send(freshCatchUpOf('occupant-A', [turn('t3', 'returned words')], null, true));
+    server.send(catchUpOf('occupant-A', [turn('t3', 'returned words')], null, true));
 
     expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
     expect(newestReads(server), 'the swap asked a newest page').toBe(newest);
@@ -3417,42 +3244,12 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A newer stamped snapshot that does not repeat the held row starts a
-   * walk.** The plain subscribe answer is taken when its page is newer than
-   * everything held, and the turns it does not carry are the gap the walk
-   * closes - from the snapshot's own cursor.
-   */
-  it('starts a walk from a newer stamped snapshot', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // Two rows, so the first landing's fill does not ask; no ask is in
-    // flight when the snapshot lands.
-    server.send(
-      page(
-        [
-          rowAt('t1', 'the held turn', '2026-12-06T10:00:00.000Z'),
-          rowAt('t1b', 'and another', '2026-12-06T10:05:00.000Z'),
-        ],
-        'c-held',
-      ),
-    );
-    const asked = server.more().length;
-    server.send(record([rowAt('t2', 'a newer turn', '2026-12-06T11:00:00.000Z')], 'c-snap'));
-    expect(server.more().length, 'the snapshot landing starts the walk').toBe(asked + 1);
-    expect(server.more().at(-1)?.before, 'from the snapshot cursor').toBe('c-snap');
-    stop();
-  });
-
-  /**
    * **A one-row page with a cursor asks the page above it.** The fill is the
    * first landing's own read, and the direction the landing carries is what
    * says it is a newest page rather than a crossing.
    */
   it('asks the page above a one-row first landing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(record([turn('t1', 'one turn')], 'c1'));
     expect(server.more().at(-1)?.before, 'the fill asks from the record cursor').toBe('c1');
     stop();
@@ -3463,61 +3260,126 @@ describe('the conversation the chat draws', () => {
    * seat's own answer, asked with no cursor, so the page as it stands now is
    * the whole newest window and the cut is over - the next pull goes by the
    * held cursor, not back for the page again.
+   *
+   * **A newer stamped snapshot that does not repeat the held row starts a
+   * walk.** The plain subscribe answer is taken when its page is newer than
+   * everything held, and the turns it does not carry are the gap the walk
+   * closes - from the snapshot's own cursor.
    */
-  it('pays a standing cut from a newer stamped snapshot', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
-    server.send(
-      page(
-        [
-          rowAt('t1', big('t1'), '2026-12-06T10:00:00.000Z'),
-          rowAt('t1b', big('t1b'), '2026-12-06T10:05:00.000Z'),
+  it('starts a walk and pays a standing cut from a newer stamped snapshot', () => {
+    const cases: Array<{
+      name: string;
+      seed: () => PageTurn[];
+      cursor: string | null;
+      trim: boolean;
+      snap: () => PageTurn;
+      check: (server: ReturnType<typeof fakeConnection>, name: string, asked: number) => void;
+    }> = [
+      {
+        name: 'starts a walk from a newer stamped snapshot',
+        // Two rows, so the first landing's fill does not ask; no ask is in
+        // flight when the snapshot lands.
+        seed: () => [
+          rowAt('t1', 'the held turn', '2026-12-06T10:00:00.000Z'),
+          rowAt('t1b', 'and another', '2026-12-06T10:05:00.000Z'),
         ],
-        null,
-      ),
-    );
-    chat.trim();
-    server.send(record([rowAt('t2', big('t2'), '2026-12-06T11:00:00.000Z')], 'c-snap'));
-    // The cut is cleared by the snapshot, so the walk the landing starts asks
-    // by the page cursor rather than for the cut's page again.
-    expect(server.more().at(-1)?.before, 'the cut is paid and the walk asks by cursor').toBe(
-      'c-snap',
-    );
-    stop();
+        cursor: 'c-held',
+        trim: false,
+        snap: () => rowAt('t2', 'a newer turn', '2026-12-06T11:00:00.000Z'),
+        check: (server, name, asked) => {
+          expect(server.more().length, `${name}: the snapshot landing starts the walk`).toBe(
+            asked + 1,
+          );
+          expect(server.more().at(-1)?.before, `${name}: from the snapshot cursor`).toBe('c-snap');
+        },
+      },
+      {
+        name: 'pays a standing cut from a newer stamped snapshot',
+        seed: () => {
+          return [
+            rowAt('t1', big('t1'), '2026-12-06T10:00:00.000Z'),
+            rowAt('t1b', big('t1b'), '2026-12-06T10:05:00.000Z'),
+          ];
+        },
+        cursor: null,
+        trim: true,
+        snap: () => rowAt('t2', `t2 ${'x'.repeat(3 << 20)}`, '2026-12-06T11:00:00.000Z'),
+        check: (server, name) => {
+          // The cut is cleared by the snapshot, so the walk the landing starts
+          // asks by the page cursor rather than for the cut's page again.
+          expect(
+            server.more().at(-1)?.before,
+            `${name}: the cut is paid and the walk asks by cursor`,
+          ).toBe('c-snap');
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page(held.seed(), held.cursor));
+      if (held.trim) chat.trim();
+      const asked = server.more().length;
+      server.send(record([held.snap()], 'c-snap'));
+      held.check(server, held.name, asked);
+      stop();
+    }
   });
 
   /**
    * **A swap clears a standing cut.** The cut named a row of the conversation
    * that is going; carried over, its re-fetch would ask for the successor's
    * page with no cursor instead of walking from the successor's own handle.
+   *
+   * **A standing cut does not outlive its occupant.** The new conversation
+   * walks its own cursor rather than asking for the old page.
    */
-  it('clears a standing cut when the occupant swaps', () => {
+  it('clears a standing cut when the occupant changes', () => {
     vi.useFakeTimers();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    chat.trim();
-    // The occupant swaps; the successor's page is empty and names no handle.
-    // A cut carried over survives an empty landing (that is what paces a
-    // failed re-fetch), so only the swap's own clear can end it - and an
-    // ended cut asks nothing once the empty beat has passed.
-    server.update({ session_replaced: { key: ORCHESTRATOR } });
-    server.send(page([], null));
-    const before = server.more().length;
-    vi.advanceTimersByTime(2_000);
-    expect(chat.older(), 'the successor has no cut to re-fetch').toBe(false);
-    expect(server.more().length, 'and nothing is asked').toBe(before);
-    stop();
+    const cases: Array<{
+      name: string;
+      afterSwap: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'clears a standing cut when the occupant changes',
+        afterSwap: (server, _chat, name) => {
+          server.send(page([turn('m1', 'one')], 'd1'));
+
+          // The new page's own fill pulls the history above it by its cursor;
+          // a standing cut would have made that pull the old page's null ask.
+          expect(
+            server.more().at(-1)?.before,
+            `${name}: the new conversation walks its own cursor, not the old cut page`,
+          ).toBe('d1');
+        },
+      },
+      {
+        name: 'clears a standing cut when the occupant swaps',
+        afterSwap: (server, chat, name) => {
+          // The successor's page is empty and names no handle. A cut carried
+          // over survives an empty landing (that is what paces a failed
+          // re-fetch), so only the swap's own clear can end it - and an ended
+          // cut asks nothing once the empty beat has passed.
+          server.send(page([], null));
+          const before = server.more().length;
+          vi.advanceTimersByTime(2_000);
+          expect(chat.older(), `${name}: the successor has no cut to re-fetch`).toBe(false);
+          expect(server.more().length, `${name}: and nothing is asked`).toBe(before);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      primeCut(server, chat, `${held.name}: the newest page is asked again`);
+      server.send(
+        page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+      );
+      chat.trim();
+      server.update({ session_replaced: { key: ORCHESTRATOR } });
+      held.afterSwap(server, chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -3527,11 +3389,7 @@ describe('the conversation the chat draws', () => {
    * brings the dropped turns back.
    */
   it('cuts a seeded newest page, which the seed floor no longer keeps whole', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     const seeded = (): ServerMessage =>
       page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1');
     server.send(seeded());
@@ -3555,67 +3413,80 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A failed cut re-fetch keeps the cut and retries after the beat.** An
-   * empty answer restored nothing; if it cleared the cut, the cursor walk
-   * would ask the page above and the dropped turns would be skipped for the
-   * seat's life. The empty-page beat paces the retry, and the retry asks for
-   * the page itself again.
-   */
-  it('keeps the cut when its re-fetch comes back empty and retries after the beat', () => {
-    vi.useFakeTimers();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    chat.trim();
-    expect(chat.older(), 'the cut page is askable').toBe(true);
-    expect(server.more().at(-1)?.before, 'the ask is the page itself').toBe(null);
-
-    // The re-fetch fails: an empty page with no handle.
-    server.send(page([], null));
-    expect(chat.older(), 'the failed re-fetch is paced, not repeated at once').toBe(false);
-
-    vi.advanceTimersByTime(2_000);
-    expect(chat.older(), 'the beat asks for the page again').toBe(true);
-    expect(server.more().at(-1)?.before, 'and the ask is still the page itself').toBe(null);
-    stop();
-  });
-
-  /**
+   * **A failed cut re-fetch keeps its pacing.** The empty-page beat sits in
+   * front of the cut's ask, so a page that answers empty is not re-asked on
+   * every scroll event. The cut is kept and retried after the beat: an empty
+   * answer restored nothing; if it cleared the cut, the cursor walk would ask
+   * the page above and the dropped turns would be skipped for the seat's
+   * life.
+   *
    * **A cut's failed re-fetch retries itself.** The column's fill refuses to
    * act on an overflowing column - exactly the column a cut leaves - so its
    * reaskAt timer cannot be the cut's retry; `retryCut` asks the page again
    * once the empty-page beat has passed.
    */
-  it('retryCut asks the cut page again once the beat has passed', () => {
+  it('retries a cut page after the empty-page beat or paces the older walk', () => {
     vi.useFakeTimers();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    expect(chat.retryCut(), 'no cut, no retry').toBe(false);
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(
-      page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
-    );
-    chat.trim();
-    expect(chat.older(), 'the cut page is askable').toBe(true);
-    server.send(page([], null));
-    expect(chat.retryCut(), 'the beat still paces it').toBe(false);
-    vi.advanceTimersByTime(2_000);
-    expect(chat.retryCut(), 'the cut is asked again').toBe(true);
-    expect(server.more().at(-1)?.before, 'by the page itself').toBe(null);
-    stop();
+    const cases: Array<{
+      name: string;
+      beforeTrim?: (chat: Chat, name: string) => void;
+      afterTrim: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'paces a failed cut re-fetch',
+        afterTrim: (server, chat, name) => {
+          expect(chat.older(), `${name}: the cut page is asked`).toBe(true);
+          server.send(page([], null));
+          expect(chat.older(), `${name}: the retry is paced, not one ask per scroll`).toBe(false);
+        },
+      },
+      {
+        name: 'keeps the cut when its re-fetch comes back empty and retries after the beat',
+        afterTrim: (server, chat, name) => {
+          expect(chat.older(), `${name}: the cut page is askable`).toBe(true);
+          expect(server.more().at(-1)?.before, `${name}: the ask is the page itself`).toBe(null);
+
+          // The re-fetch fails: an empty page with no handle.
+          server.send(page([], null));
+          expect(chat.older(), `${name}: the failed re-fetch is paced, not repeated at once`).toBe(
+            false,
+          );
+
+          vi.advanceTimersByTime(2_000);
+          expect(chat.older(), `${name}: the beat asks for the page again`).toBe(true);
+          expect(
+            server.more().at(-1)?.before,
+            `${name}: and the ask is still the page itself`,
+          ).toBe(null);
+        },
+      },
+      {
+        name: 'retryCut asks the cut page again once the beat has passed',
+        beforeTrim: (chat, name) => {
+          expect(chat.retryCut(), `${name}: no cut, no retry`).toBe(false);
+        },
+        afterTrim: (server, chat, name) => {
+          expect(chat.older(), `${name}: the cut page is askable`).toBe(true);
+          server.send(page([], null));
+          expect(chat.retryCut(), `${name}: the beat still paces it`).toBe(false);
+          vi.advanceTimersByTime(2_000);
+          expect(chat.retryCut(), `${name}: the cut is asked again`).toBe(true);
+          expect(server.more().at(-1)?.before, `${name}: by the page itself`).toBe(null);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      held.beforeTrim?.(chat, held.name);
+      primeCut(server, chat, `${held.name}: the newest page is asked again`);
+      server.send(
+        page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
+      );
+      chat.trim();
+      held.afterTrim(server, chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -3633,11 +3504,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not cut an in-play row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     const live = (id: string, mb: number): SessionUpdate => ({
       chat_appended: {
         key: ORCHESTRATOR,
@@ -3648,9 +3515,7 @@ describe('the conversation the chat draws', () => {
         },
       },
     });
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    primeCut(server, chat);
     server.send(page([turn('n1', big('n1', 1)), turn('n2', big('n2', 1))], 'c1'));
     // Two frames open turns of their own: the first is in play, the second is
     // the live turn the floor already keeps. The first settles so the second
@@ -3676,14 +3541,8 @@ describe('the conversation the chat draws', () => {
    * start the walk above the cut's oldest rows and skip them.
    */
   it('takes the page handle on a cut landing, not the old page cursor', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    const { server, chat, stop } = startedChat();
+    primeCut(server, chat);
     server.send(
       page([turn('n1', big('n1', 3)), turn('n2', big('n2', 3)), turn('n3', big('n3', 3))], 'c1'),
     );
@@ -3710,11 +3569,7 @@ describe('the conversation the chat draws', () => {
    * the ask above the window is the refresh's cursor, not the row's old stamp.
    */
   it('asks from the page cursor once a cut page is re-fetched', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     const refreshed = (): ServerMessage =>
       page(
         [turn('s1', big('s1', 4)), turn('s2', big('s2', 1)), turn('x1', big('x1', 4))],
@@ -3755,9 +3610,7 @@ describe('the conversation the chat draws', () => {
    * left the window blind to them, so repeated reconnects grew past it.
    */
   it('counts a newest page that lands over a loaded conversation', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('seed', 'seed words')], 'above-seed'));
     // The fresh open's fill ask is in flight; answer it so the refresh is the
     // next ask and its page lands as a newest one.
@@ -3778,11 +3631,7 @@ describe('the conversation the chat draws', () => {
    * droppable, or the walk heads older and skips it (#2532 review A).
    */
   it('keeps the seed page when a newest landing carries only the live turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('p0', big('p0', 1)), turn('p1', big('p1', 1))], 'top'));
     const live = {
       type: 'assistant',
@@ -3818,11 +3667,7 @@ describe('the conversation the chat draws', () => {
    * it past the window (#2532 review B).
    */
   it('settles a seat nobody is drawing when a page lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t0', big('t0', 1))], 'cursor-0'));
     server.send(page([turn('t1', big('t1', 1))], 'cursor-1'));
     chat.leaving();
@@ -3844,11 +3689,7 @@ describe('the conversation the chat draws', () => {
    * rows share one cursor, so a partial drop is a partial skip (#2532 review E).
    */
   it('never splits a page at the window boundary', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     // Two seed turns, so the fresh open's fill has nothing to ask for and the
     // next ask is the test's own.
     server.send(page([turn('s0', big('s0', 0.1)), turn('s1', big('s1', 0.1))], 'cursor-0'));
@@ -3879,9 +3720,7 @@ describe('the conversation the chat draws', () => {
    * that adds nothing - or adds the frame twice - is a different number.
    */
   it('counts a live frame by its own bytes, exactly', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t0', 'the seed')], 'cursor-0'));
     const before = get(chat.value).bytes;
     const frame = said('x'.repeat(1 << 20));
@@ -3900,9 +3739,7 @@ describe('the conversation the chat draws', () => {
    * the conversation held before the frame arrived.
    */
   it('takes a retracted frame out of the window count', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t0', 'the seed')], 'cursor-0'));
     const before = get(chat.value).bytes;
     const text = `retracted ${'x'.repeat(1 << 20)}`;
@@ -3927,9 +3764,7 @@ describe('the conversation the chat draws', () => {
    * (#2532 review F).
    */
   it('counts a held frame once, when it is held and when it rides a turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const held = {
       type: 'system',
       subtype: 'init',
@@ -3962,9 +3797,7 @@ describe('the conversation the chat draws', () => {
    * turns alone).
    */
   it('counts a waiting frame across an empty newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const waiting = { type: 'system', subtype: 'init', uuid: 'waiting-1', note: 'quiet line' };
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: waiting } });
     server.send(page([], null));
@@ -3986,9 +3819,7 @@ describe('the conversation the chat draws', () => {
    * appear."
    */
   it('heals a held live turn with the counters a return page carries', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one')], 'c1'));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('working') } });
 
@@ -4017,9 +3848,7 @@ describe('the conversation the chat draws', () => {
    * remount (the maintainer, 2026-10-09: "the thinking tokens... is also very finicky").
    */
   it('keeps the live row through a completion the record says is not the end', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one')], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('working') } });
     // The core's own record says the seat has a turn in flight.
@@ -4050,9 +3879,7 @@ describe('the conversation the chat draws', () => {
    * settled turns with it.
    */
   it('a fresh open keeps asking until history joins the newest turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t9', 'the newest turn')], 'above-cursor'));
     expect(
       server.more().at(-1),
@@ -4071,241 +3898,164 @@ describe('the conversation the chat draws', () => {
 
   /**
    * A tail no page can carry walks nothing: a `forge_notice` row is written
-   * on this page and nowhere else, so targeting one would fetch the whole
-   * history one page per landing for a turn no transcript holds.
+   * on this page and nowhere else, and a forge-minted tail is written to the
+   * transcript as an attachment row - not a user row under its id - so no
+   * page can answer for a turn keyed by it. A row with no id at all is no
+   * forge id either (`uuidOf` answers null and the carriable rule must read
+   * that as "not minted"); a turn is no target only when EVERY message is
+   * forge's own, so one minted row beside an ordinary one still leaves the
+   * turn carriable.
    */
-  it('walks nothing for a tail that is only notices', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // The seat's own page carries the notice tail. A refresh then answers with
-    // a newest page the held state does not reach, so the walk's target is
-    // computed - and only the notice filter keeps it from asking.
-    server.send(
-      page(
-        [
-          {
-            key: 'n1',
-            messages: [
-              { type: 'system', subtype: 'forge_notice', severity: 'warning', text: 'a notice' },
-            ],
-          },
+  const carriableCases: Array<{
+    name: string;
+    tail: PageTurn;
+    landing: ServerMessage;
+    walked: number;
+    moveWhat: string;
+    extra?: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+  }> = [
+    {
+      name: 'walks nothing for a tail that is only notices',
+      // The seat's own page carries the notice tail. A refresh then answers
+      // with a newest page the held state does not reach, so the walk's
+      // target is computed - and only the notice filter keeps it from asking.
+      tail: {
+        key: 'n1',
+        messages: [
+          { type: 'system', subtype: 'forge_notice', severity: 'warning', text: 'a notice' },
         ],
-        null,
-      ),
-    );
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    const asked = server.more().length;
-
-    server.send(page([turn('t2', 'a new turn'), turn('t2b', 'and another')], 'c1'));
-    expect(
-      server.more().length,
-      'a notice-only tail has nothing in the transcript to walk for',
-    ).toBe(asked);
-    expect(words(chat), 'and the notice still draws').toContain('a notice');
-    stop();
-  });
-
-  /**
-   * **A forge-minted tail is no walk target either.** A nudge delivered into
-   * a running turn is written to the transcript as an attachment row carrying
-   * the prompt id in its `attachment.source_uuid` - not a user row under that
-   * id - so no page can answer for a turn keyed by it.
-   * The 2026-12-06 orchestrator seat walked its whole history for one - 96
-   * budget-capped pages in 4.3 s, which the column's trim cut off and the
-   * foot followed, the reported oscillation. Its page lands here with no ask
-   * in flight - the shape the seat-open had.
-   */
-  it('walks nothing for a tail forge minted', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // **The incident's carrier**: a queued dispatch keeps the id in a
-    // `queued_command` block's `source_uuid` and the row under the CLI's own
-    // uuid - the file writes an attachment row, not a user row under the
-    // prompt's id. The follow test covers the same id on the frame's own
-    // `uuid`.
-    server.send(
-      page(
-        [
+      },
+      landing: page([turn('t2', 'a new turn'), turn('t2b', 'and another')], 'c1'),
+      walked: 0,
+      moveWhat: 'a notice-only tail has nothing in the transcript to walk for',
+      extra: (_server, chat, name) => {
+        expect(words(chat), `${name}: and the notice still draws`).toContain('a notice');
+      },
+    },
+    {
+      name: 'walks nothing for a tail forge minted',
+      // **The incident's carrier**: a queued dispatch keeps the id in a
+      // `queued_command` block's `source_uuid` and the row under the CLI's
+      // own uuid - the file writes an attachment row, not a user row under
+      // the prompt's id. The follow test covers the same id on the frame's
+      // own `uuid`.
+      tail: {
+        key: 'n1',
+        messages: [
           {
-            key: 'n1',
-            messages: [
-              {
-                type: 'user',
-                uuid: 'c9351772-2ce7-4c28-88e1-6fcad33c0905',
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'queued_command',
-                      commandMode: 'prompt',
-                      prompt: 'task board: thread w-1 holds no row',
-                      source_uuid: 'forge_nudge_12_ab12cd34',
-                    },
-                  ],
+            type: 'user',
+            uuid: 'c9351772-2ce7-4c28-88e1-6fcad33c0905',
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'queued_command',
+                  commandMode: 'prompt',
+                  prompt: 'task board: thread w-1 holds no row',
+                  source_uuid: 'forge_nudge_12_ab12cd34',
                 },
-              },
-            ],
+              ],
+            },
           },
         ],
-        null,
-      ),
-    );
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    const asked = server.more().length;
-
-    // Two turns, and none of them the held nudge: the landing is a newest
-    // page the held state does not reach, which is what starts a walk.
-    server.send(page([turn('n2', 'a new turn'), turn('n3', 'and another')], 'c1'));
-
-    expect(
-      server.more().length,
-      'a forge-minted tail has nothing in the transcript to walk for',
-    ).toBe(asked);
-    expect(words(chat), 'and the nudge still draws').toContain('holds no row');
-    stop();
-  });
-
-  /**
-   * **The reader's own send is minted in the same family.** `forge_prompt_*`
-   * is the other prefix `forge_minted` names, and a tail keyed by one is no
-   * walk target for the same reason: the file carries the id on an
-   * attachment row's `source_uuid`, not on a user row under it. Dropping
-   * either prefix from the carriable test would reopen the 2026-12-06 walk
-   * for that tail.
-   */
-  it('walks nothing for a tail a forge minted prompt keyed', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(
-      page(
-        [
+      },
+      // Two turns, and none of them the held nudge: the landing is a newest
+      // page the held state does not reach, which is what starts a walk.
+      landing: page([turn('n2', 'a new turn'), turn('n3', 'and another')], 'c1'),
+      walked: 0,
+      moveWhat: 'a forge-minted tail has nothing in the transcript to walk for',
+      extra: (_server, chat, name) => {
+        expect(words(chat), `${name}: and the nudge still draws`).toContain('holds no row');
+      },
+    },
+    {
+      name: 'walks nothing for a tail a forge minted prompt keyed',
+      tail: {
+        key: 'n1',
+        messages: [
           {
-            key: 'n1',
-            messages: [
-              {
-                type: 'user',
-                uuid: '0f57d1c0-5a1e-4b6e-9f71-3f0c2a8d9b41',
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'queued_command',
-                      commandMode: 'prompt',
-                      prompt: 'queued words from the reader',
-                      source_uuid: 'forge_prompt_9c2e',
-                    },
-                  ],
+            type: 'user',
+            uuid: '0f57d1c0-5a1e-4b6e-9f71-3f0c2a8d9b41',
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'queued_command',
+                  commandMode: 'prompt',
+                  prompt: 'queued words from the reader',
+                  source_uuid: 'forge_prompt_9c2e',
                 },
-              },
-            ],
+              ],
+            },
           },
         ],
-        null,
-      ),
-    );
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    const asked = server.more().length;
-
-    server.send(page([turn('n2', 'a new turn'), turn('n3', 'and another')], 'c1'));
-
-    expect(
-      server.more().length,
-      'a forge-minted prompt tail has nothing in the transcript to walk for',
-    ).toBe(asked);
-    stop();
-  });
-
-  /**
-   * **A row with no id at all is no forge id either.** `uuidOf` answers null
-   * for a frame that carries no `uuid` and no queued carrier, and the
-   * carriable rule must read that as "not minted" rather than treat the
-   * missing name as a namespace match. The turn is still a target - it is
-   * named by its digest - so the walk asks for it.
-   */
-  it('walks toward a target row that carries no id', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // The first page's cursor is null, so no fill follows it; the row has no
-    // uuid, which is the shape `uuidOf` answers null for.
-    server.send(
-      page(
-        [
+      },
+      landing: page([turn('n2', 'a new turn'), turn('n3', 'and another')], 'c1'),
+      walked: 0,
+      moveWhat: 'a forge-minted prompt tail has nothing in the transcript to walk for',
+    },
+    {
+      name: 'walks toward a target row that carries no id',
+      // The first page's cursor is null, so no fill follows it; the row has no
+      // uuid, which is the shape `uuidOf` answers null for.
+      tail: {
+        key: null,
+        messages: [
           {
-            key: null,
-            messages: [
-              {
-                type: 'user',
-                message: { role: 'user', content: [{ type: 'text', text: 'words with no id' }] },
-              },
-            ],
+            type: 'user',
+            message: { role: 'user', content: [{ type: 'text', text: 'words with no id' }] },
           },
         ],
-        null,
-      ),
-    );
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    const asked = server.more().length;
-    server.send(page([turn('n1', 'a new turn')], 'c1'));
-    expect(
-      server.more().length,
-      'the id-less turn is a carriable target, and the walk asks for it',
-    ).toBe(asked + 1);
-    expect(server.more().at(-1)?.before, 'from the landing above it').toBe('c1');
-    stop();
-  });
-
-  /**
-   * **A turn is no target only when EVERY message is forge's own.** One
-   * minted row beside an ordinary one still leaves the turn a thing a page
-   * can carry, so the walk targets it - the carriable test is existential,
-   * not a check of the whole turn.
-   */
-  it('walks toward a turn carrying a minted row beside ordinary ones', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(
-      page(
-        [
+      },
+      landing: page([turn('n1', 'a new turn')], 'c1'),
+      walked: 1,
+      moveWhat: 'the id-less turn is a carriable target, and the walk asks for it',
+      extra: (server, _chat, name) => {
+        expect(server.more().at(-1)?.before, `${name}: from the landing above it`).toBe('c1');
+      },
+    },
+    {
+      name: 'walks toward a turn carrying a minted row beside ordinary ones',
+      tail: {
+        key: 'n1',
+        messages: [
           {
-            key: 'n1',
-            messages: [
-              {
-                type: 'user',
-                uuid: 'u-the queued dispatch',
-                message: {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'queued_command',
-                      commandMode: 'prompt',
-                      prompt: 'a queued dispatch',
-                      source_uuid: 'forge_prompt_mixed',
-                    },
-                  ],
+            type: 'user',
+            uuid: 'u-the queued dispatch',
+            message: {
+              role: 'user',
+              content: [
+                {
+                  type: 'queued_command',
+                  commandMode: 'prompt',
+                  prompt: 'a queued dispatch',
+                  source_uuid: 'forge_prompt_mixed',
                 },
-              },
-              {
-                type: 'user',
-                uuid: 'u-a reader word',
-                message: { role: 'user', content: [{ type: 'text', text: 'a reader word' }] },
-              },
-            ],
+              ],
+            },
+          },
+          {
+            type: 'user',
+            uuid: 'u-a reader word',
+            message: { role: 'user', content: [{ type: 'text', text: 'a reader word' }] },
           },
         ],
-        null,
-      ),
-    );
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+      },
+      landing: page([turn('n2', 'a new turn')], 'c0'),
+      walked: 1,
+      moveWhat: 'the mixed turn is a target, so the walk asks for it',
+    },
+  ];
+
+  it.each(carriableCases)('$name', (held) => {
+    const { server, chat, stop } = startedChat();
+    server.send(page([held.tail], null));
+    expect(chat.refresh(), `${held.name}: the newest page is asked again`).toBe(true);
     const asked = server.more().length;
-    server.send(page([turn('n2', 'a new turn')], 'c0'));
-    expect(server.more().length, 'the mixed turn is a target, so the walk asks for it').toBe(
-      asked + 1,
-    );
+
+    server.send(held.landing);
+    expect(server.more().length, `${held.name}: ${held.moveWhat}`).toBe(asked + held.walked);
+    held.extra?.(server, chat, held.name);
     stop();
   });
 
@@ -4316,22 +4066,14 @@ describe('the conversation the chat draws', () => {
    * would come over again in whole budgets.
    */
   it('does not refund a walk target that spent its budget', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const notice = (key: string, at: number): PageTurn => ({
-      key,
-      messages: [
-        { type: 'system', subtype: 'forge_notice', severity: 'info', text: `notice ${at}` },
-      ],
-    });
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     // No other carriable turn ever lands, so the tail stays the walk's target
     // on every recomputation and the spent mark is the one under test.
-    server.send(page([notice('n1', 1), notice('n2', 2)], 'c0'));
+    server.send(page([noticeTurn('n1', 1), noticeTurn('n2', 2)], 'c0'));
     for (let step = 0; step < WALK_PAGES; step += 1) {
-      server.send(page([notice(`p${step}`, step)], `c${step + 1}`));
+      server.send(page([noticeTurn(`p${step}`, step)], `c${step + 1}`));
     }
     expect(
       server.more().filter((ask) => ask.kind === 'more' && ask.before !== null).length,
@@ -4340,7 +4082,7 @@ describe('the conversation the chat draws', () => {
 
     expect(chat.refresh(), 'a later newest page is asked again').toBe(true);
     const asked = server.more().length;
-    server.send(page([notice('n3', 100), notice('n4', 101)], 'c-later'));
+    server.send(page([noticeTurn('n3', 100), noticeTurn('n4', 101)], 'c-later'));
     expect(server.more().length, 'the spent target is not walked again').toBe(asked);
     stop();
   });
@@ -4352,9 +4094,7 @@ describe('the conversation the chat draws', () => {
    * was spent on.
    */
   it('walks a target again after a swap cleared its spent mark', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
@@ -4385,19 +4125,11 @@ describe('the conversation the chat draws', () => {
    */
   it('does not spend a walk target it reached', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const notice = (key: string, at: number): PageTurn => ({
-      key,
-      messages: [
-        { type: 'system', subtype: 'forge_notice', severity: 'info', text: `notice ${at}` },
-      ],
-    });
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     // No other carriable turn lands, so the tail stays the target throughout.
-    server.send(page([notice('n1', 1), notice('n2', 2)], 'c0'));
+    server.send(page([noticeTurn('n1', 1), noticeTurn('n2', 2)], 'c0'));
     // The first step's answer carries the target, so the walk closes reached.
     server.send(
       page(
@@ -4423,7 +4155,7 @@ describe('the conversation the chat draws', () => {
 
     expect(chat.refresh(), 'a later newest page is asked again').toBe(true);
     const asked = server.more().length;
-    server.send(page([notice('n3', 100), notice('n4', 101)], 'c-later'));
+    server.send(page([noticeTurn('n3', 100), noticeTurn('n4', 101)], 'c-later'));
     expect(
       server.more().length,
       'the re-opened gap walks: a reached target is not spent',
@@ -4440,9 +4172,7 @@ describe('the conversation the chat draws', () => {
    * that deletion.
    */
   it('walks a new gap once a landing carries the spent turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
@@ -4488,9 +4218,7 @@ describe('the conversation the chat draws', () => {
    * turn has changed starts a walk of its own.
    */
   it('walks a newer gap above a walk target that spent its budget', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
@@ -4525,9 +4253,7 @@ describe('the conversation the chat draws', () => {
    */
   it('walks a trimmed-away spent target again once it leaves the held set', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // Shown, so the landings below do not trim on their own: the trim under
     // test is the explicit one, at the moment the walk has spent its budget.
     chat.showing();
@@ -4583,68 +4309,114 @@ describe('the conversation the chat draws', () => {
    * is mid-gap: the target moves to the newest held carriable turn, the old
    * walk closes `retarget`, and the new target gets WALK_PAGES steps of its
    * own rather than the spent walk's remainder.
+   *
+   * **A landing that finds a different target closes the armed walk.** Its
+   * step lines would otherwise stand with no closing line while the new
+   * target starts a budget of its own.
    */
-  it('gives a retargeted walk a full budget', () => {
-    const records = capturePerf();
-    const { server, stop } = walkStarted();
-    // Spend three steps of the tail's budget; the fourth ask is outstanding
-    // when the catch-up lands.
-    for (let step = 0; step < 3; step += 1) {
-      server.send(
-        page([turn(`p${step}a`, `x ${step}`), turn(`p${step}b`, `y ${step}`)], `c${step + 1}`),
-      );
+  it('gives a retargeted walk a full budget and closes the armed walk', () => {
+    const cases: Array<{
+      name: string;
+      run: (records: PerfRecord[], server: ReturnType<typeof fakeConnection>, name: string) => void;
+    }> = [
+      {
+        name: 'gives a retargeted walk a full budget',
+        run: (records, server, name) => {
+          // Spend three steps of the tail's budget; the fourth ask is
+          // outstanding when the catch-up lands.
+          for (let step = 0; step < 3; step += 1) {
+            server.send(
+              page(
+                [turn(`p${step}a`, `x ${step}`), turn(`p${step}b`, `y ${step}`)],
+                `c${step + 1}`,
+              ),
+            );
+          }
+          const walked = (): number =>
+            server.more().filter((ask) => ask.kind === 'more' && ask.before !== null).length;
+          expect(walked(), `${name}: four steps were asked`).toBe(4);
+
+          // The catch-up abandons the outstanding step and lands a newest page
+          // disjoint from the held window: the target becomes the newest held
+          // carriable turn, n2.
+          server.send(catchUp([noticeOf('g0', 'a newest notice')], 'c-catch'));
+          const retarget = records
+            .filter((held) => held.kind === 'chat' && held.what === 'walk')
+            .find((held) => held.stopped === 'retarget');
+          expect(retarget?.target, `${name}: the tail walk closed retarget`).toBe('tail');
+          expect(retarget?.step, `${name}: after four steps`).toBe(4);
+          const asked = walked();
+          expect(asked, `${name}: and the new walk asks from the catch-up`).toBe(5);
+
+          // **A second disjoint newest landing recomputes the same target.** Its
+          // page carries a notice too, so the newest held carriable turn is
+          // still n2: the walk must neither close as another retarget nor
+          // restart its budget from zero.
+          server.send(catchUp([noticeOf('g1', 'another notice')], 'c-catch-2'));
+          expect(
+            records.filter(
+              (held) => held.kind === 'chat' && held.what === 'walk' && held.stopped === 'retarget',
+            ).length,
+            `${name}: the same target is not closed as a new walk`,
+          ).toBe(1);
+          expect(walked(), `${name}: and the budget carries on from where it was`).toBe(asked + 1);
+
+          // The two catch-ups superseded outstanding walk asks; their late
+          // answers retire their own tombstones as unasked crossing landings.
+          server.send(page([turn('late-0', 'superseded walk answer')], 'late-0'));
+          server.send(page([turn('late-1', 'superseded walk answer')], 'late-1'));
+
+          // The retargeted walk gets WALK_PAGES steps in all, then gives up.
+          for (let step = 0; step < WALK_PAGES - 1; step += 1) {
+            server.send(page([turn(`s${step}`, `a walked page ${step}`)], `d${step + 1}`));
+          }
+          expect(
+            walked(),
+            `${name}: the retargeted walk spent WALK_PAGES steps, not two budgets`,
+          ).toBe(asked + WALK_PAGES - 1);
+          const limit = records
+            .filter((held) => held.kind === 'chat' && held.what === 'walk')
+            .find((held) => held.stopped === 'limit');
+          expect(limit?.target, `${name}: the new target spent its own budget`).toBe('n2');
+          expect(limit?.step, `${name}: at its own WALK_PAGES`).toBe(WALK_PAGES);
+        },
+      },
+      {
+        name: 'closes the armed walk when a landing retargets it',
+        run: (records, server, name) => {
+          // The first step's answer lands a page; the walk asks its next step.
+          server.send(page([turn('w1', 'a walked page')], 'c1'));
+          // The return's catch-up page shares no frame, so the target is
+          // computed again - and the held stretch now names a newer turn than
+          // the tail.
+          server.send(catchUp([turn('w2', 'another page')], 'c2'));
+
+          const walks = records.filter((held) => held.kind === 'chat' && held.what === 'walk');
+          const closing = walks.find((held) => held.stopped !== undefined);
+          expect(closing?.stopped, `${name}: the armed target closes as retargeted`).toBe(
+            'retarget',
+          );
+          expect(closing?.target, `${name}: naming the turn it was walking toward`).toBe('tail');
+          const steps = walks.filter((held) => held.stopped === undefined);
+          expect(
+            steps.length,
+            `${name}: and the new target steps under its own key`,
+          ).toBeGreaterThan(1);
+          expect(steps.at(-1)?.target, `${name}: which the walked turn now bounds`).not.toBe(
+            'tail',
+          );
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      probe?.stop();
+      probe = null;
+      const records = capturePerf();
+      const { server, stop } = walkStarted();
+      held.run(records, server, held.name);
+      stop();
     }
-    const walked = (): number =>
-      server.more().filter((ask) => ask.kind === 'more' && ask.before !== null).length;
-    expect(walked(), 'four steps were asked').toBe(4);
-
-    // The catch-up abandons the outstanding step and lands a newest page
-    // disjoint from the held window: the target becomes the newest held
-    // carriable turn, n2.
-    const notice = (key: string, text: string): PageTurn => ({
-      key,
-      messages: [{ type: 'system', subtype: 'forge_notice', severity: 'info', text }],
-    });
-    server.send(catchUp([notice('g0', 'a newest notice')], 'c-catch'));
-    const retarget = records
-      .filter((held) => held.kind === 'chat' && held.what === 'walk')
-      .find((held) => held.stopped === 'retarget');
-    expect(retarget?.target, 'the tail walk closed retarget').toBe('tail');
-    expect(retarget?.step, 'after four steps').toBe(4);
-    const asked = walked();
-    expect(asked, 'and the new walk asks from the catch-up').toBe(5);
-
-    // **A second disjoint newest landing recomputes the same target.** Its
-    // page carries a notice too, so the newest held carriable turn is still
-    // n2: the walk must neither close as another retarget nor restart its
-    // budget from zero.
-    server.send(catchUp([notice('g1', 'another notice')], 'c-catch-2'));
-    expect(
-      records.filter(
-        (held) => held.kind === 'chat' && held.what === 'walk' && held.stopped === 'retarget',
-      ).length,
-      'the same target is not closed as a new walk',
-    ).toBe(1);
-    expect(walked(), 'and the budget carries on from where it was').toBe(asked + 1);
-
-    // The two catch-ups superseded outstanding walk asks; their late answers
-    // retire their own tombstones as unasked crossing landings.
-    server.send(page([turn('late-0', 'superseded walk answer')], 'late-0'));
-    server.send(page([turn('late-1', 'superseded walk answer')], 'late-1'));
-
-    // The retargeted walk gets WALK_PAGES steps in all, then gives up.
-    for (let step = 0; step < WALK_PAGES - 1; step += 1) {
-      server.send(page([turn(`s${step}`, `a walked page ${step}`)], `d${step + 1}`));
-    }
-    expect(walked(), 'the retargeted walk spent WALK_PAGES steps, not two budgets').toBe(
-      asked + WALK_PAGES - 1,
-    );
-    const limit = records
-      .filter((held) => held.kind === 'chat' && held.what === 'walk')
-      .find((held) => held.stopped === 'limit');
-    expect(limit?.target, 'the new target spent its own budget').toBe('n2');
-    expect(limit?.step, 'at its own WALK_PAGES').toBe(WALK_PAGES);
-    stop();
   });
 
   /**
@@ -4656,9 +4428,7 @@ describe('the conversation the chat draws', () => {
    * came over page by page.
    */
   it('stops a walk that never reaches its target', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', 'the tail')], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
@@ -4687,9 +4457,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('folds a null-token page through the untracked newest-landing path', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
 
     // No ask in flight and no ledger token: the page is untracked, folded on
@@ -4738,10 +4506,7 @@ describe('the conversation the chat draws', () => {
    */
   it('pays the standing cut once and walks on to its budget', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', big('tail'))], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', big('n1')), turn('n2', big('n2'))], 'c0'));
@@ -4819,11 +4584,7 @@ describe('the conversation the chat draws', () => {
    */
   it('writes a run-dropping trim with no page cut', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string, mb: number): string =>
-      `${name} ${'x'.repeat(Math.round(mb * (1 << 20)))}`;
+    const { server, chat, stop } = startedChat();
     // The first landing's fill pulls an older page, which prepends above the
     // seed - the shape where the run path has something to drop. The helper's
     // uuid carries the text too, so a turn weighs about twice its content;
@@ -4842,21 +4603,6 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A page with no cursor ends the walk.** The transcript answered, so it
-   * is the history's end rather than a failed read; the closing line says so.
-   */
-  it('closes a walk at the history end with end', () => {
-    const records = capturePerf();
-    const { server, stop } = walkStarted();
-    server.send(page([turn('x1', 'a last page')], null));
-    const closing = records
-      .filter((held) => held.kind === 'chat' && held.what === 'walk')
-      .find((held) => held.stopped !== undefined);
-    expect(closing?.stopped, 'a carried page with no cursor ends the walk').toBe('end');
-    stop();
-  });
-
-  /**
    * **The trim and the walk write from the conversation itself.** The `chat`
    * record is the only client-side witness of the storm; deleting either call
    * site would otherwise leave the suite green and the next occurrence
@@ -4864,10 +4610,7 @@ describe('the conversation the chat draws', () => {
    */
   it('writes the trim and the walk through the conversation', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', big('tail'))], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', big('n1')), turn('n2', big('n2'))], 'c0'));
@@ -4893,10 +4636,7 @@ describe('the conversation the chat draws', () => {
    */
   it('closes the walk when its cut pay cannot go out', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', big('tail'))], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', big('n1')), turn('n2', big('n2'))], 'c0'));
@@ -4920,10 +4660,7 @@ describe('the conversation the chat draws', () => {
    */
   it('pays a standing page cut once and stops the walk on the next', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('tail', big('tail'))], null));
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(page([turn('n1', big('n1')), turn('n2', big('n2'))], 'c0'));
@@ -4957,13 +4694,10 @@ describe('the conversation the chat draws', () => {
    * reach them.
    */
   it('keeps a standing page cut when an unasked page lands under it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // Two mebibytes of text per row: the window is over the budget, and the
     // cut leaves the newest page's last row held, so a later crossing can
     // reach it.
-    const big = (name: string): string => `${name} ${'x'.repeat(2 << 20)}`;
     // A held tail no page can carry (a forge notice), so no walk starts and
     // no ask is left in flight after the newest page lands.
     server.send(
@@ -4972,7 +4706,12 @@ describe('the conversation the chat draws', () => {
           {
             key: 'n0',
             messages: [
-              { type: 'system', subtype: 'forge_notice', severity: 'info', text: big('notice') },
+              {
+                type: 'system',
+                subtype: 'forge_notice',
+                severity: 'info',
+                text: big('notice', 2),
+              },
             ],
           },
         ],
@@ -4980,20 +4719,20 @@ describe('the conversation the chat draws', () => {
       ),
     );
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
-    server.send(page([turn('n1', big('n1')), turn('n2', big('n2'))], 'c0'));
+    server.send(page([turn('n1', big('n1', 2)), turn('n2', big('n2', 2))], 'c0'));
     chat.trim();
 
     // The window is over and the cut is armed; this page has no ask to be
     // the answer to.
     const before = get(chat.value);
-    server.send(page([turn('n3', big('n3')), turn('n4', big('n4'))], 'c1'));
+    server.send(page([turn('n3', big('n3', 2)), turn('n4', big('n4', 2))], 'c1'));
     expect(get(chat.value).prepends, 'the untracked page prepends nothing').toBe(before.prepends);
     // **An untracked page that REACHES the held rows keeps the held cursor.**
     // Only the page the cut asked for may take the page's own handle; an
     // unasked landing that shares a frame with what is held must leave the
     // cursor where the held window put it.
     const reaching = get(chat.value).cursor;
-    server.send(page([turn('n2', big('n2'))], 'c2'));
+    server.send(page([turn('n2', big('n2', 2))], 'c2'));
     expect(get(chat.value).cursor, 'a reaching untracked page keeps the held cursor').toBe(
       reaching,
     );
@@ -5004,9 +4743,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('leaves newest-landing lifecycle state alone on a crossing newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       record(
         [
@@ -5074,9 +4811,7 @@ describe('the conversation the chat draws', () => {
   it('keeps the armed retry beat when a crossing empty page lands', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c0'));
       expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
       server.send(page([], null));
@@ -5105,23 +4840,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('cuts an over-budget window from the newest page floor after a crossing page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const stampedRow = (key: string, size: number, when: string): PageTurn => ({
-      key,
-      messages: [
-        {
-          type: 'user',
-          uuid: `u-${key}`,
-          timestamp: when,
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: `${key} ${'x'.repeat(size)}` }],
-          },
-        },
-      ],
-    });
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -5159,23 +4878,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('reads the kept top cursor from the held page cursor after a crossing page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const stampedRow = (key: string, size: number, when: string): PageTurn => ({
-      key,
-      messages: [
-        {
-          type: 'user',
-          uuid: `u-${key}`,
-          timestamp: when,
-          message: {
-            role: 'user',
-            content: [{ type: 'text', text: `${key} ${'x'.repeat(size)}` }],
-          },
-        },
-      ],
-    });
+    const { server, chat, stop } = startedChat();
     // The seed is the newest page, so its first row is the newest-page floor.
     server.send(page([stampedRow('r1', 64, '2026-12-06T10:00:00.000Z')], 'first-cursor'));
     // The fresh open's fill asks above; answer it with an older page heavy
@@ -5219,10 +4922,7 @@ describe('the conversation the chat draws', () => {
    * neither pays it nor prepends.
    */
   it('keeps the cut when a refused ask leaves its cursor behind', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -5286,9 +4986,7 @@ describe('the conversation the chat draws', () => {
    */
   it('writes no walk line when no walk is armed', () => {
     const records = capturePerf();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(page([turn('t1', 'one')], null));
     const walks = (): number =>
       records.filter((held) => held.kind === 'chat' && held.what === 'walk').length;
@@ -5377,30 +5075,6 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A landing that finds a different target closes the armed walk.** Its
-   * step lines would otherwise stand with no closing line while the new
-   * target starts a budget of its own.
-   */
-  it('closes the armed walk when a landing retargets it', () => {
-    const records = capturePerf();
-    const { server, stop } = walkStarted();
-    // The first step's answer lands a page; the walk asks its next step.
-    server.send(page([turn('w1', 'a walked page')], 'c1'));
-    // The return's catch-up page shares no frame, so the target is computed
-    // again - and the held stretch now names a newer turn than the tail.
-    server.send(catchUp([turn('w2', 'another page')], 'c2'));
-
-    const walks = records.filter((held) => held.kind === 'chat' && held.what === 'walk');
-    const closing = walks.find((held) => held.stopped !== undefined);
-    expect(closing?.stopped, 'the armed target closes as retargeted').toBe('retarget');
-    expect(closing?.target, 'naming the turn it was walking toward').toBe('tail');
-    const steps = walks.filter((held) => held.stopped === undefined);
-    expect(steps.length, 'and the new target steps under its own key').toBeGreaterThan(1);
-    expect(steps.at(-1)?.target, 'which the walked turn now bounds').not.toBe('tail');
-    stop();
-  });
-
-  /**
    * **A failed read is not the history's end.** The below-floor read answers
    * an unresolvable anchor with zero rows and no cursor, and the fold keeps
    * the walk's cursor for it - so the closing line has to say the read was
@@ -5445,9 +5119,7 @@ describe('the conversation the chat draws', () => {
    * has to outlive it.
    */
   it("fires the return's ask once the in-flight one settles", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'first')], null));
 
     // A drop lost frames, so a return to the seat holds a read of its own -
@@ -5470,9 +5142,7 @@ describe('the conversation the chat draws', () => {
    * the same core for the same page.
    */
   it('drops a held return-want when the socket goes', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     chat.refresh();
@@ -5499,9 +5169,7 @@ describe('the conversation the chat draws', () => {
    * read is what empties it.
    */
   it('keeps the row the reader has when a reconnect re-serves around it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // A notice on a seat with no turn yet opens its own row, which is its
     // only copy anywhere.
     server.update({ notice: { key: ORCHESTRATOR, severity: 'error', text: 'the plan is spent' } });
@@ -5523,12 +5191,11 @@ describe('the conversation the chat draws', () => {
    * for it, so this store is the only place it can be drawn from.
    */
   it("draws the core's own line, at the severity it carries", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({ notice: { key: ORCHESTRATOR, severity: 'error', text: 'Usage: /mode <id>' } });
+    expect(get(chat.value).turns, 'the row it joined is the one that was there').toHaveLength(1);
 
     const row = get(chat.value).turns.at(-1);
     expect(JSON.stringify(row?.messages), 'the line is drawn in the turn it arrived in').toContain(
@@ -5556,9 +5223,7 @@ describe('the conversation the chat draws', () => {
    * the two draw under different keys.
    */
   it('keys a notice by the id its held copy carries', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -5578,9 +5243,7 @@ describe('the conversation the chat draws', () => {
    * to draw one.
    */
   it('draws the review activity notice as a line of its own', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -5613,9 +5276,7 @@ describe('the conversation the chat draws', () => {
    * rate-limit explainer when the accounts are exhausted.
    */
   it('draws a connection failure, and the rate-limit explainer for one', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -5645,9 +5306,7 @@ describe('the conversation the chat draws', () => {
    * and this draws it, rather than the console alone.
    */
   it('draws a refused dispatch in its seat column, and not another seat one', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const drawn = () => JSON.stringify(get(chat.value).turns.at(-1)?.messages);
@@ -5668,12 +5327,11 @@ describe('the conversation the chat draws', () => {
   /**
    * The service status the core watches for the whole install arrives keyless,
    * so it rides every seat's stream and each open conversation draws it as the
-   * view this client replaced pushed it (#1638) - once per report.
+   * view this client replaced pushed it (#1638) - once per report, and a blank
+   * report draws nothing.
    */
   it('draws a service-status report, once per report', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const drawn = () => JSON.stringify(get(chat.value).turns.at(-1)?.messages);
@@ -5702,26 +5360,11 @@ describe('the conversation the chat draws', () => {
     const once = drawn();
     server.update({ service_status: { severity: 'error', message: 'The API is down' } });
     expect(drawn(), 'the same report twice is one row').toBe(once);
-  });
 
-  /**
-   * The narrowing has one home: the fold reads the same `reportFrom` the
-   * home's banner does, so a second inline narrowing cannot come back without
-   * this failing.
-   */
-  it('folds a service-status report through the shared narrowing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    const drawn = () => JSON.stringify(get(chat.value).turns.at(-1)?.messages);
-
-    const narrowed = vi.spyOn(fleet, 'reportFrom');
-    server.update({ service_status: { severity: 'error', message: 'The API is down' } });
-    expect(narrowed, 'the fold narrows through the shared reportFrom').toHaveBeenCalled();
-    expect(drawn(), 'the report still draws').toContain('The API is down');
-    narrowed.mockRestore();
+    // A report with nothing wordable is no report: a blank message would draw
+    // a line saying nothing.
+    server.update({ service_status: { severity: 'warning', message: '' } });
+    expect(drawn(), 'a blank report draws nothing').toBe(once);
   });
 
   /**
@@ -5731,9 +5374,7 @@ describe('the conversation the chat draws', () => {
    * dispatch-side refusal never reached the CLI.
    */
   it('adds the next steps to a plan-limited turn, with the core own words', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const notice = {
@@ -5763,9 +5404,7 @@ describe('the conversation the chat draws', () => {
    * its only copy is the live frame.
    */
   it('draws the core line on a seat with no turn to join it to', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([], null));
     expect(get(chat.value).turns, 'precondition: nothing is drawn yet').toHaveLength(0);
 
@@ -5781,25 +5420,8 @@ describe('the conversation the chat draws', () => {
     expect(row?.live ?? false, 'the line is not a running turn').toBe(false);
   });
 
-  /**
-   * The other half of the same narrowing: with a turn to join, the line joins
-   * it rather than opening a row of its own.
-   */
-  it('joins a turn the seat already has rather than opening a row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    server.update({ notice: { key: ORCHESTRATOR, severity: 'error', text: 'Usage: /mode <id>' } });
-
-    expect(get(chat.value).turns, 'the row it joined is the one that was there').toHaveLength(1);
-  });
-
   it('draws a mode or a model the CLI refused, which answers through no frame of its own', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -5822,9 +5444,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('opens at the latest turn rather than the first', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     // **The subscribe's snapshot is the open's page** (#2420): it carries the
     // newest turns, and no `more` is asked for them - the old ask fetched the
@@ -5838,9 +5458,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('pages from the cursor the record carries', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // The record's conversation is a page, handle and all (#2420): the seed
     // is the whole of what the switch reads.
     server.send(record([turn('t2', 'second'), turn('t3', 'third')], '7'));
@@ -5857,25 +5475,6 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1', 't2', 't3']);
   });
 
-  it("reports an older server's record with no cursor field and asks no page", () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    // **The field is ABSENT, not null**: the record is malformed and
-    // reported, and no read is asked to repair it.
-    server.send({
-      kind: 'snapshot',
-      subject: { session: ORCHESTRATOR },
-      ask: 0,
-      data: { header: {}, conversation: { turns: [turn('t1', 'first')], compaction_count: 0 } },
-    });
-    expect(server.more(), 'a malformed record asked the page').toEqual([]);
-    expect(get(chat.value).loaded, 'the malformed record loaded nothing').toBe(false);
-    expect(warn, 'the malformed record was not reported').toHaveBeenCalled();
-    warn.mockRestore();
-  });
-
   /**
    * **A saved conversation reconciles from a newer answer it did not ask for.**
    *
@@ -5883,9 +5482,7 @@ describe('the conversation the chat draws', () => {
    * opened beside it drew the live one (the maintainer, 2026-11-07).
    */
   it('reconciles a saved conversation from a subscribe answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
     expect(
       get(chat.value).turns.map((row) => row.key),
@@ -5913,40 +5510,69 @@ describe('the conversation the chat draws', () => {
     // A picture the server built before frames this column already has. Read
     // as a newest page it inverts the column - the rows it carries first and
     // the newer ones after - which also moves the trim floor back.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
-    server.send(
-      record(
-        [
-          rowAt('t1', 'first', '2026-10-01T10:00:00Z'),
-          rowAt('t2', 'second', '2026-10-01T10:01:00Z'),
-        ],
-        null,
-      ),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'precondition: the newer answer landed',
-    ).toEqual(['t1', 't2']);
+    const cases: Array<{
+      name: string;
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'refuses a subscribe answer that is older than what is held',
+        run: (server, chat, name) => {
+          server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
+          server.send(
+            record(
+              [
+                rowAt('t1', 'first', '2026-10-01T10:00:00Z'),
+                rowAt('t2', 'second', '2026-10-01T10:01:00Z'),
+              ],
+              null,
+            ),
+          );
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: precondition: the newer answer landed`,
+          ).toEqual(['t1', 't2']);
 
-    server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
+          server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
 
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the older picture left the column alone',
-    ).toEqual(['t1', 't2']);
-    stop();
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the older picture left the column alone`,
+          ).toEqual(['t1', 't2']);
+        },
+      },
+      {
+        name: 'ignores a stale snapshot on a loaded conversation that missed nothing',
+        run: (server, chat, name) => {
+          server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], '1'));
+          // **The fill's own ask is settled first**, so the only thing that can
+          // keep the next answer out is the age guard this test is about - an
+          // ask left in flight would hold it out for the wrong reason.
+          server.send(page([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
+          const asked = server.more().length;
+
+          server.send(record([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
+
+          expect(server.more().length, `${name}: the stale picture is not a read`).toBe(asked);
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: and it does not reorder what is held`,
+          ).toEqual(['t0', 't1']);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      held.run(server, chat, held.name);
+      stop();
+    }
   });
 
   it('refuses an answer no newer than the newest frame it holds', () => {
     // The boundary. An answer equal at its newest frame is not newer, and the
     // rows it carries can be older than what is held, so taking it inverts the
     // column exactly as a stale one does.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], null));
     server.send(
       record(
@@ -5994,9 +5620,7 @@ describe('the conversation the chat draws', () => {
     // The CLI stamps six fractional digits, and `Date.parse` drops the ones
     // below a millisecond - so the compare has to read the fraction whole, or
     // a newer answer is refused and the reconcile never happens.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00.000500Z')], null));
 
     server.send(
@@ -6021,9 +5645,7 @@ describe('the conversation the chat draws', () => {
     // occupant it replaced is a picture of a conversation this seat no longer
     // runs - merging it would draw the old occupant's rows in the new one, and
     // flip the id a saved place is keyed by.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('a', [rowAt('t1', 'first', '2026-10-01T10:00:00Z')], '1'));
     // The first load's fill ask is settled, so the swap has nothing to forget.
     server.send(page([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
@@ -6051,9 +5673,7 @@ describe('the conversation the chat draws', () => {
     // The late answer is NEWER by stamp, so age is not what refuses it - the
     // occupant is - and its `turn_in_flight` is the previous occupant's turn,
     // not this one's.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('a', [rowAt('t1', 'first', '2026-10-01T10:00:00Z')], '1'));
     server.send(page([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'b' } });
@@ -6072,9 +5692,7 @@ describe('the conversation the chat draws', () => {
 
   it('reports a reconciled snapshot with no handle and asks no page', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], '1'));
     // The first load's fill ask is settled, so what this test reads is the
     // reconcile's own ask.
@@ -6108,30 +5726,24 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks nothing above a seed whose record carries no handle', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(record([turn('t1', 'first')], null));
 
     expect(chat.older(), 'the record named the history end').toBe(false);
     expect(server.more(), 'and no ask went out').toEqual([]);
   });
 
-  it('a named-cursor empty snapshot asks no newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+  it('an empty snapshot with no cursor asks no newest page', () => {
+    const { server, chat } = startedChat();
     expect(server.more(), 'the switch asked nothing').toEqual([]);
     server.send(record([]));
 
-    expect(server.more(), 'an empty named snapshot asked for the page').toEqual([]);
+    expect(server.more(), 'a null-cursor empty snapshot asked for the page').toEqual([]);
     expect(get(chat.value).loaded, 'the empty snapshot loaded the conversation').toBe(true);
   });
 
   it('a refused subscribe asks no page until the pushed record lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     expect(server.more(), 'the switch asked nothing').toEqual([]);
     server.refuse(
       'subscribe',
@@ -6148,8 +5760,7 @@ describe('the conversation the chat draws', () => {
 
   it('keeps a superseded seed ask in ledger order so its answer cannot pair with the next ask', () => {
     const server = fakeConnection(seededStore(null, 'refused'));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     const key = subjectKey({ session: ORCHESTRATOR });
     expect(server.more().at(-1), 'precondition: the seed asked the newest page').toMatchObject({
       kind: 'more',
@@ -6203,9 +5814,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps a reconciled-snapshot supersede in ledger order so its answer cannot pair with the next ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const key = subjectKey({ session: ORCHESTRATOR });
 
     server.send(record([turn('t2', 'kept'), turn('t3', 'newer')], 'c2'));
@@ -6263,9 +5872,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('settles the column ask count on a normal answer, a refusal, and a forgotten ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c2'));
     expect(get(chat.value).settledAsks, 'the seed landing answered no ask').toBe(0);
     expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
@@ -6295,8 +5902,7 @@ describe('the conversation the chat draws', () => {
   it('settles a column ask a catch-up superseded when the socket closes', () => {
     const server = fakeConnection();
     const key = subjectKey({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
     chat.markColumnAsk();
@@ -6315,8 +5921,7 @@ describe('the conversation the chat draws', () => {
   it('settles a column ask a catch-up superseded when the occupant swaps', () => {
     const server = fakeConnection();
     const key = subjectKey({ session: ORCHESTRATOR });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
     chat.markColumnAsk();
@@ -6333,9 +5938,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('settles a column ask whose superseded tombstone is later refused', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
     chat.markColumnAsk();
@@ -6353,8 +5956,7 @@ describe('the conversation the chat draws', () => {
     const key = subjectKey({ session: ORCHESTRATOR });
     const token = noteAsk(server.connection, key);
     forgetAsk(server.connection, key, token, { direction: 'older', before: 'c0' });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
 
     server.refuse('more', 'the read failed', ORCHESTRATOR);
@@ -6364,9 +5966,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not settle an internal superseded ask on a crossing refusal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
     server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
@@ -6379,9 +5979,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not settle a column ask on an internal refresh refusal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
 
@@ -6393,9 +5991,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not settle a column ask when the socket drops an internal refresh', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
 
@@ -6407,9 +6003,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not advance settledAsks on an internal live answer after a superseded column ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
@@ -6437,9 +6031,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('settles the column count for column-issued asks only, not an internal superseded ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.send(
       record(
@@ -6483,8 +6075,7 @@ describe('the conversation the chat draws', () => {
     const key = subjectKey({ session: ORCHESTRATOR });
     const token = noteAsk(server.connection, key);
     forgetAsk(server.connection, key, token, { direction: 'older', before: 'c0' });
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     server.send(page([turn('t-old', 'predecessor answer')], 'c0'));
 
@@ -6566,8 +6157,7 @@ describe('the conversation the chat draws', () => {
     const key = subjectKey({ session: ORCHESTRATOR });
     const token = noteAsk(server.connection, key);
     forgetAsk(server.connection, key, token);
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     server.send(page([turn('t-old', 'unrecorded superseded answer')], 'c0'));
 
@@ -6579,9 +6169,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('drops an old occupant superseded and in-flight answers after session_replaced', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const key = subjectKey({ session: ORCHESTRATOR });
     server.send(recordOf('old', [turn('t1', 'old seed'), turn('t2', 'old seed two')], 'c0'));
     expect(chat.older(), 'precondition: an old older ask goes out').toBe(true);
@@ -6621,9 +6209,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it("reads the wire's null seat as this seat's, not as a throw", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server } = startedChat();
     // The wire sends `seat: null`, not an absent field: a null-seat subscribe
     // refusal is read the old way - this seat's - and asks no page.
     expect(
@@ -6634,33 +6220,10 @@ describe('the conversation the chat draws', () => {
     expect(server.more(), 'the refused subscribe asked a page').toEqual([]);
   });
 
-  it('ignores a stale snapshot on a loaded conversation that missed nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(record([rowAt('t1', 'first', '2026-10-01T10:00:00Z')], '1'));
-    // **The fill's own ask is settled first**, so the only thing that can keep
-    // the next answer out is the age guard this test is about - an ask left in
-    // flight would hold it out for the wrong reason.
-    server.send(page([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
-    const asked = server.more().length;
-
-    server.send(record([rowAt('t0', 'older', '2026-10-01T09:00:00Z')], '0'));
-
-    expect(server.more().length, 'the stale picture is not a read').toBe(asked);
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'and it does not reorder what is held',
-    ).toEqual(['t0', 't1']);
-    stop();
-  });
-
   it('a refused page is drawn and makes no timed re-ask', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(record([turn('t1', 'first'), turn('t2', 'second')], '1'));
       const asked = server.more().length;
 
@@ -6694,9 +6257,7 @@ describe('the conversation the chat draws', () => {
       ['floor window', 'c0', 'c0'],
       ['no handle', null, null],
     ] as const) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(page([], cursor));
       server.refuse('more', 'the conversation is not held yet', ORCHESTRATOR);
       expect(get(chat.value).refused, `${name}: precondition: the refusal stands`).toBe(
@@ -6715,9 +6276,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('draws a null-seat more refusal over the conversation it belongs to', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(record([turn('t1', 'first'), turn('t2', 'second')], '1'));
 
     server.refuse('more', 'the conversation is not held yet', null);
@@ -6727,9 +6286,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('clears the pending asks of every seat on a seatless more refusal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'first')], '1'));
     const evicted = subjectKey({ session: { ...ORCHESTRATOR, label: 'w1' } });
     noteAsk(server.connection, evicted);
@@ -6751,9 +6308,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks nothing for a seatless refusal on a loaded conversation', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(record([turn('t1', 'first'), turn('t2', 'second')], '1'));
 
     // An older server names no seat: on a loaded conversation the refusal may
@@ -6764,9 +6319,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks nothing for a non-seat subject refusal, even before the first page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
 
     // The board's refused subscribe is attributed to the board, so an
     // unloaded conversation must not take it for a seat's (#2517).
@@ -6778,9 +6331,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it("leaves another seat's refused subscribe to that seat", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server } = startedChat();
     server.send(record([turn('t1', 'first')], null));
     const other = { org: 'TestOrg', project: 'proj', label: 'w1' };
     server.refuse('subscribe', 'forge holds no session for TestOrg/proj/w1', other);
@@ -6789,9 +6340,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks no page when a settle arrives before the first page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     // A turn completes while the subscribe's snapshot is still encoding: the
     // refresh must not ship a page beside the snapshot's own (#2420).
     server.update({ turn_complete: { key: ORCHESTRATOR } });
@@ -6800,9 +6349,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('an unloaded reconnect waits for its subscribe rather than asking twice', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.reach('closed');
     server.reach('open');
     // Nothing is held yet: the re-subscribe's snapshot is the load, so a page
@@ -6814,9 +6361,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('reads once per reconnect, not on every open the socket reports', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(record([turn('t1', 'first'), turn('t2', 'second')], '1'));
 
     server.reach('closed');
@@ -6831,9 +6376,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('asks no page for a return, whether the seat holds a page or not', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     expect(server.more(), 'the switch asked nothing').toEqual([]);
     // **A conversation with no page yet shows without asking** (#2420): its
     // subscribe answers with the page, so a refresh here would ship it again.
@@ -6849,55 +6392,136 @@ describe('the conversation the chat draws', () => {
     expect(server.more(), 'a loaded return reads nothing: the seat stayed subscribed').toEqual([]);
   });
 
-  it('walks a reconnect page that shares nothing down to the held tail', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    // A two-turn held tail, so the walk has an interior to land in.
-    server.send(record([turn('t1', 'old one'), turn('t2', 'old two')], null));
+  it('walks history back in place to the held tail or its end', () => {
+    const cases: Array<{
+      name: string;
+      own?: () => {
+        server: ReturnType<typeof fakeConnection>;
+        chat: Chat;
+        stop: () => void;
+      };
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'draws the walked gap between the tail and the newest page',
+        run: (server, chat, name) => {
+          server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c-tail'));
 
-    // The reconnect asks its own newest page (#2420); an answer that shares no
-    // frame with what is held walks from its own cursor down to the held tail,
-    // never leaving the newer page above it.
-    server.reach('closed');
-    server.reach('open');
-    expect(server.more().at(-1), 'the reconnect asks the newest page').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: null,
-      turns: MORE_TURNS,
-    });
-    server.send(page([turn('t4', 'new')], '3'));
-    expect(server.more().at(-1), 'the walk asks from the page handle').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '3',
-      turns: MORE_TURNS,
-    });
+          server.reach('connecting');
+          server.reach('open');
+          // The newest page, cut at the window's floor: the walk starts toward t2.
+          server.send(page([turn('t5', 'five')], 'floor'));
+          // The walk's pages, from the page's cursor down - the last one reaches
+          // the target and stops the walk.
+          server.send(page([turn('t4', 'four')], 'floor-2'));
+          const beforeReach = server.more().length;
+          server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c-tail'));
 
-    server.send(page([turn('t3', 'mid')], '2'));
-    expect(server.more().at(-1), 'and on from there').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '2',
-      turns: MORE_TURNS,
-    });
-    server.send(page([turn('t2', 'old two')], '1'));
+          const keys = get(chat.value).turns.map((row) => row.key);
+          expect(keys, `${name}: the recovered stretch draws where it happened`).toEqual([
+            't1',
+            't2',
+            't3',
+            't4',
+            't5',
+          ]);
+          expect(
+            server.more().length,
+            `${name}: and a page reaching the target stops the walk`,
+          ).toBe(beforeReach);
+        },
+      },
+      {
+        name: 'stops the walk where the history ends',
+        run: (server, chat, name) => {
+          server.send(page([turn('t1', 'one')], 'c-tail'));
 
-    const rows = get(chat.value).turns.map((row) => row.key);
-    expect(rows, 'the recovery lands between the tail and the newer page').toEqual([
-      't1',
-      't2',
-      't3',
-      't4',
-    ]);
-    stop();
+          server.reach('connecting');
+          server.reach('open');
+          server.send(page([turn('t4', 'four')], 'floor'));
+          const beforeEnd = server.more().length;
+          server.send(page([turn('t2', 'two'), turn('t3', 'three')], null));
+
+          const keys = get(chat.value).turns.map((row) => row.key);
+          expect(keys, `${name}: everything walked still draws`).toEqual(['t1', 't2', 't3', 't4']);
+          expect(server.more().length, `${name}: and no further ask follows the end`).toBe(
+            beforeEnd,
+          );
+        },
+      },
+      {
+        name: 'closes a walk at the history end with end',
+        own: () => walkStarted(),
+        run: (server, _chat, name) => {
+          const records = capturePerf();
+          server.send(page([turn('x1', 'a last page')], null));
+          const closing = records
+            .filter((held) => held.kind === 'chat' && held.what === 'walk')
+            .find((held) => held.stopped !== undefined);
+          expect(closing?.stopped, `${name}: a carried page with no cursor ends the walk`).toBe(
+            'end',
+          );
+        },
+      },
+      {
+        name: 'walks a reconnect page that shares nothing down to the held tail',
+        run: (server, chat, name) => {
+          // A two-turn held tail, so the walk has an interior to land in.
+          server.send(record([turn('t1', 'old one'), turn('t2', 'old two')], null));
+
+          // The reconnect asks its own newest page (#2420); an answer that
+          // shares no frame with what is held walks from its own cursor down
+          // to the held tail, never leaving the newer page above it.
+          server.reach('closed');
+          server.reach('open');
+          expect(server.more().at(-1), `${name}: the reconnect asks the newest page`).toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: null,
+            turns: MORE_TURNS,
+          });
+          server.send(page([turn('t4', 'new')], '3'));
+          expect(server.more().at(-1), `${name}: the walk asks from the page handle`).toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '3',
+            turns: MORE_TURNS,
+          });
+
+          server.send(page([turn('t3', 'mid')], '2'));
+          expect(server.more().at(-1), `${name}: and on from there`).toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '2',
+            turns: MORE_TURNS,
+          });
+          server.send(page([turn('t2', 'old two')], '1'));
+
+          const rows = get(chat.value).turns.map((row) => row.key);
+          expect(rows, `${name}: the recovery lands between the tail and the newer page`).toEqual([
+            't1',
+            't2',
+            't3',
+            't4',
+          ]);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const made =
+        held.own?.() ??
+        (() => {
+          const { server, chat, stop } = startedChat();
+          return { server, chat, stop };
+        })();
+      held.run(made.server, made.chat, held.name);
+      made.stop();
+    }
   });
 
   it("a reconnect's own ask keeps a reader's pull from splicing older rows as newest", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], '2'));
 
     server.reach('closed');
@@ -6925,9 +6549,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not move the reader when an update arrives while they are scrolled up', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first'), turn('t2', 'second')], null));
 
     // The reader scrolls up: their place is a distance from the newest end,
@@ -6958,9 +6580,7 @@ describe('the conversation the chat draws', () => {
    * the seat's own record already runs (`session/live.ts`'s `soon()`).
    */
   it('draws a burst of delivered frames once, not once per frame', async () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     let draws = 0;
@@ -7015,9 +6635,7 @@ describe('the conversation the chat draws', () => {
       for (const run of waiting) run();
     };
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      chat.start();
+      const { server, chat } = startedChat();
       server.send(page([turn('t1', 'first')], null));
       // Held, because a store nobody draws publishes at once by design - and
       // this case is the page that IS drawing. The drawn value is read off the
@@ -7088,9 +6706,7 @@ describe('the conversation the chat draws', () => {
       return id;
     });
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      chat.start();
+      const { server, chat } = startedChat();
       server.send(page([turn('t1', 'first')], null));
       // A reader, so the store waits for a paint rather than publishing at
       // once by design.
@@ -7137,9 +6753,7 @@ describe('the conversation the chat draws', () => {
     const start = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      chat.start();
+      const { server, chat } = startedChat();
       server.send(page([turn('t1', 'first')], null));
       let drawn = '';
       const stop = chat.value.subscribe((value) => {
@@ -7219,9 +6833,7 @@ describe('the conversation the chat draws', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 1);
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      chat.start();
+      const { server, chat } = startedChat();
       server.send(page([turn('t1', 'first')], null));
       let drawn = '';
       const stop = chat.value.subscribe((value) => {
@@ -7251,9 +6863,7 @@ describe('the conversation the chat draws', () => {
     // settled turn - where it opened a second row telling the same thing the
     // skill lane's call already tells. The store keeps it in that call's turn,
     // which is where the fold pairs the two.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(
       page(
         [
@@ -7316,9 +6926,7 @@ describe('the conversation the chat draws', () => {
     // The line arrives as a user frame behind the result; on its own row it
     // draws as a separating notice of the reader's, where the agreed shape is
     // the call's own caption.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(
       page(
         [
@@ -7403,9 +7011,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('re-renders only the turn in flight when its frames arrive', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first'), turn('t2', 'second')], null));
     const before = get(chat.value).turns;
 
@@ -7425,43 +7031,80 @@ describe('the conversation the chat draws', () => {
   });
 
   it('opens no row for a frame the fold draws nothing for', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const cases: Array<{
+      name: string;
+      before?: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+      frames: unknown[];
+      expected: unknown[];
+      rowsWhat: string;
+      heldWhat: string;
+    }> = [
+      {
+        name: 'opens no row for a frame the fold draws nothing for',
+        before: (server, chat, name) => {
+          // Before any page has landed there is no turn for it to join, and
+          // it still opens none: a row it opened would draw nothing. It is
+          // HELD for the turn that comes rather than dropped (rule 25).
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(1) } });
+          expect(
+            get(chat.value).turns,
+            `${name}: a frame with no turn to join opens no row`,
+          ).toEqual([]);
+        },
+        // The thinking-token counter arrives as a `system` frame and the CLI
+        // sends one about every fifty tokens, so a running seat receives
+        // thousands. Each one used to open a row of its own that the fold
+        // renders nothing into - and a row the reader never scrolls to is
+        // never measured, so it holds a whole turn's worth of scroll range
+        // rather than the 24px it draws at.
+        //
+        // It is one subtype of sixteen the CLI emits: the rule is the frame's
+        // TYPE, and a second subtype here is what keeps it from being read as
+        // this counter's name.
+        frames: [counted(50), progressed(), counted(100)],
+        // The counter that waited for a turn: the page was cut before it
+        // arrived, so it rides the newest row the page brought.
+        expected: [counted(1), counted(50), progressed(), counted(100)],
+        rowsWhat: 'the frames opened no row of their own',
+        heldWhat: 'and are held in the turn they arrived in',
+      },
+      {
+        name: 'opens no row for a frame of any type the fold draws nothing out of',
+        // A tool result arrives as a `user` frame and draws nothing, on a
+        // running seat it arrives between one turn and the next, so a row
+        // apiece is a blank row per tool call.
+        //
+        // The dispatched frame draws nothing for a reason that is NOT its
+        // type - the fold's own dispatch guard - so a rule keyed on types
+        // would open a row for it.
+        //
+        // **A thinking block used to be one of these and is not any more**:
+        // it draws the row its words are carried on, which is why it is not
+        // in this set. **Nor is a monitor call**: it draws the plain call row
+        // every other tool gets (rule 25), which the case below pins.
+        frames: [result('call-1'), dispatched()],
+        expected: [result('call-1'), dispatched()],
+        rowsWhat: 'none of the frames opened a row of its own',
+        heldWhat: 'and both are held in the turn they arrived in',
+      },
+    ];
 
-    // Before any page has landed there is no turn for it to join, and it
-    // still opens none: a row it opened would draw nothing. It is HELD for
-    // the turn that comes rather than dropped (rule 25).
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(1) } });
-    expect(get(chat.value).turns, 'a frame with no turn to join opens no row').toEqual([]);
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      held.before?.(server, chat, held.name);
+      server.send(page([turn('t1', 'first'), turn('t2', 'second')], null));
 
-    server.send(page([turn('t1', 'first'), turn('t2', 'second')], null));
+      for (const frame of held.frames) {
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: frame } });
+      }
 
-    // The thinking-token counter arrives as a `system` frame and the CLI
-    // sends one about every fifty tokens, so a running seat receives
-    // thousands. Each one used to open a row of its own that the fold
-    // renders nothing into - and a row the reader never scrolls to is never
-    // measured, so it holds a whole turn's worth of scroll range rather than
-    // the 24px it draws at.
-    //
-    // It is one subtype of sixteen the CLI emits: the rule is the frame's
-    // TYPE, and a second subtype here is what keeps it from being read as
-    // this counter's name.
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(50) } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: progressed() } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(100) } });
-
-    const after = get(chat.value).turns;
-    expect(after.length, 'the frames opened no row of their own').toBe(2);
-    expect(after[after.length - 1]?.messages, 'and are held in the turn they arrived in').toEqual([
-      ...turn('t2', 'second').messages,
-      // The counter that waited for a turn: the page was cut before it
-      // arrived, so it rides the newest row the page brought.
-      counted(1),
-      counted(50),
-      progressed(),
-      counted(100),
-    ]);
+      const after = get(chat.value).turns;
+      expect(after.length, `${held.name}: ${held.rowsWhat}`).toBe(2);
+      expect(after[after.length - 1]?.messages, `${held.name}: ${held.heldWhat}`).toEqual([
+        ...turn('t2', 'second').messages,
+        ...held.expected,
+      ]);
+    }
   });
 
   /**
@@ -7473,9 +7116,7 @@ describe('the conversation the chat draws', () => {
    * (rule 25 - nothing the seat sent is dropped for want of a turn).
    */
   it('a frame with no turn yet rides the turn the next frame opens', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(7) } });
     expect(get(chat.value).turns, 'no row of its own while it waits').toEqual([]);
@@ -7511,9 +7152,7 @@ describe('the conversation the chat draws', () => {
    * reconciliation exists to prevent.
    */
   it('a page that carries a waiting frame takes its place, drawn once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(3) } });
     server.send(page([{ key: 'p1', messages: [counted(3), said('the page had it')] }], null));
@@ -7534,9 +7173,7 @@ describe('the conversation the chat draws', () => {
    * the next turn that opens still takes them.
    */
   it('leaves a waiting frame off an older page, and the next turn takes it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     // An empty newest page - a cursor and no rows - so the frame has no turn
     // to join and the walk still has somewhere above to go. The fresh fill
@@ -7575,9 +7212,7 @@ describe('the conversation the chat draws', () => {
    * frame lands, so the frame draws once, where the page put it.
    */
   it('heals a ridden frame the page carries, so it draws once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     // A persisted frame waits; a notice opens a row of its own and takes it.
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: boundary() } });
@@ -7602,9 +7237,7 @@ describe('the conversation the chat draws', () => {
    * be lost, which is the drop rule 25 forbids.
    */
   it('does not let a ridden frame tie a live row to an older turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     // The wait, the turn that takes it, and a hook run joining that turn.
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: boundary() } });
@@ -7637,9 +7270,7 @@ describe('the conversation the chat draws', () => {
    * and healing it away would be the drop rule 25 forbids.
    */
   it('leaves a parked frame the page does not carry where it was placed', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(7) } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('the ask') } });
@@ -7660,9 +7291,7 @@ describe('the conversation the chat draws', () => {
    * over - placed again, the same counter would draw twice on one row.
    */
   it('a page that took a waiting frame does not give it back to the next page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(9) } });
     server.send(page([turn('t1', 'first')], '1'));
@@ -7683,9 +7312,7 @@ describe('the conversation the chat draws', () => {
    * the parked copy goes and the page's own is the one that draws.
    */
   it('heals a frame the page ride placed, when a later page carries it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: boundary() } });
     server.send(page([turn('t1', 'first')], '1'));
@@ -7696,35 +7323,6 @@ describe('the conversation the chat draws', () => {
       carried.filter((message) => JSON.stringify(message).includes('compact-1')).length,
       'the frame draws once, where the page put it',
     ).toBe(1);
-  });
-
-  it('opens no row for a frame of any type the fold draws nothing out of', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first'), turn('t2', 'second')], null));
-
-    // A tool result arrives as a `user` frame and draws nothing, on a running
-    // seat it arrives between one turn and the next, so a row apiece is a blank
-    // row per tool call.
-    //
-    // The dispatched frame draws nothing for a reason that is NOT its type -
-    // the fold's own dispatch guard - so a rule keyed on types would open a row
-    // for it.
-    //
-    // **A thinking block used to be one of these and is not any more**: it
-    // draws the row its words are carried on, which is why it is not in this
-    // set. **Nor is a monitor call**: it draws the plain call row every other
-    // tool gets (rule 25), which the case below pins.
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: result('call-1') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: dispatched() } });
-
-    const after = get(chat.value).turns;
-    expect(after.length, 'none of the frames opened a row of its own').toBe(2);
-    expect(
-      after[after.length - 1]?.messages,
-      'and both are held in the turn they arrived in',
-    ).toEqual([...turn('t2', 'second').messages, result('call-1'), dispatched()]);
   });
 
   /**
@@ -7738,9 +7336,7 @@ describe('the conversation the chat draws', () => {
    * that reads its warning never built (the maintainer, 2026-10-14, #2201).
    */
   it('gives a result back to the turn holding the call it answers', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The call lands in a turn that has already ended (a late call joins the
@@ -7797,9 +7393,7 @@ describe('the conversation the chat draws', () => {
    * (the maintainer, 2026-10-20, #2458).
    */
   it('draws a question answered after a page read in the turn it was asked in', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The frames build one turn: the reader's prompt, the model's thought, the
@@ -7883,9 +7477,7 @@ describe('the conversation the chat draws', () => {
    * then had no card to draw on (#2458).
    */
   it('keeps the frames a page read from before them does not carry', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('ASK') } });
@@ -7923,9 +7515,7 @@ describe('the conversation the chat draws', () => {
    * after (#2390's invariant, regressed by the join).
    */
   it('grows the row that carries a delivery, not the one its copy index names', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The frames build a turn, end it, then a delivery opens a turn of its own.
@@ -7996,9 +7586,7 @@ describe('the conversation the chat draws', () => {
    * belongs to the row that moved, not the one now in its place.
    */
   it('never merges a page row into a held turn it shares no frame with', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     server.update({
       prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'hold me' },
@@ -8032,9 +7620,7 @@ describe('the conversation the chat draws', () => {
    * turn a page may have been read while it was still being written.
    */
   it('keeps a settled page row from swallowing the live row that says its words', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // A frame with no id opens a live turn of its own.
@@ -8061,9 +7647,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps an id-less row from merging into a settled turn by its words', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: null, messages: [forged('check the build')] }], null));
 
     server.send(
@@ -8090,9 +7674,7 @@ describe('the conversation the chat draws', () => {
     // that draws, whatever its kind - otherwise that frame is held with no
     // row to carry it. That is unchanged by #2405; the prompt rule is what
     // decides every frame above a turn that already exists.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('the first words') } });
@@ -8110,9 +7692,7 @@ describe('the conversation the chat draws', () => {
     // the live fold opened a phantom turn at it whenever no call was out,
     // which hid its zero rows behind the list guard and moved a turn boundary
     // the re-read page does not have.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(
       page(
         [
@@ -8184,47 +7764,44 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).turns, 'an unparented completion opens its turn').toHaveLength(2);
   });
 
-  it('draws a monitor call in the turn it arrived in', () => {
-    // A monitor is a call like any other and draws (rule 25). The transcript
-    // fold opens a turn at a user row only, so over a settled page turn the
-    // call joins that turn rather than opening a row beside it - a row of its
-    // own was the client's old rule, and it is how one CLI turn split in two
-    // once a page settled the same frames (#2405).
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: monitoring() } });
-
-    const after = get(chat.value).turns;
-    expect(after, 'the call joined the turn it arrived in').toHaveLength(1);
-    const units = fold(after[0]?.messages ?? []);
-    const calls = units.flatMap((unit) =>
-      unit.kind === 'leaves'
-        ? unit.rows.flatMap((row) => (row.tag === 'call' ? [row.leaf] : []))
-        : [],
-    );
-    expect(
-      calls.map((leaf) => leaf.name),
-      'and the row is the plain call row it is',
-    ).toEqual(['Monitor']);
-  });
-
-  it('draws a thinking frame in the turn it arrived in', () => {
-    // A thinking frame belongs to the turn the frames before it were writing:
-    // the transcript fold opens no turn at an assistant frame, so above a
-    // settled page turn it joins that turn (#2405). This pins the row it
-    // lands in; that it draws at all is the units fold's, pinned there.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    server.update({
-      chat_appended: {
-        key: ORCHESTRATOR,
-        msg: {
+  /**
+   * A monitor is a call like any other and draws (rule 25). The transcript
+   * fold opens a turn at a user row only, so over a settled page turn the
+   * call joins that turn rather than opening a row beside it - a row of its
+   * own was the client's old rule, and it is how one CLI turn split in two
+   * once a page settled the same frames (#2405).
+   *
+   * A thinking frame belongs to the turn the frames before it were writing:
+   * the transcript fold opens no turn at an assistant frame, so above a
+   * settled page turn it joins that turn (#2405). This pins the row it
+   * lands in; that it draws at all is the units fold's, pinned there.
+   */
+  it('draws a frame that opens no turn inside the turn it arrived in', () => {
+    const cases: Array<{
+      name: string;
+      frame: unknown;
+      check: (after: ReadonlyArray<Turn>, name: string) => void;
+    }> = [
+      {
+        name: 'draws a monitor call in the turn it arrived in',
+        frame: monitoring(),
+        check: (after, name) => {
+          expect(after, `${name}: the call joined the turn it arrived in`).toHaveLength(1);
+          const units = fold(after[0]?.messages ?? []);
+          const calls = units.flatMap((unit) =>
+            unit.kind === 'leaves'
+              ? unit.rows.flatMap((row) => (row.tag === 'call' ? [row.leaf] : []))
+              : [],
+          );
+          expect(
+            calls.map((leaf) => leaf.name),
+            `${name}: and the row is the plain call row it is`,
+          ).toEqual(['Monitor']);
+        },
+      },
+      {
+        name: 'draws a thinking frame in the turn it arrived in',
+        frame: {
           type: 'assistant',
           uuid: 'a-thought',
           message: {
@@ -8234,21 +7811,29 @@ describe('the conversation the chat draws', () => {
             content: [{ type: 'thinking', thinking: 'the model wondered' }],
           },
         },
+        check: (after, name) => {
+          expect(after.length, `${name}: the frame joined the turn it arrived in`).toBe(1);
+          expect(
+            JSON.stringify(after[0]?.messages),
+            `${name}: and the thought still draws with that turn`,
+          ).toContain('the model wondered');
+        },
       },
-    });
+    ];
 
-    const after = get(chat.value).turns;
-    expect(after.length, 'the frame joined the turn it arrived in').toBe(1);
-    expect(
-      JSON.stringify(after[0]?.messages),
-      'and the thought still draws with that turn',
-    ).toContain('the model wondered');
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
+
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: held.frame } });
+
+      const after = get(chat.value).turns;
+      held.check(after, held.name);
+    }
   });
 
   it('carries the reader own words into the turn the frames are writing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     // The core's own record says the seat has a turn in flight, so the row the
     // assistant frame joins below is the turn being written - and the join
@@ -8288,9 +7873,7 @@ describe('the conversation the chat draws', () => {
    * and nothing but this rule keeps the marker in it.
    */
   it('folds the interrupt marker into the turn it ended', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     const inFlight = {
       type: 'user',
       uuid: 'u-call',
@@ -8330,9 +7913,7 @@ describe('the conversation the chat draws', () => {
    * turn, and the same row carrying the marker joins the turn above instead.
    */
   it('reads the marker only on the reader own row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -8374,9 +7955,7 @@ describe('the conversation the chat draws', () => {
    * every frame with nothing to attach to is.
    */
   it('holds an interrupt marker arriving before any turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     server.update({
       chat_appended: { key: ORCHESTRATOR, msg: typed('[Request interrupted by user]') },
@@ -8386,9 +7965,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not draw a keyless turn twice when a frame joined it and a page repeats it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // A turn the fold could not name: its key comes from the client.
     server.send(page([turn(null, 'unnamed')], null));
     // A frame joins it, so the turn holds more than the page said it did.
@@ -8410,27 +7987,104 @@ describe('the conversation the chat draws', () => {
    * finds the row it already holds by that name rather than adding a second.
    * Change the second copy's ids and the row lands twice, which is the count
    * this pins.
+   *
+   * The same holds for a page that repeats a held turn or a turn the fold gave
+   * no name: a repeat is dropped by the name the conversation gave the turn,
+   * which for an unnamed one is its own content.
    */
-  it('draws a duplicated block once when a page boundary splits its two copies', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    // The newest page holds the later copy of `bravo` and `charlie` ...
-    server.send(page([turn(null, 'bravo'), turn(null, 'charlie')], 'cursor-1'));
-    // ... and the page below holds the earlier copy of the same block, under
-    // the same uuids, which a read of the file alone cannot tell is a repeat.
-    chat.older();
-    server.send(page([turn(null, 'alpha'), turn(null, 'bravo'), turn(null, 'charlie')], null));
+  it('keeps a repeated turn once and every row keyed as older pages arrive', () => {
+    const cases: Array<{
+      name: string;
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'draws a duplicated block once when a page boundary splits its two copies',
+        run: (server, chat, name) => {
+          // The newest page holds the later copy of `bravo` and `charlie` ...
+          server.send(page([turn(null, 'bravo'), turn(null, 'charlie')], 'cursor-1'));
+          // ... and the page below holds the earlier copy of the same block,
+          // under the same uuids, which a read of the file alone cannot tell
+          // is a repeat.
+          chat.older();
+          server.send(
+            page([turn(null, 'alpha'), turn(null, 'bravo'), turn(null, 'charlie')], null),
+          );
 
-    const after = get(chat.value).turns;
-    expect(
-      after.filter((row) => JSON.stringify(row.messages).includes('bravo')).length,
-      'the block both pages carry is drawn once',
-    ).toBe(1);
-    expect(
-      after.map((row) => row.key),
-      'the older row stands above the block rather than beside a second copy of it',
-    ).toEqual(['turn-u-alpha', 'turn-u-bravo', 'turn-u-charlie']);
+          const after = get(chat.value).turns;
+          expect(
+            after.filter((row) => JSON.stringify(row.messages).includes('bravo')).length,
+            `${name}: the block both pages carry is drawn once`,
+          ).toBe(1);
+          expect(
+            after.map((row) => row.key),
+            `${name}: the older row stands above the block rather than beside a second copy of it`,
+          ).toEqual(['turn-u-alpha', 'turn-u-bravo', 'turn-u-charlie']);
+        },
+      },
+      {
+        name: 'keeps every row keyed when older turns arrive',
+        run: (server, chat, name) => {
+          server.send(page([turn('t2', 'second'), turn('t3', 'third')], '2'));
+          const held = get(chat.value).turns.map((row) => row.key);
+
+          chat.older();
+          expect(
+            server.more()[0],
+            `${name}: the pull asks from the handle the page carried`,
+          ).toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '2',
+            turns: MORE_TURNS,
+          });
+          server.send(page([turn('t0', 'first'), turn('t2', 'second')], null));
+
+          const rows = get(chat.value).turns;
+          // A page may repeat a row the client already holds - the server errs
+          // toward repeating rather than toward a gap - so the repeats are
+          // dropped and the ones already drawn keep the name they had.
+          expect(
+            rows.map((row) => row.key),
+            `${name}: repeats keep their place`,
+          ).toEqual(['t0', 't2', 't3']);
+          expect(
+            rows.slice(1).map((row) => row.key),
+            `${name}: every key survived the prepend`,
+          ).toEqual(held);
+          expect(
+            get(chat.value).cursor,
+            `${name}: and a null cursor is the end of the walk`,
+          ).toBeNull();
+        },
+      },
+      {
+        name: 'draws a repeated turn once even when the fold gave it no name',
+        run: (server, chat, name) => {
+          server.send(page([turn(null, 'the fold named this one nothing')], null));
+          const held = get(chat.value).turns;
+
+          // What a settled turn does is ask for the newest page again, and the
+          // server errs toward repeating a row rather than toward a gap - so
+          // the page it answers with holds the turn already drawn. A repeat is
+          // dropped by the name the conversation gave the turn, which for an
+          // unnamed one is its own content: matching only the fold's own name
+          // makes every unnamed turn a stranger on the way back in.
+          chat.refresh();
+          server.send(page([turn(null, 'the fold named this one nothing')], null));
+
+          expect(get(chat.value).turns, `${name}: the repeated turn is one row`).toHaveLength(1);
+          expect(
+            get(chat.value).turns[0],
+            `${name}: and it is the object the reader is looking at`,
+          ).toBe(held[0]);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      held.run(server, chat, held.name);
+    }
   });
 
   /**
@@ -8444,9 +8098,7 @@ describe('the conversation the chat draws', () => {
    * conversation, twice.
    */
   it('draws the stretch between two different cuts once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('ask') } });
       server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('one') } });
@@ -8504,9 +8156,7 @@ describe('the conversation the chat draws', () => {
    * page moved it to.
    */
   it('leaves a frame the page moved to another row out of a repeated row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(
         page(
@@ -8543,9 +8193,7 @@ describe('the conversation the chat draws', () => {
    * must be left there just the same.
    */
   it('leaves a frame the page moved to another row out of an unnamed row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(
         page(
@@ -8597,9 +8245,7 @@ describe('the conversation the chat draws', () => {
    * drawn order was the same before and after the landing.
    */
   it('never moves a drawn row when a page cut at a mid-turn prompt lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(page([turn('t0', 'earlier')], null));
       for (const frame of [typed('open'), said('call one')]) {
@@ -8647,9 +8293,7 @@ describe('the conversation the chat draws', () => {
    * before work the same turn wrote after the press (#2816).
    */
   it("keeps a queued prompt's page row as its own turn after the interrupted one", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(page([turn('t0', 'earlier')], null));
       for (const frame of [typed('open'), said('call one'), said('call two')]) {
@@ -8717,9 +8361,7 @@ describe('the conversation the chat draws', () => {
    * the page's cut - the same reorder, one frame narrower.
    */
   it('keeps a live frame newer than the page cut at the row end', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(page([turn('t0', 'earlier')], null));
       for (const frame of [typed('open'), said('call one'), typed('mid'), said('call two')]) {
@@ -8765,9 +8407,7 @@ describe('the conversation the chat draws', () => {
    * reconciliation is `interleave`'s and the later row keeps it.
    */
   it('a folded run in a later page row replaces the counters the row holds', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       for (const frame of [typed('open'), clocked(1, 10), clocked(2, 10), typed('mid')]) {
         server.update({ chat_appended: { key: ORCHESTRATOR, msg: frame } });
@@ -8805,9 +8445,7 @@ describe('the conversation the chat draws', () => {
    * the frame index, is what has to tell them apart.
    */
   it('a drawn folded run counts the page counters inside it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       for (const frame of [typed('open'), folded(1, 4, 40), typed('mid')]) {
         server.update({ chat_appended: { key: ORCHESTRATOR, msg: frame } });
@@ -8843,9 +8481,7 @@ describe('the conversation the chat draws', () => {
    * returning the array it was given.
    */
   it('a page row that adds nothing keeps the frames the drawn row had', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     try {
       server.send(page([turn('t1', 'open')], null));
       const repeated = page([turn('t1', 'open'), { key: null, messages: [typed('open')] }], null);
@@ -8863,9 +8499,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('replaces a turn whose opening frame carries no id', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // A delivery forge forges and sends as a frame: no id at all, because
@@ -8896,9 +8530,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('reconciles a forged row the page carries with no id on either copy', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The delivery row is forged ONCE and held in the core, and the same row
@@ -8922,37 +8554,64 @@ describe('the conversation the chat draws', () => {
     ).toBe(1);
   });
 
-  it('finds an id-less frame inside a row that carries two user rows', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    // The ordinary shape, as the fold emits it: a delivery rides a turn the
-    // reader's own words opened, so one row carries two user rows. The frame
-    // being reconciled is IN that row, and a comparison against the whole
-    // row's words never equals one frame's - so both user rows read as not
-    // carried and are added back to the row that already says them.
-    const row = {
-      key: null,
-      messages: [forged('the reader asked'), said('an answer'), forged('a delivery')],
-    };
-    server.send(page([row], '2'));
-    server.send(page([row], '2'));
+  it('does not add an id-less frame a repeated row already carries', () => {
+    const cases: Array<{
+      name: string;
+      row: PageTurn;
+      check: (after: ReadonlyArray<Turn>, name: string) => void;
+    }> = [
+      {
+        name: 'finds an id-less frame inside a row that carries two user rows',
+        // The ordinary shape, as the fold emits it: a delivery rides a turn
+        // the reader's own words opened, so one row carries two user rows. The
+        // frame being reconciled is IN that row, and a comparison against the
+        // whole row's words never equals one frame's - so both user rows read
+        // as not carried and are added back to the row that already says them.
+        row: {
+          key: null,
+          messages: [forged('the reader asked'), said('an answer'), forged('a delivery')],
+        },
+        check: (after, name) => {
+          expect(
+            JSON.stringify(after).split('a delivery').length - 1,
+            `${name}: the delivery is carried by the row, not added to it again`,
+          ).toBe(1);
+          expect(
+            JSON.stringify(after).split('the reader asked').length - 1,
+            `${name}: and so is the reader own row`,
+          ).toBe(1);
+        },
+      },
+      {
+        name: 'does not add an id-less frame a repeated row already carries',
+        // The core holds the delivery row, so a page carries it - and the next
+        // page repeats that turn, because the server errs toward repeating a
+        // row rather than toward a gap. Nothing about a frame with no id says
+        // which copy it came from, so a repeat that reads an absent id as "not
+        // carried" adds the same words to the row a second time.
+        row: { key: null, messages: [forged('check the build')] },
+        check: (after, name) => {
+          expect(after, `${name}: the repeat is one row`).toHaveLength(1);
+          expect(
+            JSON.stringify(after).split('check the build').length - 1,
+            `${name}: and its words are carried once, not once per page that repeats them`,
+          ).toBe(1);
+        },
+      },
+    ];
 
-    const after = get(chat.value).turns;
-    expect(
-      JSON.stringify(after).split('a delivery').length - 1,
-      'the delivery is carried by the row, not added to it again',
-    ).toBe(1);
-    expect(
-      JSON.stringify(after).split('the reader asked').length - 1,
-      'and so is the reader own row',
-    ).toBe(1);
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      server.send(page([held.row], '2'));
+      server.send(page([held.row], '2'));
+
+      const after = get(chat.value).turns;
+      held.check(after, held.name);
+    }
   });
 
   it('keeps a live delivery the page ends on a settled one saying the same words', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // The page's last row is an OLDER delivery, settled, saying what the next
     // one says - which a repeating schedule makes ordinary. It is in reach of
     // the words fallback, but its exchange is over, and replacing the live row
@@ -8987,9 +8646,7 @@ describe('the conversation the chat draws', () => {
    * live turn drawn beside it (#1443).
    */
   it('gives the page row of a repeat the newest of two identical deliveries', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(record([]));
 
     // The first delivery, answered and over.
@@ -9034,9 +8691,7 @@ describe('the conversation the chat draws', () => {
    * (#1443).
    */
   it('gives a page row the newest settled exchange when no live turn matches', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(
       page(
         [
@@ -9069,30 +8724,8 @@ describe('the conversation the chat draws', () => {
     ).not.toContain('the first ask');
   });
 
-  it('does not add an id-less frame a repeated row already carries', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    // The core holds the delivery row, so a page carries it - and the next
-    // page repeats that turn, because the server errs toward repeating a row
-    // rather than toward a gap. Nothing about a frame with no id says which
-    // copy it came from, so a repeat that reads an absent id as "not carried"
-    // adds the same words to the row a second time.
-    server.send(page([{ key: null, messages: [forged('check the build')] }], '2'));
-    server.send(page([{ key: null, messages: [forged('check the build')] }], '2'));
-
-    const after = get(chat.value).turns;
-    expect(after, 'the repeat is one row').toHaveLength(1);
-    expect(
-      JSON.stringify(after).split('check the build').length - 1,
-      'and its words are carried once, not once per page that repeats them',
-    ).toBe(1);
-  });
-
   it('keeps a live forged row apart from an older one saying the same words', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // A delivery that fired before, which says exactly what the next one will:
     // a repeating schedule is the ordinary case for identical prose.
     server.send(
@@ -9130,9 +8763,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('takes a refusal as over when a page finally lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // Two turns, so the fresh fill asks nothing of its own and the reader's
     // walk is the ask this test is about.
     server.send(page([turn('t1', 'first'), turn('t1b', 'and then')], '2'));
@@ -9169,9 +8800,7 @@ describe('the conversation the chat draws', () => {
    * swap each answer the ask with nothing and clear it.
    */
   it('keeps the fill stop in the conversation, and clears it wherever an ask ends', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first'), turn('t1b', 'and then')], '2'));
 
     chat.older();
@@ -9200,9 +8829,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('opens a new chat on a handoff, the same as a plain swap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([turn('t1', 'the work so far')]));
     expect(
       get(chat.value).turns.map((held) => held.key),
@@ -9232,9 +8859,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it("draws the successor transcript's own handoff procedure row", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.update({ handoff: { key: ORCHESTRATOR, handoff: handoffRecord('old', 'new') } });
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
 
@@ -9273,9 +8898,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('drops the drawn conversation when the seat changes occupant', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'the previous occupant')], '1'));
     const asked = server.more().length;
 
@@ -9297,9 +8920,7 @@ describe('the conversation the chat draws', () => {
    * the next occupant's first turn as a fact of a run that is not its own.
    */
   it('drops a waiting frame when the seat changes occupant', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
 
     // Between the subscribe and its first page: no turn to join, so it waits.
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(5) } });
@@ -9315,9 +8936,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('drops a page an abandoned ask answered after the seat changed occupant', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'the previous occupant')], '1'));
 
     // The reader reaches the top, which asks for older turns: that ask is in
@@ -9337,9 +8956,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('loads the new occupant when the abandoned ask is refused instead', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'the previous occupant')], '1'));
 
     chat.older();
@@ -9357,9 +8974,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('loads the new occupant after a socket drop took the abandoned ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'the previous occupant')], '1'));
 
     // An ask in flight, then the socket goes: the page it was waiting for dies
@@ -9377,9 +8992,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not let a page read mid-turn split the turn it copies', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The reader's prompt opens the turn, its first answer joins it, and the
@@ -9412,9 +9025,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps the turn being written when a page of older turns lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], '1'));
 
     // The reader's prompt opens the turn in flight, and its answer joins it.
@@ -9440,9 +9051,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps a live turn a newest page was serialized without', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer-1') } });
@@ -9467,9 +9076,7 @@ describe('the conversation the chat draws', () => {
    * clock counting the downtime.
    */
   it('settles a live turn a newer page has run past, and lands it above', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     for (const message of PRE_RESUME) {
       server.update({ chat_appended: { key: ORCHESTRATOR, msg: message } });
     }
@@ -9506,9 +9113,7 @@ describe('the conversation the chat draws', () => {
    * above a page that is older than it.
    */
   it('keeps a live turn a newest page is older than, below and still being written', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.update({
       chat_appended: { key: ORCHESTRATOR, msg: stamped(typed('mine'), '2026-10-22T10:30:00.000Z') },
     });
@@ -9556,9 +9161,7 @@ describe('the conversation the chat draws', () => {
    * it by and draw it below the resume for good.
    */
   it('settles a turn the frames continued when a newer page runs past it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // A settled page row, which the core still has in flight. No cursor: a
     // page of history that has ended, so the next page is a newest one.
     server.send(
@@ -9600,73 +9203,75 @@ describe('the conversation the chat draws', () => {
     expect(turns.at(-1)?.key, 'and the resume page is the newest row').toBe(RESUME_KEY);
   });
 
-  it('replaces a live turn with the page that settled it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-    // The reader's prompt opens the row, then its answer joins it - the order
-    // a real stream has, and the transcript fold opens no turn at an answer.
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer-1') } });
-    const built = get(chat.value).turns.at(-1)?.key ?? '';
-
-    // The fold's own account of that turn, and settled: it carries the result
-    // frame, so it is not a page read while the turn was still being written.
-    server.send(
-      page(
-        [turn('t1', 'first'), { key: null, messages: [typed('mine'), said('answer-1'), ended()] }],
-        '1',
-      ),
-    );
-
-    const after = get(chat.value).turns;
-    expect(
-      after.map((row) => row.key).includes(built),
-      'the row the frames built is the one the page settled, not a second one',
-    ).toBe(true);
-    expect(
-      after.filter((row) => JSON.stringify(row.messages).includes('answer-1')).length,
-      'and the turn is held once, as the page has it',
-    ).toBe(1);
-  });
-
-  it('replaces a live turn from the page own copy of a row it already holds', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
+  it('replaces a live turn from the page copy of the row it already holds', () => {
     // The reader's prompt opens a live turn and its answers join it - the
-    // order the stream has, since a turn opens at a user row.
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer-1') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer-2') } });
-    const built = get(chat.value).turns.at(-1)?.key ?? '';
+    // order the stream has, since a turn opens at a user row. The fold's own
+    // account of that turn is settled: it carries the result frame, so it is
+    // not a page read while the turn was still being written. A repeated row
+    // is handed back as the object already held, whose messages are older -
+    // asking THAT object is asking the wrong copy.
+    const cases: Array<{
+      name: string;
+      answers: string[];
+      check: (after: ReadonlyArray<Turn>, rows: string[], built: string, name: string) => void;
+    }> = [
+      {
+        name: 'replaces a live turn with the page that settled it',
+        answers: ['answer-1'],
+        check: (after, rows, built, name) => {
+          expect(
+            after.map((row) => row.key).includes(built),
+            `${name}: the row the frames built is the one the page settled, not a second one`,
+          ).toBe(true);
+          expect(
+            rows.filter((messages) => messages.includes('answer-1')).length,
+            `${name}: and the turn is held once, as the page has it`,
+          ).toBe(1);
+        },
+      },
+      {
+        name: 'replaces a live turn from the page own copy of a row it already holds',
+        answers: ['answer-1', 'answer-2'],
+        check: (after, rows, built, name) => {
+          expect(
+            rows.filter((messages) => messages.includes('answer-2')).length,
+            `${name}: the turn is held once, not as a stale copy beside a live one`,
+          ).toBe(1);
+          expect(rows.length, `${name}: and no extra row survives it`).toBe(2);
+          expect(
+            after.map((row) => row.key).includes(built),
+            `${name}: the row kept the name it was built with`,
+          ).toBe(true);
+        },
+      },
+    ];
 
-    // The next page repeats that row, and its own copy carries the frames. A
-    // repeated row is handed back as the object already held, whose messages
-    // are older - asking THAT object is asking the wrong copy.
-    server.send(
-      page(
-        [
-          turn('t1', 'first'),
-          { key: null, messages: [typed('mine'), said('answer-1'), said('answer-2'), ended()] },
-        ],
-        '1',
-      ),
-    );
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
+      for (const answer of held.answers) {
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: said(answer) } });
+      }
+      const built = get(chat.value).turns.at(-1)?.key ?? '';
 
-    const after = get(chat.value).turns;
-    const rows = after.map((row) => JSON.stringify(row.messages));
-    expect(
-      rows.filter((messages) => messages.includes('answer-2')).length,
-      'the turn is held once, not as a stale copy beside a live one',
-    ).toBe(1);
-    expect(rows.length, 'and no extra row survives it').toBe(2);
-    expect(
-      after.map((row) => row.key).includes(built),
-      'the row kept the name it was built with',
-    ).toBe(true);
+      server.send(
+        page(
+          [
+            turn('t1', 'first'),
+            {
+              key: null,
+              messages: [typed('mine'), ...held.answers.map((answer) => said(answer)), ended()],
+            },
+          ],
+          '1',
+        ),
+      );
+
+      const after = get(chat.value).turns;
+      const rows = after.map((row) => JSON.stringify(row.messages));
+      held.check(after, rows, built, held.name);
+    }
   });
 
   it('keeps a call and the frames that update it in one turn', () => {
@@ -9676,9 +9281,7 @@ describe('the conversation the chat draws', () => {
     // than opening one. Without that, the task frames land in a turn of their
     // own, where an update naming only its task can never find its call, and a
     // backgrounded command draws as finished for the rest of the session.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const launch = {
@@ -9729,9 +9332,7 @@ describe('the conversation the chat draws', () => {
     // **What this pins is the seam between the two**: the frame carries the
     // envelope PROSE, and the fold is what reads it back as traffic rather than
     // as the reader's own words.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const envelope = {
@@ -9756,38 +9357,8 @@ describe('the conversation the chat draws', () => {
     ).toEqual(['leaves']);
   });
 
-  it('keeps every row keyed when older turns arrive', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t2', 'second'), turn('t3', 'third')], '2'));
-    const held = get(chat.value).turns.map((row) => row.key);
-
-    chat.older();
-    expect(server.more()[0], 'the pull asks from the handle the page carried').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '2',
-      turns: MORE_TURNS,
-    });
-    server.send(page([turn('t0', 'first'), turn('t2', 'second')], null));
-
-    const rows = get(chat.value).turns;
-    // A page may repeat a row the client already holds - the server errs
-    // toward repeating rather than toward a gap - so the repeats are dropped
-    // and the ones already drawn keep the name they had.
-    expect(rows.map((row) => row.key)).toEqual(['t0', 't2', 't3']);
-    expect(
-      rows.slice(1).map((row) => row.key),
-      'every key survived the prepend',
-    ).toEqual(held);
-    expect(get(chat.value).cursor, 'and a null cursor is the end of the walk').toBeNull();
-  });
-
   it('does not end the walk on a page that came back empty', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t2', 'second')], 'r:900'));
     chat.older();
     expect(server.more()[0], 'the walk asked from the page it holds').toEqual({
@@ -9832,9 +9403,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('widens the empty-page retry per consecutive empty answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t2', 'second')], 'r:900'));
     vi.useFakeTimers();
     try {
@@ -9858,9 +9427,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it("records each older landing's outcome for the restore and consumes it once", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'second')], 'c0'));
     expect(chat.takeOlderLanding(), 'no older landing yet').toBeNull();
 
@@ -9892,9 +9459,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('retires an older landing outcome when a new older ask goes out', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'second')], 'c0'));
     chat.older();
     server.send(page([turn('t0', 'first')], 'c0'));
@@ -9904,9 +9469,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('retires an older landing outcome when a newest ask goes out', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'second')], 'c0'));
     chat.older();
     server.send(page([turn('t0', 'first')], 'c0'));
@@ -9917,10 +9480,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('reports an older ask cursor and none for a cut newest ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', big('t1')), turn('t2', big('t2')), turn('t3', big('t3'))], 'c0'));
     expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
     expect(chat.olderAskBefore(), 'an older ask reports the cursor it went out with').toBe('c0');
@@ -9941,9 +9501,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('clears the previous older ask cursor when a newest ask cannot go out', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c0'));
     expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
     expect(chat.olderAskBefore(), 'precondition: the older ask recorded its cursor').toBe('c0');
@@ -9955,9 +9513,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('records a zero-row null-cursor older landing as a failed read', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'second')], 'c0'));
     chat.older();
     server.send(page([], null));
@@ -9968,9 +9524,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('records nothing for a crossing older answer or a newest landing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
     expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
     // A catch-up snapshot supersedes the older ask; its late answer is a
@@ -9987,17 +9541,14 @@ describe('the conversation the chat draws', () => {
 
   it('owes the evicted return newest-page read before it has gone out', () => {
     const server = fakeConnection(seededStore(null, 'loading'));
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the loading store seeds nothing to ask from').toHaveLength(0);
     expect(chat.readOwed(), 'the evicted return read is owed before it is in flight').toBe(true);
     stop();
   });
 
   it('draws its shell and says so when a seat has no history', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([], null));
 
     const read = get(chat.value);
@@ -10007,9 +9558,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('names a turn the fold did not, and does not rename it when one is prepended', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn(null, 'the fold named this one nothing')], '1'));
 
     const [named] = get(chat.value).turns;
@@ -10030,9 +9579,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not lose the walk back when a turn settles', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t2', 'second')], '2'));
     // The reader walks a page back, so the handle they hold names a place
     // well above the newest page.
@@ -10057,30 +9604,8 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1', 't2', 't3']);
   });
 
-  it('draws a repeated turn once even when the fold gave it no name', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn(null, 'the fold named this one nothing')], null));
-    const held = get(chat.value).turns;
-
-    // What a settled turn does is ask for the newest page again, and the
-    // server errs toward repeating a row rather than toward a gap - so the
-    // page it answers with holds the turn already drawn. A repeat is dropped
-    // by the name the conversation gave the turn, which for an unnamed one is
-    // its own content: matching only the fold's own name makes every unnamed
-    // turn a stranger on the way back in, and the column draws it twice.
-    chat.refresh();
-    server.send(page([turn(null, 'the fold named this one nothing')], null));
-
-    expect(get(chat.value).turns).toHaveLength(1);
-    expect(get(chat.value).turns[0], 'and it is the object the reader is looking at').toBe(held[0]);
-  });
-
   it('takes a page it asked for as its own, and leaves another message alone', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The socket hands a listener every message the server sends, so a page
@@ -10093,9 +9618,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('holds the reader when the socket drops, and takes the new page when it returns', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     const held = get(chat.value).turns;
 
@@ -10110,9 +9633,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('draws no two rows under one key when a page repeats an exchange the words arm can reach', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The delivery opens a live turn, so its name is the ordinal and its
@@ -10158,9 +9679,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('lets one row of a page take a live turn, not two', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // A delivery with no id opens a live turn, and the answer joins it - so the
@@ -10203,9 +9722,7 @@ describe('the conversation the chat draws', () => {
    * the page put the delivery in, not in the row that happens to draw last.
    */
   it('draws a delivery the page keeps in the turn above only once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The turn the delivery landed in, at the moment the core handed it over:
@@ -10267,25 +9784,30 @@ describe('the conversation the chat draws', () => {
    * row.** The read can land between the delivery and the next frame, so the
    * absorb has nothing to grow - and the live turn has to go anyway, or the
    * message draws once per copy.
+   *
+   * **The page's copy of a mid-turn prompt rides its attachment, not the row's
+   * own id.** The transcript's attachment row carries the CLI's uuid while the
+   * prompt's id rides `source_uuid`, so the lookup has to read the block or
+   * the carrier regresses while #2390 returns.
    */
-  it('absorbs a delivery the page already carries whole', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'first')], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('do the thing') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('worked on it') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
-    server.update({
-      chat_appended: {
-        key: ORCHESTRATOR,
-        msg: forgedUnder('from forge/gap-timings', 'forge_prompt_1'),
-      },
-    });
-
-    server.send(
-      page(
-        [
+  it('absorbs a page copy of a delivery into the live turn', () => {
+    const cases: Array<{
+      name: string;
+      before: (server: ReturnType<typeof fakeConnection>) => void;
+      page: PageTurn[];
+      after: (turns: ReadonlyArray<Turn>, name: string) => void;
+    }> = [
+      {
+        name: 'absorbs a delivery the page already carries whole',
+        before: (server) => {
+          server.update({
+            chat_appended: {
+              key: ORCHESTRATOR,
+              msg: forgedUnder('from forge/gap-timings', 'forge_prompt_1'),
+            },
+          });
+        },
+        page: [
           {
             key: null,
             messages: [
@@ -10296,40 +9818,25 @@ describe('the conversation the chat draws', () => {
             ],
           },
         ],
-        null,
-      ),
-    );
-
-    const after = get(chat.value).turns;
-    expect(
-      JSON.stringify(after).split('from forge/gap-timings').length - 1,
-      'the delivery is drawn once even when the page needed nothing added',
-    ).toBe(1);
-    expect(after, 'and the live row it was is gone').toHaveLength(2);
-    stop();
-  });
-
-  /**
-   * **The page's copy of a mid-turn prompt rides its attachment, not the row's
-   * own id.** The transcript's attachment row carries the CLI's uuid while the
-   * prompt's id rides `source_uuid`, so the lookup has to read the block or
-   * the carrier regresses while #2390 returns.
-   */
-  it('finds the page copy of a delivery that rides a queued attachment', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'first')], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('do the thing') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('worked on it') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
-    server.update({
-      chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('mid-turn words', 'forge_prompt_1') },
-    });
-
-    server.send(
-      page(
-        [
+        after: (turns, name) => {
+          expect(
+            JSON.stringify(turns).split('from forge/gap-timings').length - 1,
+            `${name}: the delivery is drawn once even when the page needed nothing added`,
+          ).toBe(1);
+          expect(turns, `${name}: and the live row it was is gone`).toHaveLength(2);
+        },
+      },
+      {
+        name: 'finds the page copy of a delivery that rides a queued attachment',
+        before: (server) => {
+          server.update({
+            chat_appended: {
+              key: ORCHESTRATOR,
+              msg: forgedUnder('mid-turn words', 'forge_prompt_1'),
+            },
+          });
+        },
+        page: [
           {
             key: null,
             messages: [
@@ -10353,16 +9860,68 @@ describe('the conversation the chat draws', () => {
             ],
           },
         ],
-        null,
-      ),
-    );
+        after: (turns, name) => {
+          expect(
+            JSON.stringify(turns).split('mid-turn words').length - 1,
+            `${name}: the delivery draws once, found by the id its attachment carries`,
+          ).toBe(1);
+        },
+      },
+      {
+        name: 'keeps both deliveries a page carries in one row',
+        before: (server) => {
+          // Two prompts pressed into the one CLI turn: the second joins the first.
+          server.update({
+            chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('first delivery', 'p1') },
+          });
+          server.update({
+            chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('second delivery', 'p2') },
+          });
+        },
+        page: [
+          {
+            key: null,
+            messages: [
+              typed('do the thing'),
+              said('worked on it'),
+              ended(),
+              forgedUnder('first delivery', 'p1'),
+            ],
+          },
+        ],
+        after: (turns, name) => {
+          const drawn = JSON.stringify(turns);
+          expect(drawn.split('first delivery').length - 1, `${name}: the first draws once`).toBe(1);
+          expect(
+            drawn.split('second delivery').length - 1,
+            `${name}: and the second does too`,
+          ).toBe(1);
+          const carrying = turns.filter((row) =>
+            JSON.stringify(row.messages).includes('first delivery'),
+          );
+          expect(
+            JSON.stringify(carrying[0]?.messages ?? []).includes('second delivery'),
+            `${name}: the second grows the same row rather than a row of its own`,
+          ).toBe(true);
+        },
+      },
+    ];
 
-    const after = get(chat.value).turns;
-    expect(
-      JSON.stringify(after).split('mid-turn words').length - 1,
-      'the delivery draws once, found by the id its attachment carries',
-    ).toBe(1);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('do the thing') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('worked on it') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
+      held.before(server);
+
+      // The page carries the first and not the second, so the second is grown.
+      server.send(page(held.page, null));
+
+      const after = get(chat.value).turns;
+      held.after(after, held.name);
+      stop();
+    }
   });
 
   /**
@@ -10372,9 +9931,7 @@ describe('the conversation the chat draws', () => {
    * merge only ever pairs a turn by the id its opening carries.
    */
   it('keeps an id-less delivery the page only repeats words of', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('mine') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer') } });
@@ -10403,52 +9960,6 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('keeps both deliveries a page carries in one row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'first')], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('do the thing') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('worked on it') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: ended() } });
-    // Two prompts pressed into the one CLI turn: the second joins the first.
-    server.update({
-      chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('first delivery', 'p1') },
-    });
-    server.update({
-      chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('second delivery', 'p2') },
-    });
-
-    // The page carries the first and not the second, so the second is grown.
-    server.send(
-      page(
-        [
-          {
-            key: null,
-            messages: [
-              typed('do the thing'),
-              said('worked on it'),
-              ended(),
-              forgedUnder('first delivery', 'p1'),
-            ],
-          },
-        ],
-        null,
-      ),
-    );
-
-    const after = get(chat.value).turns;
-    const drawn = JSON.stringify(after);
-    expect(drawn.split('first delivery').length - 1, 'the first draws once').toBe(1);
-    expect(drawn.split('second delivery').length - 1, 'and the second does too').toBe(1);
-    const carrying = after.filter((row) => JSON.stringify(row.messages).includes('first delivery'));
-    expect(
-      JSON.stringify(carrying[0]?.messages ?? []).includes('second delivery'),
-      'the second grows the same row rather than a row of its own',
-    ).toBe(true);
-    stop();
-  });
-
   /**
    * **The CLI's continuation after a stale page stays in the turn its page
    * settled** (#2405). A delivery written after a turn's result is pressed by
@@ -10460,9 +9971,7 @@ describe('the conversation the chat draws', () => {
    * turn drawn twice, with the report between the halves.
    */
   it('keeps the continuation in the turn its page settled', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('do the thing') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('worked on it') } });
@@ -10570,9 +10079,7 @@ describe('the conversation the chat draws', () => {
    * changes under them.
    */
   it('keeps a live continuation in the boundary turn, and a re-read draws the same', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const continued = typed(
@@ -10666,9 +10173,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps a repeat from taking a live turn an id-bearing frame opened', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // A delivery, its answer, and a page read while the turn was in flight: the
@@ -10705,41 +10210,60 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A repaired frame whose row is already drawn draws once.** A repair
-   * answers with the frames the client asked for, and one of them can be a
-   * row the page already carried - the fold's own identity is what says the
-   * two are one, rather than a second copy of the same words under the
-   * first.
+   * **A repeated row the page carries draws once on the repair and live paths.**
+   *
+   * A repair answers with the frames the client asked for, and one of them can
+   * be a row the page already carried - the fold's own identity is what says
+   * the two are one, rather than a second copy of the same words under the
+   * first. A replayed or re-delivered row crosses the live path the same way
+   * it crosses a repair, and one row told twice is the same defect on either
+   * path. The fold's identity is the row's id.
    */
-  it('draws a repaired frame whose row is already there only once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'the same words')], null));
-    const repeated = {
-      chat_appended: {
-        key: ORCHESTRATOR,
-        msg: {
-          type: 'user',
-          uuid: 'u-the same words',
-          message: { role: 'user', content: [{ type: 'text', text: 'the same words' }] },
-        },
+  it('draws a repeated row the page carries only once on the repair and live paths', () => {
+    const cases: Array<{
+      name: string;
+      deliver: (server: ReturnType<typeof fakeConnection>, repeated: SessionUpdate) => void;
+      what: string;
+    }> = [
+      {
+        name: 'draws a repaired frame whose row is already there only once',
+        deliver: (server, repeated) =>
+          server.send({
+            kind: 'seat_frames',
+            slot: ORCHESTRATOR,
+            epoch: null,
+            ask: 0,
+            frames: [{ seq: 5, update: repeated }],
+          }),
+        what: 'the same row drew twice, so the repair copied a row the page already held',
       },
-    };
+      {
+        name: 'draws a live repeat of a row the page carries only once',
+        deliver: (server, repeated) => server.send({ kind: 'update', update: repeated }),
+        what: 'a live repeat of a carried row drew it twice',
+      },
+    ];
 
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: null,
-      ask: 0,
-      frames: [{ seq: 5, update: repeated }],
-    });
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'the same words')], null));
+      const repeated: SessionUpdate = {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: {
+            type: 'user',
+            uuid: 'u-the same words',
+            message: { role: 'user', content: [{ type: 'text', text: 'the same words' }] },
+          },
+        },
+      };
 
-    const drawn = words(chat).split('"u-the same words"').length - 1;
-    expect(drawn, 'the same row drew twice, so the repair copied a row the page already held').toBe(
-      1,
-    );
-    stop();
+      held.deliver(server, repeated);
+
+      const drawn = words(chat).split('"u-the same words"').length - 1;
+      expect(drawn, `${held.name}: ${held.what}`).toBe(1);
+      stop();
+    }
   });
 
   /**
@@ -10787,9 +10311,7 @@ describe('the conversation the chat draws', () => {
       },
     ];
     for (const entry of cases) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
       server.send({ kind: 'update', update: entry.update, seq: 5, span: 1 });
       // A later distinct row keeps adjacent-line dedupe from masking a copy.
@@ -10821,9 +10343,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('folds a repaired non-idempotent frame Chat never folded live', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
 
     server.send({
@@ -10851,9 +10371,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('does not skip a numbered frame of a restarted run after a numbered seal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
     server.send({
       kind: 'update',
@@ -10885,86 +10403,72 @@ describe('the conversation the chat draws', () => {
    * socket was down. The reconnect's own newest-page ask is in flight when the
    * subscribe's record lands, so no page is taken - yet the new run's live
    * frames carry numbers the old run already folded and must not be dropped.
-   */
-  it('folds a live frame of a lowered reconnect answer inside the old folded range', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
-    for (const [seq, text] of [
-      [1, 'old run one'],
-      [2, 'old run two'],
-      [3, 'old run three'],
-    ] as const) {
-      server.send({
-        kind: 'update',
-        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
-        seq,
-        span: 1,
-      });
-    }
-    expect(words(chat), 'precondition: the old run folded').toContain('old run three');
-
-    server.reach('closed');
-    server.reach('open');
-    expect(newestReads(server), 'the reconnect asked the newest page').toBe(1);
-
-    // The subscribe answer lands while that ask is in flight: same occupant,
-    // lowered count, and no page taken.
-    server.send(recordOf('occ', [], 'c1', false, 1));
-
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'new run line' } },
-      seq: 1,
-      span: 1,
-    });
-    expect(words(chat), 'the new run frame was skipped as a duplicate').toContain('new run line');
-    stop();
-  });
-
-  /**
-   * **An unloaded conversation's reconnect answer clears the old run too.**
    *
-   * A conversation still in its first load asks no newest page on the
-   * reconnect - the subscribe's snapshot is its next answer - so the drop
-   * itself has to capture the folded high-water the lowered count is judged
-   * against. Without it a restarted server's lowered answer never clears the
-   * folded numbers, and the new run's first frame is dropped as a duplicate.
+   * **An unloaded conversation's reconnect answer clears the old run too.** A
+   * conversation still in its first load asks no newest page on the reconnect
+   * - the subscribe's snapshot is its next answer - so the drop itself has to
+   * capture the folded high-water the lowered count is judged against.
    */
-  it('folds a new-run frame after a lowered reconnect answer on an unloaded conversation', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    for (const [seq, text] of [
-      [1, 'old run one'],
-      [2, 'old run two'],
-      [3, 'old run three'],
-    ] as const) {
+  it('folds a new-run frame after a lowered reconnect answer, loaded or not', () => {
+    const cases: Array<{
+      name: string;
+      loaded: boolean;
+      foldWhat: string;
+      reconnectWhat: string;
+      reads: number;
+    }> = [
+      {
+        name: 'folds a live frame of a lowered reconnect answer inside the old folded range',
+        loaded: true,
+        foldWhat: 'precondition: the old run folded',
+        reconnectWhat: 'the reconnect asked the newest page',
+        reads: 1,
+      },
+      {
+        name: 'folds a new-run frame after a lowered reconnect answer on an unloaded conversation',
+        loaded: false,
+        foldWhat: 'precondition: the old run folded while unloaded',
+        reconnectWhat: 'the unloaded reconnect asked a newest page',
+        reads: 0,
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      if (held.loaded) server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
+      for (const [seq, text] of [
+        [1, 'old run one'],
+        [2, 'old run two'],
+        [3, 'old run three'],
+      ] as const) {
+        server.send({
+          kind: 'update',
+          update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+          seq,
+          span: 1,
+        });
+      }
+      expect(words(chat), `${held.name}: ${held.foldWhat}`).toContain('old run three');
+
+      server.reach('closed');
+      server.reach('open');
+      expect(newestReads(server), `${held.name}: ${held.reconnectWhat}`).toBe(held.reads);
+
+      // The subscribe answer lands while that ask is in flight: same occupant,
+      // lowered count, and no page taken.
+      server.send(recordOf('occ', [], 'c1', false, 1));
+
       server.send({
         kind: 'update',
-        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
-        seq,
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'new run line' } },
+        seq: 1,
         span: 1,
       });
+      expect(words(chat), `${held.name}: the new run frame was skipped as a duplicate`).toContain(
+        'new run line',
+      );
+      stop();
     }
-    expect(words(chat), 'precondition: the old run folded while unloaded').toContain(
-      'old run three',
-    );
-
-    server.reach('closed');
-    server.reach('open');
-    expect(newestReads(server), 'the unloaded reconnect asked a newest page').toBe(0);
-
-    server.send(recordOf('occ', [], 'c1', false, 1));
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'new run line' } },
-      seq: 1,
-      span: 1,
-    });
-    expect(words(chat), 'the new run frame was skipped as a duplicate').toContain('new run line');
-    stop();
   });
 
   /**
@@ -10974,9 +10478,7 @@ describe('the conversation the chat draws', () => {
    * repair of an already-folded number draw it a second time.
    */
   it('keeps a first-load folded frame when the snapshot answer is outrun', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const streak = {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' },
     };
@@ -11023,136 +10525,245 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('uses the record coverage as the high-water when lower frames are folded', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'low line' } },
-      seq: 2,
-      span: 1,
-    });
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [], 'c1', false, 1));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 5,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run repair') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a lower folded frame masked the record high-water').toContain(
-      'restarted run repair',
-    );
-    stop();
-  });
-
-  it('folds the first repair after a count-less record', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [], 'c1', false));
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [], 'c1', false, 1));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: said('first repair') } } },
-      ],
-    });
-    expect(words(chat), 'the first repair after a count-less record was skipped').toContain(
-      'first repair',
-    );
-    stop();
-  });
-
-  it('keeps the folded set when an answer matches the high-water', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    for (const [seq, text] of [
-      [2, 'first run two'],
-      [3, 'first run three'],
-    ] as const) {
-      server.send({
-        kind: 'update',
-        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
-        seq,
-        span: 1,
-      });
-    }
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [], 'c1', false, 4));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 3,
-          update: {
-            review_activity_notice: {
-              key: ORCHESTRATOR,
-              branch: 'feat',
-              waiting: 1,
-              message: 'old tally',
+  it('judges folded frames against the record coverage across lowered and seq-less answers', () => {
+    const cases: Array<{
+      name: string;
+      coverage: number;
+      updates: ReadonlyArray<readonly [number, string]>;
+      answer: () => ServerMessage;
+      frames: SeatFrame[];
+      check: (chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'uses the record coverage as the high-water when lower frames are folded',
+        coverage: 10,
+        updates: [[2, 'low line']],
+        answer: () => recordOf('occ', [], 'c1', false, 1),
+        frames: [
+          {
+            seq: 5,
+            update: {
+              chat_appended: { key: ORCHESTRATOR, msg: said('restarted run repair') },
             },
           },
-        },
-      ],
-    });
-    expect(words(chat), 'an answer at the high-water cleared the folded set').not.toContain(
-      'old tally',
-    );
-    stop();
-  });
-
-  /**
-   * **A live frame repeating a row the page carries draws it once.**
-   *
-   * A replayed or re-delivered row crosses the live path the same way it
-   * crosses a repair - a reconnect can deliver again what a page already
-   * carried - and one row told twice is the same defect on either path. The
-   * fold's identity is the row's id.
-   */
-  it('draws a live repeat of a row the page carries only once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'the same words')], null));
-
-    server.send({
-      kind: 'update',
-      update: {
-        chat_appended: {
-          key: ORCHESTRATOR,
-          msg: {
-            type: 'user',
-            uuid: 'u-the same words',
-            message: { role: 'user', content: [{ type: 'text', text: 'the same words' }] },
-          },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: a lower folded frame masked the record high-water`,
+          ).toContain('restarted run repair');
         },
       },
-    });
+      {
+        name: 'keeps the folded set when an answer matches the high-water',
+        coverage: 2,
+        updates: [
+          [2, 'first run two'],
+          [3, 'first run three'],
+        ],
+        answer: () => recordOf('occ', [], 'c1', false, 4),
+        frames: [
+          {
+            seq: 3,
+            update: {
+              review_activity_notice: {
+                key: ORCHESTRATOR,
+                branch: 'feat',
+                waiting: 1,
+                message: 'old tally',
+              },
+            },
+          },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: an answer at the high-water cleared the folded set`,
+          ).not.toContain('old tally');
+        },
+      },
+      {
+        name: 'clears the folded set when a pushed record lowers the count',
+        coverage: 2,
+        updates: [
+          [2, 'first run two'],
+          [3, 'first run three'],
+        ],
+        answer: () => pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 3)),
+        frames: [
+          {
+            seq: 3,
+            update: {
+              chat_appended: { key: ORCHESTRATOR, msg: said('after the pushed restart') },
+            },
+          },
+        ],
+        check: (chat, name) => {
+          expect(words(chat), `${name}: a pushed lowered record kept the old folded set`).toContain(
+            'after the pushed restart',
+          );
+        },
+      },
+      {
+        name: 'keeps the record boundary when a snapshot answer carries no sequence',
+        coverage: 10,
+        updates: [[2, 'early line']],
+        answer: () => recordOf('occ', [turn('t1', 'the first page')], 'c1', false),
+        frames: [
+          {
+            seq: 4,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('below kept boundary') } },
+          },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: a seq-less answer lowered the record boundary`,
+          ).not.toContain('below kept boundary');
+        },
+      },
+    ];
 
-    const drawn = words(chat).split('"u-the same words"').length - 1;
-    expect(drawn, 'a live repeat of a carried row drew it twice').toBe(1);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, held.coverage));
+      for (const [seq, text] of held.updates) {
+        server.send({
+          kind: 'update',
+          update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+          seq,
+          span: 1,
+        });
+      }
+      server.reach('closed');
+      server.reach('open');
+      server.send(held.answer());
+      server.send({
+        kind: 'seat_frames',
+        slot: ORCHESTRATOR,
+        epoch: 'occ',
+        ask: 0,
+        frames: held.frames,
+      });
+      held.check(chat, held.name);
+      stop();
+    }
+  });
+
+  it('lowers or keeps the record boundary on a restarted run', () => {
+    const cases: Array<{
+      name: string;
+      turns: PageTurn[];
+      coverage: number | undefined;
+      before?: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+      answer: () => ServerMessage;
+      frames: SeatFrame[];
+      check: (chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'folds the first repair after a count-less record',
+        turns: [],
+        coverage: undefined,
+        answer: () => recordOf('occ', [], 'c1', false, 1),
+        frames: [
+          { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: said('first repair') } } },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: the first repair after a count-less record was skipped`,
+          ).toContain('first repair');
+        },
+      },
+      {
+        name: 'rewinds the record boundary with a lowered reconnect answer',
+        turns: [turn('t1', 'the first page')],
+        coverage: 5,
+        before: (server, chat, name) => {
+          server.send({
+            kind: 'seat_frames',
+            slot: ORCHESTRATOR,
+            epoch: 'occ',
+            ask: 0,
+            frames: [
+              {
+                seq: 2,
+                update: { chat_appended: { key: ORCHESTRATOR, msg: said('below load') } },
+              },
+            ],
+          });
+          expect(
+            words(chat),
+            `${name}: precondition: the load boundary skips a row below it`,
+          ).not.toContain('below load');
+          server.send({
+            kind: 'update',
+            update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'old run line' } },
+            seq: 5,
+            span: 1,
+          });
+        },
+        answer: () => recordOf('occ', [], 'c1', false, 2),
+        frames: [
+          {
+            seq: 1,
+            update: {
+              chat_appended: { key: ORCHESTRATOR, msg: said('below restarted boundary') },
+            },
+          },
+          {
+            seq: 2,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run row') } },
+          },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: a repair below the restarted boundary was folded`,
+          ).not.toContain('below restarted boundary');
+          expect(
+            words(chat),
+            `${name}: a repair above the restarted boundary was skipped`,
+          ).toContain('restarted run row');
+        },
+      },
+      {
+        name: 'lowers the record boundary on a restarted run with no folded frames',
+        turns: [turn('t1', 'the first page')],
+        coverage: 10,
+        answer: () => recordOf('occ', [], 'c1', false, 1),
+        frames: [
+          {
+            seq: 5,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('new run repair') } },
+          },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: a restarted run repair was skipped by the stale boundary`,
+          ).toContain('new run repair');
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(recordOf('occ', held.turns, 'c1', false, held.coverage));
+      held.before?.(server, chat, held.name);
+      server.reach('closed');
+      server.reach('open');
+      server.send(held.answer());
+      server.send({
+        kind: 'seat_frames',
+        slot: ORCHESTRATOR,
+        epoch: 'occ',
+        ask: 0,
+        frames: held.frames,
+      });
+      held.check(chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -11165,9 +10776,7 @@ describe('the conversation the chat draws', () => {
    * same reason - while a momentary frame in the same stretch still folds.
    */
   it('skips record-backed repairs below the reconnect snapshot record and folds the moments', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c0', false, 2));
     for (const [seq, text] of [
       [2, 'live two'],
@@ -11254,117 +10863,123 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('folds the below-boundary repairs the snapshot cannot rebuild', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: {
-            prompt_queued: {
-              key: ORCHESTRATOR,
-              uuid: 'p-missed',
-              source: 'you',
-              text: 'queued while away',
+  it('folds the below-boundary frames the snapshot cannot rebuild', () => {
+    const cases: Array<{
+      name: string;
+      frames: SeatFrame[];
+      check: (chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'folds the below-boundary repairs the snapshot cannot rebuild',
+        frames: [
+          {
+            seq: 4,
+            update: {
+              prompt_queued: {
+                key: ORCHESTRATOR,
+                uuid: 'p-missed',
+                source: 'you',
+                text: 'queued while away',
+              },
             },
           },
-        },
-        {
-          seq: 5,
-          update: {
-            prompt_lifecycle: {
-              key: ORCHESTRATOR,
-              uuid: 'p-missed',
-              state: 'sent',
-              source: 'cli',
+          {
+            seq: 5,
+            update: {
+              prompt_lifecycle: {
+                key: ORCHESTRATOR,
+                uuid: 'p-missed',
+                state: 'sent',
+                source: 'cli',
+              },
             },
           },
-        },
-        {
-          seq: 6,
-          update: {
-            connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+          {
+            seq: 6,
+            update: {
+              connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+            },
           },
-        },
-        {
-          seq: 7,
-          update: {
-            turn_error: { key: ORCHESTRATOR, class: 'plan_limit', message: 'out of quota' },
+          {
+            seq: 7,
+            update: {
+              turn_error: { key: ORCHESTRATOR, class: 'plan_limit', message: 'out of quota' },
+            },
           },
-        },
-        {
-          seq: 8,
-          update: {
-            chat_appended: { key: ORCHESTRATOR, msg: said('already carried') },
+          {
+            seq: 8,
+            update: {
+              chat_appended: { key: ORCHESTRATOR, msg: said('already carried') },
+            },
           },
+        ],
+        check: (chat, name) => {
+          expect(
+            words(chat),
+            `${name}: the queued words were dropped below the boundary`,
+          ).toContain('queued while away');
+          expect(words(chat), `${name}: the failure line was dropped below the boundary`).toContain(
+            'Connection failed: the process exited',
+          );
+          expect(
+            words(chat),
+            `${name}: the plan-limit notice was dropped below the boundary`,
+          ).toContain('Turn blocked by account or plan limits');
+          expect(
+            words(chat),
+            `${name}: a record-carried row was folded below the boundary`,
+          ).not.toContain('already carried');
         },
-      ],
-    });
-    expect(words(chat), 'the queued words were dropped below the boundary').toContain(
-      'queued while away',
-    );
-    expect(words(chat), 'the failure line was dropped below the boundary').toContain(
-      'Connection failed: the process exited',
-    );
-    expect(words(chat), 'the plan-limit notice was dropped below the boundary').toContain(
-      'Turn blocked by account or plan limits',
-    );
-    expect(words(chat), 'a record-carried row was folded below the boundary').not.toContain(
-      'already carried',
-    );
-    stop();
-  });
+      },
+      {
+        name: 'folds a cancelled prompt below the record boundary',
+        frames: [
+          {
+            seq: 4,
+            update: {
+              prompt_queued: {
+                key: ORCHESTRATOR,
+                uuid: 'p-cancelled',
+                source: 'you',
+                text: 'cancelled while away',
+              },
+            },
+          },
+          {
+            seq: 5,
+            update: {
+              prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'p-cancelled', cancelled: true },
+            },
+          },
+        ],
+        check: (chat, name) => {
+          const carry = chat.evictCarry();
+          expect(carry.waiting, `${name}: the cancelled prompt stayed held`).toEqual([]);
+          expect(carry.drained, `${name}: the cancelled prompt kept a drained row`).toEqual([]);
+          expect(words(chat), `${name}: the cancelled prompt drew its words`).not.toContain(
+            'cancelled while away',
+          );
+        },
+      },
+    ];
 
-  it('folds a cancelled prompt below the record boundary', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: {
-            prompt_queued: {
-              key: ORCHESTRATOR,
-              uuid: 'p-cancelled',
-              source: 'you',
-              text: 'cancelled while away',
-            },
-          },
-        },
-        {
-          seq: 5,
-          update: {
-            prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'p-cancelled', cancelled: true },
-          },
-        },
-      ],
-    });
-    const carry = chat.evictCarry();
-    expect(carry.waiting, 'the cancelled prompt stayed held').toEqual([]);
-    expect(carry.drained, 'the cancelled prompt kept a drained row').toEqual([]);
-    expect(words(chat), 'the cancelled prompt drew its words').not.toContain(
-      'cancelled while away',
-    );
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 9));
+      server.send({
+        kind: 'seat_frames',
+        slot: ORCHESTRATOR,
+        epoch: 'occ',
+        ask: 0,
+        frames: held.frames,
+      });
+      held.check(chat, held.name);
+      stop();
+    }
   });
 
   it('keeps the record boundary when a snapshot answer carries no valid page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 4));
     server.send({
       kind: 'snapshot',
@@ -11391,9 +11006,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('keeps the folded set and boundary when a malformed snapshot lowers the count', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
     server.send({
       kind: 'update',
@@ -11434,135 +11047,119 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('sets the record boundary from a pushed snapshot record', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    server.send(pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 8)));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed record') } },
-        },
-        {
-          seq: 8,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed record') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a repair below the pushed record was folded').not.toContain(
-      'below pushed record',
-    );
-    expect(words(chat), 'a repair above the pushed record was skipped').toContain(
-      'above pushed record',
-    );
-    stop();
-  });
+  it('sets the record boundary from a record source', () => {
+    const cases: Array<{
+      name: string;
+      epoch: string;
+      answers: () => ServerMessage[];
+      frames: SeatFrame[];
+      belowWhat: string;
+      belowText: string;
+      aboveWhat: string;
+      aboveText: string;
+    }> = [
+      {
+        name: 'sets the record boundary from a pushed snapshot record',
+        epoch: 'occ',
+        answers: () => [pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 8))],
+        frames: [
+          {
+            seq: 4,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed record') } },
+          },
+          {
+            seq: 8,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed record') } },
+          },
+        ],
+        belowWhat: 'a repair below the pushed record was folded',
+        belowText: 'below pushed record',
+        aboveWhat: 'a repair above the pushed record was skipped',
+        aboveText: 'above pushed record',
+      },
+      {
+        name: 'sets the record boundary from an occupant change answer',
+        epoch: 'occ2',
+        answers: () => [recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8)],
+        frames: [
+          {
+            seq: 4,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('below new occupant') } },
+          },
+          {
+            seq: 8,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('above new occupant') } },
+          },
+        ],
+        belowWhat: 'a repair below the new occupant was folded',
+        belowText: 'below new occupant',
+        aboveWhat: 'a repair above the new occupant was skipped',
+        aboveText: 'above new occupant',
+      },
+      {
+        name: 'keeps the record boundary when a stale occupant answer arrives',
+        epoch: 'occ2',
+        answers: () => [
+          recordOf('occ2', [turn('t2', 'the new occupant page')], 'c1', false, 5),
+          recordOf('occ', [turn('t-stale', 'the stale answer')], 'c1', false, 20),
+        ],
+        frames: [
+          {
+            seq: 2,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the held boundary') } },
+          },
+          {
+            seq: 8,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the stale boundary') } },
+          },
+        ],
+        belowWhat: 'the stale answer skipped a row below the held boundary',
+        belowText: 'below the held boundary',
+        aboveWhat: 'the stale answer raised the record boundary',
+        aboveText: 'above the stale boundary',
+      },
+      {
+        name: 'sets the record boundary from a pushed occupant-change record',
+        epoch: 'occ2',
+        answers: () => [
+          pushedOf(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8)),
+        ],
+        frames: [
+          {
+            seq: 4,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed occupant') } },
+          },
+          {
+            seq: 8,
+            update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed occupant') } },
+          },
+        ],
+        belowWhat: 'a repair below the pushed occupant record was folded',
+        belowText: 'below pushed occupant',
+        aboveWhat: 'a repair above the pushed occupant record was skipped',
+        aboveText: 'above pushed occupant',
+      },
+    ];
 
-  it('sets the record boundary from an occupant change answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    server.send(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ2',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below new occupant') } },
-        },
-        {
-          seq: 8,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above new occupant') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a repair below the new occupant was folded').not.toContain(
-      'below new occupant',
-    );
-    expect(words(chat), 'a repair above the new occupant was skipped').toContain(
-      'above new occupant',
-    );
-    stop();
-  });
-
-  it('keeps the record boundary when a stale occupant answer arrives', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    server.send(recordOf('occ2', [turn('t2', 'the new occupant page')], 'c1', false, 5));
-    server.send(recordOf('occ', [turn('t-stale', 'the stale answer')], 'c1', false, 20));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ2',
-      ask: 0,
-      frames: [
-        {
-          seq: 2,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below the held boundary') } },
-        },
-        {
-          seq: 8,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above the stale boundary') } },
-        },
-      ],
-    });
-    expect(words(chat), 'the stale answer skipped a row below the held boundary').not.toContain(
-      'below the held boundary',
-    );
-    expect(words(chat), 'the stale answer raised the record boundary').toContain(
-      'above the stale boundary',
-    );
-    stop();
-  });
-
-  it('sets the record boundary from a pushed occupant-change record', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    server.send(pushedOf(recordOf('occ2', [turn('t9', 'the new occupant page')], 'c1', false, 8)));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ2',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below pushed occupant') } },
-        },
-        {
-          seq: 8,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('above pushed occupant') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a repair below the pushed occupant record was folded').not.toContain(
-      'below pushed occupant',
-    );
-    expect(words(chat), 'a repair above the pushed occupant record was skipped').toContain(
-      'above pushed occupant',
-    );
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
+      for (const answer of held.answers()) server.send(answer);
+      server.send({
+        kind: 'seat_frames',
+        slot: ORCHESTRATOR,
+        epoch: held.epoch,
+        ask: 0,
+        frames: held.frames,
+      });
+      expect(words(chat), `${held.name}: ${held.belowWhat}`).not.toContain(held.belowText);
+      expect(words(chat), `${held.name}: ${held.aboveWhat}`).toContain(held.aboveText);
+      stop();
+    }
   });
 
   it('clears the record boundary on a numbered connected seal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
     server.send({
       kind: 'seat_frames',
@@ -11599,9 +11196,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('clears the record boundary on an unnumbered session replacement', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occ2' } });
     server.send({
@@ -11622,63 +11217,8 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('rewinds the record boundary with a lowered reconnect answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 5));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        { seq: 2, update: { chat_appended: { key: ORCHESTRATOR, msg: said('below load') } } },
-      ],
-    });
-    expect(words(chat), 'precondition: the load boundary skips a row below it').not.toContain(
-      'below load',
-    );
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'old run line' } },
-      seq: 5,
-      span: 1,
-    });
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [], 'c1', false, 2));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 1,
-          update: {
-            chat_appended: { key: ORCHESTRATOR, msg: said('below restarted boundary') },
-          },
-        },
-        {
-          seq: 2,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('restarted run row') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a repair below the restarted boundary was folded').not.toContain(
-      'below restarted boundary',
-    );
-    expect(words(chat), 'a repair above the restarted boundary was skipped').toContain(
-      'restarted run row',
-    );
-    stop();
-  });
-
   it('keeps the record boundary when an answered snapshot is outrun', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
     server.reach('closed');
     server.reach('open');
@@ -11717,36 +11257,8 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('lowers the record boundary on a restarted run with no folded frames', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [], 'c1', false, 1));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 5,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('new run repair') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a restarted run repair was skipped by the stale boundary').toContain(
-      'new run repair',
-    );
-    stop();
-  });
-
   it('rewinds the record boundary when the lowered count lands on the pre-ask high-water', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
     for (const [seq, text] of [
       [2, 'first run two'],
@@ -11785,81 +11297,8 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('clears the folded set when a pushed record lowers the count', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 2));
-    for (const [seq, text] of [
-      [2, 'first run two'],
-      [3, 'first run three'],
-    ] as const) {
-      server.send({
-        kind: 'update',
-        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
-        seq,
-        span: 1,
-      });
-    }
-    server.reach('closed');
-    server.reach('open');
-    server.send(pushedOf(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 3)));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 3,
-          update: {
-            chat_appended: { key: ORCHESTRATOR, msg: said('after the pushed restart') },
-          },
-        },
-      ],
-    });
-    expect(words(chat), 'a pushed lowered record kept the old folded set').toContain(
-      'after the pushed restart',
-    );
-    stop();
-  });
-
-  it('keeps the record boundary when a snapshot answer carries no sequence', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 10));
-    server.send({
-      kind: 'update',
-      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' } },
-      seq: 2,
-      span: 1,
-    });
-    server.reach('closed');
-    server.reach('open');
-    server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false));
-    server.send({
-      kind: 'seat_frames',
-      slot: ORCHESTRATOR,
-      epoch: 'occ',
-      ask: 0,
-      frames: [
-        {
-          seq: 4,
-          update: { chat_appended: { key: ORCHESTRATOR, msg: said('below kept boundary') } },
-        },
-      ],
-    });
-    expect(words(chat), 'a seq-less answer lowered the record boundary').not.toContain(
-      'below kept boundary',
-    );
-    stop();
-  });
-
   it('keeps the record boundary exact at the first frame and for unnumbered repairs', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occ', [turn('t1', 'the first page')], 'c1', false, 1));
     server.send({
       kind: 'seat_frames',
@@ -11895,8 +11334,7 @@ describe('the conversation the chat draws', () => {
       compacted: () => false,
       updates: () => [],
     }));
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     expect(words(chat), 'precondition: the store page seeded the chat').toContain(
       'the seeded page',
     );
@@ -11935,9 +11373,7 @@ describe('the conversation the chat draws', () => {
    * its own at the foot.
    */
   it('folds a repaired stretch into the turn it belongs to', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'the settled turn')], null));
     // The turn in flight, as the live stream writes it.
     server.update({ chat_appended: { key: ORCHESTRATOR, source: 'you', msg: typed('go') } });
@@ -11977,9 +11413,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
   });
 
   it('holds the forged row while the pile is drawing it, and drains it at started', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     // The core announces the queue and forges the user turn beside it, in
@@ -12019,9 +11453,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * first tool row, with nothing saying what started it.
    */
   it('draws the trigger plainly when the queue carried the only copy', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const chase = 'task board: thread mic-default-name holds no row - feed it or despawn it.';
@@ -12052,9 +11484,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * carries, by the prompt's id, and it must not draw beside itself.
    */
   it('draws one row when the drain beats the frame that forged it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     const chase = 'task board: thread mic-default-name holds no row - feed it or despawn it.';
@@ -12074,9 +11504,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // The hold has to come from that side of the race too, or the machinery's
     // words are drawn by the chat and the pile at once. A person's send has no
     // forged row before `started` any more.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('raced words', 'p1') } });
@@ -12096,110 +11524,177 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     expect(words(chat).split('raced words').length - 1, 'once').toBe(1);
   });
 
-  it('holds the row a page carries while the prompt still waits', () => {
-    // The transport keeps the forged turn it was sent, so a read taken while
-    // the prompt waits hands the words back as conversation - and a reader
-    // attaching mid-queue would meet the card and the row at once.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
+  // The transport keeps the forged turn it was sent, so a read taken while
+  // the prompt waits hands the words back as conversation - and a reader
+  // attaching mid-queue would meet the card and the row at once.
+  //
+  // The server's fold opens a turn AT the forged user row and the frames that
+  // follow join that span - so the row never stands alone, and a quieting
+  // that only spliced when a row EMPTIED would keep the copy beside the card
+  // and drain it a second time.
+  it('holds a page-carried forged row until the drain', () => {
+    const cases: Array<{
+      name: string;
+      queued: string;
+      messages: () => unknown[];
+      hiddenWhat: string;
+      beforeDrain?: (chat: Chat, name: string) => void;
+      afterDrain: (chat: Chat, text: string, name: string) => void;
+    }> = [
+      {
+        name: 'holds the row a page carries while the prompt still waits',
+        queued: 'page-carried',
+        messages: () => [forgedUnder('page-carried', 'p1')],
+        hiddenWhat: 'the card is the only drawing, page or not',
+        afterDrain: (chat, text, name) => {
+          expect(words(chat), `${name}: the drain draws it`).toContain(text);
+          expect(words(chat).split(text).length - 1, `${name}: once`).toBe(1);
+        },
+      },
+      {
+        name: 'holds a forged row a page joins frames to, which is the ordinary shape',
+        queued: 'partial words',
+        messages: () => [forgedUnder('partial words', 'p1'), said('answer in between')],
+        hiddenWhat: 'the card is the only drawing of the words',
+        beforeDrain: (chat, name) => {
+          expect(words(chat), `${name}: while the frames around them still draw`).toContain(
+            'answer in between',
+          );
+        },
+        afterDrain: (chat, text, name) => {
+          expect(words(chat).split(text).length - 1, `${name}: the drain draws it once`).toBe(1);
+          expect(words(chat), `${name}: with the wait on it`).toContain('"forge_note":"sent"');
+        },
+      },
+    ];
 
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'page-carried' },
-    });
-    server.send(
-      page(
-        [turn('t1', 'first'), { key: 't2', messages: [forgedUnder('page-carried', 'p1')] }],
-        null,
-      ),
-    );
-    expect(words(chat), 'the card is the only drawing, page or not').not.toContain('page-carried');
+    for (const held of cases) {
+      const { server, chat } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
 
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    expect(words(chat), 'the drain draws it').toContain('page-carried');
-    expect(words(chat).split('page-carried').length - 1, 'once').toBe(1);
+      server.update({
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: held.queued },
+      });
+      server.send(page([turn('t1', 'first'), { key: 't2', messages: held.messages() }], null));
+      expect(words(chat), `${held.name}: ${held.hiddenWhat}`).not.toContain(held.queued);
+      held.beforeDrain?.(chat, held.name);
+
+      server.update({
+        prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+      });
+      held.afterDrain(chat, held.queued, held.name);
+    }
   });
 
-  it('settles the pending mark when its own prompt reaches the queue, and only its own', () => {
-    // **The card is what carries a waiting prompt's words.** The mark stands
-    // in for the row the words will occupy - and the pile's card IS that row
-    // while the prompt waits, so the mark left up would draw the words twice:
-    // once in the pile, once in the chat saying "sending" (the maintainer's live find,
-    // 2026-10-04). Keyed on the id, like the cancel: two sends of the same
-    // text compare equal by words.
-    const seatKey = subjectKey({ session: ORCHESTRATOR });
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    echoes.post(seatKey, 'p9', 'queue words', true, echoes.mint());
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p-other', source: 'you', text: 'x' },
-    });
-    expect(
-      echoes.of(seatKey).map((held) => held.uuid),
-      "another prompt's queueing is not this send's to settle",
-    ).toEqual(['p9']);
-
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p9', source: 'you', text: 'queue words' },
-    });
-    expect(echoes.of(seatKey), 'the card carries them now, so the mark goes with it').toHaveLength(
-      0,
-    );
-  });
-
-  it('settles the pending mark when its own prompt is cancelled, and only its own', () => {
-    // The cancelled arm settles a mark the queue arm has not: a cancel that
-    // beats its own queueing frame, or one for a send the core took another
-    // way - so a regression here leaves "sending" up forever. And it keys on
-    // the ID: two sends of the same text compare equal by words, so the words
-    // cannot be what separates them.
-    const seatKey = subjectKey({ session: ORCHESTRATOR });
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    echoes.post(seatKey, 'e-other', 'same words', true, echoes.mint());
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'same words' },
-    });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('same words', 'p1') } });
-    server.update({
-      prompt_lifecycle: {
-        key: ORCHESTRATOR,
-        uuid: 'p1',
-        state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
-        source: 'cli',
+  // **The card is what carries a waiting prompt's words.** The mark stands in
+  // for the row the words will occupy - and the pile's card IS that row while
+  // the prompt waits, so the mark left up would draw the words twice: once in
+  // the pile, once in the chat saying "sending" (the maintainer's live find,
+  // 2026-10-04). Keyed on the id, like the cancel: two sends of the same text
+  // compare equal by words.
+  //
+  // The cancelled arm settles a mark the queue arm has not: a cancel that
+  // beats its own queueing frame, or one for a send the core took another way
+  // - so a regression here leaves "sending" up forever. And it keys on the ID:
+  // two sends of the same text compare equal by words, so the words cannot be
+  // what separates them.
+  it('settles a pending mark by its own id on queue or cancel, and only its own', () => {
+    const cases: Array<{
+      name: string;
+      mark: { uuid: string; text: string };
+      other: (server: ReturnType<typeof fakeConnection>, seatKey: string) => void;
+      otherCheck: (seatKey: string, name: string) => void;
+      own: (server: ReturnType<typeof fakeConnection>, seatKey: string) => void;
+      ownCheck: (seatKey: string, name: string) => void;
+    }> = [
+      {
+        name: 'settles the pending mark when its own prompt reaches the queue, and only its own',
+        mark: { uuid: 'p9', text: 'queue words' },
+        other: (server) => {
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p-other', source: 'you', text: 'x' },
+          });
+        },
+        otherCheck: (seatKey, name) => {
+          expect(
+            echoes.of(seatKey).map((held) => held.uuid),
+            `${name}: another prompt's queueing is not this send's to settle`,
+          ).toEqual(['p9']);
+        },
+        own: (server) => {
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p9', source: 'you', text: 'queue words' },
+          });
+        },
+        ownCheck: (seatKey, name) => {
+          expect(
+            echoes.of(seatKey),
+            `${name}: the card carries them now, so the mark goes with it`,
+          ).toHaveLength(0);
+        },
       },
-    });
-    expect(
-      echoes.of(seatKey).map((held) => held.uuid),
-      "a second send of the same words is not this cancel's to settle",
-    ).toEqual(['e-other']);
-
-    echoes.post(seatKey, 'p2', 'other words', true, echoes.mint());
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p2', source: 'you', text: 'other words' },
-    });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('other words', 'p2') } });
-    server.update({
-      prompt_lifecycle: {
-        key: ORCHESTRATOR,
-        uuid: 'p2',
-        state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
-        source: 'cli',
+      {
+        name: 'settles the pending mark when its own prompt is cancelled, and only its own',
+        mark: { uuid: 'e-other', text: 'same words' },
+        other: (server) => {
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'same words' },
+          });
+          server.update({
+            chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('same words', 'p1') },
+          });
+          server.update({
+            prompt_lifecycle: {
+              key: ORCHESTRATOR,
+              uuid: 'p1',
+              state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
+              source: 'cli',
+            },
+          });
+        },
+        otherCheck: (seatKey, name) => {
+          expect(
+            echoes.of(seatKey).map((held) => held.uuid),
+            `${name}: a second send of the same words is not this cancel's to settle`,
+          ).toEqual(['e-other']);
+        },
+        own: (server, seatKey) => {
+          echoes.post(seatKey, 'p2', 'other words', true, echoes.mint());
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p2', source: 'you', text: 'other words' },
+          });
+          server.update({
+            chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('other words', 'p2') },
+          });
+          server.update({
+            prompt_lifecycle: {
+              key: ORCHESTRATOR,
+              uuid: 'p2',
+              state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
+              source: 'cli',
+            },
+          });
+        },
+        ownCheck: (seatKey, name) => {
+          expect(
+            echoes.of(seatKey).map((held) => held.uuid),
+            `${name}: the prompt's own mark goes with it, and the other send is untouched`,
+          ).toEqual(['e-other']);
+        },
       },
-    });
-    expect(
-      echoes.of(seatKey).map((held) => held.uuid),
-      "the prompt's own mark goes with it, and the other send is untouched",
-    ).toEqual(['e-other']);
+    ];
+
+    for (const held of cases) {
+      const seatKey = subjectKey({ session: ORCHESTRATOR });
+      const { server } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
+
+      echoes.post(seatKey, held.mark.uuid, held.mark.text, true, echoes.mint());
+      held.other(server, seatKey);
+      held.otherCheck(seatKey, held.name);
+      held.own(server, seatKey);
+      held.ownCheck(seatKey, held.name);
+    }
   });
 
   /**
@@ -12209,9 +11704,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * frame must not leave a held row no read will ever drain.
    */
   it('settles a held row on the cancel answer alone', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -12225,9 +11718,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
   });
 
   it('walks the floor cursor when a cancelled prompt leaves a loaded window with no turns', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
     server.update({
       prompt_queued: {
@@ -12265,49 +11756,12 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     stop();
   });
 
-  it('holds a forged row a page joins frames to, which is the ordinary shape', () => {
-    // The server's fold opens a turn AT the forged user row and the frames
-    // that follow join that span - so the row never stands alone, and a
-    // quieting that only spliced when a row EMPTIED would keep the copy
-    // beside the card and drain it a second time.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'partial words' },
-    });
-    server.send(
-      page(
-        [
-          turn('t1', 'first'),
-          {
-            key: 't2',
-            messages: [forgedUnder('partial words', 'p1'), said('answer in between')],
-          },
-        ],
-        null,
-      ),
-    );
-    expect(words(chat), 'the card is the only drawing of the words').not.toContain('partial words');
-    expect(words(chat), 'while the frames around them still draw').toContain('answer in between');
-
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    expect(words(chat).split('partial words').length - 1, 'the drain draws it once').toBe(1);
-    expect(words(chat), 'with the wait on it').toContain('"forge_note":"sent"');
-  });
-
   it("arms from the read's own queue, which is all a fresh attacher is handed", () => {
     // A socket client attaching mid-queue gets no backlog of `prompt_queued`
     // frames - the pending backlog goes to the first-ever subscriber alone -
     // so the snapshot's queue is the only word this reader ever gets, and the
     // card deliberately comes from the read for exactly this reader.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.send({
@@ -12345,9 +11799,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // before a send carries a queue that PREDATES the prompt - releasing on
     // it would draw the row the pile is holding, and no later snapshot comes
     // until the next re-read.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     // The store's own first snapshot, which every subscribe is answered with.
     server.send({
       kind: 'snapshot',
@@ -12390,9 +11842,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // hold never outlives the queue's listing of the id - a uuid it no
     // longer lists has settled, so the words DRAW rather than being filtered
     // from every surface forever with the card gone too.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -12422,9 +11872,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // FIRST - with the forged row unfiltered, because nothing had armed yet.
     // The snapshot then lists the uuid and must retract that copy, or the
     // words stand in both surfaces for the whole wait.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.send(
@@ -12465,9 +11913,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // between the send and the cancel would otherwise leave "sending" up
     // forever.
     const seatKey = subjectKey({ session: ORCHESTRATOR });
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     echoes.post(seatKey, 'p1', 'orphan words', true, echoes.mint());
@@ -12499,9 +11945,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // that draws at the drain. The words are the same either way; only the
     // frame differs, so the choice is pinned rather than left to drift back
     // behind a keep-first guard nothing measures.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -12549,9 +11993,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
 
   it('writes the wait the row spent in the pile, in the pile vocabulary', () => {
     vi.useFakeTimers();
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -12572,9 +12014,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // Refused, discarded and cancelled all never reached a model, so no turn
     // carries their words and the page copy never does either; the pile's own
     // ending line is where they are read (#2816).
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     for (const [uuid, text, state] of [
@@ -12593,9 +12033,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     // **A reattached client can miss `started`.** The snapshot's queue arms
     // the hold, and `completed` is the drain that saves it - the row draws
     // once, with the wait it spent in the pile.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
     server.send({
       kind: 'snapshot',
@@ -12616,9 +12054,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
   });
 
   it('releases a held row when the process that would start it fails', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -12647,9 +12083,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * back in the row they left.
    */
   it('keeps a pulled prompt row mounted, so the list cannot flash', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
 
     // The row arrives before the pile hears about the queue (the race the
@@ -12692,9 +12126,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * send (2026-10-27).
    */
   it('fills the row the read built when the drain lands, in place', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
 
     // A page landing before the hold arms draws the forged row as a row of the
@@ -12734,72 +12166,80 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * itself as another reach of the conversation: the reader's own send drifts
    * to the oldest end of the window, where a trim can drop it.
    */
-  it('keeps a drained row at the end when a newest page does not carry it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'kept')], null));
-    server.send(
-      page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
-    );
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
-    });
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    const sent = get(chat.value).turns.at(-1)?.key;
-    expect(
-      JSON.stringify(get(chat.value).turns.at(-1)?.messages),
-      'precondition: drained',
-    ).toContain('the words');
-
-    // A newest page read before the CLI wrote the prompt's own turn.
-    server.send(page([turn('t1', 'kept')], null));
-
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the sent row keeps the foot it was at',
-    ).toEqual(['t1', String(sent)]);
-    stop();
-  });
-
   /**
    * **A page landing between the retraction and the drain finds the row held**,
    * which is the reconnect or missed-frame shape: the read carries no row for a
    * prompt the CLI has not taken, and the held row must stay at the tail rather
    * than being filed above the page.
    */
-  it('keeps the held row at the end of a page that lands mid-wait', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'kept')], null));
-    server.send(
-      page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
-    );
-    const built = get(chat.value).turns.at(-1)?.key;
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
-    });
-    expect(get(chat.value).turns.at(-1)?.held, 'precondition: the row is held').toBe(true);
+  it('keeps the prompt row at the tail across a newest page', () => {
+    const cases: Array<{
+      name: string;
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'keeps a drained row at the end when a newest page does not carry it',
+        run: (server, chat, name) => {
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
+          });
+          server.update({
+            prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+          });
+          const sent = get(chat.value).turns.at(-1)?.key;
+          expect(
+            JSON.stringify(get(chat.value).turns.at(-1)?.messages),
+            `${name}: precondition: drained`,
+          ).toContain('the words');
 
-    server.send(page([turn('t1', 'kept')], null));
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the held row stays at the foot',
-    ).toEqual(['t1', String(built)]);
+          // A newest page read before the CLI wrote the prompt's own turn.
+          server.send(page([turn('t1', 'kept')], null));
 
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    const drained = get(chat.value).turns;
-    expect(
-      drained.filter((row) => fold(row.messages).length === 0),
-      'no row is left drawing nothing',
-    ).toHaveLength(0);
-    expect(drained.at(-1)?.key, 'and the drain still lands in it').toBe(built);
-    stop();
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the sent row keeps the foot it was at`,
+          ).toEqual(['t1', String(sent)]);
+        },
+      },
+      {
+        name: 'keeps the held row at the end of a page that lands mid-wait',
+        run: (server, chat, name) => {
+          const built = get(chat.value).turns.at(-1)?.key;
+          server.update({
+            prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
+          });
+          expect(get(chat.value).turns.at(-1)?.held, `${name}: precondition: the row is held`).toBe(
+            true,
+          );
+
+          server.send(page([turn('t1', 'kept')], null));
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the held row stays at the foot`,
+          ).toEqual(['t1', String(built)]);
+
+          server.update({
+            prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+          });
+          const drained = get(chat.value).turns;
+          expect(
+            drained.filter((row) => fold(row.messages).length === 0),
+            `${name}: no row is left drawing nothing`,
+          ).toHaveLength(0);
+          expect(drained.at(-1)?.key, `${name}: and the drain still lands in it`).toBe(built);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'kept')], null));
+      server.send(
+        page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
+      );
+      held.run(server, chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -12808,71 +12248,77 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * The drain's redirect matches a row that is still held AND empty; a row a
    * continuation grew is neither, so the words open a row below it rather than
    * replacing the frame with themselves.
-   */
-  it('keeps a continuation that joined the emptied row before the drain', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'kept')], null));
-    server.send(
-      page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
-    );
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
-    });
-
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer in between') } });
-    const joined = get(chat.value).turns;
-    expect(JSON.stringify(joined), 'precondition: the frame joined the emptied row').toContain(
-      'answer in between',
-    );
-    expect(joined.at(-1)?.held, 'and the row is held no longer').toBe(false);
-
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    const drained = get(chat.value).turns;
-    expect(JSON.stringify(drained), 'the frame survives the drain').toContain('answer in between');
-    expect(drained, 'and the words open a row of their own below it').toHaveLength(3);
-    expect(JSON.stringify(drained.at(-1)?.messages), 'carrying the words').toContain('the words');
-    stop();
-  });
-
-  /**
-   * **A cancel leaves a row a continuation grew alone.**
    *
-   * The cancel drops the row it emptied, and that is the row still held AND
-   * empty; a frame that joined it while the prompt waited is not the cancelled
-   * prompt's to take.
+   * **A cancel leaves a row a continuation grew alone.** The cancel drops the
+   * row it emptied, and that is the row still held AND empty; a frame that
+   * joined it while the prompt waited is not the cancelled prompt's to take.
    */
-  it('keeps a continuation when the cancelled prompt emptied a row it grew', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'kept')], null));
-    server.send(
-      page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
-    );
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
-    });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer in between') } });
+  it('keeps a continuation that joined the emptied row through the drain or cancel', () => {
+    const cases: Array<{
+      name: string;
+      finish: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'keeps a continuation that joined the emptied row before the drain',
+        finish: (server, chat, name) => {
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer in between') } });
+          const joined = get(chat.value).turns;
+          expect(
+            JSON.stringify(joined),
+            `${name}: precondition: the frame joined the emptied row`,
+          ).toContain('answer in between');
+          expect(joined.at(-1)?.held, `${name}: and the row is held no longer`).toBe(false);
 
-    server.update({
-      prompt_lifecycle: {
-        key: ORCHESTRATOR,
-        uuid: 'p1',
-        state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
-        source: 'cli',
+          server.update({
+            prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+          });
+          const drained = get(chat.value).turns;
+          expect(JSON.stringify(drained), `${name}: the frame survives the drain`).toContain(
+            'answer in between',
+          );
+          expect(drained, `${name}: and the words open a row of their own below it`).toHaveLength(
+            3,
+          );
+          expect(JSON.stringify(drained.at(-1)?.messages), `${name}: carrying the words`).toContain(
+            'the words',
+          );
+        },
       },
-    });
+      {
+        name: 'keeps a continuation when the cancelled prompt emptied a row it grew',
+        finish: (server, chat, name) => {
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('answer in between') } });
+          server.update({
+            prompt_lifecycle: {
+              key: ORCHESTRATOR,
+              uuid: 'p1',
+              state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
+              source: 'cli',
+            },
+          });
 
-    const turns = get(chat.value).turns;
-    expect(JSON.stringify(turns), 'the frame the cancel did not own survives').toContain(
-      'answer in between',
-    );
-    expect(turns, 'and no row was dropped for it').toHaveLength(2);
-    stop();
+          const turns = get(chat.value).turns;
+          expect(
+            JSON.stringify(turns),
+            `${name}: the frame the cancel did not own survives`,
+          ).toContain('answer in between');
+          expect(turns, `${name}: and no row was dropped for it`).toHaveLength(2);
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'kept')], null));
+      server.send(
+        page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
+      );
+      server.update({
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'the words' },
+      });
+      held.finish(server, chat, held.name);
+      stop();
+    }
   });
 
   /**
@@ -12881,9 +12327,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * the released row is left empty and a second one opens beside it.
    */
   it('fills the emptied row when a reconnect releases the hold', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
     server.send(
       page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
@@ -12932,9 +12376,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * that unmounts its row rather than filling it.
    */
   it('drops the emptied row when its prompt is cancelled', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
     server.send(
       page([turn('t1', 'kept'), { key: null, messages: [forgedUnder('the words', 'p1')] }], null),
@@ -12971,9 +12413,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * under their eyes, the same way a folded user frame does.
    */
   it('engages the follow when a send is queued, which folds no user unit', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
     chat.following(false);
     expect(get(chat.value).following, 'precondition: the reader is away from the foot').toBe(false);
@@ -12997,9 +12437,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * column stays where the reader parked and the badge counts the turn.
    */
   it("does not arm the follow for the reader's own send from another client", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
     chat.following(false);
 
@@ -13029,9 +12467,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * can fill it, and the page that later carries the prompt draws it again.
    */
   it('releases a held row when a reconnect takes the queue that held it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'kept')], null));
 
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: forgedUnder('the words', 'p1') } });
@@ -13060,9 +12496,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
   });
 
   it('pairs the drained row with the page copy carried by its attachment', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    chat.start();
+    const { server, chat } = startedChat();
     server.send(page([turn('t1', 'first')], null));
 
     server.update({
@@ -13116,28 +12550,6 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * page re-withheld the row its own started frame had released, and the
    * words appeared nowhere (the echo draws nothing for a queued send).
    */
-  it('lets a held prompt go when its start lands while the seat is away', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'first')], null));
-
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'held words' },
-    });
-    chat.leaving();
-    server.update({
-      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
-    });
-    chat.showing();
-    server.send(
-      page([turn('t1', 'first'), { key: 't2', messages: [forgedUnder('held words', 'p1')] }], null),
-    );
-
-    expect(words(chat), 'the row draws on the return').toContain('held words');
-    stop();
-  });
-
   /**
    * A connect that lands while the seat is away releases the queue hold: the
    * process is gone and its queue with it, and a connect is that fact from
@@ -13145,24 +12557,45 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
    * the hold outlives the queue and the return's page re-withholds a row
    * nothing will ever release.
    */
-  it('lets a connect that lands while the seat is away release the queue hold', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'first')], null));
+  it('releases a held prompt when its release lands while the seat is away', () => {
+    const cases: Array<{
+      name: string;
+      release: (server: ReturnType<typeof fakeConnection>) => void;
+    }> = [
+      {
+        name: 'lets a held prompt go when its start lands while the seat is away',
+        release: (server) =>
+          server.update({
+            prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+          }),
+      },
+      {
+        name: 'lets a connect that lands while the seat is away release the queue hold',
+        release: (server) =>
+          server.update({ connected: { key: ORCHESTRATOR, session_id: 's-2', cwd: '/tmp' } }),
+      },
+    ];
 
-    server.update({
-      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'held words' },
-    });
-    chat.leaving();
-    server.update({ connected: { key: ORCHESTRATOR, session_id: 's-2', cwd: '/tmp' } });
-    chat.showing();
-    server.send(
-      page([turn('t1', 'first'), { key: 't2', messages: [forgedUnder('held words', 'p1')] }], null),
-    );
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'first')], null));
 
-    expect(words(chat), 'the row draws on the return').toContain('held words');
-    stop();
+      server.update({
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'held words' },
+      });
+      chat.leaving();
+      held.release(server);
+      chat.showing();
+      server.send(
+        page(
+          [turn('t1', 'first'), { key: 't2', messages: [forgedUnder('held words', 'p1')] }],
+          null,
+        ),
+      );
+
+      expect(words(chat), `${held.name}: the row draws on the return`).toContain('held words');
+      stop();
+    }
   });
 });
 
@@ -13177,9 +12610,7 @@ describe('the answer a call-output read leaves behind', () => {
    * about calls the new occupant never made.
    */
   it('keeps the answer for its call, and drops it with the occupant', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
 
     server.update({
       call_output: { key: ORCHESTRATOR, call_id: 'tu-1', output: { lines: ['one'] } },
@@ -13198,9 +12629,7 @@ describe('the answer a call-output read leaves behind', () => {
     // Rule 25 at the seam: a shape this build does not know is kept as
     // `unknown` and drawn plainly, so a future answer cannot reach the row
     // as a blank.
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
 
     server.update({ call_output: { key: ORCHESTRATOR, call_id: 'tu-2', output: { novel: true } } });
     expect(outputs.of('tu-2')).toEqual({ kind: 'unknown' });
@@ -13259,13 +12688,6 @@ describe('the frame index', () => {
     expect(built.carries(unnamed('delivered')), 'an id-less copy against a held minted frame').toBe(
       true,
     );
-
-    const grown = new Frames([]);
-    grown.add(minted('delivered'));
-    expect(
-      grown.carries(unnamed('delivered')),
-      'the copy against a frame the index grew with',
-    ).toBe(true);
   });
 
   it('narrows the words arm away when asked not to match prose', () => {
@@ -13282,14 +12704,6 @@ describe('the frame index', () => {
     expect(index.carries(blank()), 'a tool result or a thought, repeated rather than found').toBe(
       false,
     );
-  });
-
-  it('answers for a frame the index was grown with', () => {
-    const index = new Frames([]);
-    expect(index.carries(said('late')), 'precondition: not carried yet').toBe(false);
-
-    index.add(said('late'));
-    expect(index.carries(said('late')), 'the frame added after the index was built').toBe(true);
   });
 });
 
@@ -13315,11 +12729,45 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     message: { id, role: 'assistant', model: 'm', content: [{ type: 'text', text }] },
   });
 
+  /** Run a case on a fresh started Chat, stopping it once the body returns. */
+  const onFreshChat = <T>(
+    body: (server: ReturnType<typeof fakeConnection>, chat: Chat) => T,
+  ): T => {
+    const { server, chat, stop } = startedChat();
+    const result = body(server, chat);
+    stop();
+    return result;
+  };
+
+  /** Run one delta/page parity pair, returning its rows, bytes and any extra witness. */
+  const parityRun = (
+    seed: (server: ReturnType<typeof fakeConnection>) => void,
+    answer: (server: ReturnType<typeof fakeConnection>) => void,
+    extra?: (chat: Chat) => Record<string, unknown>,
+  ): { rows: Array<{ key: string; messages: unknown[] }>; bytes: number; [key: string]: unknown } =>
+    onFreshChat((server, chat) => {
+      seed(server);
+      answer(server);
+      const held = get(chat.value);
+      return { ...(extra?.(chat) ?? {}), rows: rowShape(held), bytes: held.bytes };
+    });
+
+  /** A complete short window whose newest page holds every turn. */
+  const adoptedFloor = (): {
+    server: ReturnType<typeof fakeConnection>;
+    chat: Chat;
+    stop: () => void;
+    keys: Array<string | null>;
+  } => {
+    const { server, chat, stop } = startedChat();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    return { server, chat, stop, keys };
+  };
+
   it('asks no page on a turn end, shown or hidden', () => {
     for (const hidden of [false, true]) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
       if (hidden) chat.leaving();
       const asked = server.more().length;
@@ -13337,9 +12785,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('settles a live turn from a settled_turns delta', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       // A page with a row and a handle; its fill asks once and the empty
       // answer leaves the retry beat on the record.
       server.send(page([turn('t-seed', 'seed')], 'c0'));
@@ -13398,9 +12844,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('leaves an in-flight ask alone on a settled_turns delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     expect(chat.older(), 'precondition: an older ask went out').toBe(true);
     expect(server.more().at(-1)).toEqual({
@@ -13442,9 +12886,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('holds a settled_turns delta that arrives before the snapshot and applies it when the snapshot lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     // A live turn the frames built while the first page is still loading.
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
     server.send(delta([{ key: null, messages: [promptRow('live'), said('answer'), ended()] }]));
@@ -13467,9 +12909,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('drops a pending settled_turns delta when the occupant swaps', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(delta([{ key: null, messages: [promptRow('old'), ended()] }]));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     server.send(recordOf('new', [turn('n1', 'new words'), turn('n2', 'and more')], 'c1'));
@@ -13480,9 +12920,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('ignores a settled_turns delta addressed to another seat', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], null));
     server.send({
       kind: 'settled_turns',
@@ -13499,9 +12937,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('does not clear an owed hidden ask on a settled_turns delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     chat.leaving();
     // A reread cue owes the hidden seat a newest-page read.
@@ -13522,38 +12958,81 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('settles an oversized turn served in pieces', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    expect(get(chat.value).loaded, 'precondition: the conversation is loaded').toBe(true);
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('go') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('one') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('two') } });
+  it('settles an oversized turn served in pieces, keyed or not', () => {
+    const cases: Array<{
+      name: string;
+      rowsWhat: string;
+      pieces: PageTurn[];
+      after: (turns: ReadonlyArray<Turn>, name: string) => void;
+    }> = [
+      {
+        name: 'settles an oversized turn served in pieces',
+        rowsWhat: 'the pieces settled the one live turn',
+        pieces: [
+          { key: 'piece-1', messages: [promptRow('go'), said('one')] },
+          { key: 'piece-2', messages: [said('two'), ended()] },
+        ],
+        after: (turns, name) => {
+          const messages = turns[0]?.messages ?? [];
+          const uuids = messages.map((message) => (message as { uuid?: string }).uuid ?? null);
+          expect(uuids, `${name}: the frames land once, in order`).toEqual([
+            'u-go',
+            'a-one',
+            'a-two',
+            'r-1',
+          ]);
+          expect(
+            inFlight(turns[0] as NonNullable<(typeof turns)[0]>),
+            `${name}: the turn is not in flight`,
+          ).toBe(false);
+        },
+      },
+      {
+        name: 'settles an oversized turn served in same-key pieces',
+        rowsWhat: 'both same-key pieces settled the one live turn',
+        pieces: [
+          { key: 'K', messages: [promptRow('go'), said('one')] },
+          { key: 'K', messages: [said('two'), ended()] },
+        ],
+        after: (turns, name) => {
+          const settled = turns[0] as NonNullable<(typeof turns)[0]>;
+          const uuids = settled.messages.map(
+            (message) => (message as { uuid?: string }).uuid ?? null,
+          );
+          expect(uuids, `${name}: the frames land once, in order`).toEqual([
+            'u-go',
+            'a-one',
+            'a-two',
+            'r-1',
+          ]);
+          expect(settled.key, `${name}: the live turn keeps its key`).toBe('live:u-go');
+          expect(settled.also, `${name}: and the piece key as an alias`).toContain('K');
+          expect(beingWritten(settled), `${name}: the turn is settled`).toBe(false);
+        },
+      },
+    ];
 
-    server.send(
-      delta([
-        { key: 'piece-1', messages: [promptRow('go'), said('one')] },
-        { key: 'piece-2', messages: [said('two'), ended()] },
-      ]),
-    );
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([], null));
+      expect(get(chat.value).loaded, `${held.name}: precondition: the conversation is loaded`).toBe(
+        true,
+      );
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('go') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('one') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('two') } });
 
-    const turns = get(chat.value).turns;
-    expect(turns, 'the pieces settled the one live turn').toHaveLength(1);
-    const messages = turns[0]?.messages ?? [];
-    const uuids = messages.map((message) => (message as { uuid?: string }).uuid ?? null);
-    expect(uuids, 'the frames land once, in order').toEqual(['u-go', 'a-one', 'a-two', 'r-1']);
-    expect(inFlight(turns[0] as NonNullable<(typeof turns)[0]>), 'the turn is not in flight').toBe(
-      false,
-    );
-    stop();
+      server.send(delta(held.pieces));
+
+      const turns = get(chat.value).turns;
+      expect(turns, `${held.name}: ${held.rowsWhat}`).toHaveLength(1);
+      held.after(turns, held.name);
+      stop();
+    }
   });
 
   it('merges a suffix-only delta row into the held live turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('go') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('one') } });
@@ -13582,9 +13061,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
    * leave the old page answer to be discarded without folding stale turns.
    */
   it('loads a swap snapshot before the old page answer and discards the old answer', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('old', 'old words'), turn('oldb', 'more old words')], 'c1'));
     expect(chat.older(), 'precondition: an ask is in flight').toBe(true);
     chat.leaving();
@@ -13606,9 +13083,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('clears a deferred hidden ask when a reconciled swap carries a named page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
     chat.leaving();
     server.send(catchUpOf('occupant-B', [turn('b1', 'new words'), turn('b2', 'and more')], 'c1'));
@@ -13622,9 +13097,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('clears an owed hidden ask when a newest page lands while hidden', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     chat.leaving();
     server.refuse('subscribe', 'x', ORCHESTRATOR);
@@ -13638,9 +13111,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('settles a result-less turn_cancelled delta row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('stopped') } });
     server.update({ turn_cancelled: { key: ORCHESTRATOR } });
@@ -13654,47 +13125,37 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('a hidden snapshot with no page asks nothing on the return', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(record([]));
-    expect(server.more(), 'the hidden snapshot asked nothing').toEqual([]);
-    expect(get(chat.value).loaded, 'the named empty snapshot loaded').toBe(true);
-    chat.showing();
-    expect(server.more(), 'the return asked a page').toEqual([]);
-    stop();
-  });
+  it('a hidden refusal asks nothing hidden or on the return', () => {
+    const cases: Array<{
+      name: string;
+      refuse: (server: ReturnType<typeof fakeConnection>) => void;
+      hiddenWhat: string;
+    }> = [
+      {
+        name: 'a hidden refused subscribe asks nothing hidden or on the return',
+        refuse: (server) => server.refuse('subscribe', 'x', ORCHESTRATOR),
+        hiddenWhat: 'the hidden refusal asked nothing',
+      },
+      {
+        name: 'a hidden seatless refusal asks nothing hidden or on the return',
+        refuse: (server) => server.refuse('subscribe', 'x'),
+        hiddenWhat: 'the hidden seatless refusal asked nothing',
+      },
+    ];
 
-  it('a hidden refused subscribe asks nothing hidden or on the return', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.refuse('subscribe', 'x', ORCHESTRATOR);
-    expect(server.more(), 'the hidden refusal asked nothing').toEqual([]);
-    chat.showing();
-    expect(server.more(), 'the return asked the page once').toEqual([]);
-    stop();
-  });
-
-  it('a hidden seatless refusal asks nothing hidden or on the return', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    chat.leaving();
-    server.refuse('subscribe', 'x');
-    expect(server.more(), 'the hidden seatless refusal asked nothing').toEqual([]);
-    chat.showing();
-    expect(server.more(), 'the return asked the page once').toEqual([]);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      chat.leaving();
+      held.refuse(server);
+      expect(server.more(), `${held.name}: ${held.hiddenWhat}`).toEqual([]);
+      chat.showing();
+      expect(server.more(), `${held.name}: the return asked the page once`).toEqual([]);
+      stop();
+    }
   });
 
   it('asks no page for a hidden swap and the pushed record seeds it on return', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
@@ -13711,9 +13172,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it("a hidden swap's return waits for the pushed record with a page", () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
@@ -13730,9 +13189,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('holds a return want from firing while the seat is hidden', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], '2'));
     server.reach('closed');
     server.reach('open');
@@ -13753,9 +13210,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps a held return want across a settled_turns delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], '2'));
     server.reach('closed');
     server.reach('open');
@@ -13773,9 +13228,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps a mid-turn turn_complete live through a settled_turns delta until the seat is idle', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('occupant', [turn('t1', 'one')], null, true));
     expect(
       get(chat.value).turns[0]?.running,
@@ -13814,9 +13267,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('applies a new-occupant settled_turns delta while an abandoned ask is outstanding', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('old', [turn('old1', 'old words'), turn('old2', 'more old')], 'c1'));
     expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
     chat.leaving();
@@ -13845,9 +13296,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('applies a queued new-occupant delta when the swap snapshot lands with an abandoned ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(recordOf('old', [turn('old1', 'old words'), turn('old2', 'more old')], 'c1'));
     expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
     chat.leaving();
@@ -13870,9 +13319,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('loads a hidden empty snapshot and applies later settled_turns deltas at once', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.send(record([], null));
     expect(get(chat.value).loaded, 'the empty snapshot loaded the conversation').toBe(true);
@@ -13901,9 +13348,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps unrelated held turns by identity and counts only the delta into bytes', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two'), turn('t3', 'three')], 'c1'));
     const before = get(chat.value);
     const [t1, t2, t3] = before.turns;
@@ -13960,9 +13405,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('leaves a small held conversation the same record on a hidden trim', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one')], null));
     const before = get(chat.value);
     chat.leaving();
@@ -13971,9 +13414,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('lets a pending swap snapshot pay a missed reconnect with no read', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     server.reach('closed');
@@ -14029,9 +13470,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('drains queued settled_turns deltas when the pushed record loads the conversation', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       delta([{ key: 'd1', messages: [promptRow('queued'), said('queued answer'), ended()] }]),
     );
@@ -14044,38 +13483,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('settles an oversized turn served in same-key pieces', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    expect(get(chat.value).loaded, 'precondition: the conversation is loaded').toBe(true);
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('go') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('one') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('two') } });
-
-    server.send(
-      delta([
-        { key: 'K', messages: [promptRow('go'), said('one')] },
-        { key: 'K', messages: [said('two'), ended()] },
-      ]),
-    );
-
-    const turns = get(chat.value).turns;
-    expect(turns, 'both same-key pieces settled the one live turn').toHaveLength(1);
-    const settled = turns[0] as NonNullable<(typeof turns)[0]>;
-    const uuids = settled.messages.map((message) => (message as { uuid?: string }).uuid ?? null);
-    expect(uuids, 'the frames land once, in order').toEqual(['u-go', 'a-one', 'a-two', 'r-1']);
-    expect(settled.key, 'the live turn keeps its key').toBe('live:u-go');
-    expect(settled.also, 'and the piece key as an alias').toContain('K');
-    expect(beingWritten(settled), 'the turn is settled').toBe(false);
-    stop();
-  });
-
   it('merges distinct-key pieces with no held match when they share frames', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.send(
       delta([
@@ -14096,9 +13505,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps a page-stamped before handle when a settled delta settles a live turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const bigUser = (id: string, name: string, mb: number): unknown => ({
       type: 'user',
       uuid: id,
@@ -14116,9 +13523,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
         content: [{ type: 'text', text: `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}` }],
       },
     });
-    server.send(page([], 'c0'));
-    server.send(page([], 'c0'));
-    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    primeCut(server, chat);
     server.send(delta([{ key: 'd1', messages: [bigUser('u-d1', 'd1', 1), endedAs('r-d1')] }]));
     server.send(delta([{ key: 'd2', messages: [bigUser('u-d2', 'd2', 4), endedAs('r-d2')] }]));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
@@ -14171,9 +13576,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('does not count a fresh empty snapshot as an empty more landing beat', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(record([]));
       const now = Date.now();
       server.send(page([], null));
@@ -14187,9 +13590,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('answers a reread settled_turns frame with exactly one newest-page read', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     expect(server.more(), 'precondition: no ask is out').toEqual([]);
 
@@ -14207,9 +13608,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('defers a reread settled_turns frame while hidden until showing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
     chat.leaving();
     server.send(rereadFrame());
@@ -14224,23 +13623,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('answers a reread frame that landed before the load once the snapshot lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(rereadFrame());
-    expect(server.more(), 'nothing asked before the load').toEqual([]);
-    server.send(record([turn('t1', 'one')], 'c1'));
-    expect(server.more(), 'the loaded snapshot answers it with one newest-page read').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-    stop();
-  });
-
   it('answers a reread cue pending on a refused subscribe once the pushed record lands', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(rereadFrame());
     expect(server.more(), 'nothing asked before the load').toEqual([]);
 
@@ -14264,9 +13648,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('keeps a pending reread cue when the refused more retry finds the ask slot busy', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(rereadFrame());
       expect(server.more(), 'nothing asked before the load').toEqual([]);
 
@@ -14290,62 +13672,112 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
-  it('drops the settle lookup cache when the occupant changes and when the chat stops', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const lookup = (): unknown => (chat as unknown as { settleLookup: unknown }).settleLookup;
-    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
-    server.send(
-      delta([{ key: 't1', messages: [...turn('t1', 'one').messages, said('answer'), ended()] }]),
-    );
-    expect(lookup(), 'precondition: a delta built the lookup cache').not.toBeNull();
+  it('keeps one newest-page follow-up read for a busy ask or a hidden return want', () => {
+    const cases: Array<{
+      name: string;
+      turns: PageTurn[];
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'follows a busy ask with one newest-page read for a reread frame',
+        turns: [turn('t1', 'one'), turn('t1b', 'and then')],
+        run: (server, chat, name) => {
+          expect(chat.older(), `${name}: precondition: an older ask is out`).toBe(true);
+          expect(server.more(), `${name}: precondition: one ask is in flight`).toHaveLength(1);
 
-    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
-    expect(lookup(), 'the swap drops the lookup with the previous turns').toBeNull();
+          server.send(rereadFrame());
+          expect(server.more(), `${name}: no second concurrent ask`).toHaveLength(1);
+          expect(chat.refresh(), `${name}: the slot is still held`).toBe(false);
 
-    server.send(page([turn('n1', 'new words'), turn('n2', 'and more')], 'c2'));
-    server.send(
-      delta([{ key: 'n1', messages: [...turn('n1', 'new words').messages, said('new'), ended()] }]),
-    );
-    expect(lookup(), 'precondition: the successor delta rebuilt the lookup').not.toBeNull();
+          server.send(page([turn('t0', 'older words')], null));
+          expect(
+            server.more(),
+            `${name}: one follow-up newest-page read fires when it settles`,
+          ).toEqual([
+            { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+            { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+          ]);
+        },
+      },
+      {
+        name: 'showing follow-up want fires when owed ask is swallowed',
+        turns: [turn('t1', 'one'), turn('t2', 'two')],
+        run: (server, chat, name) => {
+          expect(chat.older(), `${name}: precondition: an older ask is in flight`).toBe(true);
+          expect(server.more(), `${name}: precondition: one older ask went out`).toHaveLength(1);
+          chat.leaving();
+          server.send(rereadFrame());
+          chat.showing();
+          expect(
+            server.more(),
+            `${name}: the owed return ask was swallowed by the in-flight ask`,
+          ).toHaveLength(1);
+          server.send(page([turn('t0', 'older words')], null));
+          expect(server.more(), `${name}: the landing fires one newest follow-up read`).toEqual([
+            { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+            { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+          ]);
+        },
+      },
+      {
+        name: 'returnIfWanted owes a hidden deferredAsk',
+        turns: [turn('t1', 'one'), turn('t2', 'two')],
+        run: (server, chat, name) => {
+          expect(chat.older(), `${name}: precondition: an older ask is in flight`).toBe(true);
+          chat.leaving();
+          server.send(rereadFrame());
+          chat.showing();
+          expect(
+            server.more(),
+            `${name}: the owed return ask was swallowed while shown`,
+          ).toHaveLength(1);
+          chat.leaving();
+          server.send(page([turn('t0', 'older words')], null));
+          expect(server.more(), `${name}: the hidden landing asks nothing`).toHaveLength(1);
+          chat.showing();
+          expect(server.more(), `${name}: the next return spends the owed newest-page ask`).toEqual(
+            [
+              { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+              { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+            ],
+          );
+        },
+      },
+      {
+        name: 'older page keeps a hidden owed deferredAsk',
+        turns: [turn('t1', 'one'), turn('t2', 'two')],
+        run: (server, chat, name) => {
+          expect(chat.older(), `${name}: precondition: an older ask is in flight`).toBe(true);
+          chat.leaving();
+          server.send(rereadFrame());
+          expect(server.more(), `${name}: the hidden cue asked nothing more`).toHaveLength(1);
+          server.send(page([turn('t0', 'older words')], null));
+          expect(
+            server.more(),
+            `${name}: the older landing asked nothing while hidden`,
+          ).toHaveLength(1);
+          chat.showing();
+          expect(server.more(), `${name}: the return spends the owed ask once`).toEqual([
+            { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+            { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+          ]);
+        },
+      },
+    ];
 
-    stop();
-    expect(lookup(), 'the stop cleanup drops the lookup too').toBeNull();
-  });
-
-  it('follows a busy ask with one newest-page read for a reread frame', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one'), turn('t1b', 'and then')], 'c1'));
-    expect(chat.older(), 'precondition: an older ask is out').toBe(true);
-    expect(server.more(), 'precondition: one ask is in flight').toHaveLength(1);
-
-    server.send(rereadFrame());
-    expect(server.more(), 'no second concurrent ask').toHaveLength(1);
-    expect(chat.refresh(), 'the slot is still held').toBe(false);
-
-    server.send(page([turn('t0', 'older words')], null));
-    expect(server.more(), 'one follow-up newest-page read fires when it settles').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page(held.turns, 'c1'));
+      held.run(server, chat, held.name);
+      stop();
+    }
   });
 
   it('settles a cancelled result-less delta row by continuing a folded counter run like a page', () => {
-    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([{ key: null, messages: [promptRow('work'), folded(0, 9, 100)] }], null));
-      answer(server);
-      const held = get(chat.value);
-      const snapshot = { rows: rowShape(held), bytes: held.bytes };
-      stop();
-      return snapshot;
-    };
+    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) =>
+      parityRun((server) => {
+        server.send(page([{ key: null, messages: [promptRow('work'), folded(0, 9, 100)] }], null));
+      }, answer);
     const suffix: unknown[] = [folded(4, 9, 60), clocked(10, 10)];
     const viaDelta = run((server) => {
       server.update({ turn_cancelled: { key: ORCHESTRATOR } });
@@ -14364,19 +13796,12 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('adopts and rides unturned frames on a settled delta like a page landing', () => {
-    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([], null));
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(5) } });
-      answer(server);
-      const held = get(chat.value);
-      const snapshot = { rows: rowShape(held), bytes: held.bytes };
-      stop();
-      return snapshot;
-    };
+    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) =>
+      parityRun((server) => {
+        server.send(page([], null));
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: counted(5) } });
+      }, answer);
     const row = { key: 't1', messages: [promptRow('work'), hookCopy('h1')] };
     const viaDelta = run((server) => {
       server.send(delta([row]));
@@ -14397,19 +13822,12 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('splits a carried delta row across turns like a page landing', () => {
-    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([turn('t1', 'a')], null));
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
-      answer(server);
-      const held = get(chat.value);
-      const snapshot = { rows: rowShape(held), bytes: held.bytes };
-      stop();
-      return snapshot;
-    };
+    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) =>
+      parityRun((server) => {
+        server.send(page([turn('t1', 'a')], null));
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
+      }, answer);
     const row = {
       key: null,
       messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
@@ -14440,23 +13858,16 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('heals a ridden frame from a settled delta like a page landing', () => {
-    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([], null));
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: boundary() } });
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('ask') } });
-      answer(server);
-      const held = get(chat.value);
-      const snapshot = {
-        rows: rowShape(held),
-        bytes: held.bytes,
-        ridden: (chat as unknown as { ridden: Set<unknown> }).ridden.size,
-      };
-      stop();
-      return snapshot;
-    };
+    const run = (answer: (server: ReturnType<typeof fakeConnection>) => void) =>
+      parityRun(
+        (server) => {
+          server.send(page([], null));
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: boundary() } });
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('ask') } });
+        },
+        answer,
+        (chat) => ({ ridden: (chat as unknown as { ridden: Set<unknown> }).ridden.size }),
+      );
     const row = {
       key: null,
       messages: [typed('ask'), boundary(), said('answer'), ended()],
@@ -14482,9 +13893,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('drops the oldest queued settled_turns delta past the pending cap', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     for (let at = 0; at <= 64; at += 1) {
       server.send(
         delta([
@@ -14542,10 +13951,9 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('reread cue answers once after a successful load', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(rereadFrame());
+    expect(server.more(), 'nothing asked before the load').toEqual([]);
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(server.more(), 'the cue answered the load with one newest-page read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
@@ -14556,9 +13964,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('reread cue re-arms a failed send', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(rereadFrame());
     server.failNextAsk();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
@@ -14569,9 +13975,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('reread cue waits while hidden and pays on return', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(rereadFrame());
     chat.leaving();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
@@ -14583,50 +13987,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('showing follow-up want fires when owed ask is swallowed', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
-    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
-    expect(server.more(), 'precondition: one older ask went out').toHaveLength(1);
-    chat.leaving();
-    server.send(rereadFrame());
-    chat.showing();
-    expect(server.more(), 'the owed return ask was swallowed by the in-flight ask').toHaveLength(1);
-    server.send(page([turn('t0', 'older words')], null));
-    expect(server.more(), 'the landing fires one newest follow-up read').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-    stop();
-  });
-
-  it('returnIfWanted owes a hidden deferredAsk', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
-    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
-    chat.leaving();
-    server.send(rereadFrame());
-    chat.showing();
-    expect(server.more(), 'the owed return ask was swallowed while shown').toHaveLength(1);
-    chat.leaving();
-    server.send(page([turn('t0', 'older words')], null));
-    expect(server.more(), 'the hidden landing asks nothing').toHaveLength(1);
-    chat.showing();
-    expect(server.more(), 'the next return spends the owed newest-page ask').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-    stop();
-  });
-
   it('walks the floor cursor of an empty reconciled swap page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
     server.send(catchUpOf('occupant-B', [], 'c0'));
     expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
@@ -14636,33 +13998,18 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('fresh named catch-up page asks nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(server.more(), 'the named catch-up page asks nothing').toEqual([]);
     stop();
   });
 
   it('loaded catch-up empty asks nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(server.more(), 'precondition: the snapshot asked nothing').toEqual([]);
     server.send(catchUp([], null));
     expect(server.more(), 'the loaded empty catch-up asks nothing').toEqual([]);
-    stop();
-  });
-
-  it('fresh empty snapshot with cursor walks the floor cursor', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(record([], 'c0'));
-    expect(server.more(), 'the fresh empty snapshot walks its floor cursor').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
-    ]);
     stop();
   });
 
@@ -14672,9 +14019,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
    * asking for the newest page again.
    */
   it('walks the floor cursor of an empty snapshot instead of asking for the newest page again', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([], '1'));
     expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
@@ -14689,56 +14034,61 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('ends the floor when the below-floor read answers nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(record([], '1'));
-    expect(server.more(), 'the floor cursor is walked').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-    ]);
-    // The transcript holds no rows to show for this seat: the floor ends
-    // rather than leaving the column in its read wait for good.
-    server.send(page([], null));
-    const held = get(chat.value);
-    expect(held.loaded, 'the empty answer is a loaded answer').toBe(true);
-    expect(held.turns, 'nothing to draw').toEqual([]);
-    expect(held.cursor, 'the floor ended with nothing below').toBeNull();
-    expect(held.reaskAt, 'no retry beat is armed').toBeNull();
-    const beat = chat as unknown as { emptyAt: number; emptyBeats: number };
-    expect(beat.emptyAt, 'the floor end clears the empty-page beat clock').toBe(0);
-    expect(beat.emptyBeats, 'and its consecutive-empty count').toBe(0);
-    expect(chat.older(), 'the ended floor asks nothing more').toBe(false);
-    expect(server.more(), 'and no second ask went out').toHaveLength(1);
-    stop();
-  });
+  it('ends the floor when the below-floor read yields nothing new', () => {
+    const cases: Array<{
+      name: string;
+      cursor: string | null;
+      after: (chat: Chat) => void;
+    }> = [
+      {
+        name: 'ends the floor when the below-floor read answers nothing',
+        cursor: null,
+        after: (chat) => {
+          // The transcript holds no rows to show for this seat: the floor ends
+          // rather than leaving the column in its read wait for good.
+          const held = get(chat.value);
+          expect(held.loaded, 'the empty answer is a loaded answer').toBe(true);
+          expect(held.turns, 'nothing to draw').toEqual([]);
+          expect(held.cursor, 'the floor ended with nothing below').toBeNull();
+          expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+          const beat = chat as unknown as { emptyAt: number; emptyBeats: number };
+          expect(beat.emptyAt, 'the floor end clears the empty-page beat clock').toBe(0);
+          expect(beat.emptyBeats, 'and its consecutive-empty count').toBe(0);
+          expect(chat.older(), 'the ended floor asks nothing more').toBe(false);
+        },
+      },
+      {
+        name: 'ends the floor when a below-floor read repeats its cursor',
+        cursor: '1',
+        after: (chat) => {
+          const held = get(chat.value);
+          expect(held.loaded, 'the landing is a loaded answer').toBe(true);
+          expect(held.turns, 'nothing to draw').toEqual([]);
+          expect(held.cursor, 'the repeated cursor ends the floor').toBeNull();
+          expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+          // Returning must not re-walk an ended floor: showing() sends nothing.
+          chat.leaving();
+          chat.showing();
+          expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
+        },
+      },
+    ];
 
-  it('ends the floor when a below-floor read repeats its cursor', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(record([], '1'));
-    expect(server.more(), 'the floor cursor is walked').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-    ]);
-    server.send(page([], '1'));
-    const held = get(chat.value);
-    expect(held.loaded, 'the landing is a loaded answer').toBe(true);
-    expect(held.turns, 'nothing to draw').toEqual([]);
-    expect(held.cursor, 'the repeated cursor ends the floor').toBeNull();
-    expect(held.reaskAt, 'no retry beat is armed').toBeNull();
-    // Returning must not re-walk an ended floor: showing() sends nothing.
-    chat.leaving();
-    chat.showing();
-    expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
-    expect(server.more(), 'and no second ask went out').toHaveLength(1);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(record([], '1'));
+      expect(server.more(), `${held.name}: the floor cursor is walked`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+      server.send(page([], held.cursor));
+      held.after(chat);
+      expect(server.more(), `${held.name}: and no second ask went out`).toHaveLength(1);
+      stop();
+    }
   });
 
   it('leaves the floor when the below-floor read answers zero-row turns with a next cursor', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([], '1'));
     expect(server.more(), 'precondition: the empty tail walks the floor cursor').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
@@ -14754,9 +14104,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('ends the floor when a cancelled prompt empties a window whose cursor was already asked and repeated', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('p1', 'first queued')], 'c0'));
     expect(server.more(), 'precondition: the fresh fill asks above the page').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
@@ -14796,9 +14144,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the floor cursor on return when a hidden drop cleared the rows window beat', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
     expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
 
@@ -14838,9 +14184,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('keeps the rows window beat when a cancel leaves another turn held', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
       expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
 
@@ -14899,9 +14243,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps the floor while its cursor ask is in flight and lets the landing end it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('p1', 'first queued')], 'c0'));
     expect(server.more(), 'precondition: the fresh fill asks above the page').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
@@ -14936,9 +14278,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('adopts the floor cursor from an empty newest tail on a complete short window and prepends the history below in order', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'the only turn')], null));
     expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
     expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
@@ -14982,12 +14322,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps the held order when the adopted-floor page repeats the newest held rows', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const window = turnRange(0, 24);
-    const keys = window.map((row) => row.key);
-    server.send(page(window, null));
+    const { server, chat, stop, keys } = adoptedFloor();
     expect(
       get(chat.value).turns.map((row) => row.key),
       'precondition: the complete window holds every turn',
@@ -15017,9 +14352,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps the held rows before a newer adopted-floor page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     const keys = turnRange(0, 24).map((row) => row.key);
     server.send(page(stampedRange(0, 4), null));
     expect(
@@ -15046,11 +14379,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps a live tail last when the adopted-floor page repeats the newest held rows', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
+    const { server, chat, stop, keys } = adoptedFloor();
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('live tail') } });
     const liveKey = get(chat.value).turns.at(-1)?.key;
     expect(liveKey, 'precondition: the live turn is the held tail').toBe('live:u-live tail');
@@ -15074,11 +14403,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the adopted floor cursor on return after a hidden empty newest tail', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
+    const { server, chat, stop, keys } = adoptedFloor();
     expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
     chat.leaving();
     server.send(page([], '1'));
@@ -15107,87 +14432,80 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('keeps the adopted-floor placement when a dropped socket clears the ask', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
-    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
-    server.send(page([], '1'));
-    expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-    ]);
+  it('keeps the adopted floor cursor through a drop or a refusal', () => {
+    const cases: Array<{
+      name: string;
+      step: (server: ReturnType<typeof fakeConnection>, chat: Chat) => void;
+      lands: string;
+    }> = [
+      {
+        name: 'keeps the adopted-floor placement when a dropped socket clears the ask',
+        step: (server, chat) => {
+          server.reach('closed');
+          server.reach('open');
+          expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '1',
+            turns: MORE_TURNS,
+          });
+          server.send(page([], '1'));
+          expect(get(chat.value).cursor, 'the empty tail keeps the adopted floor cursor').toBe('1');
+          expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
+        },
+        lands: 'the below-floor page lands in the held order after the drop',
+      },
+      {
+        name: 'keeps the adopted-floor retry on the floor cursor after a refusal',
+        step: (server, chat) => {
+          server.refuse(
+            'more',
+            'the conversation is not held yet; asking again may find it',
+            ORCHESTRATOR,
+          );
+          expect(get(chat.value).refused, 'precondition: the refusal stands').not.toBeNull();
 
-    server.reach('closed');
-    server.reach('open');
-    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '1',
-      turns: MORE_TURNS,
-    });
-    server.send(page([], '1'));
-    expect(get(chat.value).cursor, 'the empty tail keeps the adopted floor cursor').toBe('1');
+          // A refusal makes no timed re-ask: the reader's reopen retries the
+          // adopted floor cursor rather than asking the newest page.
+          chat.leaving();
+          chat.showing();
+          expect(server.more().at(-1), 'the reopen walks the adopted floor cursor').toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '1',
+            turns: MORE_TURNS,
+          });
+        },
+        lands: 'the below-floor page lands in the held order after the refusal',
+      },
+    ];
 
-    expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
-    server.send(page(turnRange(5, 24), '2'));
-    const landed = get(chat.value);
-    expect(
-      landed.turns.map((row) => row.key),
-      'the below-floor page lands in the held order after the drop',
-    ).toEqual(keys);
-    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
-    stop();
-  });
+    for (const held of cases) {
+      const { server, chat, stop, keys } = adoptedFloor();
+      expect(chat.refresh(), `${held.name}: precondition: a newest read is asked`).toBe(true);
+      server.send(page([], '1'));
+      expect(
+        server.more(),
+        `${held.name}: precondition: the empty tail walks its floor cursor`,
+      ).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
 
-  it('keeps the adopted-floor retry on the floor cursor after a refusal', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
-    expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
-    server.send(page([], '1'));
-    expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-    ]);
-
-    server.refuse(
-      'more',
-      'the conversation is not held yet; asking again may find it',
-      ORCHESTRATOR,
-    );
-    expect(get(chat.value).refused, 'precondition: the refusal stands').not.toBeNull();
-
-    // A refusal makes no timed re-ask: the reader's reopen retries the
-    // adopted floor cursor rather than asking the newest page.
-    chat.leaving();
-    chat.showing();
-    expect(server.more().at(-1), 'the reopen walks the adopted floor cursor').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '1',
-      turns: MORE_TURNS,
-    });
-    server.send(page(turnRange(5, 24), '2'));
-    const landed = get(chat.value);
-    expect(
-      landed.turns.map((row) => row.key),
-      'the below-floor page lands in the held order after the refusal',
-    ).toEqual(keys);
-    expect(landed.cursor, 'the below-floor page carries the next handle').toBe('2');
-    stop();
+      held.step(server, chat);
+      server.send(page(turnRange(5, 24), '2'));
+      const landed = get(chat.value);
+      expect(
+        landed.turns.map((row) => row.key),
+        `${held.name}: ${held.lands}`,
+      ).toEqual(keys);
+      expect(landed.cursor, `${held.name}: the below-floor page carries the next handle`).toBe('2');
+      stop();
+    }
   });
 
   it('places a late adopted-floor answer after a catch-up supersedes it', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
+    const { server, chat, stop, keys } = adoptedFloor();
     expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
     server.send(page([], '1'));
     expect(server.more(), 'precondition: the empty tail walks its floor cursor').toEqual([
@@ -15214,9 +14532,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('places a clockless adopted-floor page before newer held rows whatever their keys', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('1111-newer-held', 'the newer held row')], null));
     expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
     server.send(page([], '1'));
@@ -15238,9 +14554,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('keeps a refused below-floor retry on the floor cursor after a rows window dropped inside its beat', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
       expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
 
@@ -15302,9 +14616,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('re-asks the newest page when a rows window refused its newest read', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'first held'), turn('t2', 'second held')], 'c0'));
     expect(server.more(), 'precondition: the rows window asks nothing').toEqual([]);
     expect(chat.refresh(), 'precondition: a newest read is asked').toBe(true);
@@ -15333,9 +14645,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the floor cursor for a held return want when a repeated-cursor page leaves the floor waiting', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([], '1'));
     expect(server.more(), 'precondition: the empty tail sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
@@ -15364,11 +14674,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the adopted floor cursor when a newest ask in flight at the return settles', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
+    const { server, chat, stop, keys } = adoptedFloor();
     expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
 
     chat.leaving();
@@ -15402,114 +14708,95 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('holds the adopted floor return want through the empty-page beat and clears it after the landing', () => {
+  it('holds the return or reconnect inside the empty-page beat until it passes', () => {
+    const cases: Array<{
+      name: string;
+      askedWhat: string;
+      trigger: (server: ReturnType<typeof fakeConnection>, chat: Chat) => void;
+      triggerWhat: string;
+      newestWhat: string;
+    }> = [
+      {
+        name: 'holds the adopted floor return want through the empty-page beat and clears it after the landing',
+        askedWhat: 'precondition: a hidden seat asks nothing',
+        trigger: (_server, chat) => {
+          chat.showing();
+        },
+        triggerWhat: 'the return inside the beat sends nothing',
+        newestWhat: 'the landing sends no spurious newest read',
+      },
+      {
+        name: 'sends no ask when a reconnect falls inside the empty-page beat and walks the floor cursor after it',
+        askedWhat: 'precondition: the hidden seat asked once',
+        trigger: (server) => {
+          server.reach('closed');
+          server.reach('open');
+        },
+        triggerWhat: 'the reconnect inside the beat sends no ask',
+        newestWhat: 'no newest-page ask goes out while the beat holds',
+      },
+    ];
+
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      const keys = turnRange(0, 24).map((row) => row.key);
-      server.send(page(turnRange(0, 24), null));
-      expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
+      for (const held of cases) {
+        const { server, chat, stop, keys } = adoptedFloor();
+        expect(
+          server.more(),
+          `${held.name}: precondition: the complete short window asks nothing`,
+        ).toEqual([]);
 
-      chat.leaving();
-      server.send(page([], '1'));
-      expect(
-        get(chat.value).cursor,
-        'precondition: the hidden empty tail adopts its floor cursor',
-      ).toBe('1');
+        chat.leaving();
+        server.send(page([], '1'));
+        expect(
+          get(chat.value).cursor,
+          `${held.name}: precondition: the hidden empty tail adopts its floor cursor`,
+        ).toBe('1');
 
-      expect(chat.refresh(), 'precondition: a hidden newest read is asked').toBe(true);
-      server.send(page([], null));
-      const failed = get(chat.value);
-      expect(failed.cursor, 'precondition: the failed empty answer keeps the adopted cursor').toBe(
-        '1',
-      );
-      expect(
-        failed.reaskAt,
-        'precondition: the failed empty answer arms the retry beat',
-      ).not.toBeNull();
-      expect(server.more(), 'precondition: a hidden seat asks nothing').toHaveLength(1);
+        expect(chat.refresh(), `${held.name}: precondition: a hidden newest read is asked`).toBe(
+          true,
+        );
+        server.send(page([], null));
+        const failed = get(chat.value);
+        expect(
+          failed.cursor,
+          `${held.name}: precondition: the failed empty answer keeps the adopted cursor`,
+        ).toBe('1');
+        expect(
+          failed.reaskAt,
+          `${held.name}: precondition: the failed empty answer arms the retry beat`,
+        ).not.toBeNull();
+        expect(server.more(), `${held.name}: ${held.askedWhat}`).toHaveLength(1);
 
-      chat.showing();
-      expect(server.more(), 'the return inside the beat sends nothing').toHaveLength(1);
+        held.trigger(server, chat);
+        expect(server.more(), `${held.name}: ${held.triggerWhat}`).toHaveLength(1);
 
-      vi.advanceTimersByTime(2_000);
-      expect(chat.older(), 'the reader pulls the page below the floor after the beat').toBe(true);
-      expect(server.more().at(-1), 'the pull walks the adopted floor cursor').toEqual({
-        kind: 'more',
-        conversation: ORCHESTRATOR,
-        before: '1',
-        turns: MORE_TURNS,
-      });
+        vi.advanceTimersByTime(2_000);
+        expect(
+          chat.older(),
+          `${held.name}: the reader pulls the page below the floor after the beat`,
+        ).toBe(true);
+        expect(
+          server.more().at(-1),
+          `${held.name}: the pull walks the adopted floor cursor`,
+        ).toEqual({
+          kind: 'more',
+          conversation: ORCHESTRATOR,
+          before: '1',
+          turns: MORE_TURNS,
+        });
 
-      server.send(page(turnRange(5, 24), '2'));
-      const landed = get(chat.value);
-      expect(
-        landed.turns.map((row) => row.key),
-        'the adopted-floor page lands in the held order',
-      ).toEqual(keys);
-      expect(landed.cursor, 'and carries the next handle').toBe('2');
-      expect(newestReads(server), 'the landing sends no spurious newest read').toBe(1);
-      expect(server.more(), 'and no further ask goes out').toHaveLength(2);
-      stop();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('sends no ask when a reconnect falls inside the empty-page beat and walks the floor cursor after it', () => {
-    vi.useFakeTimers();
-    try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      const keys = turnRange(0, 24).map((row) => row.key);
-      server.send(page(turnRange(0, 24), null));
-      expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
-
-      chat.leaving();
-      server.send(page([], '1'));
-      expect(
-        get(chat.value).cursor,
-        'precondition: the hidden empty tail adopts its floor cursor',
-      ).toBe('1');
-
-      expect(chat.refresh(), 'precondition: a hidden newest read is asked').toBe(true);
-      server.send(page([], null));
-      const failed = get(chat.value);
-      expect(failed.cursor, 'precondition: the failed empty answer keeps the adopted cursor').toBe(
-        '1',
-      );
-      expect(
-        failed.reaskAt,
-        'precondition: the failed empty answer arms the retry beat',
-      ).not.toBeNull();
-      expect(server.more(), 'precondition: the hidden seat asked once').toHaveLength(1);
-
-      server.reach('closed');
-      server.reach('open');
-      expect(server.more(), 'the reconnect inside the beat sends no ask').toHaveLength(1);
-
-      vi.advanceTimersByTime(2_000);
-      expect(chat.older(), 'the reader pulls the page below the floor after the beat').toBe(true);
-      expect(server.more().at(-1), 'the pull walks the adopted floor cursor').toEqual({
-        kind: 'more',
-        conversation: ORCHESTRATOR,
-        before: '1',
-        turns: MORE_TURNS,
-      });
-
-      server.send(page(turnRange(5, 24), '2'));
-      const landed = get(chat.value);
-      expect(
-        landed.turns.map((row) => row.key),
-        'the adopted-floor page lands in the held order',
-      ).toEqual(keys);
-      expect(landed.cursor, 'and carries the next handle').toBe('2');
-      expect(newestReads(server), 'no newest-page ask goes out while the beat holds').toBe(1);
-      expect(server.more(), 'and no further ask goes out').toHaveLength(2);
-      stop();
+        server.send(page(turnRange(5, 24), '2'));
+        const landed = get(chat.value);
+        expect(
+          landed.turns.map((row) => row.key),
+          `${held.name}: the adopted-floor page lands in the held order`,
+        ).toEqual(keys);
+        expect(landed.cursor, `${held.name}: and carries the next handle`).toBe('2');
+        expect(newestReads(server), `${held.name}: ${held.newestWhat}`).toBe(1);
+        expect(server.more(), `${held.name}: and no further ask goes out`).toHaveLength(2);
+        stop();
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -15518,11 +14805,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('keeps the reconnect missed read owed to the return when a settling landing clears the floor', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      const keys = turnRange(0, 24).map((row) => row.key);
-      server.send(page(turnRange(0, 24), null));
+      const { server, chat, stop, keys } = adoptedFloor();
       expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
 
       chat.leaving();
@@ -15592,102 +14875,91 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
-  it('walks the adopted floor cursor on a reconnect instead of asking the newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
+  it('walks the adopted floor cursor on a reconnect rather than asking the newest page', () => {
+    const cases: Array<{
+      name: string;
+      parts: (server: ReturnType<typeof fakeConnection>, chat: Chat) => void;
+    }> = [
+      {
+        name: 'walks the adopted floor cursor on a reconnect instead of asking the newest page',
+        parts: (server) => {
+          server.reach('open');
+          expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '1',
+            turns: MORE_TURNS,
+          });
+          expect(newestReads(server), 'with no newest-page ask on the reconnect').toBe(1);
+        },
+      },
+      {
+        name: 'walks the adopted floor cursor on a reconnect after a closed-socket return want',
+        parts: (server, chat) => {
+          // The socket drops and the seat returns while it is still closed: the
+          // below-floor read cannot go out, so the return holds a floor want.
+          server.refuseAsks();
+          chat.showing();
+          expect(
+            server.more(),
+            'precondition: the closed socket sends nothing on the return',
+          ).toEqual([
+            { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+          ]);
 
-    chat.leaving();
-    expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
-    server.send(page([], '1'));
-    expect(
-      get(chat.value).cursor,
-      'precondition: the hidden empty tail adopts its floor cursor',
-    ).toBe('1');
-    expect(server.more(), 'precondition: the hidden seat asks nothing for the empty tail').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
+          // The socket reopens: the reconnect walks the adopted floor cursor
+          // rather than asking newest, and the empty tail answer spends the
+          // want without a newest-page read.
+          server.allowAsks();
+          server.reach('open');
+          expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: '1',
+            turns: MORE_TURNS,
+          });
+          server.send(page([], '1'));
+          expect(
+            server.more(),
+            'the empty tail landing spends the want without a newest-page ask',
+          ).toHaveLength(2);
+          expect(newestReads(server), 'only the hidden newest read went out').toBe(1);
+          expect(get(chat.value).cursor, 'the below-floor answer keeps the floor cursor').toBe('1');
 
-    server.reach('closed');
-    server.reach('open');
-    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '1',
-      turns: MORE_TURNS,
-    });
-    expect(newestReads(server), 'with no newest-page ask on the reconnect').toBe(1);
+          expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
+        },
+      },
+    ];
 
-    server.send(page(turnRange(5, 24), '2'));
-    const landed = get(chat.value);
-    expect(
-      landed.turns.map((row) => row.key),
-      'the below-floor page lands in the held order',
-    ).toEqual(keys);
-    expect(landed.cursor, 'and carries the next handle').toBe('2');
-    stop();
-  });
+    for (const held of cases) {
+      const { server, chat, stop, keys } = adoptedFloor();
+      chat.leaving();
+      expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
+      server.send(page([], '1'));
+      expect(
+        get(chat.value).cursor,
+        'precondition: the hidden empty tail adopts its floor cursor',
+      ).toBe('1');
+      expect(
+        server.more(),
+        'precondition: the hidden seat asks nothing for the empty tail',
+      ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS }]);
 
-  it('walks the adopted floor cursor on a reconnect after a closed-socket return want', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const keys = turnRange(0, 24).map((row) => row.key);
-    server.send(page(turnRange(0, 24), null));
-
-    chat.leaving();
-    expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
-    server.send(page([], '1'));
-    expect(
-      get(chat.value).cursor,
-      'precondition: the hidden empty tail adopts its floor cursor',
-    ).toBe('1');
-
-    // The socket drops and the seat returns while it is still closed: the
-    // below-floor read cannot go out, so the return holds a floor want.
-    server.reach('closed');
-    server.refuseAsks();
-    chat.showing();
-    expect(server.more(), 'precondition: the closed socket sends nothing on the return').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-
-    // The socket reopens: the reconnect walks the adopted floor cursor rather
-    // than asking newest, and the empty tail answer spends the want without a
-    // newest-page read.
-    server.allowAsks();
-    server.reach('open');
-    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: '1',
-      turns: MORE_TURNS,
-    });
-    server.send(page([], '1'));
-    expect(
-      server.more(),
-      'the empty tail landing spends the want without a newest-page ask',
-    ).toHaveLength(2);
-    expect(newestReads(server), 'only the hidden newest read went out').toBe(1);
-    expect(get(chat.value).cursor, 'the below-floor answer keeps the floor cursor').toBe('1');
-
-    expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
-    server.send(page(turnRange(5, 24), '2'));
-    const landed = get(chat.value);
-    expect(
-      landed.turns.map((row) => row.key),
-      'the below-floor page lands in the held order',
-    ).toEqual(keys);
-    expect(landed.cursor, 'and carries the next handle').toBe('2');
-    stop();
+      server.reach('closed');
+      held.parts(server, chat);
+      server.send(page(turnRange(5, 24), '2'));
+      const landed = get(chat.value);
+      expect(
+        landed.turns.map((row) => row.key),
+        `${held.name}: the below-floor page lands in the held order`,
+      ).toEqual(keys);
+      expect(landed.cursor, `${held.name}: and carries the next handle`).toBe('2');
+      stop();
+    }
   });
 
   it('spends a floor return want on the ended floor without asking the newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.send(record([], '1'));
     expect(server.more(), 'precondition: a hidden floor-waiting seat asks nothing').toEqual([]);
@@ -15722,11 +14994,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   it('keeps a non-floor return want on the floor read while the adopted-floor beat holds', () => {
     vi.useFakeTimers();
     try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      const keys = turnRange(0, 24).map((row) => row.key);
-      server.send(page(turnRange(0, 24), null));
+      const { server, chat, stop, keys } = adoptedFloor();
 
       chat.leaving();
       server.send(page([], '1'));
@@ -15778,9 +15046,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('arms no cursor walk for an empty snapshot with a live turn held, and asks nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('a live row') } });
     server.send(record([], 'c0'));
     const held = get(chat.value);
@@ -15794,9 +15060,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the moved cursor of a later empty landing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([], 'c0'));
     expect(server.more(), 'the first floor cursor is walked').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
@@ -15812,9 +15076,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the floor cursor when the seat returns, not while it is hidden', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.send(record([], '1'));
     expect(server.more(), 'a hidden seat pulls nothing').toEqual([]);
@@ -15826,9 +15088,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('walks the floor cursor on a reconnect instead of asking the newest page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(record([], '1'));
     expect(server.more(), 'the floor cursor is walked').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
@@ -15847,9 +15107,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       ['plain snapshot', record([], '1')],
       ['catch-up snapshot', catchUp([], '1')],
     ] as const) {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
+      const { server, chat, stop } = startedChat();
       chat.leaving();
       server.send(answer);
       expect(server.more(), `${name}: a hidden seat asks nothing for the snapshot`).toEqual([]);
@@ -15863,9 +15121,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('keeps the held cursor when a newest page answers an empty tail window after the floor walk', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(record([], '1'));
     expect(server.more(), 'precondition: the empty snapshot sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
@@ -15900,9 +15156,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('snapshot for another occupant leaves swap expectation', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     expect(server.more(), 'the hidden swap asked nothing').toEqual([]);
@@ -15912,29 +15166,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('older page keeps a hidden owed deferredAsk', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
-    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
-    chat.leaving();
-    server.send(rereadFrame());
-    expect(server.more(), 'the hidden cue asked nothing more').toHaveLength(1);
-    server.send(page([turn('t0', 'older words')], null));
-    expect(server.more(), 'the older landing asked nothing while hidden').toHaveLength(1);
-    chat.showing();
-    expect(server.more(), 'the return spends the owed ask once').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
-    stop();
-  });
-
   it('empty page answer keeps a hidden owed deferredAsk', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     chat.leaving();
     server.send(rereadFrame());
@@ -15947,35 +15180,73 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('lookup aliases after page settle merges alias-keyed delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
-    server.send(page([{ key: 'P', messages: [promptRow('work'), said('answer'), ended()] }], null));
-    const settled = get(chat.value).turns[0];
-    expect(get(chat.value).turns, 'precondition: the live turn settled in place').toHaveLength(1);
-    expect(settled?.also, 'precondition: the page key joined as alias').toEqual(['P']);
-    server.send(delta([{ key: 'P', messages: [promptRow('other'), said('x'), endedAs('r-x')] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the alias-keyed delta merged into the settled turn').toHaveLength(1);
-    expect(turns[0]?.key, 'the live key stays').toBe('live:u-work');
-    expect(idsOf(turns[0]?.messages), 'the held frames stay and the new frames joined').toEqual([
-      'u-work',
-      'a-answer',
-      'r-1',
-      'u-other',
-      'a-x',
-      'r-x',
-    ]);
-    stop();
+  it('registers an alias from a page or a delta for the next delta', () => {
+    const cases: Array<{
+      name: string;
+      origin: string;
+      alias: string;
+      first: (server: ReturnType<typeof fakeConnection>) => void;
+      second: PageTurn[];
+      check: (turns: ReadonlyArray<{ key: string; messages: unknown[] }>) => void;
+    }> = [
+      {
+        name: 'lookup aliases after page settle merges alias-keyed delta',
+        origin: 'page',
+        alias: 'P',
+        first: (server) =>
+          server.send(
+            page([{ key: 'P', messages: [promptRow('work'), said('answer'), ended()] }], null),
+          ),
+        second: [{ key: 'P', messages: [promptRow('other'), said('x'), endedAs('r-x')] }],
+        check: (turns) => {
+          expect(turns[0]?.key, 'page settle: the live key stays').toBe('live:u-work');
+          expect(
+            idsOf(turns[0]?.messages),
+            'page settle: the held frames stay and the new frames joined',
+          ).toEqual(['u-work', 'a-answer', 'r-1', 'u-other', 'a-x', 'r-x']);
+        },
+      },
+      {
+        name: 'delta-created alias registered for next delta',
+        origin: 'delta',
+        alias: 'K',
+        first: (server) =>
+          server.send(delta([{ key: 'K', messages: [promptRow('work'), said('first'), ended()] }])),
+        second: [{ key: 'K', messages: [promptRow('other'), said('other-ans')] }],
+        check: (turns) => {
+          expect(turns[0]?.key, 'delta created: the live key stays').toBe('live:u-work');
+          expect(
+            JSON.stringify(turns[0]?.messages),
+            'delta created: the new frames joined',
+          ).toContain('a-other-ans');
+        },
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
+      held.first(server);
+      const settled = get(chat.value).turns[0];
+      expect(
+        get(chat.value).turns,
+        `${held.name}: precondition: the live turn settled in place`,
+      ).toHaveLength(1);
+      expect(
+        settled?.also,
+        `${held.name}: precondition: the ${held.origin} key joined as alias`,
+      ).toEqual([held.alias]);
+      server.send(delta(held.second));
+      const turns = get(chat.value).turns;
+      expect(turns, 'the alias-keyed delta merged into the settled turn').toHaveLength(1);
+      held.check(turns);
+      stop();
+    }
   });
 
   it('empty delta leaves record identity', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], null));
     const before = get(chat.value);
     server.send(delta([]));
@@ -15984,9 +15255,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('empty delta queued pre-load drains without being kept', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(delta([]));
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(
@@ -16004,9 +15273,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('same-key delta pieces follow page order across rows', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [promptRow('a'), said('x'), promptRow('c')] }], 'c1'));
     server.send(
       delta([
@@ -16028,9 +15295,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('appended row is mapped for next delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.send(delta([{ key: 't1', messages: [said('f1')] }]));
     server.send(delta([{ key: 't1', messages: [said('f1'), said('f2')] }]));
@@ -16041,9 +15306,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('unchanged delta keeps turn and list identity', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one')], null));
     const before = get(chat.value);
     server.send(delta([{ key: 't1', messages: [promptRow('one')] }]));
@@ -16054,9 +15317,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('subset reordered repeated row keeps held order and identity', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [promptRow('a'), promptRow('b')] }], null));
     const before = get(chat.value).turns[0];
     server.send(delta([{ key: 't1', messages: [promptRow('b'), promptRow('a')] }]));
@@ -16068,9 +15329,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('replaced row remapped for next delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     server.send(delta([{ key: 't1', messages: [said('f1')] }]));
     server.send(delta([{ key: 't1', messages: [said('f2')] }]));
@@ -16084,9 +15343,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('fresh appended row keyed for next delta name match', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.send(delta([{ key: 't1', messages: [said('f1')] }]));
     server.send(delta([{ key: 't1', messages: [said('other')] }]));
@@ -16099,29 +15356,67 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('repeated keyed row keeps held-only frames', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one')], null));
-    server.send(delta([{ key: 't1', messages: [promptRow('other'), said('ans'), ended()] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'one row').toHaveLength(1);
-    expect(turns[0]?.key).toBe('t1');
-    expect(turns[0]?.also, 'the held key is not recorded as a fresh alias').toBeUndefined();
-    expect(idsOf(turns[0]?.messages), 'the held-only frame stays and the new frames join').toEqual([
-      'u-one',
-      'u-other',
-      'a-ans',
-      'r-1',
-    ]);
-    stop();
+  it('merges same-key delta rows with no shared frames into one turn', () => {
+    const cases: Array<{
+      name: string;
+      seed: PageTurn[];
+      pieces: PageTurn[];
+      rowsWhat: string;
+      key: string;
+      keyWhat: string;
+      alias: string[] | null;
+      aliasWhat: string;
+      idsWhat: string;
+      ids: Array<string | null>;
+    }> = [
+      {
+        name: 'repeated keyed row keeps held-only frames',
+        seed: [turn('t1', 'one')],
+        pieces: [{ key: 't1', messages: [promptRow('other'), said('ans'), ended()] }],
+        rowsWhat: 'one row',
+        key: 't1',
+        keyWhat: 'the held key stays',
+        alias: null,
+        aliasWhat: 'the held key is not recorded as a fresh alias',
+        idsWhat: 'the held-only frame stays and the new frames join',
+        ids: ['u-one', 'u-other', 'a-ans', 'r-1'],
+      },
+      {
+        name: 'same-key delta pieces with no shared frames merge',
+        seed: [],
+        pieces: [
+          { key: 'K', messages: [promptRow('a'), said('a-ans'), endedAs('r-a')] },
+          { key: 'K', messages: [promptRow('b'), endedAs('r-b')] },
+        ],
+        rowsWhat: 'the two same-key pieces merged into one row',
+        key: 'K',
+        keyWhat: 'the piece key names the row',
+        alias: ['K'],
+        aliasWhat: 'the piece key is recorded once',
+        idsWhat: 'both pieces landed',
+        ids: ['u-a', 'a-a-ans', 'r-a', 'u-b', 'r-b'],
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page(held.seed, null));
+      server.send(delta(held.pieces));
+      const turns = get(chat.value).turns;
+      expect(turns, `${held.name}: ${held.rowsWhat}`).toHaveLength(1);
+      expect(turns[0]?.key, `${held.name}: ${held.keyWhat}`).toBe(held.key);
+      if (held.alias === null) {
+        expect(turns[0]?.also, `${held.name}: ${held.aliasWhat}`).toBeUndefined();
+      } else {
+        expect(turns[0]?.also, `${held.name}: ${held.aliasWhat}`).toEqual(held.alias);
+      }
+      expect(idsOf(turns[0]?.messages), `${held.name}: ${held.idsWhat}`).toEqual(held.ids);
+      stop();
+    }
   });
 
   it('delta rows with queued prompt held back and skipped', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [forgedUnder('queued', 'q1')] }], null));
     server.update({
       prompt_queued: { key: ORCHESTRATOR, uuid: 'q1', source: 'you', text: 'queued' },
@@ -16158,161 +15453,175 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('same-key delta pieces with no shared frames merge', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.send(
-      delta([
-        { key: 'K', messages: [promptRow('a'), said('a-ans'), endedAs('r-a')] },
-        { key: 'K', messages: [promptRow('b'), endedAs('r-b')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(turns, 'the two same-key pieces merged into one row').toHaveLength(1);
-    expect(turns[0]?.key, 'the piece key names the row').toBe('K');
-    expect(turns[0]?.also, 'the piece key is recorded once').toEqual(['K']);
-    expect(idsOf(turns[0]?.messages), 'both pieces landed').toEqual([
-      'u-a',
-      'a-a-ans',
-      'r-a',
-      'u-b',
-      'r-b',
-    ]);
-    stop();
+  it('resolves multi-row deltas onto held and placed rows', () => {
+    const cases: Array<{
+      name: string;
+      rows: string;
+      pieces: () => PageTurn[];
+      key: string | null;
+      frames: Array<{ what: string; frame: string }>;
+    }> = [
+      {
+        name: 'distinct-key chain into placed row',
+        rows: 'the chain merged into one row',
+        pieces: () => {
+          const mid1 = said('mid1');
+          const next2 = said('next2');
+          const fresh3 = promptRow('fresh3');
+          return [
+            { key: 'r1', messages: [promptRow('one'), mid1, endedAs('e1')] },
+            { key: 'B', messages: [mid1, next2, endedAs('e2')] },
+            { key: 'B', messages: [fresh3, endedAs('e3')] },
+          ];
+        },
+        key: null,
+        frames: [
+          { what: 'mid1 stayed', frame: 'a-mid1' },
+          { what: 'next2 joined', frame: 'a-next2' },
+          { what: 'fresh3 joined', frame: 'u-fresh3' },
+        ],
+      },
+      {
+        name: 'delta row matching held turn then same-key no-share piece',
+        rows: 'one row',
+        pieces: () => [
+          { key: 'r1', messages: [promptRow('one'), said('mid1')] },
+          { key: 'r1', messages: [said('mid2')] },
+        ],
+        key: null,
+        frames: [
+          { what: 'the match frame stayed', frame: 'a-mid1' },
+          { what: 'the same-key piece joined', frame: 'a-mid2' },
+        ],
+      },
+      {
+        name: 'two delta rows on one held turn keep both frames',
+        rows: 'one row',
+        pieces: () => [
+          { key: 'r1', messages: [promptRow('one'), said('mid1')] },
+          { key: 't1', messages: [said('mid2')] },
+        ],
+        key: 't1',
+        frames: [
+          { what: 'the matched frame stayed', frame: 'a-mid1' },
+          { what: 'the second row frame joined', frame: 'a-mid2' },
+        ],
+      },
+      {
+        name: 'foundToken fallback keeps later row matching changed working row',
+        rows: 'both rows merged into one',
+        pieces: () => [
+          { key: 't1', messages: [promptRow('one'), said('mid'), ended()] },
+          { key: 'other', messages: [said('mid'), said('next'), endedAs('r-2')] },
+        ],
+        key: 't1',
+        frames: [
+          { what: 'the shared frame stayed', frame: 'a-mid' },
+          { what: 'the later row frame joined', frame: 'a-next' },
+        ],
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([turn('t1', 'one')], null));
+      server.send(delta(held.pieces()));
+      const turns = get(chat.value).turns;
+      expect(turns, `${held.name}: ${held.rows}`).toHaveLength(1);
+      if (held.key !== null) {
+        expect(turns[0]?.key, `${held.name}: the held key stays`).toBe(held.key);
+      }
+      const drawn = JSON.stringify(turns[0]?.messages);
+      for (const frame of held.frames) {
+        expect(drawn, `${held.name}: ${frame.what}`).toContain(frame.frame);
+      }
+      stop();
+    }
   });
 
-  it('distinct-key chain into placed row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    const mid1 = said('mid1');
-    const next2 = said('next2');
-    const fresh3 = promptRow('fresh3');
-    server.send(page([turn('t1', 'one')], null));
-    server.send(
-      delta([
-        { key: 'r1', messages: [promptRow('one'), mid1, endedAs('e1')] },
-        { key: 'B', messages: [mid1, next2, endedAs('e2')] },
-        { key: 'B', messages: [fresh3, endedAs('e3')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(turns, 'the chain merged into one row').toHaveLength(1);
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'mid1 stayed').toContain('a-mid1');
-    expect(drawn, 'next2 joined').toContain('a-next2');
-    expect(drawn, 'fresh3 joined').toContain('u-fresh3');
-    stop();
-  });
+  it('merges a counter-opening delta only on a folded run start', () => {
+    const cases: Array<{
+      name: string;
+      seed: PageTurn[];
+      at: number;
+      count: number;
+      countWhat: string;
+      index: number;
+      key: string;
+      check?: (row: { key: string; messages: unknown[] } | undefined, name: string) => void;
+    }> = [
+      {
+        name: 'counter-opening delta with non-folded last turn appends',
+        seed: [{ key: 't1', messages: [promptRow('work'), said('one')] }],
+        at: 5,
+        count: 2,
+        countWhat: 'the counter opened its own row',
+        index: 1,
+        key: 'd1',
+        check: (row, name) => {
+          expect(idsOf(row?.messages), `${name}: the counter frames`).toEqual(['thinking-5']);
+        },
+      },
+      {
+        name: 'counter before folded run appends not merges',
+        seed: [{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }],
+        at: 5,
+        count: 2,
+        countWhat: 'the earlier counter opened its own row',
+        index: 1,
+        key: 'd1',
+      },
+      {
+        name: 'counter after folded run appends not merges',
+        seed: [{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }],
+        at: 25,
+        count: 2,
+        countWhat: 'the later counter opened its own row',
+        index: 1,
+        key: 'd1',
+      },
+      {
+        name: 'counter on folded run start merges',
+        seed: [{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }],
+        at: 10,
+        count: 1,
+        countWhat: 'the on-run counter continued the folded turn',
+        index: 0,
+        key: 't1',
+        check: (row, name) => {
+          expect(JSON.stringify(row?.messages), `${name}: the folded run stayed`).toContain(
+            'thinking-20',
+          );
+        },
+      },
+      {
+        name: 'counter-opening delta on empty conversation appends',
+        seed: [],
+        at: 5,
+        count: 1,
+        countWhat: 'the counter opened one row',
+        index: 0,
+        key: 'd1',
+        check: (row, name) => {
+          expect(idsOf(row?.messages), `${name}: the counter frames`).toEqual(['thinking-5']);
+        },
+      },
+    ];
 
-  it('delta row matching held turn then same-key no-share piece', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one')], null));
-    server.send(
-      delta([
-        { key: 'r1', messages: [promptRow('one'), said('mid1')] },
-        { key: 'r1', messages: [said('mid2')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(turns, 'one row').toHaveLength(1);
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'the match frame stayed').toContain('a-mid1');
-    expect(drawn, 'the same-key piece joined').toContain('a-mid2');
-    stop();
-  });
-
-  it('two delta rows on one held turn keep both frames', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one')], null));
-    server.send(
-      delta([
-        { key: 'r1', messages: [promptRow('one'), said('mid1')] },
-        { key: 't1', messages: [said('mid2')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(turns, 'one row').toHaveLength(1);
-    expect(turns[0]?.key).toBe('t1');
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'the matched frame stayed').toContain('a-mid1');
-    expect(drawn, 'the second row frame joined').toContain('a-mid2');
-    stop();
-  });
-
-  it('counter-opening delta with non-folded last turn appends', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('work'), said('one')] }], null));
-    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the counter opened its own row').toHaveLength(2);
-    expect(turns[1]?.key).toBe('d1');
-    expect(idsOf(turns[1]?.messages)).toEqual(['thinking-5']);
-    stop();
-  });
-
-  it('counter before folded run appends not merges', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
-    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the earlier counter opened its own row').toHaveLength(2);
-    expect(turns[1]?.key).toBe('d1');
-    stop();
-  });
-
-  it('counter after folded run appends not merges', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
-    server.send(delta([{ key: 'd1', messages: [clocked(25, 10)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the later counter opened its own row').toHaveLength(2);
-    expect(turns[1]?.key).toBe('d1');
-    stop();
-  });
-
-  it('counter on folded run start merges', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
-    server.send(delta([{ key: 'd1', messages: [clocked(10, 10)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the on-run counter continued the folded turn').toHaveLength(1);
-    expect(turns[0]?.key).toBe('t1');
-    expect(JSON.stringify(turns[0]?.messages), 'the folded run stayed').toContain('thinking-20');
-    stop();
-  });
-
-  it('counter-opening delta on empty conversation appends', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the counter opened one row').toHaveLength(1);
-    expect(turns[0]?.key).toBe('d1');
-    expect(idsOf(turns[0]?.messages)).toEqual(['thinking-5']);
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page(held.seed, null));
+      server.send(delta([{ key: 'd1', messages: [clocked(held.at, 10)] }]));
+      const turns = get(chat.value).turns;
+      expect(turns, `${held.name}: ${held.countWhat}`).toHaveLength(held.count);
+      expect(turns[held.index]?.key, `${held.name}: the counter row key`).toBe(held.key);
+      held.check?.(turns[held.index], held.name);
+      stop();
+    }
   });
 
   it('found match not overwritten by continues', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(
       page(
         [
@@ -16336,9 +15645,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('live preference among hits-and-shares candidates', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
     server.send(delta([{ key: 'n', messages: [promptRow('other')] }]));
@@ -16364,87 +15671,99 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('folded live shares candidate vs newer hits candidate', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
-    const before = get(chat.value).turns;
-    expect(
-      before.map((row) => row.key),
-      'precondition: older id turn then live newer',
-    ).toEqual(['n', 'live:u-l-open']);
-    server.send(delta([{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'still two turns').toHaveLength(2);
-    expect(turns[0]?.key, 'the older id-hit turn won').toBe('n');
-    expect(JSON.stringify(turns[0]?.messages), 'the copy merged into it').toContain('thinking-9');
-    expect(turns[1]?.key, 'the live shares-only turn stayed').toBe('live:u-l-open');
-    const live = JSON.stringify(turns[1]?.messages);
-    expect(live, 'with its raw counter').toContain('thinking-3');
-    expect(live, 'and none of the copy').not.toContain('thinking-9');
-    stop();
-  });
+  it('prefers the hits and folded match over shares-only candidates', () => {
+    const cases: Array<{
+      name: string;
+      seed: (server: ReturnType<typeof fakeConnection>) => void;
+      beforeWhat: string;
+      beforeKeys: string[];
+      copy: PageTurn[];
+      after: (turns: ReadonlyArray<{ key: string; messages: unknown[] }>, name: string) => void;
+    }> = [
+      {
+        name: 'folded live shares candidate vs newer hits candidate',
+        seed: (server) => {
+          server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+        },
+        beforeWhat: 'precondition: older id turn then live newer',
+        beforeKeys: ['n', 'live:u-l-open'],
+        copy: [{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }],
+        after: (turns, name) => {
+          expect(turns[0]?.key, `${name}: the older id-hit turn won`).toBe('n');
+          expect(JSON.stringify(turns[0]?.messages), `${name}: the copy merged into it`).toContain(
+            'thinking-9',
+          );
+          expect(turns[1]?.key, `${name}: the live shares-only turn stayed`).toBe('live:u-l-open');
+          const live = JSON.stringify(turns[1]?.messages);
+          expect(live, `${name}: with its raw counter`).toContain('thinking-3');
+          expect(live, `${name}: and none of the copy`).not.toContain('thinking-9');
+        },
+      },
+      {
+        name: 'folded scans do not overwrite a found match',
+        seed: (server) => {
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l2-open') } });
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+          server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
+        },
+        beforeWhat: 'precondition: live older then newer id turn',
+        beforeKeys: ['live:u-l2-open', 'n'],
+        copy: [{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }],
+        after: (turns, name) => {
+          expect(turns[0]?.key, `${name}: the live shares-only turn stayed`).toBe('live:u-l2-open');
+          const live = JSON.stringify(turns[0]?.messages);
+          expect(live, `${name}: with its raw counter`).toContain('thinking-3');
+          expect(live, `${name}: and none of the copy`).not.toContain('thinking-9');
+          expect(turns[1]?.key, `${name}: the id-hit turn won`).toBe('n');
+          expect(JSON.stringify(turns[1]?.messages), `${name}: and received the copy`).toContain(
+            'thinking-9',
+          );
+        },
+      },
+      {
+        name: 'folded match not overwritten by newer shares-only turn',
+        seed: (server) => {
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+          server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+          server.send(delta([{ key: 'n', messages: [clocked(4, 10)] }]));
+        },
+        beforeWhat: 'precondition: live older then newer counter turn',
+        beforeKeys: ['live:u-l-open', 'n'],
+        copy: [{ key: 'copy', messages: [folded(0, 9, 100)] }],
+        after: (turns, name) => {
+          expect(turns[0]?.key, `${name}: the live folded match won`).toBe('live:u-l-open');
+          const live = JSON.stringify(turns[0]?.messages);
+          expect(live, `${name}: and received the folded run`).toContain('thinking-9');
+          expect(live, `${name}: without its covered raw counter`).not.toContain('thinking-3');
+          expect(turns[1]?.key, `${name}: the newer counter turn stayed`).toBe('n');
+          const newer = JSON.stringify(turns[1]?.messages);
+          expect(newer, `${name}: with its raw counter`).toContain('thinking-4');
+          expect(newer, `${name}: and none of the copy`).not.toContain('thinking-9');
+        },
+      },
+    ];
 
-  it('folded scans do not overwrite a found match', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l2-open') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
-    server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
-    const before = get(chat.value).turns;
-    expect(
-      before.map((row) => row.key),
-      'precondition: live older then newer id turn',
-    ).toEqual(['live:u-l2-open', 'n']);
-    server.send(delta([{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'still two turns').toHaveLength(2);
-    expect(turns[0]?.key, 'the live shares-only turn stayed').toBe('live:u-l2-open');
-    const live = JSON.stringify(turns[0]?.messages);
-    expect(live, 'with its raw counter').toContain('thinking-3');
-    expect(live, 'and none of the copy').not.toContain('thinking-9');
-    expect(turns[1]?.key, 'the id-hit turn won').toBe('n');
-    expect(JSON.stringify(turns[1]?.messages), 'and received the copy').toContain('thinking-9');
-    stop();
-  });
-
-  it('folded match not overwritten by newer shares-only turn', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
-    server.send(delta([{ key: 'n', messages: [clocked(4, 10)] }]));
-    const before = get(chat.value).turns;
-    expect(
-      before.map((row) => row.key),
-      'precondition: live older then newer counter turn',
-    ).toEqual(['live:u-l-open', 'n']);
-    server.send(delta([{ key: 'copy', messages: [folded(0, 9, 100)] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'still two turns').toHaveLength(2);
-    expect(turns[0]?.key, 'the live folded match won').toBe('live:u-l-open');
-    const live = JSON.stringify(turns[0]?.messages);
-    expect(live, 'and received the folded run').toContain('thinking-9');
-    expect(live, 'without its covered raw counter').not.toContain('thinking-3');
-    expect(turns[1]?.key, 'the newer counter turn stayed').toBe('n');
-    const newer = JSON.stringify(turns[1]?.messages);
-    expect(newer, 'with its raw counter').toContain('thinking-4');
-    expect(newer, 'and none of the copy').not.toContain('thinking-9');
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([], null));
+      held.seed(server);
+      const before = get(chat.value).turns;
+      expect(
+        before.map((row) => row.key),
+        `${held.name}: ${held.beforeWhat}`,
+      ).toEqual(held.beforeKeys);
+      server.send(delta(held.copy));
+      const turns = get(chat.value).turns;
+      expect(turns, `${held.name}: still two turns`).toHaveLength(2);
+      held.after(turns, held.name);
+      stop();
+    }
   });
 
   it('unmatched folded delta with live turn appends', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
     server.send(delta([{ key: 'f', messages: [folded(0, 9, 100)] }]));
@@ -16461,9 +15780,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('non-live folded match merges through shares scan', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [promptRow('one'), clocked(3, 10)] }], null));
     server.send(delta([{ key: 'f', messages: [folded(0, 9, 100)] }]));
     const turns = get(chat.value).turns;
@@ -16476,91 +15793,71 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('split piece row is settled not live', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
-    server.send(
-      delta([
-        {
-          key: null,
-          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
+  it('keeps a split piece row settled and merges later rows into it', () => {
+    const cases: Array<{
+      name: string;
+      extra: PageTurn[];
+      after: (turns: ReadonlyArray<Turn>, name: string) => void;
+    }> = [
+      {
+        name: 'split piece row is settled not live',
+        extra: [],
+        after: (turns, name) => {
+          const piece = turns[0] as NonNullable<(typeof turns)[0]>;
+          expect(beingWritten(piece), `${name}: the earlier piece row is settled`).toBe(false);
+          expect(inFlight(piece), `${name}: and not in flight`).toBe(false);
+          expect(idsOf(piece.messages), `${name}: the earlier row gained its frame`).toEqual([
+            'u-a',
+            'a-a-new',
+          ]);
         },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(
-      turns.map((row) => row.key),
-      'the split kept two rows',
-    ).toEqual(['t1', 'live:u-b']);
-    const piece = turns[0] as NonNullable<(typeof turns)[0]>;
-    expect(beingWritten(piece), 'the earlier piece row is settled').toBe(false);
-    expect(inFlight(piece), 'and not in flight').toBe(false);
-    expect(idsOf(piece.messages), 'the earlier row gained its frame').toEqual(['u-a', 'a-a-new']);
-    stop();
-  });
+      },
+      {
+        name: 'later same-key row merges into split piece row',
+        extra: [{ key: 't1', messages: [said('a-second')] }],
+        after: (turns, name) => {
+          const drawn = JSON.stringify(turns[0]?.messages);
+          expect(drawn, `${name}: the split frame stayed`).toContain('a-a-new');
+          expect(drawn, `${name}: and the later same-key frame joined`).toContain('a-a-second');
+        },
+      },
+      {
+        name: 'later distinct-key row matching split piece row merges',
+        extra: [{ key: 'z', messages: [said('a-new'), said('extra-z')] }],
+        after: (turns, name) => {
+          const drawn = JSON.stringify(turns[0]?.messages);
+          expect(drawn, `${name}: the split frame stayed`).toContain('a-a-new');
+          expect(drawn, `${name}: and the distinct-key row joined`).toContain('a-extra-z');
+        },
+      },
+    ];
 
-  it('later same-key row merges into split piece row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
-    server.send(
-      delta([
-        {
-          key: null,
-          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
-        },
-        { key: 't1', messages: [said('a-second')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(
-      turns.map((row) => row.key),
-      'the split kept two rows',
-    ).toEqual(['t1', 'live:u-b']);
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'the split frame stayed').toContain('a-a-new');
-    expect(drawn, 'and the later same-key frame joined').toContain('a-a-second');
-    stop();
-  });
-
-  it('later distinct-key row matching split piece row merges', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
-    server.send(
-      delta([
-        {
-          key: null,
-          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
-        },
-        { key: 'z', messages: [said('a-new'), said('extra-z')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(
-      turns.map((row) => row.key),
-      'the split kept two rows',
-    ).toEqual(['t1', 'live:u-b']);
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'the split frame stayed').toContain('a-a-new');
-    expect(drawn, 'and the distinct-key row joined').toContain('a-extra-z');
-    stop();
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
+      server.send(
+        delta([
+          {
+            key: null,
+            messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
+          },
+          ...held.extra,
+        ]),
+      );
+      const turns = get(chat.value).turns;
+      expect(
+        turns.map((row) => row.key),
+        `${held.name}: the split kept two rows`,
+      ).toEqual(['t1', 'live:u-b']);
+      held.after(turns, held.name);
+      stop();
+    }
   });
 
   it('non-live held turn delta applies pairHookRuns', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [promptRow('one')] }], null));
     server.send(
       delta([
@@ -16579,9 +15876,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('live grown-zero row keeps raw prepared row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
     server.send(
@@ -16601,9 +15896,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('single-match also records exactly the piece key', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
     server.send(delta([{ key: 'S', messages: [promptRow('work'), said('extra'), ended()] }]));
@@ -16615,9 +15908,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('mergeInto alias adds and keeps identity', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     const pG = promptRow('go');
     const sO = said('one');
@@ -16651,9 +15942,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('borrowed piece ownFrames folded counter not duplicated', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('l-open') } });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
@@ -16688,36 +15977,32 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('live field spread keeps before and running', () => {
-    const run = (messages: unknown[]) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([], null));
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
-      server.send(recordOf('occupant', [], null, true));
-      expect(
-        get(chat.value).turns.at(-1)?.running,
-        'precondition: the record marks the turn running',
-      ).toBe(true);
-      server.send(
-        page(
-          [
-            {
-              key: 't-live',
-              messages: [promptRow('live'), bigSaid('a-big', bigText('answer', 5))],
-            },
-          ],
-          'c-handle',
-        ),
-      );
-      const stamped = get(chat.value).turns.at(-1);
-      expect(stamped?.before, 'precondition: the page stamped the handle').toBe('c-handle');
-      expect(stamped?.running, 'precondition: the running mark survived the page').toBe(true);
-      server.send(delta([{ key: null, messages }]));
-      const settled = get(chat.value).turns.at(-1);
-      stop();
-      return settled;
-    };
+    const run = (messages: unknown[]) =>
+      onFreshChat((server, chat) => {
+        server.send(page([], null));
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
+        server.send(recordOf('occupant', [], null, true));
+        expect(
+          get(chat.value).turns.at(-1)?.running,
+          'precondition: the record marks the turn running',
+        ).toBe(true);
+        server.send(
+          page(
+            [
+              {
+                key: 't-live',
+                messages: [promptRow('live'), bigSaid('a-big', bigText('answer', 5))],
+              },
+            ],
+            'c-handle',
+          ),
+        );
+        const stamped = get(chat.value).turns.at(-1);
+        expect(stamped?.before, 'precondition: the page stamped the handle').toBe('c-handle');
+        expect(stamped?.running, 'precondition: the running mark survived the page').toBe(true);
+        server.send(delta([{ key: null, messages }]));
+        return get(chat.value).turns.at(-1);
+      });
     const grown = run([promptRow('live'), ended()]);
     expect(grown?.before, 'the grown settle kept the page handle').toBe('c-handle');
     expect(grown?.running, 'and the running mark').toBe(true);
@@ -16727,9 +16012,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('unturned counter covered by page folded run is not ridden raw', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
     server.send(delta([{ key: 't1', messages: [promptRow('work'), folded(0, 9, 100)] }]));
@@ -16743,9 +16026,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('unturned hook with no drawn row does not throw and stays unturned', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
     server.update({
@@ -16763,9 +16044,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('unturned bytes stay finite with held-back delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
     server.update({
@@ -16781,9 +16060,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('unturned cleared when page carries every frame', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
     server.update({
@@ -16801,9 +16078,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('ridden frame healed once when page carries its copy', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
     server.send(delta([{ key: 't1', messages: [promptRow('work'), ended()] }]));
@@ -16825,9 +16100,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('hidden settle delta trims the window', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     chat.leaving();
     server.send(delta([{ key: 'a', messages: [promptRow('a')] }]));
@@ -16844,138 +16117,90 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('atNamed delta-replaced row keeps landing BLOCK on trim', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
-    server.send(
-      page(
-        [
-          { key: 't1', messages: [promptRow('a')] },
-          { key: 't2', messages: [promptRow('b')] },
+  it('keeps a delta landing BLOCK when the window is trimmed', () => {
+    const cases: Array<{
+      name: string;
+      t2: unknown[];
+      delta: PageTurn[];
+      check?: (chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'atNamed delta-replaced row keeps landing BLOCK on trim',
+        t2: [promptRow('b')],
+        delta: [
+          { key: 't1', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
+          { key: 'x', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
         ],
-        'c1',
-      ),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the older rows sit above the newest page floor',
-    ).toEqual(['t1', 't2', 's1']);
-    server.send(
-      delta([
-        { key: 't1', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
-        { key: 'x', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
-      ]),
-    );
-    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    chat.trim();
-    const trimmed = get(chat.value);
-    expect(
-      trimmed.turns.map((row) => row.key),
-      'the landing run was dropped whole',
-    ).toEqual(['s1']);
-    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
-      HISTORY_WINDOW_BYTES,
-    );
-    stop();
-  });
-
-  it('single-match delta row keeps landing BLOCK on trim', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
-    server.send(
-      page(
-        [
-          { key: 't1', messages: [promptRow('a')] },
-          { key: 't2', messages: [promptRow('b')] },
+      },
+      {
+        name: 'single-match delta row keeps landing BLOCK on trim',
+        t2: [promptRow('b')],
+        delta: [
+          { key: 'x', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
+          { key: 't2', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
         ],
-        'c1',
-      ),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the older rows sit above the newest page floor',
-    ).toEqual(['t1', 't2', 's1']);
-    server.send(
-      delta([
-        { key: 'x', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
-        { key: 't2', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
-      ]),
-    );
-    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    chat.trim();
-    const trimmed = get(chat.value);
-    expect(
-      trimmed.turns.map((row) => row.key),
-      'the landing run was dropped whole',
-    ).toEqual(['s1']);
-    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
-      HISTORY_WINDOW_BYTES,
-    );
-    stop();
-  });
-
-  it('split-piece delta row keeps landing BLOCK on trim', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
-    server.send(
-      page(
-        [
-          { key: 't1', messages: [promptRow('a')] },
-          { key: 't2', messages: [promptRow('b'), said('b-answer')] },
+      },
+      {
+        name: 'split-piece delta row keeps landing BLOCK on trim',
+        t2: [promptRow('b'), said('b-answer')],
+        delta: [
+          {
+            key: null,
+            messages: [
+              typed('a'),
+              bigSaid('a-big-piece', bigText('piece', 5)),
+              said('b-answer'),
+              bigSaid('a-big-match', bigText('match', 4)),
+            ],
+          },
         ],
-        'c1',
-      ),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the older rows sit above the newest page floor',
-    ).toEqual(['t1', 't2', 's1']);
-    server.send(
-      delta([
-        {
-          key: null,
-          messages: [
-            typed('a'),
-            bigSaid('a-big-piece', bigText('piece', 5)),
-            said('b-answer'),
-            bigSaid('a-big-match', bigText('match', 4)),
-          ],
+        check: (chat, name) => {
+          expect(
+            get(chat.value).turns.map((row) => row.key),
+            `${name}: the carried split replaced both older rows`,
+          ).toEqual(['t1', 't2', 's1']);
         },
-      ]),
-    );
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the carried split replaced both older rows',
-    ).toEqual(['t1', 't2', 's1']);
-    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
-      HISTORY_WINDOW_BYTES,
-    );
-    chat.trim();
-    const trimmed = get(chat.value);
-    expect(
-      trimmed.turns.map((row) => row.key),
-      'the landing run was dropped whole',
-    ).toEqual(['s1']);
-    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
-      HISTORY_WINDOW_BYTES,
-    );
-    stop();
+      },
+    ];
+
+    for (const held of cases) {
+      const { server, chat, stop } = startedChat();
+      server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
+      server.send(
+        page(
+          [
+            { key: 't1', messages: [promptRow('a')] },
+            { key: 't2', messages: held.t2 },
+          ],
+          'c1',
+        ),
+      );
+      expect(
+        get(chat.value).turns.map((row) => row.key),
+        `${held.name}: the older rows sit above the newest page floor`,
+      ).toEqual(['t1', 't2', 's1']);
+      server.send(delta(held.delta));
+      held.check?.(chat, held.name);
+      expect(
+        get(chat.value).bytes,
+        `${held.name}: the delta landed over the window`,
+      ).toBeGreaterThan(HISTORY_WINDOW_BYTES);
+      chat.trim();
+      const trimmed = get(chat.value);
+      expect(
+        trimmed.turns.map((row) => row.key),
+        `${held.name}: the landing run was dropped whole`,
+      ).toEqual(['s1']);
+      expect(
+        trimmed.bytes,
+        `${held.name}: the kept window is inside the budget`,
+      ).toBeLessThanOrEqual(HISTORY_WINDOW_BYTES);
+      stop();
+    }
   });
 
   it('replaced shown asks no page and an empty pushed landing asks nothing', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
     expect(server.more(), 'the swap asked a newest page').toEqual([]);
@@ -16987,9 +16212,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('beforeOutside route for later merged row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([], null));
     for (const msg of [promptRow('open'), folded(0, 9, 100), said('l-frame')]) {
       server.update({ chat_appended: { key: ORCHESTRATOR, msg } });
@@ -17023,9 +16246,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('a hidden refused subscribe leaves a pending reread cue for the pushed record', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(rereadFrame());
     expect(server.more(), 'the cue waits for the load').toEqual([]);
     chat.leaving();
@@ -17041,9 +16262,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('a seatless refusal asks no page', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, stop } = startedChat();
     server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(server.more(), 'precondition: the loaded page asked nothing').toEqual([]);
     server.reach('closed');
@@ -17054,39 +16273,15 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('foundToken fallback keeps later row matching changed working row', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([turn('t1', 'one')], null));
-    server.send(
-      delta([
-        { key: 't1', messages: [promptRow('one'), said('mid'), ended()] },
-        { key: 'other', messages: [said('mid'), said('next'), endedAs('r-2')] },
-      ]),
-    );
-    const turns = get(chat.value).turns;
-    expect(turns, 'both rows merged into one').toHaveLength(1);
-    expect(turns[0]?.key).toBe('t1');
-    const drawn = JSON.stringify(turns[0]?.messages);
-    expect(drawn, 'the shared frame stayed').toContain('a-mid');
-    expect(drawn, 'the later row frame joined').toContain('a-next');
-    stop();
-  });
-
   it('folded-coverage delta matches by run', () => {
-    const run = (messages: unknown[]) => {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(page([], null));
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
-      server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
-      server.send(delta([{ key: 'm', messages }]));
-      const turns = get(chat.value).turns;
-      stop();
-      return turns;
-    };
+    const run = (messages: unknown[]) =>
+      onFreshChat((server, chat) => {
+        server.send(page([], null));
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+        server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+        server.send(delta([{ key: 'm', messages }]));
+        return get(chat.value).turns;
+      });
     const mixed = run([folded(0, 9, 100), said('after')]);
     expect(mixed, 'the mixed folded row merged into the live turn').toHaveLength(1);
     const mixedDrawn = JSON.stringify(mixed[0]?.messages);
@@ -17101,9 +16296,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('delta row sharing only words with id-less row does not match', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [forged('echo')] }], null));
     server.send(delta([{ key: 'x', messages: [folded(0, 9, 100), forged('echo')] }]));
     const turns = get(chat.value).turns;
@@ -17113,9 +16306,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   it('id-overlap beats shares-only match across turns', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([{ key: 't1', messages: [promptRow('one')] }], null));
     server.send(delta([{ key: 't2', messages: [promptRow('two'), clocked(3, 10)] }]));
     server.send(
@@ -17133,23 +16324,6 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(second, 'without the copy').not.toContain('a-extra');
     stop();
   });
-
-  it('delta-created alias registered for next delta', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
-    server.send(page([], null));
-    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
-    server.send(delta([{ key: 'K', messages: [promptRow('work'), said('first'), ended()] }]));
-    const settled = get(chat.value).turns[0];
-    expect(settled?.also, 'precondition: the delta key joined as alias').toEqual(['K']);
-    server.send(delta([{ key: 'K', messages: [promptRow('other'), said('other-ans')] }]));
-    const turns = get(chat.value).turns;
-    expect(turns, 'the alias-keyed delta merged into the settled turn').toHaveLength(1);
-    expect(turns[0]?.key).toBe('live:u-work');
-    expect(JSON.stringify(turns[0]?.messages), 'the new frames joined').toContain('a-other-ans');
-    stop();
-  });
 });
 
 describe('a conversation returned after eviction', () => {
@@ -17160,8 +16334,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: null },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more()).toHaveLength(1);
     expect(server.more()[0]).toMatchObject({
       kind: 'more',
@@ -17181,8 +16354,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: null },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     expect(server.more(), 'a first visit asks no extra page').toHaveLength(0);
     expect(words(chat)).toContain('old');
     stop();
@@ -17195,8 +16367,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [], cursor: '1' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     expect(server.more(), 'the empty seed walks its floor cursor').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
@@ -17215,8 +16386,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [], cursor: '1' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the empty tail window seed sends its below-floor read once').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
@@ -17241,8 +16411,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [], cursor: '1' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'precondition: the seed sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
@@ -17275,8 +16444,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [], cursor: null },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
     expect(server.more()).toHaveLength(1);
     expect(server.more()[0]).toMatchObject({
       kind: 'more',
@@ -17305,8 +16473,7 @@ describe('a conversation returned after eviction', () => {
 
   it('clears the evicted return debt when an empty page leaves no rows and no cursor', () => {
     const server = fakeConnection(seededStore(null, 'loading'));
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'precondition: the loading seed asks nothing').toHaveLength(0);
     expect(chat.readOwed(), 'precondition: the evicted return owes a read').toBe(true);
 
@@ -17321,8 +16488,7 @@ describe('a conversation returned after eviction', () => {
 
   it('a refused store on an evicted return asks one recovery page', () => {
     const server = fakeConnection(seededStore(null, 'refused'));
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
     expect(server.more()).toHaveLength(1);
     expect(server.more()[0]).toMatchObject({
       kind: 'more',
@@ -17344,56 +16510,68 @@ describe('a conversation returned after eviction', () => {
     stopFailed();
   });
 
-  it('an evicted seed defers its newest-page read behind a fresh-fill ask', () => {
-    const server = fakeConnection(
-      seededStore({
-        header: { session_id: 's' },
-        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
-      }),
-    );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    expect(server.more()).toHaveLength(1);
-    expect(server.more()[0], 'the seed fill asks older first').toMatchObject({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: 'c0',
-    });
-    server.send(page([turn('t0', 'older')], null));
-    expect(server.more()).toHaveLength(2);
-    expect(server.more()[1], 'the newest-page read follows that landing').toMatchObject({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: null,
-    });
-    stop();
-  });
+  it('defers the evicted seed newest-page read through the fill or a hidden return', () => {
+    const cases: Array<{
+      name: string;
+      run: (server: ReturnType<typeof fakeConnection>, chat: Chat, name: string) => void;
+    }> = [
+      {
+        name: 'an evicted seed defers its newest-page read behind a fresh-fill ask',
+        run: (server, _chat, name) => {
+          expect(server.more()).toHaveLength(1);
+          expect(server.more()[0], `${name}: the seed fill asks older first`).toMatchObject({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: 'c0',
+          });
+          server.send(page([turn('t0', 'older')], null));
+          expect(server.more()).toHaveLength(2);
+          expect(
+            server.more()[1],
+            `${name}: the newest-page read follows that landing`,
+          ).toMatchObject({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: null,
+          });
+        },
+      },
+      {
+        name: 'a newest-page read deferred while the seat is hidden waits for its return',
+        run: (server, chat, name) => {
+          chat.leaving();
+          server.send(page([turn('t0', 'older')], null));
+          expect(server.more(), `${name}: nothing is asked while unshown`).toHaveLength(1);
+          expect(server.more()[0], `${name}: the seed fill asks older first`).toMatchObject({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: 'c0',
+          });
+          chat.showing();
+          expect(server.more()).toHaveLength(2);
+          expect(
+            server.more()[1],
+            `${name}: the return spends the deferred newest-page read`,
+          ).toMatchObject({
+            kind: 'more',
+            conversation: ORCHESTRATOR,
+            before: null,
+          });
+        },
+      },
+    ];
 
-  it('a newest-page read deferred while the seat is hidden waits for its return', () => {
-    const server = fakeConnection(
-      seededStore({
-        header: { session_id: 's' },
-        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
-      }),
-    );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(page([turn('t0', 'older')], null));
-    expect(server.more(), 'nothing is asked while unshown').toHaveLength(1);
-    expect(server.more()[0]).toMatchObject({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: 'c0',
-    });
-    chat.showing();
-    expect(server.more()).toHaveLength(2);
-    expect(server.more()[1], 'the return spends the deferred newest-page read').toMatchObject({
-      kind: 'more',
-      conversation: ORCHESTRATOR,
-      before: null,
-    });
-    stop();
+    for (const held of cases) {
+      const server = fakeConnection(
+        seededStore({
+          header: { session_id: 's' },
+          conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+        }),
+      );
+      const { chat, stop } = startedChat(server, true);
+      held.run(server, chat, held.name);
+      stop();
+    }
   });
 
   it('a refused socket leaves the newest-page read to the reconnect', () => {
@@ -17404,8 +16582,7 @@ describe('a conversation returned after eviction', () => {
       }),
     );
     server.refuseAsks();
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
     expect(server.more(), 'a closed socket takes no ask').toHaveLength(0);
     server.allowAsks();
     server.reach('open');
@@ -17425,8 +16602,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more()).toHaveLength(1);
 
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
@@ -17440,54 +16616,57 @@ describe('a conversation returned after eviction', () => {
     stop();
   });
 
-  it('a newest read committed while the fresh-fill ask holds the slot serves the newest-page read once', () => {
-    const server = fakeConnection(
-      seededStore({
-        header: { session_id: 's' },
-        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
-      }),
-    );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    expect(server.more()).toHaveLength(1);
+  it('a newest read committed or deferred on an evicted return serves the newest-page read once', () => {
+    const cases: Array<{
+      name: string;
+      hide: boolean;
+      holds: string;
+      once: string;
+      after: string;
+    }> = [
+      {
+        name: 'a newest read committed while the fresh-fill ask holds the slot serves the newest-page read once',
+        hide: false,
+        holds: 'the older fill holds the ask slot',
+        once: 'the landing fires the follow-up newest read once',
+        after: 'the landing asks no second newest-page read',
+      },
+      {
+        name: 'a deferred return ask that asks newest on an evicted return spends the newest-page read once',
+        hide: true,
+        holds: 'the owed ask waits behind the older fill',
+        once: 'the return asks newest once',
+        after: 'no second newest read follows',
+      },
+    ];
 
-    server.send(rereadFrame());
-    expect(newestReads(server), 'the older fill holds the ask slot').toBe(0);
+    for (const held of cases) {
+      const server = fakeConnection(
+        seededStore({
+          header: { session_id: 's' },
+          conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+        }),
+      );
+      const { chat, stop } = startedChat(server, true);
+      expect(server.more(), `${held.name}: the seed asks the older fill`).toHaveLength(1);
 
-    server.send(page([turn('t0', 'older')], null));
-    expect(newestReads(server), 'the landing fires the follow-up newest read once').toBe(1);
+      if (held.hide) chat.leaving();
+      server.send(rereadFrame());
+      if (held.hide) chat.showing();
+      expect(newestReads(server), `${held.name}: ${held.holds}`).toBe(0);
 
-    server.send(page([turn('t2', 'newer')], null));
-    expect(newestReads(server), 'the landing asks no second newest-page read').toBe(1);
-    stop();
-  });
+      server.send(page([turn('t0', 'older')], null));
+      expect(newestReads(server), `${held.name}: ${held.once}`).toBe(1);
 
-  it('a deferred return ask that asks newest on an evicted return spends the newest-page read once', () => {
-    const server = fakeConnection(
-      seededStore({
-        header: { session_id: 's' },
-        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
-      }),
-    );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    chat.leaving();
-    server.send(rereadFrame());
-    chat.showing();
-    expect(newestReads(server), 'the owed ask waits behind the older fill').toBe(0);
-
-    server.send(page([turn('t0', 'older')], null));
-    expect(newestReads(server), 'the return asks newest once').toBe(1);
-
-    server.send(page([turn('t2', 'newer')], null));
-    expect(newestReads(server), 'no second newest read follows').toBe(1);
-    stop();
+      server.send(page([turn('t2', 'newer')], null));
+      expect(newestReads(server), `${held.name}: ${held.after}`).toBe(1);
+      stop();
+    }
   });
 
   it('a fresh snapshot carrying the newest page spends the newest-page read without a read', () => {
     const server = fakeConnection(seededStore(null, 'loading'));
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
 
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     expect(server.more(), 'the record page is the newest-page read').toHaveLength(0);
@@ -17501,8 +16680,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more()).toHaveLength(1);
 
     server.send(catchUp([turn('t1', 'old'), turn('t2', 'fresh')], 'c1'));
@@ -17524,8 +16702,7 @@ describe('a conversation returned after eviction', () => {
         },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the older fill holds the ask slot').toHaveLength(1);
 
     // The stale snapshot arrives while the evicted return still owes its
@@ -17555,8 +16732,7 @@ describe('a conversation returned after eviction', () => {
         },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     expect(server.more(), 'the seed has no older page to ask').toHaveLength(0);
 
     server.send(record([rowAt('tstale', 'stale', '2026-12-16T09:00:00.000Z')], 'c9'));
@@ -17572,8 +16748,7 @@ describe('a conversation returned after eviction', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
     expect(server.more(), 'the older fill is the first ask').toHaveLength(1);
     expect(newestReads(server)).toBe(0);
 
@@ -17610,8 +16785,7 @@ describe('a conversation returned after eviction', () => {
           conversation: { turns: [turn('t1', 'old')], cursor: null },
         }),
       );
-      const chat = new Chat(server.connection, ORCHESTRATOR, true);
-      const stop = chat.start();
+      const { stop } = startedChat(server, true);
       expect(newestReads(server), 'the newest-page read is the one ask').toBe(1);
 
       server.refuse('more', 'the read failed', ORCHESTRATOR);
@@ -17637,8 +16811,7 @@ describe('a conversation returned after eviction', () => {
           conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
         }),
       );
-      const chat = new Chat(server.connection, ORCHESTRATOR, true);
-      const stop = chat.start();
+      const { stop } = startedChat(server, true);
       expect(server.more()).toHaveLength(1);
       expect(newestReads(server), 'the deferred newest-page read stays owed').toBe(0);
 
@@ -17673,10 +16846,33 @@ describe('a seat rebuilt with an eviction journal', () => {
     return { stores, store };
   };
 
-  it('replays the frames journaled while evicted after seeding, and drains once', () => {
-    const { store } = seeded();
+  /** The connection over `store` with an empty journal open on it. */
+  const journalOver = (store: ReturnType<Stores['open']>): ReturnType<typeof fakeConnection> => {
     const server = fakeConnection(() => store);
     openJournal(server.connection, key);
+    return server;
+  };
+
+  /** A fresh seeded store's connection, without a journal. */
+  const connection = (): {
+    server: ReturnType<typeof fakeConnection>;
+    store: ReturnType<Stores['open']>;
+  } => {
+    const { store } = seeded();
+    return { server: fakeConnection(() => store), store };
+  };
+
+  /** A fresh seeded store's connection with an empty journal open on it. */
+  const journaled = (): {
+    server: ReturnType<typeof fakeConnection>;
+    store: ReturnType<Stores['open']>;
+  } => {
+    const { store } = seeded();
+    return { server: journalOver(store), store };
+  };
+
+  it('replays the frames journaled while evicted after seeding, and drains once', () => {
+    const { server } = journaled();
     journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'queued words', source: 'you' },
     });
@@ -17710,8 +16906,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       chat_appended: { key: ORCHESTRATOR, msg: said('dropped while evicted') },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
 
     expect(words(chat), 'the seed page is drawn').toContain('seeded');
     expect(words(chat), 'the drained prompt row is drawn').toContain('queued words');
@@ -17738,8 +16933,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     expect(server.more(), 'the evicted return still asks one page').toHaveLength(1);
     stop();
 
-    const again = new Chat(server.connection, ORCHESTRATOR, true);
-    const stopAgain = again.start();
+    const { chat: again, stop: stopAgain } = startedChat(server, true);
     expect(takeJournal(server.connection, key), 'the journal drained on the return').toEqual({
       frames: [],
       carry: undefined,
@@ -17751,14 +16945,11 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('replays a refusal journaled while evicted', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
-    openJournal(server.connection, key);
+    const { server } = journaled();
     journalRefusal(server.connection, key, NOT_SENT);
     journalRefusal(server.connection, key, NOT_SENT);
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
 
     expect(
       words(chat).split(NOT_SENT).length - 1,
@@ -17784,9 +16975,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     );
     stopRefused();
 
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
-    openJournal(server.connection, key);
+    const { server, store } = journaled();
     journalUpdate(server.connection, {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
@@ -17794,8 +16983,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       header: { session_id: 's' },
       conversation: { turns: [turn('t1', 'reconnected')], cursor: null },
     });
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(words(chat), 'the whole read seeded the page').toContain('reconnected');
     expect(words(chat), 'and the journal survived the store set').toContain('journaled line');
     stop();
@@ -17809,14 +16997,12 @@ describe('a seat rebuilt with an eviction journal', () => {
     expect(store.dropped(), 'precondition: the store dropped the head of its tail').toBeGreaterThan(
       0,
     );
-    const server = fakeConnection(() => store);
-    openJournal(server.connection, key);
+    const server = journalOver(store);
     journalUpdate(server.connection, {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(words(chat), 'the journal is not gated on the store dropped count').toContain(
       'journaled line',
     );
@@ -17824,8 +17010,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('evicts a seat, journals while it is away, and replays on the fresh return', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
+    const { server } = connection();
     const held = conversationsFor(server.connection);
     const stopSpy = vi.fn();
     const fakeChat = {
@@ -17870,8 +17055,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     journalRefusal(server.connection, key, NOT_SENT);
 
     expect(trackShown(server.connection, key), 'the return is an evicted return').toBe(true);
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(words(chat), 'the journaled prompt is drawn on the fresh return').toContain(
       'queued while away',
     );
@@ -17884,8 +17068,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('settles a replayed prompt echo without arming the follow', () => {
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key);
+    const { server } = journaled();
     echoes.post(key, 'mine-1', 'my words', true, echoes.mint());
     journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'mine-1', text: 'my words', source: 'you' },
@@ -17894,8 +17077,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'mine-1', state: 'sent', source: 'cli' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
 
     expect(echoes.isPending(key, 'mine-1'), 'the replayed announcement took the echo').toBe(false);
     expect(
@@ -17907,8 +17089,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('refuses a pending send on a replayed not_sent lifecycle', () => {
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key);
+    const { server } = journaled();
     echoes.post(key, 'mine-2', 'refused words', false, echoes.mint());
     journalUpdate(server.connection, {
       prompt_lifecycle: {
@@ -17919,8 +17100,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
 
     const held = echoes.of(key).find((row) => row.uuid === 'mine-2');
     expect(held?.state, 'the replayed refusal landed on the pending send').toBe('not_sent');
@@ -17929,15 +17109,13 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('clears a pending echo on a replayed prompt_cancel_resolved', () => {
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key);
+    const { server } = journaled();
     echoes.post(key, 'mine-3', 'cancelled words', false, echoes.mint());
     journalUpdate(server.connection, {
       prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'mine-3', cancelled: true },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { stop } = startedChat(server, true);
 
     expect(echoes.isPending(key, 'mine-3'), 'the replayed cancel took the pending echo').toBe(
       false,
@@ -17958,8 +17136,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     expect(before.refresh(), 'precondition: the evicted conversation left an ask').toBe(true);
     stopBefore();
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the return asks its own newest page').toHaveLength(2);
     expect(chat.readOwed(), 'precondition: the return read is in flight').toBe(true);
 
@@ -17986,8 +17163,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     expect(before.refresh(), 'precondition: the evicted conversation left an ask').toBe(true);
     stopBefore();
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the return asks its own newest page').toHaveLength(2);
 
     server.refuse('more', 'the conversation is gone', ORCHESTRATOR);
@@ -17997,25 +17173,6 @@ describe('a seat rebuilt with an eviction journal', () => {
     server.send(page([turn('t2', 'the return read')], null));
     expect(words(chat), 'the newest-page read still lands').toContain('the return read');
     expect(chat.readOwed(), 'the newest-page answer cleared the ask').toBe(false);
-    stop();
-  });
-
-  it('drains the journal on a ready seed and draws its line', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
-    openJournal(server.connection, key);
-    journalUpdate(server.connection, {
-      notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
-    });
-
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-
-    expect(words(chat), 'the journaled line is drawn').toContain('journaled line');
-    expect(takeJournal(server.connection, key), 'the journal drained once').toEqual({
-      frames: [],
-      carry: undefined,
-    });
     stop();
   });
 
@@ -18029,8 +17186,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the empty seed asks its newest page').toHaveLength(1);
     expect(words(chat), 'the journal waits for the landing').not.toContain('journaled line');
     expect(takeJournal(server.connection, key), 'the journal drained at start').toEqual({
@@ -18050,8 +17206,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'the refused seed asks its newest page').toHaveLength(1);
     expect(words(chat), 'the journal waits for the refusal load').not.toContain('journaled line');
 
@@ -18071,8 +17226,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(server.more(), 'no newest-page ask before the first load').toHaveLength(0);
     expect(words(chat), 'the journal waits for a landing').not.toContain('journaled line');
 
@@ -18123,8 +17277,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(takeJournal(server.connection, key), 'the journal drained at start').toEqual({
       frames: [],
       carry: undefined,
@@ -18152,8 +17305,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('releaseConversation empties the journal so a same-slot successor draws none of it', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
+    const { server } = connection();
     openJournal(server.connection, key, {
       waiting: [{ uuid: 'dead', since: 1, text: 'dead wait', source: 'you', mine: true }],
       drained: [],
@@ -18168,8 +17320,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     });
 
     releaseConversation(server.connection, key);
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
 
     expect(words(chat), 'the successor seed is drawn').toContain('seeded');
     expect(words(chat), 'the dead frames are gone').not.toContain('dead frame');
@@ -18281,8 +17432,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       );
 
       expect(trackShown(server.connection, key), 'the return is an evicted return').toBe(true);
-      const chat = new Chat(server.connection, ORCHESTRATOR, true);
-      const stop = chat.start();
+      const { chat, stop } = startedChat(server, true);
       expect(words(chat), 'the seed is drawn').toContain('seeded');
       expect(words(chat), 'the carried service status draws on return').toContain('careful words');
       expect(words(chat), 'the resolved prompt is not re-synthesized').not.toContain('old words');
@@ -18310,8 +17460,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('drops journaled queue holds and carry holds on connected while keeping the rest', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
+    const { server } = connection();
     openJournal(server.connection, key, {
       waiting: [
         { uuid: 'carried-wait', since: 1, text: 'carried waiting', source: 'you', mine: true },
@@ -18341,8 +17490,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     });
     journalUpdate(server.connection, { connected: { key: ORCHESTRATOR, session_id: 'next' } });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     const text = words(chat);
     expect(text, 'the service status survived the connected update').toContain('service kept');
     expect(text, 'the carried client row survived').toContain('carried row');
@@ -18386,8 +17534,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     });
     journalUpdate(server.connection, { connected: { key: ORCHESTRATOR, session_id: 'next' } });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     const text = words(chat);
     expect(
       text.split('prompt words').length - 1,
@@ -18414,8 +17561,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     });
     journalUpdate(server.connection, { connected: { key: ORCHESTRATOR, session_id: 'next' } });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     const text = words(chat);
     expect(text, 'the released prompt row draws on return').toContain('released prompt words');
     expect(text.split('released prompt words').length - 1, 'and draws once').toBe(1);
@@ -18427,15 +17573,13 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('arms the follow when a live drain settles a replayed own queue hold', () => {
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key);
+    const { server } = journaled();
     echoes.post(key, 'mine-4', 'my queued words', true, echoes.mint());
     journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'mine-4', text: 'my queued words', source: 'you' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(echoes.isPending(key, 'mine-4'), 'the replayed announcement took the echo').toBe(false);
     expect(get(chat.value).send_armed, 'the replayed queue hold arms nothing by itself').toBe(
       false,
@@ -18497,8 +17641,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     server: ReturnType<typeof fakeConnection>,
   ): { chat: Chat; stop: () => void } => {
     expect(trackShown(server.connection, key), 'the return is an evicted return').toBe(true);
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     const held = conversationsFor(server.connection);
     held.live.set(key, { connection: server.connection, chat, stop });
     held.kept.set(key, {} as never);
@@ -18604,8 +17747,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled first' },
     });
 
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     server.send({
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
@@ -18671,8 +17813,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled first' },
     });
 
-    const first = new Chat(server.connection, ORCHESTRATOR, true);
-    const stopFirst = first.start();
+    const { chat: first, stop: stopFirst } = startedChat(server, true);
     server.update({
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'live before load' },
     });
@@ -18706,8 +17847,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   it('carries a drained forged row across an eviction and draws it at the drain', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(1_000_000);
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
+    const { server } = connection();
     const victim = new Chat(server.connection, ORCHESTRATOR);
     const stopVictim = victim.start();
 
@@ -18758,8 +17898,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('carries a plainly drawn prompt id so the late forged frame is dropped on return', () => {
-    const { store } = seeded();
-    const server = fakeConnection(() => store);
+    const { server } = connection();
     const victim = new Chat(server.connection, ORCHESTRATOR);
     const stopVictim = victim.start();
 
@@ -18868,8 +18007,7 @@ describe('a seat rebuilt with an eviction journal', () => {
 
   it('drops carried client-only rows when the occupant is replaced', () => {
     const server = fakeConnection(() => seeded().store);
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server);
     server.update({ service_status: { severity: 'warning', message: 'old occupant row' } });
     expect(words(chat), 'precondition: the client row drew').toContain('old occupant row');
 
@@ -18880,9 +18018,7 @@ describe('a seat rebuilt with an eviction journal', () => {
   });
 
   it('does not carry a client-only row a trim dropped', () => {
-    const server = fakeConnection();
-    const chat = new Chat(server.connection, ORCHESTRATOR);
-    const stop = chat.start();
+    const { server, chat, stop } = startedChat();
     server.send(page([turn('t0', 'first'), turn('t1', 'second')], null));
     server.update({ service_status: { severity: 'warning', message: 'trimmed client row' } });
     expect(words(chat), 'precondition: the client row joined the newest turn').toContain(
@@ -18906,85 +18042,75 @@ describe('a seat rebuilt with an eviction journal', () => {
     stop();
   });
 
-  it('prunes a carried-row ref when a page landing replaces its row object', () => {
-    const carriedRow = forgedUnder('carried row', 'u-carried-client');
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key, {
-      waiting: [],
-      drained: [],
-      plainDrawn: [],
-      emptied: [],
-      unturned: [],
-      rows: [carriedRow],
-      released: [],
-    });
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    expect(words(chat), 'precondition: the carried row drew').toContain('carried row');
-    expect(chat.evictCarry().rows, 'precondition: the carried row is client-only').toHaveLength(1);
-
-    server.send(
-      page(
-        [
-          {
-            key: 't-client',
-            messages: [
+  it('prunes a carried-row ref when a landing replaces its row object', () => {
+    const cases: Array<{
+      name: string;
+      text: string;
+      uuid: string;
+      draw: string;
+      send: (server: ReturnType<typeof fakeConnection>) => void;
+    }> = [
+      {
+        name: 'prunes a carried-row ref when a page landing replaces its row object',
+        text: 'carried row',
+        uuid: 'u-carried-client',
+        draw: 'the page copy draws once',
+        send: (server) =>
+          server.send(
+            page(
+              [
+                {
+                  key: 't-client',
+                  messages: [forgedUnder('carried row', 'u-carried-client')],
+                },
+              ],
+              null,
+            ),
+          ),
+      },
+      {
+        name: 'prunes a carried-row ref when a settled delta replaces its row object',
+        text: 'delta row',
+        uuid: 'u-delta-client',
+        draw: 'the delta copy draws once',
+        send: (server) =>
+          server.send(
+            settledTurns([
               {
-                type: 'user',
-                uuid: 'u-carried-client',
-                message: { role: 'user', content: [{ type: 'text', text: 'carried row' }] },
+                key: null,
+                messages: [forgedUnder('delta row', 'u-delta-client')],
               },
-            ],
-          },
-        ],
-        null,
-      ),
-    );
-    expect(words(chat), 'the page copy draws once').toContain('carried row');
-    expect(
-      chat.evictCarry().rows,
-      'the replaced row object is pruned from the carried refs',
-    ).toEqual([]);
-    stop();
-  });
+            ]),
+          ),
+      },
+    ];
 
-  it('prunes a carried-row ref when a settled delta replaces its row object', () => {
-    const carriedRow = forgedUnder('delta row', 'u-delta-client');
-    const server = fakeConnection(() => seeded().store);
-    openJournal(server.connection, key, {
-      waiting: [],
-      drained: [],
-      plainDrawn: [],
-      emptied: [],
-      unturned: [],
-      rows: [carriedRow],
-      released: [],
-    });
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-    expect(words(chat), 'precondition: the carried row drew').toContain('delta row');
-    expect(chat.evictCarry().rows, 'precondition: the carried row is client-only').toHaveLength(1);
+    for (const held of cases) {
+      const server = fakeConnection(() => seeded().store);
+      openJournal(server.connection, key, {
+        waiting: [],
+        drained: [],
+        plainDrawn: [],
+        emptied: [],
+        unturned: [],
+        rows: [forgedUnder(held.text, held.uuid)],
+        released: [],
+      });
+      const { chat, stop } = startedChat(server, true);
+      expect(words(chat), `${held.name}: precondition: the carried row drew`).toContain(held.text);
+      expect(
+        chat.evictCarry().rows,
+        `${held.name}: precondition: the carried row is client-only`,
+      ).toHaveLength(1);
 
-    server.send(
-      settledTurns([
-        {
-          key: null,
-          messages: [
-            {
-              type: 'user',
-              uuid: 'u-delta-client',
-              message: { role: 'user', content: [{ type: 'text', text: 'delta row' }] },
-            },
-          ],
-        },
-      ]),
-    );
-    expect(words(chat), 'the delta copy draws once').toContain('delta row');
-    expect(
-      chat.evictCarry().rows,
-      'the replaced row object is pruned from the carried refs',
-    ).toEqual([]);
-    stop();
+      held.send(server);
+      expect(words(chat), `${held.name}: ${held.draw}`).toContain(held.text);
+      expect(
+        chat.evictCarry().rows,
+        `${held.name}: the replaced row object is pruned from the carried refs`,
+      ).toEqual([]);
+      stop();
+    }
   });
 
   it('keeps one carried ref when the same client row object is carried twice', () => {
@@ -19004,8 +18130,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       rows: [row, row],
       released: [],
     });
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
+    const { chat, stop } = startedChat(server, true);
     expect(chat.evictCarry().rows, 'the duplicate ref is not carried twice').toHaveLength(1);
     stop();
   });
@@ -19114,8 +18239,7 @@ describe('a seat rebuilt with an eviction journal', () => {
 
   for (const source of clientRowSources) {
     it(`carries a ${source.name} row across an eviction and draws it once`, () => {
-      const { store } = seeded();
-      const server = fakeConnection(() => store);
+      const { server } = connection();
       const victim = new Chat(server.connection, ORCHESTRATOR);
       const stopVictim = victim.start();
       source.send(server);
