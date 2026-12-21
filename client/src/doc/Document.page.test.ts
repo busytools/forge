@@ -5387,6 +5387,11 @@ describe('the HTML and SVG document viewer', () => {
       handoff: 'h-1',
     });
     const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'wait for the next one';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
     page.answerReject = 'the call is gone';
     buttonByText('Not now').click();
     await vi.waitFor(() => {
@@ -5394,6 +5399,7 @@ describe('the HTML and SVG document viewer', () => {
         'Not sent - the connection is down.',
       );
     });
+    expect(field.value, 'the note stays in the box after the refusal').toBe('wait for the next one');
     expect(document.querySelector('.hf-ask .hf-line')?.classList.contains('bad')).toBe(true);
     expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
   });
@@ -5423,6 +5429,9 @@ describe('the HTML and SVG document viewer', () => {
         'Not sent - the connection is down.',
       );
     });
+    expect(field.value, 'the note stays in the box after the refusal').toBe(
+      'not this one, wait for the next',
+    );
     buttonByText('Not now').click();
     await vi.waitFor(
       () => {
