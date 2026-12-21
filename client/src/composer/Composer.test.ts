@@ -11338,7 +11338,7 @@ describe('the dock', () => {
       const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
       if (!heldPrompt && isPrompt) {
         heldPrompt = true;
-        return new Promise((resolve) => {
+        return new Promise<void>((resolve) => {
           releasePrompt = () => {
             void original(command, slot).then(() => {
               resolve();
@@ -11415,7 +11415,7 @@ describe('the dock', () => {
       const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
       if (!heldEnding && kind === 'respond_browser_hand_off') {
         heldEnding = true;
-        return new Promise((resolve) => {
+        return new Promise<void>((resolve) => {
           releaseEnding = () => {
             void original(command, slot).then(() => {
               resolve();
