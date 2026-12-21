@@ -242,12 +242,11 @@ describe('the shared hand-off ask deck', () => {
     flushSync();
 
     expect(done.disabled, 'precondition: the pressed control is disabled in place').toBe(true);
-    const active = document.activeElement;
-    expect(active, 'focus does not fall to the page body').not.toBe(document.body);
-    expect(
-      active === body.querySelector('.hf-ask') || active === body.querySelector('.hf-field'),
-      'focus moves to the deck root or its note field',
-    ).toBe(true);
+    const field = body.querySelector<HTMLTextAreaElement>('.hf-field');
+    if (field === null) throw new Error('the deck drew no note field');
+    expect(document.activeElement, 'focus moves off the disabled door to the note field').toBe(
+      field,
+    );
   });
 
   it('presses the microphone through the shared dictation control', () => {
