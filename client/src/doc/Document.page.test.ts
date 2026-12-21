@@ -2897,14 +2897,18 @@ describe('the HTML and SVG document viewer', () => {
       expect.stringContaining('support note'),
     ]);
     const supportCard = cards[2];
-    supportCard?.click();
-    flushSync();
     const target = [...shadowRoot().querySelectorAll('p')].find(
       (para) => para.textContent === 'Support is extra.',
     );
-    expect(target?.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
+    if (target === undefined) throw new Error('the support paragraph did not render');
+    const scrolled = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrolled });
+    supportCard?.click();
+    flushSync();
+    expect(target.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
       true,
     );
+    expect(scrolled, 'the pressed card scrolls its target into view').toHaveBeenCalledTimes(1);
     expect(
       document.querySelectorAll('.doc-html-add.is-active'),
       'the pressed card activates the target marker',
