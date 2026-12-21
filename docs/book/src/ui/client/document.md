@@ -73,8 +73,8 @@ PDF opens read-only, with no comment affordance anywhere.
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                               | the target's own source line                                                                                                 |
 | A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, its whole span captured                                                                                                             | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution`, and the page's own drafts |
-| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the landing's `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line                            |
-| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the landing's `outdated` state, or the client's failed placement                                                            |
+| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's placement (the landing, the thread's `resolution`): its `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line |
+| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the thread's `resolution` marking it outdated, or the client's failed placement                                                            |
 | Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
@@ -327,12 +327,13 @@ dropped. **An HTML or SVG draft is anchored and placed the same way**: key
 first, then the scored quote, so a draft placed at a different ordinal draws
 `moved from N` in the track, inline layer or list, and one with nowhere to
 draw collects in the end section marked `outdated` with its quote, the
-reason, and its edit and delete acts - never dropped. Stale open or
-addressed threads age to `Outdated` through the same status command a code
-thread rides; a draft's echo - matched by draft/thread id, and on HTML/SVG
-by id alone, so it may be stale or moved - is neither drawn beside its draft
-row, nor collected in the end section, nor aged, while a pre-existing thread
-on the same target stays drawn and counted.
+reason, and its edit and delete acts - never dropped. A stale open or
+addressed thread is marked `Outdated` in the review store through the same
+status command a code review thread rides; a draft's echo - matched by
+draft/thread id, and on HTML/SVG by id alone, so it may be stale or moved -
+is neither drawn beside its draft row, nor collected in the end section, nor
+marked outdated, while a pre-existing thread on the same target stays drawn
+and counted.
 
 **The margin marker, the selection pill and the composer are the HTML
 comment chrome.** Every rendered target carries one margin marker: a `+`
@@ -403,18 +404,27 @@ when its drawing overflows, so it never earns the door.
 
 **A markdown or text thread re-anchors across a revision the way a code
 thread does.** The server resolves each markdown or text doc thread against
-the document it is read with: the
-first captured line's content is looked for - in place at the recorded line,
-otherwise one unique match moves it - and the landing crosses on the read.
-A moved thread draws at its new line with `moved from N`; a thread the
-revision left nowhere draws at its captured line, marked `outdated` and
-still inline, because collecting it below the document would hide what it
-was about. Only a thread whose captured line is past this version's last
-line collects at the end, with the reason said in words. A thread the
-landing MOVED is not drift and is not aged in the store; one with no landing
-is, so the review record reads what the reader sees - except a draft-held
-echo: it is not drawn and not aged while its draft row stands in, and a
-draft whose line no row holds draws only as its echo.
+the document it is read with: the first captured line's content is looked
+for - in place at the recorded line, otherwise one unique match moves it -
+and the server's placement (the thread's `resolution`, its landing) crosses
+on the read. A moved thread draws at its new line with `moved from N`; a
+thread the revision left nowhere draws at its captured line, marked
+`outdated` and still inline, because collecting it below the document would
+hide what it was about. Only a thread whose captured line is past this
+version's last line collects at the end, with the reason said in words. A
+thread the landing MOVED is not drift: it still sits at its line, and the
+viewer leaves its store status alone. An open or addressed thread the
+landing parks as outdated has drifted from its line, and the viewer writes
+the review store's `Outdated` status through the same status command a code
+review thread rides, so the review record reads what the reader sees. A
+read carrying no landing (`resolution: null`) draws the thread stale at its
+captured line and leaves its store status alone; for HTML and SVG the
+server's resolution is always null, so the client's own failed placement is
+the drift that marks the thread `Outdated` in the store. `open`,
+`addressed`, `resolved` and `outdated` are the review store's four states
+(see [the review page](./review.md)). A draft-held echo is neither drawn nor
+marked while its draft row stands in, and a draft whose line no row holds
+draws only as its echo.
 
 **A comment's words render as markdown, through the chat's own renderer** -
 the same `Prose` the review page's turns draw with, the author's lines kept:
@@ -592,13 +602,13 @@ row stays to press again.
 - **An outdated HTML or SVG thread**: an unplaced thread draws in the
   `cannot be placed in this version of the document` end section, marked
   `outdated`, keeping its quote and the reason (`text not found`, `matches 2
-  places`, `no HTML anchor on this thread`); it is never dropped and ages
-  `Outdated` in the store unless a draft row covers it.
+  places`, `no HTML anchor on this thread`); it is never dropped and is
+  marked `Outdated` in the store unless a draft row covers it.
 - **An outdated HTML or SVG draft**: an unplaced draft draws in the same
   `cannot be placed in this version of the document` end section, marked
   `outdated`, keeping its quote, the reason (`text not found` or `matches N
   places`), and its edit and delete acts; it is never dropped and is not
-  aged.
+  marked `Outdated` in the store.
 - **A wide block**: a `table` or `pre` wider than its column draws
   the `scroll` button named `Scroll <label> sideways`; a press scrolls that
   block alone.
