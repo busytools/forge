@@ -2274,6 +2274,52 @@ describe('the hand-off answers', () => {
     ).toBeNull();
   });
 
+  /** **A pending answer beat belongs to the ask it was pressed for.** The
+   *  route can hand the viewer another hand-off id whose ask has not parked
+   *  yet, so no new deck resets the beat; the old beat must not walk the
+   *  reader off the new hand-off route. */
+  it('keeps the answer beat from leaving when the route hands another hand-off', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the confirmation beat is running',
+      ).not.toBeNull();
+
+      // The next hand-off is handed to the viewer before its ask parks.
+      props.handoff = 'h-2';
+      flushSync();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the old beat does not walk off the new route').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A stale answer is refused where it was pressed.** The answer command
    *  is fire-and-forget, so the socket's own error frame is what says the
    *  call was gone; the page must draw it and stay rather than leave as
