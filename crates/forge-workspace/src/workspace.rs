@@ -111,6 +111,9 @@ const SPAWNED_SEAT_STATE: crate::store::sessions::SeatState =
 /// pooled: the id it recorded, the seat state it moved, and a domain handle
 /// it created. Armed from the id record to the pool insert; an unarmed guard
 /// does nothing, so the pooled and refused paths both end in a plain drop.
+/// The remembered documents root is written at the pool-insert commit instead
+/// of before the launch, so a rollback never has a root of its own to clear
+/// and cannot erase one another attempt committed.
 struct SpawnRollback {
     workspace: Arc<Workspace>,
     slot: SessionSlot,
@@ -125,7 +128,6 @@ impl Drop for SpawnRollback {
         if !self.armed {
             return;
         }
-        self.workspace.forget_documents_root(&self.slot);
         if self.domain_created {
             self.workspace.domain_handles.lock().remove(&self.slot);
         }
@@ -133,6 +135,32 @@ impl Drop for SpawnRollback {
         self.workspace.restore_seat_state(&self.slot, self.prior_seat_state, SPAWNED_SEAT_STATE);
     }
 }
+
+/// A documents root remembered for one seat together with the attempt token
+/// that wrote it, so a rollback removes or restores only its own write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RememberedDocumentsRoot {
+    root: Option<PathBuf>,
+    attempt: u64,
+}
+
+/// The receipt for one remembered-root write: the attempt token and the
+/// entry the write replaced. A failed respawn hands it back to
+/// [`Workspace::rollback_documents_root`] so the previous seat's root is
+/// restored only while no later write has superseded it; dropping it keeps
+/// the stamped root.
+#[derive(Debug)]
+pub(crate) struct DocumentsRootWrite {
+    slot: SessionSlot,
+    attempt: u64,
+    prior: Option<RememberedDocumentsRoot>,
+}
+
+/// Monotonic attempt token for [`Workspace::session_documents_roots`]. A
+/// process-wide counter keeps tokens unique across workspaces without
+/// widening every workspace constructor's field list.
+static NEXT_DOCUMENTS_ROOT_ATTEMPT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
 
 /// Whether a batch creates an account: one of its edits is a
 /// `display_name` whose value equals the path's name segment and names an
@@ -552,10 +580,12 @@ pub enum SessionChipState {
     RateLimited,
 }
 
-/// One seat's document resolution, taken from a single config snapshot:
-/// the directory its relative paths resolve against, its project's
-/// configured `document_roots`, and its derived documents directory. A
-/// reload cannot pair one generation's cwd with another's roots.
+/// One seat's document resolution: the directory its relative paths resolve
+/// against, its project's configured `document_roots`, and its documents
+/// directory. `cwd` and `document_roots` come from one config snapshot, so a
+/// reload cannot pair one generation's cwd with another's configured roots;
+/// `documents_root` prefers the root remembered from the seat's launch stamp
+/// and only falls back to that snapshot's live derived root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentAccess {
     /// The directory relative paths resolve against: an orchestrator's
@@ -893,14 +923,17 @@ pub struct Workspace {
     pub(crate) document_handoffs:
         Arc<parking_lot::Mutex<crate::documents::DocumentHandOffRegistry>>,
     /// The documents root stamped into each seat's launch settings: the
-    /// directory its session prompt names, remembered from the stamp until
-    /// the seat is released. Document access and
+    /// directory its session prompt names, remembered at launch commit until
+    /// the seat is released. Each entry carries the attempt token of the
+    /// write that set it, so a failed respawn restores the previous root only
+    /// while no later write has superseded it. Document access and
     /// [`Self::documents_root_for_session`] prefer it over the live derived
     /// root so the admitted directory matches the one the prompt named even
     /// when a dangling symlink target appears mid-session and moves the
     /// live key. Unstamped seats and tests fall back to the live derived
     /// root.
-    pub(crate) session_documents_roots: parking_lot::Mutex<HashMap<SessionSlot, PathBuf>>,
+    pub(crate) session_documents_roots:
+        parking_lot::Mutex<HashMap<SessionSlot, RememberedDocumentsRoot>>,
     /// The model catalogue: the last fetched feed and what the last check
     /// did. Loaded from its cache at boot, refreshed by
     /// `start_dictate_catalogue` and `Command::DictateCatalogueCheck`, and
@@ -4006,9 +4039,11 @@ impl Workspace {
         // value may come from another config generation, and the thread
         // targets would otherwise carry it. A relative config dir derives
         // no absolute root, so the field is cleared rather than stamped.
+        // Remembering the root waits for the pool-insert commit below so a
+        // refused or raced spawn cannot overwrite or erase another attempt's
+        // remembered root.
         let documents_root = self.launch_documents_root_for(Some(&project));
-        self.remember_documents_root(&session_slot, documents_root.as_deref());
-        settings.documents_root = documents_root;
+        settings.documents_root.clone_from(&documents_root);
         let launch_cwd = project.path.clone();
         // The account and model checks have passed, so this spawn is
         // committed: record the id its orchestrator will run under, either the
@@ -4438,6 +4473,11 @@ impl Workspace {
             // the two lines keeps every test green, which is why the
             // invariant lives here as a claim a reader can check rather than
             // as a test that would fail.
+            // **The remembered root lands at the commit point**, beside the
+            // pool insert and under the same lock: a loser returns before
+            // here without touching the winner's value, and an armed
+            // rollback never runs after this line.
+            self.remember_documents_root(&session_slot, documents_root.as_deref());
             self.record_adoption(&session_slot, &session_id, &domain_arc);
             pool.insert(
                 session_slot.clone(),
@@ -5547,12 +5587,17 @@ impl Workspace {
     /// would otherwise come back. A thread's own denials come back with
     /// them: the kind decides the worktree pins, and the row's own
     /// `interactive` flag decides the question.
+    ///
+    /// Returns the receipt for the remembered documents root write. A
+    /// caller whose dispatch fails hands it to
+    /// [`Self::rollback_documents_root`] so the old occupant's remembered
+    /// root is restored; a caller that drops it keeps the stamped root.
     pub(crate) fn stamp_respawn_overrides(
         &self,
         slot: &SessionSlot,
         session_id: &str,
         launch_settings: &mut SessionLaunchSettings,
-    ) {
+    ) -> DocumentsRootWrite {
         // One project snapshot answers the engine fallback and the
         // documents root, so a reload between them cannot pair a seat's
         // engine with another generation's directory.
@@ -5565,9 +5610,11 @@ impl Workspace {
         // The documents directory rides every respawn, not just an
         // orchestrator's, so a thread's `/new` and `/resume` keep the
         // directory its cold spawn named. A relative config dir derives no
-        // absolute root, so any stale caller stamp is cleared.
+        // absolute root, so any stale caller stamp is cleared. The write's
+        // receipt lets a failed dispatch put the previous occupant's root
+        // back without clobbering a later write.
         let documents_root = self.launch_documents_root_for(project.as_ref());
-        self.remember_documents_root(slot, documents_root.as_deref());
+        let documents_root_write = self.remember_documents_root(slot, documents_root.as_deref());
         launch_settings.documents_root = documents_root;
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
@@ -5621,8 +5668,10 @@ impl Workspace {
         }
         let (registration, replaced) = {
             let mut pool = self.pool.lock();
-            let Some(entry) = pool.get_mut(slot) else { return };
-            let Some(registration) = entry.registration.as_mut() else { return };
+            let Some(entry) = pool.get_mut(slot) else { return documents_root_write };
+            let Some(registration) = entry.registration.as_mut() else {
+                return documents_root_write;
+            };
             let replaced = std::mem::replace(&mut registration.session, session_id.to_owned());
             let owned = registration.clone();
             session_id.clone_into(&mut entry.session_id);
@@ -5633,6 +5682,7 @@ impl Workspace {
             &replaced,
             &self.gateway_listener_url(),
         );
+        documents_root_write
     }
 
     /// Resolves a `SessionTarget` to the slot it names. A
@@ -8041,20 +8091,28 @@ impl Workspace {
                     Command::ResumeSession { session_id, .. } => Some(session_id.clone()),
                     _ => None,
                 };
-                if let Some(respawn_id) = respawn_id.as_deref()
+                let documents_root_write = if let Some(respawn_id) = respawn_id.as_deref()
                     && let Command::NewSession { launch_settings, .. }
                     | Command::ResumeSession { launch_settings, .. } = &mut cmd
                 {
-                    self.stamp_respawn_overrides(&key, respawn_id, launch_settings);
-                }
-                crate::session_task::execute_command_via_handle(
+                    Some(self.stamp_respawn_overrides(&key, respawn_id, launch_settings))
+                } else {
+                    None
+                };
+                if let Ok(()) = crate::session_task::execute_command_via_handle(
                     &handle,
                     &key,
                     sid.as_deref(),
                     fresh,
                     cmd,
-                )
-                .map_err(|_| DispatchError::SessionClosed(key))
+                ) {
+                    Ok(())
+                } else {
+                    if let Some(write) = documents_root_write {
+                        self.rollback_documents_root(write);
+                    }
+                    Err(DispatchError::SessionClosed(key))
+                }
             }
             #[cfg(not(any(test, feature = "testing")))]
             {
@@ -11733,20 +11791,45 @@ impl Workspace {
     /// The documents root remembered for `session_key` from its launch
     /// stamp, if any.
     fn remembered_documents_root(&self, session_key: &SessionSlot) -> Option<PathBuf> {
-        self.session_documents_roots.lock().get(session_key).cloned()
+        self.session_documents_roots.lock().get(session_key).and_then(|entry| entry.root.clone())
     }
 
-    /// Remember the documents root stamped into `slot`'s launch settings.
-    /// `None` clears any earlier entry, so a stale stamp cannot outlive the
-    /// settings it was taken from (a relative config dir derives no root).
-    fn remember_documents_root(&self, slot: &SessionSlot, documents_root: Option<&str>) {
+    /// Remember the documents root stamped into `slot`'s launch settings,
+    /// returning the write's receipt. `None` clears any earlier entry, so a
+    /// stale stamp cannot outlive the settings it was taken from (a relative
+    /// config dir derives no root). Each write takes a fresh attempt token so
+    /// a rollback can only undo its own write.
+    fn remember_documents_root(
+        &self,
+        slot: &SessionSlot,
+        documents_root: Option<&str>,
+    ) -> DocumentsRootWrite {
         let mut roots = self.session_documents_roots.lock();
-        match documents_root {
-            Some(root) => {
-                roots.insert(slot.clone(), PathBuf::from(root));
+        let prior = roots.get(slot).cloned();
+        let attempt =
+            NEXT_DOCUMENTS_ROOT_ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        roots.insert(
+            slot.clone(),
+            RememberedDocumentsRoot { root: documents_root.map(PathBuf::from), attempt },
+        );
+        DocumentsRootWrite { slot: slot.clone(), attempt, prior }
+    }
+
+    /// Undo one remembered documents root write whose launch did not commit:
+    /// restore the entry it replaced (or remove the entry when there was
+    /// none) only while the slot still holds that write's attempt token, so a
+    /// later committed write is never clobbered.
+    pub(crate) fn rollback_documents_root(&self, write: DocumentsRootWrite) {
+        let mut roots = self.session_documents_roots.lock();
+        if roots.get(&write.slot).is_none_or(|entry| entry.attempt != write.attempt) {
+            return;
+        }
+        match write.prior {
+            Some(prior) => {
+                roots.insert(write.slot, prior);
             }
             None => {
-                roots.remove(slot);
+                roots.remove(&write.slot);
             }
         }
     }
@@ -11801,12 +11884,13 @@ impl Workspace {
             .map(|root| root.to_string_lossy().into_owned())
     }
 
-    /// One seat's document resolution, taken from a single config snapshot;
-    /// see [`DocumentAccess`]. The derived documents directory is the root
+    /// One seat's document resolution; see [`DocumentAccess`]. The cwd and
+    /// the project's configured `document_roots` come from one config
+    /// snapshot, so a reload cannot pair one generation's cwd with another's
+    /// configured roots. The derived documents directory is the root
     /// remembered from the seat's launch stamp when present, so it matches
     /// the directory the session prompt named; an unstamped seat (or test)
-    /// falls back to the live derived root from the snapshot. A reload
-    /// cannot pair one generation's cwd with another's roots.
+    /// falls back to the live derived root from the snapshot.
     pub fn document_access_for_session(&self, session_key: &SessionSlot) -> DocumentAccess {
         let config = self.config_arc();
         let project = self.project_for_slot_in(&config, session_key);
@@ -19503,6 +19587,33 @@ provider = "anthropic"
             workspace.stored_seat_state(&key),
             Some(SeatState::Closed),
             "the close is newer than the spawn's write, so the rollback leaves it",
+        );
+    }
+
+    /// **A rollback from another attempt never clears a committed root.**
+    /// The remembered documents root is written at launch commit, so an
+    /// armed `SpawnRollback` dropped for a refused or raced attempt leaves a
+    /// root another attempt committed for the same slot untouched.
+    #[test]
+    fn an_armed_spawn_rollback_does_not_clear_a_committed_documents_root() {
+        let dir = tempdir().expect("tempdir");
+        let (workspace, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::orchestrator("TestOrg", "rolled-back");
+        workspace.remember_documents_root(&slot, Some("/committed/documents"));
+        {
+            let _rollback = SpawnRollback {
+                workspace: Arc::clone(&workspace),
+                slot: slot.clone(),
+                stored: None,
+                prior_seat_state: None,
+                domain_created: false,
+                armed: true,
+            };
+        }
+        assert_eq!(
+            workspace.remembered_documents_root(&slot),
+            Some(PathBuf::from("/committed/documents")),
+            "dropping an armed rollback leaves the committed remembered root in place",
         );
     }
 
@@ -32441,6 +32552,67 @@ provider = "anthropic"
             read.path,
             stamped_root.canonicalize().expect("canonical stamped root").join(document),
             "resolving from the stamped root, not the live derived one",
+        );
+    }
+
+    /// **A failed respawn dispatch leaves the previous occupant's remembered
+    /// root intact.** The stamp writes its new root and returns the receipt;
+    /// rolling that receipt back after a failed dispatch restores the value
+    /// the stamp replaced.
+    #[test]
+    fn a_failed_respawn_stamp_restores_the_previous_documents_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "respawn", &project_path, Vec::new())],
+        );
+        let slot = SessionSlot::orchestrator("TestOrg", "respawn");
+        ws.remember_documents_root(&slot, Some("/old-occupant/documents"));
+        let previous = PathBuf::from("/old-occupant/documents");
+        assert_eq!(ws.remembered_documents_root(&slot), Some(previous.clone()));
+
+        let mut settings = SessionLaunchSettings::default();
+        let write = ws.stamp_respawn_overrides(&slot, "new-id", &mut settings);
+        let stamped = expected_documents_root(&cfg, &project_path);
+        assert_eq!(
+            settings.documents_root.as_deref(),
+            stamped.to_str(),
+            "the stamp still names the new root in the launch settings",
+        );
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(stamped),
+            "and records it while the dispatch is in flight",
+        );
+
+        ws.rollback_documents_root(write);
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(previous),
+            "a failed dispatch puts the old occupant's remembered root back",
+        );
+    }
+
+    /// **An earlier attempt's rollback cannot erase a later committed root.**
+    /// Each remembered-root write takes a fresh attempt token, so replaying a
+    /// race loser's rollback after the winner committed leaves the winner's
+    /// root intact.
+    #[test]
+    fn a_stale_documents_root_rollback_leaves_a_later_committed_write_intact() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let slot = SessionSlot::orchestrator("TestOrg", "race");
+        let loser = ws.remember_documents_root(&slot, Some("/loser/documents"));
+        ws.remember_documents_root(&slot, Some("/winner/documents"));
+
+        ws.rollback_documents_root(loser);
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(PathBuf::from("/winner/documents")),
+            "the loser's rollback leaves the winner's committed root",
         );
     }
 

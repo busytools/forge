@@ -2335,13 +2335,15 @@ impl SessionTask {
                 {
                     launch_settings.charter = Some(charter);
                 }
-                if let Some(respawn_id) = respawn_id.as_deref()
+                let documents_root_write = if let Some(respawn_id) = respawn_id.as_deref()
                     && let Some(workspace) = self.workspace.upgrade()
                     && let Command::NewSession { launch_settings, .. }
                     | Command::ResumeSession { launch_settings, .. } = &mut other
                 {
-                    workspace.stamp_respawn_overrides(&self.key, respawn_id, launch_settings);
-                }
+                    Some(workspace.stamp_respawn_overrides(&self.key, respawn_id, launch_settings))
+                } else {
+                    None
+                };
                 // **A prompt that never reaches the CLI leaves the queue.**
                 // Its card would otherwise wait on a frame no CLI will send,
                 // and its words would have no row. Kept before the move; the
@@ -2369,6 +2371,14 @@ impl SessionTask {
                     fresh,
                     other,
                 ) {
+                    // The old occupant stays when the dispatch fails, so the
+                    // remembered root goes back to the one it had before the
+                    // stamp unless a later write has superseded it.
+                    if let Some(write) = documents_root_write
+                        && let Some(workspace) = self.workspace.upgrade()
+                    {
+                        workspace.rollback_documents_root(write);
+                    }
                     let mut unstarted_prompt = None;
                     let held = dispatched.as_deref().is_some_and(|uuid| {
                         let mut guard = self.domain.lock();
