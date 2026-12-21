@@ -2799,6 +2799,10 @@ fn the_test_skills_carry_the_test_bar() {
             "A merge carries every assertion and its failure message into the survivor",
             "a merge preserves every assertion and its failure message",
         ),
+        (
+            "Time-dependent assertions use a fixed or synthetic clock",
+            "time-dependent assertions use a fixed or synthetic clock",
+        ),
     ] {
         assert!(bar.contains(token), "forge-test-driven-development drops '{token}' ({why})");
     }
@@ -2810,6 +2814,11 @@ fn the_test_skills_carry_the_test_bar() {
         ("not TRIM", "a deletion that leaves behaviour uncovered is not TRIM"),
         ("merge campaign", "a cleanup is a merge campaign"),
         ("structural guard scans", "the structural guard scans stay where runtime cannot reach"),
+        (
+            "cross-language wire mirrors that read the other side's source",
+            "the structural guard scan examples name the cross-language wire mirrors",
+        ),
+        ("exact user-facing copy", "exact user-facing copy is behaviour and its tests stay"),
         ("duplication census", "the duplication census runs over the inventory"),
         (
             "every assertion and its failure message into the survivor",
@@ -2842,6 +2851,11 @@ fn the_test_skills_carry_the_test_bar() {
         ),
         ("one test may prove several criteria", "one test may prove several criteria"),
         (
+            "Exact user-facing copy (error sentences, ask-card summaries) is behaviour and its \
+             tests stay",
+            "check 12 keeps the exact user-facing copy boundary",
+        ),
+        (
             "the surviving test carries every assertion and its failure message from the removed tests",
             "a merge preserves every assertion and its failure message",
         ),
@@ -2867,6 +2881,15 @@ fn the_test_skills_carry_the_test_bar() {
 /// note.
 #[test]
 fn the_shipped_text_follow_up_rides_the_thread_and_charter() {
+    let cleanup = body("forge-test-cleanup").expect("the cleanup skill ships SKILL.md");
+    assert!(
+        cleanup.contains("follow-up change to that shipped text"),
+        "forge-test-cleanup drops the shipped-text follow-up default: {cleanup}",
+    );
+    assert!(
+        cleanup.contains("never a chat note"),
+        "forge-test-cleanup drops the never-a-chat-note default: {cleanup}",
+    );
     let thread = body("forge-thread").expect("forge-thread ships SKILL.md");
     assert!(
         thread.contains("follow-up change to that shipped text"),
@@ -2883,6 +2906,23 @@ fn the_shipped_text_follow_up_rides_the_thread_and_charter() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains("never a chat note"),
         "the orchestrator charter drops the never-a-chat-note default",
+    );
+}
+
+/// **A test-cleanup thread is budgeted for a read-only fan-out audit.** The
+/// orchestrator charter names the fan-out, the structural-duplication tiers
+/// and the too-small plan it refuses, so a cleanup is not opened to cull
+/// trivial tests alone.
+#[test]
+fn the_charter_budgets_a_test_cleanup_fan_out_audit() {
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "When you open a test-cleanup thread, budget a read-only fan-out audit (one fresh \
+             `forge-test-reviewer` per file-disjoint slice), expect the first plan to be \
+             measured against structural-duplication tiers, and do not accept a plan that only \
+             culls trivial tests.",
+        ),
+        "the orchestrator charter drops the test-cleanup fan-out audit budget",
     );
 }
 
