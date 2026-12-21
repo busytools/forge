@@ -114,9 +114,10 @@ describe('the shared hand-off shell', () => {
     );
 
     const coarseSmall = within('(pointer: coarse)', '.hf-btn.sm');
-    expect(coarseSmall.length, 'no coarse rule lifts .hf-btn.sm off its 24px height').toBeGreaterThan(
-      0,
-    );
+    expect(
+      coarseSmall.length,
+      'no coarse rule lifts .hf-btn.sm off its 24px height',
+    ).toBeGreaterThan(0);
     const lifted = coarseSmall.at(-1);
     expect(lifted?.body, 'the coarse small button lost its 44px height').toMatch(
       /(?:^|[;{])\s*min-height:\s*44px\s*;/,
