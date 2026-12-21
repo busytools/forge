@@ -33,7 +33,6 @@
     feedbackDisabled = false,
     onfeedback = null,
     showFeedback = 'with-words',
-    notNowLabel = 'Not now',
     notNowDisabled = false,
     onnotnow = null,
     onpress = () => {},
@@ -75,7 +74,6 @@
     feedbackDisabled?: boolean;
     onfeedback?: ((text: string) => void) | null;
     showFeedback?: 'with-words' | 'always';
-    notNowLabel?: string;
     notNowDisabled?: boolean;
     onnotnow?: ((text: string) => void) | null;
     onpress?: () => void;
@@ -157,7 +155,7 @@
             class="hf-btn d"
             type="button"
             disabled={notNowDisabled}
-            onclick={() => onnotnow(notes.trim())}>{notNowLabel}</button
+            onclick={() => onnotnow(notes.trim())}>Not now</button
           >
         {/if}
       </span>

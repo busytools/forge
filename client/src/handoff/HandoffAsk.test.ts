@@ -192,7 +192,6 @@ describe('the shared hand-off ask deck', () => {
     const body = drawn({
       primaryLabel: 'Approve',
       feedbackLabel: 'send back',
-      notNowLabel: 'Later',
       primaryDisabled: true,
       feedbackDisabled: true,
       notNowDisabled: true,
@@ -202,7 +201,7 @@ describe('the shared hand-off ask deck', () => {
     });
     expect(action(body, 'Approve')?.disabled, 'a disabled primary is drawn dead').toBe(true);
     expect(action(body, 'send back')?.disabled, 'and a disabled feedback too').toBe(true);
-    expect(action(body, 'Later')?.disabled, 'and a held Not now too').toBe(true);
+    expect(action(body, 'Not now')?.disabled, 'and a held Not now too').toBe(true);
   });
 
   it('presses the microphone through the shared dictation control', () => {
