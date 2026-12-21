@@ -5,6 +5,7 @@ import Leaves from './Leaves.svelte';
 import { leafOf } from './leaves';
 import PeerRow from './PeerRow.svelte';
 import Thought from './Thought.svelte';
+import { closedSummary } from './testing/closed-summary';
 import type { PeerCard, WorkRow } from './units';
 
 /** One peer card, as the row the leaf list draws. */
@@ -40,10 +41,11 @@ describe('the rows of peer traffic, drawn as tool rows', () => {
    */
   it('carries summary markup only while it is closed', () => {
     const two = card({ body: 'the first line rides the summary\nand this one is the body alone' });
-    const closed = draw([two]);
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(closed, 'the summary line still draws').toContain('the first line');
-    expect(under, 'and nothing under it').not.toContain('body alone');
+    closedSummary({
+      closed: draw([two]),
+      shown: [['the summary line still draws', 'the first line']],
+      hidden: [['and nothing under it', 'body alone']],
+    });
   });
 
   it('draws a card as its own row, with nothing above it', () => {

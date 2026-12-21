@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import Forge from './Forge.svelte';
+import { PAGE, SHEET } from './testing/book';
 import type { ForgeCard } from './forge';
 
 /**
@@ -15,9 +13,6 @@ import type { ForgeCard } from './forge';
  * rule. It did not, unnoticed, until this pin existed - thirteen of the
  * block's rules had drifted, which is what a hand-copied block does.
  */
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
 
 /** The heading each sheet opens the block with. */
 const HEAD = "/* ---------- a forge call's own card ----------";

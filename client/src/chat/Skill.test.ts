@@ -2,6 +2,7 @@ import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
 import Skill from './Skill.svelte';
+import { closedSummary } from './testing/closed-summary';
 
 /**
  * The skill row, as markup.
@@ -23,11 +24,13 @@ describe('a skill the CLI loaded', () => {
    * is the body's, and it is drawn onto the open.
    */
   it('carries summary markup only while it is closed', () => {
-    const closed = render(Skill, { props: { name: 'unslop', body: BODY } }).body;
-    expect(closed, 'the summary still names the skill').toContain('skill /unslop');
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no body under a closed row').not.toContain('<h1>');
-    expect(body, 'and the body is drawn onto the open').toContain('<h1>');
+    closedSummary({
+      closed: render(Skill, { props: { name: 'unslop', body: BODY } }).body,
+      open: body,
+      shown: [['the summary still names the skill', 'skill /unslop']],
+      hidden: [['no body under a closed row', '<h1>']],
+      drawn: [['and the body is drawn onto the open', '<h1>']],
+    });
   });
 
   it('names the skill on its own row, with the shared chevron', () => {

@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { JSDOM } from 'jsdom';
 import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Notice from './Notice.svelte';
 import { subagents } from './subagents.svelte';
+import { SHEET, SHEETS } from './testing/book';
 import type { Notice as NoticeRow } from './units';
-import { repoPath } from '../repo';
 import { violationsOf } from '../testing/axe';
 
 /**
@@ -59,21 +57,6 @@ const a_ending = (overrides: Partial<NoticeRow> = {}): NoticeRow => {
     ...overrides,
   };
 };
-
-/** The sheet, because the extra row was a LAYOUT fault a DOM read cannot see.
- * Read by path rather than `import.meta.url`: the jsdom environment does not
- * hand back a file URL. */
-const SHEET = readFileSync('src/assets/web.css', 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-
-/** The book page's own copy of the rules it draws with. */
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
-
-/** The two sheets a page reads: the app's, and the book's own drawing of it. */
-const SHEETS: Array<[string, string]> = [
-  ['web.css', SHEET],
-  ['the book drawing', BOOK],
-];
 
 /**
  * What the cascade sets on a notice's title, for one row shape and one sheet.

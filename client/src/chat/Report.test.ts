@@ -2,6 +2,7 @@ import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import Report from './Report.svelte';
+import { closedSummary } from './testing/closed-summary';
 import type { TurnInfo } from './units';
 
 /** A settled turn with everything the CLI can report. */
@@ -40,12 +41,12 @@ describe('a settled turn\u2019s row', () => {
    */
   it('carries summary markup only while it is closed', () => {
     // No `open` prop: the production default, which is what a reader meets.
-    const closed = render(Report, { props: { info: FULL } }).body;
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no facts under a closed report').not.toContain('tibody');
-
-    const open = draw(FULL);
-    expect(open, 'and the facts are drawn onto the open').toContain('tibody');
+    closedSummary({
+      closed: render(Report, { props: { info: FULL } }).body,
+      open: draw(FULL),
+      hidden: [['no facts under a closed report', 'tibody']],
+      drawn: [['and the facts are drawn onto the open', 'tibody']],
+    });
   });
 
   it('draws a clock, a local span and a cache share when the record carries them', () => {

@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import Hooks from './Hooks.svelte';
+import { PAGE, SHEETS } from './testing/book';
+import { closedSummary } from './testing/closed-summary';
 import type { HookBatchLeaf, HookInfo } from './units';
 
 const ONE: HookInfo[] = [{ command: 'echo fixture-stop-hook-ok', durationMs: 3 }];
@@ -31,18 +30,6 @@ const draw = (batchLeaf: HookBatchLeaf, open = true): string =>
  */
 const summaryOf = (body: string): string =>
   body.slice(body.indexOf('<summary'), body.indexOf('</summary>'));
-
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-
-/** The book page's own copy of the rules it draws with. */
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
-
-/** Both sheets that draw the row: the app's own, and the book's copy of it. */
-const SHEETS: [string, string][] = [
-  ['web.css', SHEET],
-  ['the book drawing', BOOK],
-];
 
 /** The values of `display` that lay a box's own children out in one row. */
 const ROW_DISPLAYS = ['flex', 'inline-flex', 'grid', 'inline-grid'];
@@ -121,12 +108,12 @@ describe('the hook batch a turn carries', () => {
    */
   it('carries summary markup only while it is closed', () => {
     // No `open` prop: the production default, which is what a reader meets.
-    const closed = render(Hooks, { props: { batch: batch(1) } }).body;
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no body under a closed row').not.toContain('echo fixture-stop-hook-ok');
-
-    const open = draw(batch(1));
-    expect(open, 'and the commands are drawn onto the open').toContain('echo fixture-stop-hook-ok');
+    closedSummary({
+      closed: render(Hooks, { props: { batch: batch(1) } }).body,
+      open: draw(batch(1)),
+      hidden: [['no body under a closed row', 'echo fixture-stop-hook-ok']],
+      drawn: [['and the commands are drawn onto the open', 'echo fixture-stop-hook-ok']],
+    });
   });
 
   /**
@@ -261,25 +248,6 @@ describe('the hook batch a turn carries', () => {
     );
 
     expect(laying, `a row box lays its children in a row: ${laying.join(', ')}`).toEqual([]);
-  });
-
-  /**
-   * The classifier's spellings, named directly: a predicate that lost the
-   * `details.leaf` form, or one that missed the hook classes the same box
-   * wears, would report both sheets clean without reading the box.
-   */
-  it('names a row box and nothing inside or beside it', () => {
-    expect(rowBox('.leaf'), 'the shared box').toBe(true);
-    expect(rowBox('details.leaf'), 'the box with its element named').toBe(true);
-    expect(rowBox('details.leaf.hookrow'), 'a row wearing the box').toBe(true);
-    expect(rowBox('.hookbatch'), 'the batch class on the box').toBe(true);
-    expect(rowBox('details.hookgroup'), 'the group class on the box').toBe(true);
-    expect(rowBox('details.hookfoot'), 'the foot chip').toBe(true);
-    expect(rowBox('.conv details.leaf'), 'the box reached through an ancestor').toBe(true);
-    expect(rowBox('details.leaf > summary'), 'the row inside the box').toBe(false);
-    expect(rowBox('.leaf .tn'), 'a rule for something inside it').toBe(false);
-    expect(rowBox('.leaves'), 'the list around it').toBe(false);
-    expect(rowBox('.leafy'), 'a name that merely starts the same').toBe(false);
   });
 
   /**

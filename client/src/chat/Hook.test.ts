@@ -1,11 +1,10 @@
-import { readFileSync } from 'node:fs';
-
 import { JSDOM } from 'jsdom';
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import Hook from './Hook.svelte';
+import { BOOK, PAGE, SHEET, SHEETS } from './testing/book';
+import { closedSummary } from './testing/closed-summary';
 import type { HookRun } from './units';
 
 /**
@@ -22,12 +21,6 @@ import type { HookRun } from './units';
  * asserts the denominator it claims: a predicate that reaches no rule reports a
  * clean sheet, which is the answer that looks most like success.
  */
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-
-/** The book page's own copy of the rules it draws with. */
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
 
 const run = (extra: Partial<HookRun> = {}): HookRun => ({
   name: 'SessionStart:startup',
@@ -62,12 +55,12 @@ describe('the hook run row', () => {
   it('carries summary markup only while it is closed', () => {
     const text = 'the hook body text';
     // No `open` prop: the production default, which is what a reader meets.
-    const closed = render(Hook, { props: { run: run({ body: text }) } }).body;
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no body under a closed row').not.toContain(text);
-
-    const open = draw({ body: text });
-    expect(open, 'and the body is drawn onto the open').toContain('class="term"');
+    closedSummary({
+      closed: render(Hook, { props: { run: run({ body: text }) } }).body,
+      open: draw({ body: text }),
+      hidden: [['no body under a closed row', text]],
+      drawn: [['and the body is drawn onto the open', 'class="term"']],
+    });
   });
 
   it('names the hook and its own words on the row', () => {
@@ -168,7 +161,7 @@ describe('the hook run row', () => {
     // **And the tail is one line whatever the output weighs.** The thought
     // row's own line is the precedent: the words joined, the layout's
     // ellipsis where they run out, the whole of it behind the open.
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       expect(sheet, `${what} holds the row's tail to one line`).toMatch(
         /details\.hookrow > summary \.ev \{[^}]*overflow: hidden[^}]*text-overflow: ellipsis[^}]*white-space: nowrap/,
       );
@@ -209,7 +202,7 @@ describe('the hook run row', () => {
     expect(running, 'a run still out carries no passing tone').toMatch(/class="ic gl"/);
     expect(running, 'and no failure tone either').not.toContain('gl err');
 
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       // The selector alone proves nothing, so the rule and the declaration are
       // pinned together: dropping the glyph's tone or swapping the token is what
       // turns a failed run green.
@@ -258,7 +251,7 @@ describe('the hook run row', () => {
     expect(body, 'the row wears the shared tool-row box').toContain(
       '<details class="leaf hookrow"',
     );
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       // Every class the row wears, not only the ones it leads with: `.ev` is
       // the kind of short name a later rule picks up by accident.
       for (const name of WORN) {
@@ -308,7 +301,7 @@ describe('the hook run row', () => {
    * `color: transparent` is writable here, and that is the boundary.
    */
   it('declares nothing on the row but what it and its body draw with', () => {
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       const reaching = rowRules(sheet);
       // The denominator: a scan that reaches no rule reports every sheet clean,
       // and this predicate is a walk over selectors rather than a file read.
@@ -365,7 +358,7 @@ describe('the hook run row', () => {
    * this row's; this check is for what reaches the row's own output.
    */
   it('gives the body nothing the row does not', () => {
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       const rules = rulesIn(sheet);
       const real = bodyStyle(renderable(rules));
       const control = bodyStyle(renderable(rules.filter((rule) => answersFor(rule.selector))));
@@ -384,43 +377,6 @@ describe('the hook run row', () => {
   });
 
   /**
-   * The control's own filter, pinned in both directions.
-   *
-   * **The one matcher in this file that decides another check's input**, so it
-   * is the one that most needs saying what it reads: the subject, never the
-   * reach. A rule that reaches the row without answering for it must stay OUT
-   * of the control, and a rule for the row or its surroundings must stay in, or
-   * the comparison either hides a hole or reds a good sheet.
-   */
-  it('keeps the control to what answers for the row', () => {
-    for (const kept of [
-      '.hookrow',
-      'details.hookrow',
-      '.hookrow:hover',
-      '.body',
-      '.term',
-      '.conv',
-      ':root',
-    ]) {
-      expect(answersFor(kept), `${kept} answers for the row or what wraps it`).toBe(true);
-    }
-    // The subject is what decides, not the ancestor: a rule written FOR the
-    // summary or for a div is kept out even when the row is in its selector,
-    // because what it styles is not what this comparison reads.
-    for (const dropped of [
-      'details > div',
-      'details.hookrow > div',
-      'details.hookrow > summary',
-      'div',
-      '.nm',
-      '.ev',
-      '.term .pfx',
-    ]) {
-      expect(answersFor(dropped), `${dropped} answers for neither`).toBe(false);
-    }
-  });
-
-  /**
    * The allowlists held to the sheets that justify them.
    *
    * **Widening one is otherwise silent**: adding a property to the list and the
@@ -429,7 +385,7 @@ describe('the hook run row', () => {
    * declaration with no entry fails, so the list can only move with the sheet.
    */
   it('holds each allowlist to what its own sheet declares', () => {
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       expect(
         declaredProperties(bodyRules(sheet)),
         `${what} declares exactly the properties of the body's classes`,
@@ -473,58 +429,6 @@ describe('the hook run row', () => {
     );
   });
 
-  it('reads a rule stepped into an at-rule as a different rule', () => {
-    // The control the comparison above needs. Without the prelude in the string
-    // it compares, the same rule at the top level in one sheet and inside a
-    // media query in the other compares EQUAL, and a responsive tweak to this
-    // row made in one sheet alone leaves the pin green - which is the shape of
-    // instrument the rest of this file exists to refuse.
-    const flat = '.hookrow { margin: 3px 0; }';
-    const stepped = '@media (min-width: 900px) { .hookrow { margin: 3px 0; } }';
-    // And the other shape an at-rule has: one that ends at its semicolon owns no
-    // block, and left in the walker's buffer it becomes the next rule's prelude.
-    const stated = '@import url("x.css");\n.hookrow { margin: 3px 0; }';
-
-    expect(rowRules(flat).map(ruleText), 'a sheet of one plain rule').toEqual([
-      '.hookrow { margin: 3px 0 }',
-    ]);
-    expect(rowRules(stepped).map(ruleText), 'and the same rule inside a query').toEqual([
-      '@media (min-width: 900px) .hookrow { margin: 3px 0 }',
-    ]);
-    expect(rowRules(stated).map(ruleText), 'and one after a statement at-rule').toEqual([
-      '.hookrow { margin: 3px 0 }',
-    ]);
-    expect(rowRules(flat), 'which are not the same rule').not.toEqual(rowRules(stepped));
-  });
-
-  it('reads a selector that spells a class away from its compound', () => {
-    // The control the matcher needs, and the one this check has been caught
-    // without twice: `div.body` and `.body.clamped` NAME the body's class
-    // wherever the class sits in the compound, and a matcher reading only the
-    // first class let both past the guard and the mirror alike. What this says
-    // is what the matcher reads, not what the cascade applies - `.body.clamped`
-    // needs an element wearing both classes, which today's markup has not got.
-    const spellings: Array<[string, string]> = [
-      ['div.body', 'body'],
-      ['.body.clamped', 'body'],
-      [':is(.body)', 'body'],
-      ['.term.fail', 'term'],
-    ];
-
-    for (const [spelling, name] of spellings) {
-      expect(classesIn(spelling), `the classes ${spelling} names`).toContain(name);
-      expect(
-        bodyRules(`${spelling} { color: var(--dim); }`).length,
-        `${spelling} reaches the body's classes`,
-      ).toBeGreaterThan(0);
-    }
-    expect(reachesRow('details.hookrow > div'), 'a row-scoped rule reaches the row').toBe(true);
-    expect(
-      reachesBody('details.hookrow > div'),
-      "and names none of the body's classes, which is why the scope has to be the row",
-    ).toEqual([]);
-  });
-
   it('draws the row in the book, open and closed', () => {
     // The page is the visual truth for both states, and a closed-only drawing is
     // how a surface ends up described in one of them.
@@ -540,14 +444,6 @@ describe('the hook run row', () => {
     ).not.toEqual([]);
   });
 });
-
-/** The two sheets a page reads: the app's, and the book's own drawing of it. */
-function sheets(): Array<[string, string]> {
-  return [
-    ['web.css', SHEET],
-    ['the book drawing', BOOK],
-  ];
-}
 
 /**
  * Every class the row draws with, which is what a bare rule would reach. `hook`

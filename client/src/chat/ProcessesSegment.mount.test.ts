@@ -7,6 +7,7 @@ import { scrollAsk } from '../session/scroll-ask';
 import type { BackgroundTask, ProcessSnapshot } from '../session/wire';
 import ProcessesSegment from './ProcessesSegment.svelte';
 import { processes } from './processes.svelte';
+import { stripSegment } from './testing/strip-segment';
 
 /**
  * The segment's interaction state machine, which SSR cannot hold - the same
@@ -69,29 +70,7 @@ function pointer(type: string, pointerType: string): PointerEvent {
 }
 
 describe("the processes row's interaction state machine", () => {
-  it('reads a tap as open: the synthesised enter must not eat the click', () => {
-    draw();
-    toggle()?.dispatchEvent(pointer('pointerenter', 'touch'));
-    toggle()?.click();
-    flushSync();
-
-    expect(list(), 'the first tap leaves the list open').not.toBeNull();
-  });
-
-  it('reads a tap as open when the press itself focuses the toggle first', () => {
-    // Chromium's measured tap order: pointerdown/up complete first, then the
-    // compat mousedown, the focus it causes, and the click.
-    draw();
-    window.dispatchEvent(pointer('pointerdown', 'touch'));
-    window.dispatchEvent(pointer('pointerup', 'touch'));
-    toggle()?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-    toggle()?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    toggle()?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    toggle()?.click();
-    flushSync();
-
-    expect(list(), 'the tap opens and stays open').not.toBeNull();
-  });
+  stripSegment({ draw, toggle, list, rows });
 
   it('follows the layout while open: a moved segment re-measures the panel', () => {
     // The caps are measured at the open, and a reflow that changes no size at
@@ -115,55 +94,6 @@ describe("the processes row's interaction state machine", () => {
     expect(list()?.getAttribute('style') ?? '', 'the panel follows the move').toContain(
       'width: 88px',
     );
-  });
-
-  it('opens on hover and closes after the grace when the pointer leaves', () => {
-    draw();
-    toggle()?.dispatchEvent(pointer('pointerenter', 'mouse'));
-    flushSync();
-    expect(list(), 'hover opens it').not.toBeNull();
-
-    toggle()?.dispatchEvent(pointer('pointerleave', 'mouse'));
-    flushSync();
-    expect(list(), 'still open inside the grace').not.toBeNull();
-    vi.advanceTimersByTime(150);
-    flushSync();
-    expect(list(), 'and closed after it').toBeNull();
-  });
-
-  it('opens on focus, and Escape closes it and puts focus back on the toggle', () => {
-    draw();
-    toggle()?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
-    flushSync();
-    expect(list(), 'focus opens it').not.toBeNull();
-
-    toggle()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    flushSync();
-    expect(list(), 'Escape closes it').toBeNull();
-  });
-
-  it('keeps the list while focus moves inside it, and closes on a row Escape', () => {
-    draw();
-    toggle()?.click();
-    flushSync();
-    const row = rows()[0];
-    expect(row, 'the list drew its row').not.toBeUndefined();
-    if (row === undefined) return;
-
-    // Tabbing into a row is a crossing, not a leave: the panel stays.
-    row.focus();
-    toggle()?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: row }));
-    flushSync();
-    vi.advanceTimersByTime(150);
-    flushSync();
-    expect(list(), 'focus inside keeps it').not.toBeNull();
-
-    // And the panel a keyboard opened is closable from where the keyboard is,
-    // which is the defect a focus latch would be.
-    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    flushSync();
-    expect(list(), 'Escape on a row closes it').toBeNull();
-    expect(document.activeElement, 'and focus returns to the toggle').toBe(toggle());
   });
 
   it('closes when focus leaves a row without landing inside the segment', () => {

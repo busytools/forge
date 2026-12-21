@@ -161,25 +161,6 @@ describe('revealing the row a dispatch drew', () => {
     });
   });
 
-  it('falls back to the plain call row when no card names the id', () => {
-    // A backgrounded bash has no subagent card; its row carries the raw
-    // `tool_use` id in `data-callid`, which is what the fallback finds. The
-    // real DOM case is the mounted one in `subagents.reveal.mount.test.ts`.
-    const held = {
-      open: false,
-      offsetWidth: 0,
-      scrollIntoView: () => {},
-      classList: { remove: () => {}, add: () => {} },
-    };
-    const root = {
-      querySelector: (selector: string) =>
-        selector.includes('data-callid="tu_bash"') ? held : null,
-    } as unknown as ParentNode;
-
-    expect(reveal('tu_bash', root), 'a bash call reveals by its own row').toBe(true);
-    expect(held.open, 'and the reveal opened it').toBe(true);
-  });
-
   it('restarts the six-second flash when a second reveal lands inside it', () => {
     // The removal timer is kept per row: without that, the FIRST flash's
     // timer cuts the second one short and a quick re-click reads as no flash

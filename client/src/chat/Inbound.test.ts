@@ -1,10 +1,9 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import Inbound from './Inbound.svelte';
+import { PAGE, SHEETS } from './testing/book';
+import { closedSummary } from './testing/closed-summary';
 import type { InboundLeaf } from './units';
 
 /**
@@ -15,12 +14,6 @@ import type { InboundLeaf } from './units';
  * a tail that only repeats the title is not drawn, and the tail takes the
  * width the title leaves rather than taking the title's letters.
  */
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-
-/** The book page's own copy of the rules it draws with. */
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
 
 const row = (extra: Partial<InboundLeaf> = {}): InboundLeaf => ({
   key: 'delivery-1',
@@ -52,12 +45,12 @@ describe('the inbound delivery row', () => {
   it('carries summary markup only while it is closed', () => {
     const text = 'the payload the body alone carries';
     // No `open` prop: the production default, which is what a reader meets.
-    const closed = render(Inbound, { props: { row: row({ body: text }) } }).body;
-    const under = closed.slice(closed.indexOf('</summary>'));
-    expect(under, 'no body under a closed row').not.toContain(text);
-
-    const open = draw({ body: text });
-    expect(open, 'and the body is drawn onto the open').toContain('class="body"');
+    closedSummary({
+      closed: render(Inbound, { props: { row: row({ body: text }) } }).body,
+      open: draw({ body: text }),
+      hidden: [['no body under a closed row', text]],
+      drawn: [['and the body is drawn onto the open', 'class="body"']],
+    });
   });
 
   it("renders a cron fire's own line rather than showing its marks", () => {
@@ -141,7 +134,7 @@ describe('the inbound delivery row', () => {
   });
 
   it('holds the tail to one line that takes the width the title leaves', () => {
-    for (const [what, sheet] of sheets()) {
+    for (const [what, sheet] of SHEETS) {
       expect(sheet, `${what} clamps the tail to its one line`).toMatch(
         /details\.inboundrow > summary \.ev \{[^}]*overflow: hidden[^}]*text-overflow: ellipsis[^}]*white-space: nowrap/,
       );
@@ -162,14 +155,6 @@ describe('the inbound delivery row', () => {
     }
   });
 });
-
-/** The two sheets a page reads: the app's, and the book's own drawing of it. */
-function sheets(): Array<[string, string]> {
-  return [
-    ['web.css', SHEET],
-    ['the book drawing', BOOK],
-  ];
-}
 
 /**
  * **And the drawing shows the rule rather than only the sheet spelling it.**

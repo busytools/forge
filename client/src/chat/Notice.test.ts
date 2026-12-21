@@ -1,23 +1,9 @@
-import { readFileSync } from 'node:fs';
-
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
-import { repoPath } from '../repo';
 import Notice from './Notice.svelte';
+import { PAGE, SHEETS } from './testing/book';
 import type { NoticeSeverity } from './units';
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const PAGE = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-
-/** The book page's own copy of the rules it draws with. */
-const BOOK = /<style>([\s\S]*?)<\/style>/.exec(PAGE)?.[1] ?? '';
-
-/** The two sheets a page reads: the app's, and the book's own drawing of it. */
-const SHEETS: Array<[string, string]> = [
-  ['web.css', SHEET],
-  ['the book drawing', BOOK],
-];
 
 interface Rule {
   selectors: string[];

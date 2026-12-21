@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Hooks from './Hooks.svelte';
+import { opensOnToggle } from './testing/disclosure';
 import type { HookInfo } from './units';
 
 /**
@@ -17,9 +17,9 @@ const ONE: HookInfo[] = [{ command: 'echo fixture-stop-hook-ok', durationMs: 3 }
 
 describe('the hook batch row, mounted', () => {
   it("draws its hooks onto the reader's open, and holds nothing while closed", () => {
-    const app = mount(Hooks, {
-      target: document.body,
-      props: {
+    opensOnToggle(
+      Hooks,
+      {
         batch: {
           key: 'uuid_7#hookbatch',
           actions: 1,
@@ -30,24 +30,16 @@ describe('the hook batch row, mounted', () => {
           preventedContinuation: false,
         },
       },
-    });
-    try {
-      flushSync();
-      expect(document.body.textContent ?? '', 'closed, nothing under the summary').not.toContain(
-        'echo fixture-stop-hook-ok',
-      );
-
-      const row = document.querySelector('details');
-      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
-      row.open = true;
-      row.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(document.querySelector('.term')?.textContent ?? '', 'the hooks draw').toContain(
-        'echo fixture-stop-hook-ok',
-      );
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+      () => {
+        expect(document.body.textContent ?? '', 'closed, nothing under the summary').not.toContain(
+          'echo fixture-stop-hook-ok',
+        );
+      },
+      () => {
+        expect(document.querySelector('.term')?.textContent ?? '', 'the hooks draw').toContain(
+          'echo fixture-stop-hook-ok',
+        );
+      },
+    );
   });
 });
