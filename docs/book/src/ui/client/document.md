@@ -109,12 +109,13 @@ and the ask is re-readable when a client returns; the same holds for a
 hand-off raised with no client attached at all. Only the waiter's own drop
 answers it with `Abandoned`.
 
-**The loop is the shipped text's.** The tool description and the session
-conduct block both state it: feedback means revise the document and hand it
-off again, and the agent keeps handing it off until the reader approves;
-approval is the one signal to proceed, and an agent never proceeds on
-feedback. The page needs no board link for it - the answer itself drives the
-loop, and the agent raises the next hand-off after every feedback.
+**The loop lives in the text the agent reads.** The `documents__hand_off`
+tool description and the session's system prompt both state it: feedback
+means revise the document and hand it off again, and the agent keeps handing
+it off until the reader approves; approval is the one signal to proceed, and
+an agent never proceeds on feedback. The viewer draws no link to the board:
+the answer itself drives the loop, and the agent raises the next hand-off
+after every feedback.
 
 **The answer is matched by seat AND document.** A client holding two seats
 can have two viewers' reads in flight; the answer names both back, and a
