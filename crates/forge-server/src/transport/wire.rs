@@ -12714,9 +12714,8 @@ mode = \"toggle\"
     /// and not the chip on it.
     ///
     /// The fixture's projects declare no model, so nothing binds and the chip
-    /// is absent here: what this pins is the field being on the row at all,
-    /// and the POPULATED case is the acceptance walk's, against a config whose
-    /// projects do declare one.
+    /// is absent here: what this pins is the field being on the row at all;
+    /// the modelled project's populated chip is the sibling below.
     #[tokio::test]
     async fn a_projects_row_carries_the_chip_field() {
         let fleet =
@@ -12730,6 +12729,36 @@ mode = \"toggle\"
         assert_eq!(
             rows[0]["project"]["has_model"], false,
             "and this fixture's project declares no model, which is why the chip is absent",
+        );
+    }
+
+    /// **A modelled project's home row carries its POPULATED chip**: the
+    /// account a spawn would bind and that account's state, as the client
+    /// reads it off the row.
+    #[tokio::test]
+    async fn a_modelled_projects_row_carries_its_populated_chip() {
+        let fleet = crate::testing::Fleet::new_with_project_model(
+            &[("TestOrg", &["proj"])],
+            "claude-sonnet-5",
+        )
+        .expect("the fleet builds");
+        fleet.workspace().seed_test_ready_account("Acct");
+        let state = state_for(&fleet);
+
+        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let rows = encoded["projects"].as_array().expect("the home carries project rows");
+
+        assert_eq!(
+            rows[0]["chip"],
+            serde_json::json!({ "account_name": "Acct", "state": "normal" }),
+            "the populated chip names the bound account and its state: {}",
+            rows[0],
+        );
+        assert_eq!(
+            rows[0]["would_bind"],
+            serde_json::json!(true),
+            "and the binding answer beside it agrees: {}",
+            rows[0],
         );
     }
 

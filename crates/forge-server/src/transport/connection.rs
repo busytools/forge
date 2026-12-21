@@ -14392,50 +14392,6 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// The control for the test above: the same command and the same ping,
-    /// with the seat's lock free. The ping is answered while the command is
-    /// in flight, so the wait is what the failing test measures - not the
-    /// probe's own plumbing.
-    #[tokio::test]
-    async fn the_ping_probe_answers_while_an_unblocked_call_output_read_runs() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
-        let seat = orchestrator();
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
-
-        let (to_server, fed, driven) = a_driven_connection(&state);
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Command {
-                    command: Box::new(Command::ReadCallOutput {
-                        key: seat.clone(),
-                        call_id: "call-waiting".to_owned(),
-                    }),
-                    reply_to: None,
-                })
-                .expect("the command encodes")
-                .into(),
-            ))
-            .expect("the command goes");
-        to_server
-            .send(Message::Text(
-                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
-            ))
-            .expect("the ping goes");
-
-        until(
-            || written_frame(&fed.lock().expect("the frame log"), is_pong).is_some(),
-            "the ping was answered",
-        )
-        .await;
-
-        drop(to_server);
-        let _ = driven.await;
-    }
-
     /// Drive a connection with one id-less read parked at the test hold, and
     /// prove the loop still answers a ping while the read waits.
     ///
@@ -14765,6 +14721,52 @@ mod tests {
         for (message, what) in cases {
             a_ping_crosses_while_this_read_waits(message, what).await;
         }
+    }
+
+    /// **A commit diff for a seat forge holds no session for answers an error
+    /// naming it**, not a scan-failed layer and not a hang.
+    #[tokio::test]
+    async fn a_commit_diff_for_a_missing_seat_answers_with_its_error() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "nobody");
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CommitDiff {
+                    session: seat.clone(),
+                    sha: "0bde6a8d2".to_owned(),
+                })
+                .expect("the read encodes")
+                .into(),
+            ))
+            .expect("the read goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, seat: Some(refused), .. }
+                            if what == "commit_diff"
+                                && *refused == seat
+                                && why == &format!("forge holds no session for {}", seat.display())
+                    )
+                })
+            },
+            "the missing-seat commit diff answered with its error",
+        )
+        .await;
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::CommitDiff { .. })),
+            "a missing seat answered a commit scan instead of its refusal",
+        );
+        drop(to_server);
+        let _ = driven.await;
     }
 
     /// **An id-less answer keeps its ask's place on the wire while the loop
@@ -29011,7 +29013,8 @@ mod tests {
     /// cycle at debug and spend no retry budget or panic WARN. **A padded
     /// stale answer drops its outcome and adds no mark; a padded deferred one
     /// keeps its mark for its read's seed and reports the deferral ahead of
-    /// the stale drop.**
+    /// the stale drop; a padded settle-held one reports the settled-turn
+    /// hold and keeps its mark for the cycle after the delta.**
     #[test]
     fn a_padded_deferred_stale_patch_subject_reports_the_deferral() {
         struct PaddedCase {
@@ -29019,6 +29022,7 @@ mod tests {
             pair: bool,
             stale: bool,
             deferred: bool,
+            settle_held: bool,
             dirty: bool,
             empty: &'static str,
             dirty_msg: &'static str,
@@ -29035,6 +29039,7 @@ mod tests {
                 pair: true,
                 stale: false,
                 deferred: false,
+                settle_held: false,
                 dirty: true,
                 empty: "a panicked answer sent a patch",
                 dirty_msg: "",
@@ -29051,6 +29056,7 @@ mod tests {
                 pair: false,
                 stale: true,
                 deferred: false,
+                settle_held: false,
                 dirty: false,
                 empty: "a padded stale answer sent a patch",
                 dirty_msg: "a padded stale answer adds no dirty mark",
@@ -29067,6 +29073,7 @@ mod tests {
                 pair: false,
                 stale: false,
                 deferred: true,
+                settle_held: false,
                 dirty: true,
                 empty: "a padded deferred answer sent a patch",
                 dirty_msg: "the deferred padded subject keeps its mark",
@@ -29083,6 +29090,7 @@ mod tests {
                 pair: false,
                 stale: true,
                 deferred: true,
+                settle_held: false,
                 dirty: true,
                 empty: "a padded deferred stale answer sent a patch",
                 dirty_msg: "the deferred mark is kept for the read's seed",
@@ -29094,6 +29102,23 @@ mod tests {
                 no_failed_msg: "a padded deferred stale answer logs no failed read",
                 no_panic_msg: "a padded deferred stale answer logs no panic warn",
             },
+            PaddedCase {
+                case: "padded-settle-held",
+                pair: false,
+                stale: false,
+                deferred: false,
+                settle_held: true,
+                dirty: true,
+                empty: "a padded settle-held answer sent a patch",
+                dirty_msg: "the settle-held padded subject keeps its mark",
+                budget_msg: "a padded settle-held answer spends no budget",
+                subject_msg: "the record names the subject",
+                outcome_msg: "the record reports the settle hold",
+                outcome_text: "a patch cycle ended before this subject's encode; its mark waits \
+                               for the settled-turn delta",
+                no_failed_msg: "a padded settle-held answer logs no failed read",
+                no_panic_msg: "a padded settle-held answer logs no panic warn",
+            },
         ];
         for row in cases {
             let case = row.case;
@@ -29101,7 +29126,11 @@ mod tests {
             let mut watching = Watching::default();
             let home = Subject::Home;
             let board = Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() };
-            let (home_epoch, board_epoch) = if row.pair {
+            // A settle hold is a seat's, not a slotless subject's.
+            let held_seat = orchestrator();
+            let subject =
+                if row.settle_held { Subject::Session(held_seat.clone()) } else { home.clone() };
+            let (subject_epoch, board_epoch) = if row.pair {
                 watching
                     .seed(&home, &serde_json::json!({ "fleet": [], "agents": [], "projects": [] }));
                 watching.seed(&board, &serde_json::json!({ "rows": [] }));
@@ -29110,14 +29139,17 @@ mod tests {
                     watching.streams.get(&board).expect("seeded").epoch,
                 )
             } else {
-                let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
-                watching.seed(&home, &record_value);
-                let epoch = watching.streams.get(&home).expect("seeded").epoch;
+                let record_value = match &subject {
+                    Subject::Session(_) => serde_json::json!({ "composer": null }),
+                    _ => serde_json::json!({ "fleet": [], "agents": [], "projects": [] }),
+                };
+                watching.seed(&subject, &record_value);
+                let epoch = watching.streams.get(&subject).expect("seeded").epoch;
                 if row.stale {
-                    watching.seed(&home, &record_value);
+                    watching.seed(&subject, &record_value);
                 }
                 if row.deferred {
-                    watching.reading.insert(home.clone());
+                    watching.reading.insert(subject.clone());
                 }
                 watching.dirty.clear();
                 watching.patches_due = None;
@@ -29127,7 +29159,7 @@ mod tests {
                 vec![
                     super::PatchRead {
                         subject: home.clone(),
-                        epoch: home_epoch,
+                        epoch: subject_epoch,
                         outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
                         attempted: true,
                         retry: true,
@@ -29144,18 +29176,22 @@ mod tests {
                 ]
             } else {
                 vec![super::PatchRead {
-                    subject: home.clone(),
-                    epoch: home_epoch,
+                    subject: subject.clone(),
+                    epoch: subject_epoch,
                     outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
                     attempted: false,
                     retry: true,
                     timed_out: false,
                 }]
             };
+            let mut settles = quiet_settles();
+            if row.settle_held {
+                settles.in_flight.insert(held_seat);
+            }
             let frames = super::apply_patch_answer(
                 &mut watching,
                 who(),
-                &quiet_settles(),
+                &settles,
                 super::PatchAnswer { reads },
             );
             assert!(frames.is_empty(), "{} ({case}): {frames:?}", row.empty);
@@ -29178,13 +29214,13 @@ mod tests {
                     "the padded subject spends no retry budget ({case})",
                 );
             } else if row.dirty {
-                assert!(watching.dirty.contains(&home), "{} ({case})", row.dirty_msg);
+                assert!(watching.dirty.contains(&subject), "{} ({case})", row.dirty_msg);
                 assert!(watching.patch_retries.is_empty(), "{} ({case})", row.budget_msg);
             } else {
                 assert!(watching.dirty.is_empty(), "{} ({case})", row.dirty_msg);
                 assert!(watching.patch_retries.is_empty(), "{} ({case})", row.budget_msg);
             }
-            let padded_subject = if row.pair { &board } else { &home };
+            let padded_subject = if row.pair { &board } else { &subject };
             let padded_label = subject_label(padded_subject);
             let padded = records(&captured, "subject_patch_read_not_attempted");
             assert_eq!(
@@ -29222,6 +29258,11 @@ mod tests {
             assert_eq!(
                 padded[0]["stale"], row.stale,
                 "the record states the epoch ({case}): {}",
+                padded[0],
+            );
+            assert_eq!(
+                padded[0]["settle_held"], row.settle_held,
+                "the record states the settle hold ({case}): {}",
                 padded[0],
             );
             assert_eq!(
@@ -34125,6 +34166,100 @@ mod tests {
         drop(to_server);
         let _ = driven.await;
         drop(fold);
+    }
+
+    /// **Releasing a pending subscribe drops the seat's buffered updates when
+    /// no subscription remains**, logging `settled_turns_pending_dropped`.
+    /// The pending subscribe is the sessionless watch waiting for its session;
+    /// an update buffered behind its in-flight delta must not outlive it.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_subscribe_release_drops_buffered_updates_when_no_subscription_remains() {
+        let (captured, _guard) = catch_records();
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "nobody");
+        let fence_seat = SessionSlot::orchestrator("TestOrg", "proj2");
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+        subscribed(&to_server, &seat);
+        // The sessionless refusal is the barrier: the pending watch is in
+        // place once its answer crossed.
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(1), why, .. }
+                            if what == "subscribe"
+                                && why == &format!("forge holds no session for {}", seat.display())
+                    )
+                })
+            },
+            "the sessionless refusal crossed",
+        )
+        .await;
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_settled_delta(Arc::clone(&hold));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the delta build reached its hold");
+        // The update for the pending seat buffers behind the in-flight delta;
+        // the fence on another seat proves the connection processed it.
+        fleet.emit(SessionUpdate::TurnCancelled { key: seat.clone() });
+        fleet.emit(SessionUpdate::TurnCancelled { key: fence_seat.clone() });
+        advance_until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                seat_update_at(&frames, &fence_seat, |update| {
+                    matches!(update, SessionUpdate::TurnCancelled { .. })
+                })
+                .is_some()
+            },
+            "the buffered update was queued behind the in-flight delta",
+        )
+        .await;
+        assert!(
+            records(&captured, "settled_turns_pending_dropped").is_empty(),
+            "nothing was buffered when the pending subscribe was held",
+        );
+        // Releasing the pending subscribe drops the buffered update.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the release encodes")
+                .into(),
+            ))
+            .expect("the release goes");
+        until(
+            || records(&captured, "settled_turns_pending_dropped").len() == 1,
+            "the released pending subscribe dropped the seat's buffered update",
+        )
+        .await;
+        let dropped = records(&captured, "settled_turns_pending_dropped");
+        assert_eq!(dropped[0]["level"], "DEBUG");
+        assert_eq!(dropped[0]["slot"], seat.display());
+        assert_eq!(dropped[0]["dropped"], 1, "one buffered update was dropped: {dropped:?}");
+        assert_eq!(
+            dropped[0]["message"],
+            "updates held behind a settled-turn delta were dropped when the seat's last \
+             subscription was released",
+            "the pending subscribe's release is the site that dropped them: {dropped:?}",
+        );
+        assert!(
+            seat_update_at(&written.lock().expect("the frame log"), &seat, |update| matches!(
+                update,
+                SessionUpdate::TurnCancelled { .. }
+            ))
+            .is_none(),
+            "the dropped update never crossed",
+        );
+        hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
     }
 
     /// **A turn end that arrives with no seat sequence starts no settled delta
