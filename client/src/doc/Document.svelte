@@ -969,6 +969,10 @@
   });
 
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
+  /** What the deck's take row is doing: only a take the deck itself began. */
+  const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
+  /** Whether the deck's own microphone open has outlasted the delay. */
+  const deckOpening = $derived(takeIn === 'feedback' && openingShown);
   const rowWire = $derived(takeCounts(dictate, slot));
   /** What the row says when the device is feeding this page's capture nothing. */
   const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
@@ -1307,12 +1311,14 @@
   }
 
   /** What the deck's status line says: a not-now refusal, the answer's
-   *  refusal, or the take's own line. */
+   *  refusal, or the deck's own take's line. */
   const deckStatusLine = $derived<HandoffLine | null>(
     deckLine ??
       (finishState.kind === 'refused'
         ? { tone: 'bad', text: finishState.why }
-        : handoffLine(blockLine)),
+        : takeIn === 'feedback'
+          ? handoffLine(blockLine)
+          : null),
   );
 
   /** A new parked ask starts with an empty note and no carried line. */
@@ -3115,11 +3121,11 @@
       {dictation}
       {dictate}
       take={composer.take}
-      phase={takeIn === 'feedback' ? rowPhase : null}
+      phase={deckPhase}
       wire={rowWire}
       silent={rowSilent}
-      opening={openingShown}
-      answers={!openingShown && !(takeIn === 'feedback' && rowPhase !== null)}
+      opening={deckOpening}
+      answers={deckPhase === null && !deckOpening}
       line={deckStatusLine}
       hint={handoffHint}
       hintWarn={feedbackHint && feedbackText.trim() === ''}

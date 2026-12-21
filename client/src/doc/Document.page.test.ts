@@ -2228,6 +2228,56 @@ describe("the block's own take", () => {
     ).toBe(false);
   });
 
+  /** **The deck's opening line is its own take's.** A block composer opening
+   *  its microphone past the delay must not make the parked deck say the
+   *  microphone is opening or drop its answers. */
+  it('keeps the deck answers when a block take opens', async () => {
+    const pending = new Promise<never>(() => {});
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      composeMic().click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the deck does not borrow the block box opening',
+      ).not.toContain('opening the microphone');
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'and the deck answers stay up',
+      ).not.toBeNull();
+      expect(buttonByText('Approve'), 'with Approve still pressable').toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A block take's line stays with its box.** The deck draws no copy of
+   *  a line that belongs to the block composer's microphone. */
+  it('keeps a block take line out of the deck', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'the block box says why its take failed',
+      ).toContain('the mic is gone');
+    });
+    expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not repeat it').toBeNull();
+  });
+
   /**
    * **The seat's carried words are the composer's to place, not this page's**
    * (#1360), even after this page has had a take of its own: the guard reads
