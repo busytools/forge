@@ -166,12 +166,14 @@ over the window`, `the browser is open over the window` - while a followed
 person window or another tab keeps the description and the actions; a lowered
 browser takeover's note words are named on the card instead, since the
 composer is behind it. The document ask carries a reason and may be approved
-from the card without opening. Once the browser or terminal takeover is up, the
-composer draws its shared hand-off shell: `HandoffBar` at the top and the
-docked `HandoffAsk` deck at the bottom while the ask is parked - the reason,
-the note row with its mic, and **Done**, **send feedback** once the note has
-words, and **Not now** - described on [the browser surface](./browser.md) and
-[the terminal surface](./terminal.md).
+from the card without opening. Once the browser takeover is up, the composer's
+`TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
+and the docked `HandoffAsk` deck at the bottom while the ask is parked - the
+reason, the note row with its mic, and **Done**, **send feedback** once the
+note has words, and **Not now**. `Terminal.svelte` draws the same two
+components for the terminal surface, and `Document.svelte` draws its own for
+the document viewer; the shell is described on [the browser
+surface](./browser.md) and [the terminal surface](./terminal.md).
 
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
 `settings__unset` call parks every key it would change, what that key holds now and what the
