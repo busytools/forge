@@ -2257,6 +2257,36 @@ describe('the hand-off answers', () => {
     }
   });
 
+  /** **No deep-link door opens during the Not now beat.** The server can
+   *  drop the ask inside the beat; the viewer is still on its way out and
+   *  must not offer the deep link's done door in the meantime. */
+  it('hides the deep-link done door during the Not now beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+      expect(
+        document.querySelector('.doc-bottom'),
+        'no deep-link done door during the beat',
+      ).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute), 'the beat still leaves for the seat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A retried answer owns its own beat.** The beat of a refused press
    *  must not fire under the next press and walk the page away from it. */
   it('does not cut a retry short with the previous answer beat', async () => {

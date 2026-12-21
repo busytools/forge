@@ -3147,7 +3147,8 @@
   <!-- **The door is the hand-off's answer.** A parked call is answered on the
        docked deck; a deep link has no call to answer. The bottom slot draws,
        in order: the deck while an ask is parked, the finish line after an
-       answer, or the deep link's one done. -->
+       answer, or the deep link's one done - never during a Not now beat,
+       when the ask may already have left and the viewer is on its way out. -->
   {#if parkedHandoff !== null && finishState.kind !== 'done'}
     <HandoffAsk
       reason={parkedHandoff.reason}
@@ -3203,7 +3204,7 @@
     />
   {:else if finishState.kind === 'done'}
     <p class="doc-left">{finishLine}</p>
-  {:else if held.state !== 'reading'}
+  {:else if held.state !== 'reading' && pendingAnswer !== 'not_now'}
     <div class="doc-bottom">
       {#if deckLine !== null}
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
