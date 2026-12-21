@@ -170,8 +170,8 @@ terminal is open over the window`, `the browser is open over the window` -
 while a followed person window or another tab keeps the description and the
 actions; when the browser takeover lowers with words in its note field, those
 words go to the chat's draft and the card names them instead, since the
-composer is behind it. The document ask carries a reason and may be approved
-from the card without opening. Once the browser takeover is up, the composer's
+composer is behind it. Every card's primary verb answers from the dock without
+opening (the document's reads **Approve**). Once the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
 (back to chat, the kind mark, the title, the page label as its subtitle, and
 the controls) and the docked `HandoffAsk` deck at the bottom while the ask is
