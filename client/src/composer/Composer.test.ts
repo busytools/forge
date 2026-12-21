@@ -599,8 +599,8 @@ function options(): HTMLElement[] {
 
 /** A held post's verb, or a permission's action: both are buttons, not rows. */
 function action(label: string): HTMLElement {
-  const found = [...document.querySelectorAll('.dock .acts button')].find((button) =>
-    button.textContent?.trim().startsWith(label),
+  const found = [...document.querySelectorAll('.dock .acts button, .dock .hc-acts button')].find(
+    (button) => button.textContent?.trim().startsWith(label),
   );
   if (!(found instanceof HTMLElement)) throw new Error(`the dock drew no ${label}`);
   return found;
@@ -11053,13 +11053,27 @@ describe('the dock', () => {
    *  takes its own window down; a Done from another view never touches this
    *  shell, and without this the browser stays headed for the next agent call
    *  to attach to while the answer says the person finished. */
-  it('draws the document hand-off with its path and both verbs', () => {
-    open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+  it('draws the document hand-off with its reason, title and verbs', () => {
+    open({
+      record: record({
+        pending_asks: [
+          documentHandOffAsk({ reason: 'Read the plan and leave comments on the rollout.' }),
+        ],
+      }),
+    });
 
     expect(drawn()).toContain('needs you');
-    expect(drawn()).toContain('document hand-off');
-    expect(drawn(), "the document's own address, in full").toContain('/proj/docs/plan.md');
-    expect(drawn(), 'Open and the decline are both reachable').toContain('Open');
+    expect(drawn(), 'the title names the document by its last segment').toContain(
+      'document hand-off · plan.md',
+    );
+    expect(drawn(), "the reason is the session's own words, in full").toContain(
+      'Read the plan and leave comments on the rollout.',
+    );
+    expect(drawn(), 'the description says what Open and Approve do').toContain(
+      'Approve answers without opening',
+    );
+    expect(drawn(), 'Open names the document').toContain('Open document');
+    expect(drawn(), 'the approve is reachable').toContain('Approve');
     expect(drawn()).toContain('Not now');
   });
 
@@ -11086,7 +11100,7 @@ describe('the dock', () => {
   it('opens the document without answering the parked call', () => {
     const harness = open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
 
-    action('Open').click();
+    action('Open document').click();
     flushSync();
 
     expect(commands(harness), 'opening is not the answer').toEqual([]);
