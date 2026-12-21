@@ -4,12 +4,14 @@ import { readFileSync } from 'node:fs';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import BrowserSurface from '../browser/BrowserSurface.svelte';
 import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
 import { setPlatform } from '../platform';
 import { chooseFilesPrompt } from '../platform/picker';
 import { fakePlatform } from '../platform/testing';
 import type { BrowserTabList } from '../protocol';
+import type { Connection } from '../socket';
 import type { Dictation } from './dictate.svelte';
 import TakeoverBar from './TakeoverBar.svelte';
 import type { Take } from './wire';
@@ -1052,6 +1054,102 @@ describe("the bar's ask", () => {
     expect(reason?.lastElementChild?.textContent, 'and words are drawn as they came').toBe(
       'The sign-in page is showing a CAPTCHA.',
     );
+  });
+});
+
+/**
+ * **The docked ask deck is a fixed band at the bottom**, so the page canvas has
+ * to stop above it: the bar watches the `.hf-ask` deck's height and hands it to
+ * the surface store, and the browser surface's bottom edge follows it.
+ */
+describe("the takeover bar's deck height observer", () => {
+  const connection = {
+    onMessage: () => () => {},
+    onBrowserFrame: () => () => {},
+    browserInput: () => {},
+  } as unknown as Connection;
+
+  it('observes the deck, reports its height to the surface and clears it on teardown', async () => {
+    const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
+    const observers: Watching[] = [];
+    class Watching {
+      run: () => void;
+      nodes: Element[] = [];
+      disconnected = false;
+      constructor(run: () => void) {
+        this.run = run;
+        observers.push(this);
+      }
+      observe(node: Element): void {
+        this.nodes.push(node);
+      }
+      disconnect(): void {
+        this.disconnected = true;
+      }
+    }
+    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    let surfaceApp: ReturnType<typeof mount> | null = null;
+    try {
+      await stop();
+      surface.deckHeight = 0;
+      const target = document.createElement('div');
+      document.body.appendChild(target);
+      shown = mount(TakeoverBar, {
+        target,
+        props: {
+          title: 'browser hand-off',
+          onback: () => {},
+          ondone: () => {},
+          onnotnow: () => {},
+        },
+      });
+      flushSync();
+      const deck = target.querySelector('.hf-ask');
+      if (!(deck instanceof HTMLElement)) throw new Error('the bar drew no ask deck');
+      const deckObserver = observers.find((observer) => observer.nodes.includes(deck));
+      expect(deckObserver, 'the bar observes the ask deck').toBeDefined();
+      if (deckObserver === undefined) throw new Error('the deck is unobserved');
+
+      const surfaceTarget = document.createElement('div');
+      document.body.appendChild(surfaceTarget);
+      surfaceApp = mount(BrowserSurface, { target: surfaceTarget, props: { connection } });
+      flushSync();
+      const takeover = surfaceTarget.querySelector<HTMLElement>('.takeover');
+      if (takeover === null) throw new Error('the browser surface drew no takeover');
+      expect(takeover.style.bottom, 'no deck yet').toBe('0px');
+
+      Object.defineProperty(deck, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+          height: 120,
+          width: 0,
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          toJSON: () => ({}),
+        }),
+      });
+      deckObserver.run();
+      flushSync();
+      expect(surface.deckHeight, 'the deck height reaches the surface store').toBe(120);
+      expect(takeover.style.bottom, 'and the page canvas stops above the deck').toBe('120px');
+
+      await unmount(shown);
+      shown = null;
+      flushSync();
+      expect(deckObserver.disconnected, 'teardown disconnects the observer').toBe(true);
+      expect(surface.deckHeight, 'and zeroes the deck height').toBe(0);
+      expect(takeover.style.bottom, 'so the page canvas reaches the bottom again').toBe('0px');
+
+      await unmount(surfaceApp);
+      surfaceApp = null;
+    } finally {
+      if (surfaceApp !== null) await unmount(surfaceApp);
+      Reflect.set(globalThis, 'ResizeObserver', original);
+    }
   });
 });
 
