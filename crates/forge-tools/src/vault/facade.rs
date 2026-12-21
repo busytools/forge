@@ -13911,6 +13911,12 @@ mod tests {
         assert!(message.contains("action 2"), "{message}");
         assert!(message.contains("vault__attachment_put"), "{message}");
         assert!(message.contains("10 byte cap"), "{message}");
+        let over_by_one = add_attachment_bytes(2, VaultTool::AttachmentPut, 6, 5, 10)
+            .expect_err("one byte over the cap");
+        let message = over_by_one.to_string();
+        assert!(message.contains("action 2"), "{message}");
+        assert!(message.contains("vault__attachment_put"), "{message}");
+        assert!(message.contains("10 byte cap"), "{message}");
         assert_eq!(
             add_attachment_bytes(2, VaultTool::AttachmentPut, 5, 5, 10).expect("at the cap"),
             10,
