@@ -1151,10 +1151,12 @@ pub(crate) struct LoadedProject {
     /// `path` at load (canonicalized from the longest existing ancestor
     /// when the directory is not there yet, and sanitized the way the
     /// CLI's project keys are), used as the view key, for thread rows and
-    /// by `project_for_key`. Catalog reads and records and the derived
-    /// documents root resolve the live key from `path` instead, since a
-    /// dangling symlink target or a `..` remainder whose missing component
-    /// appears after load keys differently.
+    /// by `project_for_key`. This key is stable for an ordinary missing
+    /// directory tail under an existing (possibly symlinked) ancestor and
+    /// for a `..` remainder, which is resolved lexically at load; a
+    /// dangling symlink whose target appears after load resolves to the
+    /// target's key instead. Catalog reads and records and the derived
+    /// documents root resolve the live key from `path` for that case.
     pub project_key: String,
     /// Name of the org this project belongs to (matches
     /// `LoadedOrg.name`). The spawn resolves the org's pin and walk
@@ -1484,12 +1486,16 @@ pub(crate) enum GatewayEnvLayer {
 pub(crate) const GATEWAY_KEY_ENV_LAYERS: [GatewayEnvLayer; 2] =
     [GatewayEnvLayer::Global, GatewayEnvLayer::Account];
 
-/// The catalog key for a configured project path, stable across the
-/// directory appearing after load: canonicalize the longest existing
-/// ancestor and resolve the missing tail against it, so a path whose
-/// ancestor is a symlink (`/tmp` -> `/private/tmp`) hashes the same now as
-/// `project_key_for_directory` will once the directory exists. A path that
-/// already exists canonicalizes whole.
+/// The catalog key for a configured project path: canonicalize the longest
+/// existing ancestor and resolve the remainder against it, so an ordinary
+/// missing directory tail under an existing (possibly symlinked) ancestor
+/// (`/tmp` -> `/private/tmp`) hashes the same now as
+/// `project_key_for_directory` will once the directory exists. A `..`
+/// remainder is resolved lexically against that ancestor, so it already
+/// matches its target. A path that already exists canonicalizes whole. The
+/// stability does not extend to a dangling symlink: once its target
+/// appears the path canonicalizes to the target's key, so callers needing
+/// the current key resolve it live.
 pub(crate) fn project_key_for_project_path(path: &Path) -> String {
     let resolved = path.ancestors().find_map(|ancestor| {
         let canonical = ancestor.canonicalize().ok()?;

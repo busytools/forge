@@ -549,6 +549,7 @@ impl Workspace {
             live_seats_generation: std::sync::atomic::AtomicU64::new(0),
             live_seats_gate: Mutex::new(None),
             document_handoffs,
+            session_documents_roots: parking_lot::Mutex::new(HashMap::new()),
             dictate_catalogue: Mutex::new(crate::catalogue::CatalogueState::default()),
             dictate_install: Mutex::new(crate::install::InstallState::default()),
             dictate_activate: Mutex::new(crate::install::ActivateState::default()),
