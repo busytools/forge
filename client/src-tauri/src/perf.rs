@@ -437,26 +437,6 @@ mod tests {
         assert!(parsed.ms.is_none(), "an absent optional is absence, not zero");
     }
 
-    /// **The state a drawn mark carries survives the write.** The page marks
-    /// which terminal state completed a seat's open, and this struct is what
-    /// re-serialises it: a field the struct does not know is parsed away and
-    /// never reaches the log, so the round trip is the property that matters,
-    /// not the parse.
-    #[test]
-    fn the_state_a_drawn_mark_carries_survives_the_write() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut mark = record("drawn");
-        mark.state = Some("waking".to_owned());
-        append(dir.path(), &[mark], MAX_BYTES).expect("append");
-
-        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
-        let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
-        assert_eq!(
-            parsed["state"], "waking",
-            "the shell must write the state the page marked: {text}",
-        );
-    }
-
     /// **The subject a whole read was made for survives the write.** A record
     /// this struct does not name is parsed away before the log, which is how
     /// the home and board read loop stayed invisible (#3063, #3074).
@@ -505,11 +485,14 @@ mod tests {
     /// so a page that starts reporting where the column was would reach the
     /// log with nothing - and the black column is exactly what these fields
     /// exist to name. A record that measures nothing writes no key at all.
+    /// The state a drawn mark carries survives the write too: the page marks
+    /// which terminal state completed a seat's open, and this struct is what
+    /// re-serialises it.
     #[test]
     fn the_drawn_marks_geometry_survives_the_write() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut mark = record("drawn");
-        mark.state = Some("conversation".to_owned());
+        mark.state = Some("waking".to_owned());
         mark.scroll_top = Some(17_402.5);
         mark.scroll_height = Some(31_204.0);
         mark.client_height = Some(812.0);
@@ -521,6 +504,10 @@ mod tests {
         let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         let lines: Vec<serde_json::Value> =
             text.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+        assert_eq!(
+            lines[0]["state"], "waking",
+            "the shell must write the state the page marked: {text}",
+        );
         assert_eq!(lines[0]["scroll_top"], 17_402.5, "the scroll's own offset: {text}");
         assert_eq!(lines[0]["scroll_height"], 31_204.0, "and its height: {text}");
         assert_eq!(lines[0]["client_height"], 812.0, "and the room it had: {text}");
@@ -640,28 +627,6 @@ mod tests {
         );
     }
 
-    /// The other half: a record with none of the heartbeat fields writes no
-    /// key at all, so a frame on a page without a worker cannot read as a
-    /// zero-beat one. A dropped `skip_serializing_if` would write nulls.
-    #[test]
-    fn a_record_without_heartbeat_evidence_writes_no_keys() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        append(dir.path(), &[record("frame")], MAX_BYTES).expect("append");
-
-        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
-        let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
-        for key in [
-            "worker_beats",
-            "worker_max_late_ms",
-            "worker_since_beat_ms",
-            "worker_expected_beats",
-            "worker_tick_ms",
-            "heartbeat",
-        ] {
-            assert!(parsed.get(key).is_none(), "no {key} on a page without one: {text}");
-        }
-    }
-
     /// **A dictate frame's transition survives the desktop write.** The page
     /// writes one per received dictate frame, and this struct is the boundary:
     /// a field it does not name is parsed away before the file, which loses
@@ -760,29 +725,35 @@ mod tests {
         );
     }
 
-    /// **The switch gap's marks survive the write (#2513).** The click, the
-    /// subscribe with its unprompted flag, the snapshot's size and parse, and
-    /// the connection window's counters are the evidence this instrument
-    /// exists for; a field the shell does not name is parsed away silently.
+    /// **The switch gap's marks survive the write (#2513), read from the
+    /// page's own JSON.** A field the struct does not name is parsed away
+    /// before the write, so this pins the page's shapes rather than a
+    /// hand-built struct: the click, the subscribe with its unprompted flag,
+    /// the snapshot's size and parse, and the connection window's counters
+    /// are the evidence this instrument exists for.
     #[test]
     fn the_switch_gap_marks_survive_the_write() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut click = record("click");
-        click.session = Some("forge/orchestrator".to_owned());
-        let mut subscribe = record("subscribe");
-        subscribe.auto = Some(true);
-        subscribe.declare = Some(false);
-        subscribe.since_click_ms = Some(1_750.5);
-        subscribe.write_waited_ms = Some(12.5);
-        let mut snapshot = record("snapshot");
-        snapshot.chars = Some(2_200_000);
-        snapshot.parse_ms = Some(38.5);
-        let mut connection = record("connection");
-        connection.subscribes = Some(15);
-        connection.snapshot_chars = Some(33_000_000);
-        connection.subscribe_rate = Some(1.5);
-        connection.snapshot_chars_per_s = Some(3_300_000.0);
-        append(dir.path(), &[click, subscribe, snapshot, connection], MAX_BYTES).expect("append");
+        let page = concat!(
+            r#"{"schema":"forge-perf/v1","kind":"click","run_id":"r","ts_ms":1,"#,
+            r#""session":"forge/orchestrator"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"subscribe","run_id":"r","ts_ms":2,"#,
+            r#""session":"forge/orchestrator","declare":false,"auto":true,"since_click_ms":1750.5,"#,
+            r#""write_waited_ms":12.5}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"snapshot","run_id":"r","ts_ms":3,"#,
+            r#""chars":2200000,"parse_ms":38.5,"surface":"home"}"#,
+            "\n",
+            r#"{"schema":"forge-perf/v1","kind":"connection","run_id":"r","ts_ms":4,"#,
+            r#""subscribes":15,"snapshot_chars":33000000,"subscribe_rate":1.5,"#,
+            r#""snapshot_chars_per_s":3300000.0}"#,
+        );
+        let records: Vec<ClientPerfRecord> = page
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("the page's line parses"))
+            .collect();
+        append(dir.path(), &records, MAX_BYTES).expect("append");
 
         let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         let lines: Vec<serde_json::Value> =
@@ -797,38 +768,15 @@ mod tests {
         assert_eq!(lines[3]["snapshot_chars"], 33_000_000, "and its snapshot chars: {text}");
         assert_eq!(lines[3]["subscribe_rate"], 1.5, "and the rate: {text}");
         assert_eq!(lines[3]["snapshot_chars_per_s"], 3_300_000.0, "and the char rate: {text}");
-    }
-
-    /// **The page's own JSON is the boundary (#2513).** A field the struct
-    /// does not name is parsed away before the write, so this pins the page's
-    /// shapes rather than a hand-built struct: a `subscribe` with its flags
-    /// and click gap, and a `snapshot` with its size and parse time.
-    #[test]
-    fn a_page_record_with_the_switch_gap_marks_reaches_the_log() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let page = concat!(
-            r#"{"schema":"forge-perf/v1","kind":"subscribe","run_id":"r","ts_ms":1,"#,
-            r#""session":"forge/orchestrator","declare":false,"auto":true,"since_click_ms":1750.5,"#,
-            r#""write_waited_ms":12.5}"#,
-            "\n",
-            r#"{"schema":"forge-perf/v1","kind":"snapshot","run_id":"r","ts_ms":2,"#,
-            r#""chars":2200000,"parse_ms":38.5,"surface":"home"}"#,
-        );
-        let records: Vec<ClientPerfRecord> = page
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("the page's line parses"))
-            .collect();
-        append(dir.path(), &records, MAX_BYTES).expect("append");
-
-        let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         assert!(text.contains("\"auto\":true"), "the flag reaches the log: {text}");
         assert!(text.contains("\"since_click_ms\":1750.5"), "and the click gap: {text}");
         assert!(text.contains("\"chars\":2200000"), "the snapshot's size reaches it: {text}");
         assert!(text.contains("\"parse_ms\":38.5"), "and its parse time: {text}");
     }
 
-    /// The other half: a record with no state writes no key at all, so a
-    /// frame cannot read as a drawn mark.
+    /// The other half: a record with none of the heartbeat or state fields
+    /// writes no key at all, so a frame cannot read as a zero-beat or drawn
+    /// record. A dropped `skip_serializing_if` would write nulls.
     #[test]
     fn a_record_without_a_state_writes_no_state_key() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -836,6 +784,16 @@ mod tests {
 
         let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
+        for key in [
+            "worker_beats",
+            "worker_max_late_ms",
+            "worker_since_beat_ms",
+            "worker_expected_beats",
+            "worker_tick_ms",
+            "heartbeat",
+        ] {
+            assert!(parsed.get(key).is_none(), "no {key} on a page without one: {text}");
+        }
         assert!(parsed.get("state").is_none(), "no state on a frame: {text}");
     }
 

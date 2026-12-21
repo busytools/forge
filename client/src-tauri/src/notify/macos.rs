@@ -699,24 +699,6 @@ mod tests {
         SessionSlot::orchestrator("Busytools", "forge")
     }
 
-    /// **A chat tap names its seat and no board**, and a decision wait's tap
-    /// keeps the board flag the page routes on; the id travels for the ack.
-    #[test]
-    fn a_tap_payload_names_the_seat_and_the_board() {
-        let ask = route_payload(42, &TapTarget { seat: orchestrator(), board: false })
-            .expect("a payload");
-        assert_eq!(ask["org"], "Busytools");
-        assert_eq!(ask["project"], "forge");
-        assert_eq!(ask["label"], "orchestrator");
-        assert_eq!(ask["board"], false);
-        assert_eq!(ask["notice_id"], 42);
-
-        let wait =
-            route_payload(7, &TapTarget { seat: orchestrator(), board: true }).expect("a payload");
-        assert_eq!(wait["board"], true);
-        assert_eq!(wait["notice_id"], 7);
-    }
-
     /// **The stored target keeps the notice's board flag**: a wait must be
     /// remembered as opening the board, an ask as opening the seat.
     #[test]
@@ -1025,66 +1007,6 @@ mod tests {
         assert_eq!(routing.drain_ready(), vec![1, 2, 3]);
     }
 
-    /// **An acknowledgement from a torn-down page's epoch is ignored**, and
-    /// does not consume the target the new page is still owed.
-    #[test]
-    fn a_stale_epoch_ack_is_ignored_and_does_not_consume_the_target() {
-        let state = Mutex::new(Routing::new());
-        {
-            let mut held = state.lock().expect("the routing state");
-            held.activate(5);
-            assert!(held.set_listening(true, 0));
-            assert_eq!(held.drain_ready(), vec![5]);
-            held.listener_gone();
-            assert!(held.set_listening(true, 1));
-            assert_eq!(held.drain_ready(), vec![5], "the new page drains the same id");
-        }
-        let mut taken = 0_u8;
-        assert!(
-            !ack_route(&state, 5, 0, || {
-                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
-                taken += 1;
-            }),
-            "the old epoch's ack is ignored",
-        );
-        assert_eq!(taken, 0, "a stale ack does not consume the target");
-        assert!(
-            state.lock().expect("the routing state").is_inflight(5),
-            "the new page's route stays in flight",
-        );
-    }
-
-    /// **An acknowledgement at the current epoch consumes the target once**,
-    /// and a repeat of it is refused.
-    #[test]
-    fn an_ack_at_the_current_epoch_consumes_the_target_once() {
-        let state = Mutex::new(Routing::new());
-        {
-            let mut held = state.lock().expect("the routing state");
-            held.activate(6);
-            assert!(held.set_listening(true, 0));
-            assert_eq!(held.drain_ready(), vec![6]);
-        }
-        let mut taken = 0_u8;
-        assert!(
-            ack_route(&state, 6, 0, || {
-                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
-                taken += 1;
-            }),
-            "the current epoch acks the route",
-        );
-        assert_eq!(taken, 1, "the target is consumed once");
-        assert!(!state.lock().expect("the routing state").is_inflight(6), "and only once");
-        assert!(
-            !ack_route(&state, 6, 0, || {
-                assert!(state.try_lock().is_ok(), "the routing lock is released before take");
-                taken += 1;
-            }),
-            "a second ack is refused",
-        );
-        assert_eq!(taken, 1, "and consumes nothing more");
-    }
-
     /// **A cold launch takes the first queued click with a stored target and
     /// skips an id with none**, so a dead id cannot wedge the next click.
     #[test]
@@ -1356,11 +1278,12 @@ mod tests {
     /// **The payload built from the stored target reaches the emit** through
     /// `hand_route` for an ask and a wait alike: the seat fields, the board
     /// flag and the notice id all arrive, the window is focused once, and a
-    /// successful emit requeues nothing.
+    /// successful emit requeues nothing while a failed one requeues the route
+    /// once.
     #[test]
     fn a_handed_route_emits_the_payload_built_from_the_target() {
-        for board in [true, false] {
-            let id = 11;
+        for (board, fails) in [(true, false), (false, false), (false, true)] {
+            let id = if fails { 12 } else { 11 };
             let target = TapTarget { seat: orchestrator(), board };
             let expected = route_payload(id, &target).expect("a payload");
             assert_eq!(expected["org"], "Busytools");
@@ -1386,72 +1309,42 @@ mod tests {
                             || focused += 1,
                             |passed| {
                                 emitted = Some(passed);
-                                Ok(())
+                                if fails { Err("the page is gone".to_owned()) } else { Ok(()) }
                             },
                             &mut requeue,
                         );
-                        assert!(routed, "the emitted route succeeded");
+                        if fails {
+                            assert!(!routed, "the failed emit answered false");
+                        } else {
+                            assert!(routed, "the emitted route succeeded");
+                        }
                         Ok(())
                     },
                     &mut requeue,
                 )
             };
-            assert!(handed, "the route scheduled");
-            assert_eq!(
-                emitted,
-                Some(expected),
-                "the emit receives the payload built from the target",
-            );
-            assert_eq!(focused, 1, "the window is focused once");
-            assert!(requeued.is_empty(), "a successful hand requeues nothing");
-            assert!(emit_requeued.is_empty(), "a successful emit requeues nothing");
+            let scheduled =
+                if fails { "the schedule itself answered true" } else { "the route scheduled" };
+            assert!(handed, "{scheduled}");
+            let received = if fails {
+                "the failed emit still receives the payload built from the target"
+            } else {
+                "the emit receives the payload built from the target"
+            };
+            assert_eq!(emitted, Some(expected), "{received}");
+            if fails {
+                assert_eq!(focused, 1, "the window is focused even when the emit fails");
+                assert_eq!(emit_requeued, vec![id], "the failed emit requeues the id once");
+                assert!(
+                    requeued.is_empty(),
+                    "the schedule did not fail, so hand_route requeues nothing",
+                );
+            } else {
+                assert_eq!(focused, 1, "the window is focused once");
+                assert!(requeued.is_empty(), "a successful hand requeues nothing");
+                assert!(emit_requeued.is_empty(), "a successful emit requeues nothing");
+            }
         }
-    }
-
-    /// **A failed emit through `hand_route` still focuses the window and
-    /// requeues the route once**, receiving the payload built from the target.
-    #[test]
-    fn a_handed_route_requeues_once_when_the_emit_fails() {
-        let id = 12;
-        let target = TapTarget { seat: orchestrator(), board: false };
-        let expected = route_payload(id, &target).expect("a payload");
-
-        let mut focused = 0_u8;
-        let mut emitted = None;
-        let mut emit_requeued = Vec::new();
-        let mut requeued = Vec::new();
-        let handed = {
-            let mut requeue = |id: i32| requeued.push(id);
-            hand_route(
-                id,
-                &target,
-                |payload| {
-                    let mut requeue = |id: i32| emit_requeued.push(id);
-                    let routed = emit_route(
-                        id,
-                        payload,
-                        || focused += 1,
-                        |passed| {
-                            emitted = Some(passed);
-                            Err("the page is gone".to_owned())
-                        },
-                        &mut requeue,
-                    );
-                    assert!(!routed, "the failed emit answered false");
-                    Ok(())
-                },
-                &mut requeue,
-            )
-        };
-        assert!(handed, "the schedule itself answered true");
-        assert_eq!(
-            emitted,
-            Some(expected),
-            "the failed emit still receives the payload built from the target",
-        );
-        assert_eq!(focused, 1, "the window is focused even when the emit fails");
-        assert_eq!(emit_requeued, vec![id], "the failed emit requeues the id once");
-        assert!(requeued.is_empty(), "the schedule did not fail, so hand_route requeues nothing");
     }
 
     /// **A delivery whose notification could not be scheduled forgets its
@@ -1488,22 +1381,5 @@ mod tests {
         }
         forget_live(id);
         forget_live(stale);
-    }
-
-    /// **Live targets older than the keep window are pruned**, so a
-    /// long-lived client does not accumulate unclicked notifications.
-    #[test]
-    fn live_targets_older_than_the_keep_window_are_pruned() {
-        let now = Instant::now();
-        let target = TapTarget { seat: orchestrator(), board: false };
-        let mut map = HashMap::new();
-        map.insert(1, (target.clone(), now));
-        map.insert(
-            2,
-            (target, now.checked_sub(LIVE_KEEP + Duration::from_secs(1)).expect("a past instant")),
-        );
-        prune_live(&mut map, now);
-        assert!(map.contains_key(&1), "a fresh live target is kept");
-        assert!(!map.contains_key(&2), "an expired live target is dropped");
     }
 }

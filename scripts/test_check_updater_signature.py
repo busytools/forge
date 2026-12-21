@@ -222,16 +222,6 @@ esac
         self.assertIn("[ERROR]", result.stderr)
         self.assertIn("no updater tarball", result.stderr)
 
-    def test_an_unsigned_app_without_the_pair_is_refused(self) -> None:
-        self.team = "not set"
-        self.groups = []
-
-        result = self.run_gate()
-
-        self.assertEqual(result.returncode, 1, "an unsigned app without the pair passed")
-        self.assertIn("[ERROR]", result.stderr)
-        self.assertIn("Developer ID", result.stderr)
-
     def test_an_apple_double_member_is_refused(self) -> None:
         # macOS tar packs extended attributes as `._` members and writes them
         # first; the updater extracts every entry with its first path

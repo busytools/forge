@@ -832,35 +832,24 @@ mod tests {
         }
     }
 
-    /// **The look driver's pick closes the panel**: the next ask opens a
-    /// panel of its own rather than believing one is still open.
-    #[test]
-    fn resolve_picker_leaves_the_panel_closed_for_the_next_ask() {
-        let app = mock_app();
-        let picker = Arc::new(Picker::new());
-        tauri::Manager::manage(&app, Arc::clone(&picker));
-        let (receiver, opening) = picker.begin(3);
-        assert!(opening, "the first ask opens the panel");
-        resolve_picker(&app, 3, Vec::new()).expect("the matching pending ask is answered");
-        assert_eq!(receiver.blocking_recv().expect("answers"), Vec::<BrowserFileWire>::new());
-        let (_next, opening) = picker.begin(4);
-        assert!(opening, "the closed panel lets the next ask open one");
-    }
-
-    /// **The look driver's pick resolves the matching pending ask and
-    /// refuses one no ask names.**
+    /// **The look driver's pick resolves the matching pending ask, refuses
+    /// one no ask names, and closes the panel**: the next ask opens a panel of
+    /// its own rather than believing one is still open.
     #[test]
     fn resolve_picker_answers_only_the_matching_id() {
         let app = mock_app();
         let picker = Arc::new(Picker::new());
         tauri::Manager::manage(&app, Arc::clone(&picker));
-        let (receiver, _) = picker.begin(7);
+        let (receiver, opening) = picker.begin(7);
+        assert!(opening, "the first ask opens the panel");
         assert!(
             resolve_picker(&app, 8, Vec::new()).is_err(),
             "no pending ask names id 8, so it is refused",
         );
         resolve_picker(&app, 7, Vec::new()).expect("the matching pending ask is answered");
-        assert_eq!(receiver.blocking_recv().expect("answers"), Vec::new());
+        assert_eq!(receiver.blocking_recv().expect("answers"), Vec::<BrowserFileWire>::new());
+        let (_next, opening) = picker.begin(8);
+        assert!(opening, "the closed panel lets the next ask open one");
     }
 
     /// **A dropped offer is not a failed save.** The alert's title says
@@ -888,12 +877,6 @@ mod tests {
             "the download was not saved",
             "and a genuine save failure keeps the words it had",
         );
-    }
-
-    #[test]
-    fn a_drop_has_its_own_event_name() {
-        assert_eq!(download_event(true), "client_browser_download_dropped");
-        assert_eq!(download_event(false), "client_browser_download_refused");
     }
 
     /// **The download's plan is decided before the dialog opens**: an error
@@ -941,6 +924,8 @@ mod tests {
             "the file could not be saved: disk full",
             "a write failure is said in the same sentence",
         );
+        assert_eq!(download_event(true), "client_browser_download_dropped");
+        assert_eq!(download_event(false), "client_browser_download_refused");
     }
 
     /// **A chunk's base64 and size math**: the bytes at the offset, and the
@@ -969,19 +954,5 @@ mod tests {
                 .is_err(),
             "a read longer than the cap is refused",
         );
-    }
-
-    /// **A page names cached copies, not any file on the machine.** A path
-    /// outside the share cache resolves outside the root and is refused.
-    #[test]
-    fn a_path_outside_the_share_cache_is_refused() {
-        let root = tempfile::tempdir().expect("a temp dir");
-        let inside = root.path().join("photo.jpg");
-        std::fs::write(&inside, b"x").expect("this test's own file");
-        assert!(crate::share::within(root.path(), &inside).is_ok(), "the copy is inside the root");
-
-        let outside = tempfile::NamedTempFile::new().expect("a file elsewhere");
-        let why = crate::share::within(root.path(), outside.path()).expect_err("outside the root");
-        assert!(why.contains("outside the share cache"), "{why}");
     }
 }

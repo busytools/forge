@@ -615,33 +615,22 @@ mod tests {
 
     use super::*;
 
-    /// **An unasked permission reads `Denied` on Android**, and the request
-    /// is the only thing that can tell it from a refusal - so it must ask.
-    #[test]
-    fn an_unasked_denial_is_a_request_not_a_silence() {
-        assert_eq!(step(PermissionState::Denied, false, true), Step::Ask);
-    }
-
-    /// **A refusal the person actually gave is silence**, and is never asked
-    /// again this run.
-    #[test]
-    fn a_refused_permission_is_silence() {
-        assert_eq!(step(PermissionState::Denied, true, true), Step::Nothing);
-    }
-
-    /// **A background ask is held, not prompted**: Android cannot show the
-    /// dialog behind another app, and an answer from there was nobody's.
-    #[test]
-    fn a_background_ask_waits_for_the_person() {
-        assert_eq!(step(PermissionState::Denied, false, false), Step::Hold);
-        assert_eq!(step(PermissionState::Prompt, false, false), Step::Hold);
-    }
-
-    /// A granted permission shows the ask wherever the person is.
+    /// The permission matrix's branches: an unasked denial asks, a refusal is
+    /// silence, a background ask waits for the person, and a granted
+    /// permission shows the ask wherever the person is.
     #[test]
     fn a_granted_permission_shows_the_ask() {
-        assert_eq!(step(PermissionState::Granted, false, false), Step::Show);
-        assert_eq!(step(PermissionState::Granted, true, true), Step::Nothing);
+        let cases = [
+            ("unasked denial", PermissionState::Denied, false, true, Step::Ask),
+            ("refused", PermissionState::Denied, true, true, Step::Nothing),
+            ("background denial", PermissionState::Denied, false, false, Step::Hold),
+            ("background prompt", PermissionState::Prompt, false, false, Step::Hold),
+            ("granted", PermissionState::Granted, false, false, Step::Show),
+            ("granted looking", PermissionState::Granted, true, true, Step::Nothing),
+        ];
+        for (case, state, refused, looking, expected) in cases {
+            assert_eq!(step(state, refused, looking), expected, "{case}");
+        }
     }
 
     /// The plugin, scripted: what the permission reads, what each request
