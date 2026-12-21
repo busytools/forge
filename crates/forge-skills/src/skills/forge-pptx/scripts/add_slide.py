@@ -660,11 +660,6 @@ def _add_to_presentation_rels(unpacked_dir: Path, dest: str) -> str:
     updated = pres_rels.replace(
         RELATIONSHIPS_CLOSING_TAG, f"  {new_rel}\n{RELATIONSHIPS_CLOSING_TAG}"
     )
-    if updated == pres_rels or new_rel not in updated:
-        _die(
-            "ppt/_rels/presentation.xml.rels is missing its closing </Relationships> tag; "
-            "refusing to add a slide"
-        )
     pres_rels_path.write_text(updated, encoding="utf-8")
 
     return rid
