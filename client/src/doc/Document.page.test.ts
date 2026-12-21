@@ -4751,6 +4751,52 @@ describe('the HTML and SVG document viewer', () => {
     expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
   });
 
+  /** **A Not now retry sends the note once.** The prompt crossed before the
+   *  refused answer; pressing again answers only, keeping the words in the
+   *  field without a second prompt. */
+  it('sends the Not now note once when the answer is retried', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    buttonByText('Not now').click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const prompts = sent
+      .filter((command) => 'prompt_under' in command)
+      .map((command) => command['prompt_under']);
+    expect(prompts, 'the note crossed as a prompt once').toEqual([
+      expect.objectContaining({ text: 'not this one, wait for the next' }),
+    ]);
+    expect(
+      sent.filter((command) => 'answer_document_hand_off' in command),
+      'both presses answered; only the first carried the prompt',
+    ).toHaveLength(2);
+  });
+
   /** **The Not now beat keeps listening after the write resolved.** A late
    *  socket refusal draws its words in the deck, keeps the drafts, and keeps
    *  the page from walking away as though the answer had landed. */

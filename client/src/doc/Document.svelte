@@ -1263,6 +1263,9 @@
 
   /** A new parked ask starts with an empty note and no carried line. */
   let lastParkedId: string | null = null;
+  /** Whether Not now's note has already crossed as a prompt for this ask: a
+   *  retry after a refused answer must not send the same words again. */
+  let notNowPrompted = false;
   $effect(() => {
     const id = parkedHandoff?.id ?? null;
     if (id === lastParkedId) return;
@@ -1272,6 +1275,7 @@
     feedbackHint = false;
     deckLine = null;
     takeIn = null;
+    notNowPrompted = false;
   });
 
   /**
@@ -2183,7 +2187,7 @@
     deckLine = null;
     const words = text.trim();
     try {
-      if (words !== '') {
+      if (words !== '' && !notNowPrompted) {
         const uuid = mintPromptId();
         echoes.remember(boxKey(slot), uuid);
         await connection.dispatch(
@@ -2198,6 +2202,9 @@
           },
           slot,
         );
+        // The words crossed with the prompt, so a retry after a refused
+        // answer does not send them a second time.
+        notNowPrompted = true;
       }
       await connection.dispatch(
         { answer_document_hand_off: { key: slot, id: handoff, answer: 'not_now' } },
