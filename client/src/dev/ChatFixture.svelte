@@ -42,7 +42,6 @@
    * **The connection answers every method the strip's rows read**, the
    * browser row's role included: a row that reads one the fixture does not
    * answer throws at mount, and the whole column takes the fault with it.
-   * `ChatFixture.test.ts` mounts this file and fails when that happens.
    */
 
   /** The canned page, and the seat it is answered for. */

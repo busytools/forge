@@ -1052,13 +1052,30 @@ describe('the home over a connection', () => {
     const agents = seen.at(-1)?.wire?.agents ?? [];
     expect(agents[0]?.lifecycle, 'two queued prompts did not draw the row running').toBe('Running');
 
+    // A snapshot answer lands while both prompts are still counted. The seat
+    // it vouches for is running, so the answer keeps the uuids this page has
+    // seen rather than re-basing them away.
+    const running = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
+    answer(forge, running, 2);
+    await settle();
+    expect(
+      seen.at(-1)?.wire?.agents[0]?.lifecycle,
+      'the snapshot did not draw the running seat',
+    ).toBe('Running');
+
     forge.arrive(life('completed', 'p1'));
     await settle();
     expect(forge.refreshed, 'the second prompt went uncounted after a snapshot').toEqual([]);
+    const afterOne = seen.at(-1)?.wire?.agents[0];
+    expect(afterOne?.lifecycle, 'the row went idle while a second prompt was queued').toBe(
+      'Running',
+    );
+    // The terminal folded against the retained set and stamped the row; an
+    // answer that re-based the set away would leave this null.
     expect(
-      seen.at(-1)?.wire?.agents[0]?.lifecycle,
-      'the row went idle while a second prompt was queued',
-    ).toBe('Running');
+      afterOne?.last_activity,
+      'the snapshot clobbered the second queued prompt, so the terminal folded nothing',
+    ).not.toBeNull();
 
     forge.arrive(life('started', 'p2'));
     await settle();
@@ -1075,7 +1092,7 @@ describe('the home over a connection', () => {
     forge.setStatus('connecting');
     forge.setStatus('open');
     const rebased = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
-    answer(forge, rebased, 2);
+    answer(forge, rebased, 3);
     await settle();
     forge.arrive(life('completed', 'p3'));
     await settle();
