@@ -1051,9 +1051,11 @@
   });
 
   /**
-   * Esc belongs to one thing at a time: an open narrow panel owns it first,
-   * then a live take wherever the focus is, then the settings panel - the
-   * same rule the composer's box applies to its own.
+   * Esc belongs to one thing at a time: the settings panel opened off an edit
+   * box owns it first, even when that box lives inside the narrow panel, then
+   * an open narrow panel, then a live take wherever the focus is, then any
+   * other settings panel - the same rule the composer's box applies to its
+   * own.
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
@@ -1086,6 +1088,14 @@
       }
       if (event.key !== 'Escape') return;
       if (event.repeat) return;
+      if (dictate.panel && pressedEdit) {
+        event.preventDefault();
+        event.stopPropagation();
+        dictate.panel = false;
+        // The settings hang off the edit box, so its field gets the caret back.
+        editField?.focus();
+        return;
+      }
       if (panelOpen) {
         event.preventDefault();
         event.stopPropagation();

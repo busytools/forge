@@ -4591,6 +4591,57 @@ describe('the HTML and SVG document viewer', () => {
     expect(sent, 'the take behind the modal was not cancelled').not.toContain('dictate_stop');
   });
 
+  it("an edit box's settings popover inside the narrow panel owns Escape before the panel", () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-escape',
+      line: 2,
+      text: 'a narrow draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'precondition: panel open').not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    // Move focus away from the box so the return is the handler's own.
+    panel?.focus();
+
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'the open settings popover consumes the Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel stays open').not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'the edit box settings popover closed',
+    ).toBeNull();
+    expect(document.activeElement, 'and the caret returns to the edit box').toBe(
+      document.querySelector('.doc-editbox .rv-txarea'),
+    );
+  });
+
   it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
