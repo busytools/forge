@@ -948,24 +948,38 @@ fn add_slide_refuses_unreadable_content_types_without_mutating_the_package() -> 
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>
 "#;
     let cases = [
-        ("truncated", truncated, "slide1.xml", "[Content_Types].xml is unreadable"),
-        ("truncated_layout", truncated, "slideLayout1.xml", "[Content_Types].xml is unreadable"),
-        ("wrong_root", WRONG_ROOT_XML, "slide1.xml", "unexpected root element <foo>"),
+        ("truncated", Some(truncated), "slide1.xml", "[Content_Types].xml is unreadable"),
+        (
+            "truncated_layout",
+            Some(truncated),
+            "slideLayout1.xml",
+            "[Content_Types].xml is unreadable",
+        ),
+        ("wrong_root", Some(WRONG_ROOT_XML), "slide1.xml", "unexpected root element <foo>"),
         (
             "self_closing",
-            self_closing,
+            Some(self_closing),
             "slide1.xml",
             "[Content_Types].xml has no literal </Types> closing tag (a prefixed or self-closing root cannot take the new override)",
         ),
+        ("missing", None, "slide1.xml", "not found - is this an unpacked PPTX?"),
+        ("missing_layout", None, "slideLayout1.xml", "not found - is this an unpacked PPTX?"),
     ];
     for (name, content_types, source, needle) in cases {
         let deck = base.join(format!("deck-{name}"));
         write_deck(&deck, &presentation, true)?;
-        write_file(&deck, "[Content_Types].xml", content_types)?;
+        let needle = if let Some(content_types) = content_types {
+            write_file(&deck, "[Content_Types].xml", content_types)?;
+            needle.to_owned()
+        } else {
+            let content_types_path = deck.join("[Content_Types].xml");
+            fs::remove_file(&content_types_path)?;
+            format!("{} not found - is this an unpacked PPTX?", path_str(&content_types_path)?)
+        };
         let before = snapshot(&deck)?;
         let deck_s = path_str(&deck)?;
         let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, source], &deck)?;
-        assert_refused(&output, name, 1, &[needle])?;
+        assert_refused(&output, name, 1, &[&needle])?;
         if snapshot(&deck)? != before {
             return Err(format!("case {name} mutated the package").into());
         }
@@ -1024,9 +1038,6 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
     let base = o.work("add_slide_pres_rels")?;
     let presentation =
         presentation_default("<sldIdLst><sldId id=\"256\" r:id=\"rId2\"/></sldIdLst>");
-    let self_closing = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
-"#;
     let truncated = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
@@ -1034,26 +1045,26 @@ fn add_slide_refuses_uneditable_presentation_rels_without_mutating_the_package()
     let cases = [
         (
             "prefixed",
-            PRES_RELS_PREFIXED,
-            "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
-        ),
-        (
-            "self_closing",
-            self_closing,
+            Some(PRES_RELS_PREFIXED),
             "ppt/_rels/presentation.xml.rels has no literal </Relationships> closing tag (a prefixed or self-closing root cannot take the new relationship)",
         ),
         (
             "wrong_root",
-            WRONG_ROOT_XML,
+            Some(WRONG_ROOT_XML),
             "ppt/_rels/presentation.xml.rels has unexpected root element <foo>",
         ),
-        ("truncated", truncated, "ppt/_rels/presentation.xml.rels is unreadable"),
+        ("truncated", Some(truncated), "ppt/_rels/presentation.xml.rels is unreadable"),
+        ("missing", None, "ppt/_rels/presentation.xml.rels not found - is this an unpacked PPTX?"),
     ];
     for (name, pres_rels, needle) in cases {
         for source in ["slide1.xml", "slideLayout1.xml"] {
             let deck = base.join(format!("deck-{name}-{source}"));
             write_deck(&deck, &presentation, true)?;
-            write_file(&deck, "ppt/_rels/presentation.xml.rels", pres_rels)?;
+            if let Some(pres_rels) = pres_rels {
+                write_file(&deck, "ppt/_rels/presentation.xml.rels", pres_rels)?;
+            } else {
+                fs::remove_file(deck.join("ppt/_rels/presentation.xml.rels"))?;
+            }
             let before = snapshot(&deck)?;
             let deck_s = path_str(&deck)?;
             let output = o.script(&o.pptx_script("add_slide.py"), &[&deck_s, source], &deck)?;
