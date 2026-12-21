@@ -563,6 +563,14 @@ mod tests {
         assert_eq!(index.get("web-api"), Some(&3));
     }
 
+    /// `app_names` keeps the server's application order.
+    #[test]
+    fn app_names_preserve_the_server_order() {
+        let body = r#"[{"id":3,"name":"web-api"},{"id":1,"name":"Backups"}]"#;
+        let apps: Vec<GotifyApp> = serde_json::from_str(body).expect("parse application list");
+        assert_eq!(build_app_names(apps), vec!["web-api".to_owned(), "Backups".to_owned()]);
+    }
+
     #[test]
     fn message_page_parses_ignoring_extras_and_paging() {
         let body = r#"{"messages":[{"id":25,"appid":1,"title":"t","message":"m","priority":4,"date":"2026-07-04T09:18:00Z","extras":{"x":1}}],"paging":{"size":1,"limit":100,"since":25}}"#;

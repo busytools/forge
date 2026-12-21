@@ -2317,15 +2317,15 @@ mod tests {
             audit.append(&line).expect("append");
         }
         let base = dir.path().join("vault");
-        for index in 1..=AUDIT_MAX_FILES {
+        for index in 1..=6 {
             assert!(
                 base.join(format!("audit-store.jsonl.{index}")).exists(),
                 "rotation {index} exists",
             );
         }
         assert!(
-            !base.join(format!("audit-store.jsonl.{}", AUDIT_MAX_FILES + 1)).exists(),
-            "the audit keeps at most {AUDIT_MAX_FILES} rotated files; .7 is never written",
+            !base.join("audit-store.jsonl.7").exists(),
+            "the audit keeps at most six rotated files; .7 is never written",
         );
         for name in ["audit-store.jsonl", "audit-store.jsonl.1"] {
             assert_eq!(

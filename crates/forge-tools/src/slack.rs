@@ -10746,8 +10746,8 @@ mod tests {
     #[tokio::test]
     async fn a_first_sight_dm_takes_a_newer_class_subscription_as_its_reach() {
         // Fixed synthetic instants: the previous pass ran two hours ago, the
-        // subscription was created thirty minutes ago, and the messages sit
-        // an hour and ten minutes before now.
+        // subscription was created thirty minutes ago, and one message sits
+        // an hour before now and the other ten minutes before now.
         let now: u64 = 1_700_000_000;
         let created_at = SystemTime::UNIX_EPOCH + Duration::from_secs(now - 1_800);
         let mut sub = sub_dm("acme");

@@ -14381,7 +14381,7 @@ mod tests {
     /// batch over the prepared attachment cap (a small cap or the production
     /// cap, before a byte is read), or an empty patch.
     #[tokio::test]
-    async fn a_batch_prepare_refusal_names_the_second_action_and_parks_nothing() {
+    async fn a_batch_prepare_refusal_names_the_refused_action_and_parks_nothing() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key};
         use forge_primitives::AskSource;
 
@@ -15333,14 +15333,18 @@ mod tests {
             assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
             let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
             assert_eq!(
-                log.lines().filter(|line| line.contains("vault_ask_resolved")).count(),
+                log.lines()
+                    .filter(|line| line.contains("event_name=\"vault_ask_resolved\""))
+                    .count(),
                 2,
                 "one ending per answered batch card: {log}",
             );
             let first_id = first.id.to_string();
             let first_lines: Vec<&str> = log
                 .lines()
-                .filter(|line| line.contains("vault_ask_resolved") && line.contains(&first_id))
+                .filter(|line| {
+                    line.contains("event_name=\"vault_ask_resolved\"") && line.contains(&first_id)
+                })
                 .collect();
             assert_eq!(first_lines.len(), 1, "the spent card ends exactly once: {log}");
             assert!(
@@ -15353,7 +15357,9 @@ mod tests {
             let ending = format!("ending=\"{ending_label}\"");
             let failure_lines: Vec<&str> = log
                 .lines()
-                .filter(|line| line.contains("vault_ask_resolved") && line.contains(&failure_id))
+                .filter(|line| {
+                    line.contains("event_name=\"vault_ask_resolved\"") && line.contains(&failure_id)
+                })
                 .collect();
             assert_eq!(failure_lines.len(), 1, "the retry card ends exactly once: {log}");
             assert!(
@@ -15986,10 +15992,13 @@ mod tests {
                 facade
                     .batch(
                         &asked,
-                        vec![VaultAction::Get {
-                            id: "item-1".to_owned(),
-                            fields: vec!["password".to_owned()],
-                        }],
+                        vec![
+                            VaultAction::Get {
+                                id: "item-1".to_owned(),
+                                fields: vec!["password".to_owned()],
+                            },
+                            VaultAction::FolderList,
+                        ],
                     )
                     .await
             })
@@ -16002,13 +16011,17 @@ mod tests {
         assert!(workspace.asks.asks(&caller).is_empty(), "no card is parked");
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
-        assert_eq!(lines.len(), 1, "one line for the one action: {}", audit_text(&dir));
+        assert_eq!(lines.len(), 2, "one line per action: {}", audit_text(&dir));
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["item_id"], "item-1");
         assert_eq!(lines[0]["item_name"], "bank");
         assert_eq!(lines[0]["field"], "password");
         assert_eq!(lines[0]["decision"], "approve");
         assert_eq!(lines[0]["result"], "failed: the session went away before the card was shown");
+        assert_eq!(lines[1]["tool"], "vault__folder_list");
+        assert!(lines[1]["item_id"].is_null(), "{}", audit_text(&dir));
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["result"], "failed: the session went away before the card was shown");
     }
 
     /// **A batch `get` slot cleared while the batch card waited is refreshed
@@ -16095,9 +16108,10 @@ mod tests {
     }
 
     /// **A refused slot refresh after the batch approval audits the refusal
-    /// and runs nothing.** The approved card's slot is gone from the reveal
-    /// registry and the root no longer verifies, so the gate's refresh fails,
-    /// returns that error and writes its refusal on the action's audit line.
+    /// for every action and runs nothing.** The approved card's slot is gone
+    /// from the reveal registry and the root no longer verifies, so the gate's
+    /// refresh fails, returns that error and writes its refusal on each
+    /// action's audit line.
     #[tokio::test]
     async fn a_batch_refresh_failure_audits_the_refusal_per_action() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
@@ -16129,16 +16143,20 @@ mod tests {
                 facade
                     .batch(
                         &asked,
-                        vec![VaultAction::Get {
-                            id: "item-1".to_owned(),
-                            fields: vec!["password".to_owned()],
-                        }],
+                        vec![
+                            VaultAction::Get {
+                                id: "item-1".to_owned(),
+                                fields: vec!["password".to_owned()],
+                            },
+                            VaultAction::FolderList,
+                        ],
                     )
                     .await
             })
         };
         let draft = parked_batch(&mut rx).await;
         assert!(!draft.needs_unlock, "the batch card parks on an unlocked session");
+        assert_eq!(draft.actions.len(), 2, "the card carries both actions");
         let destination = draft.actions[0].destination.clone().expect("the get names a slot");
         let root = session.reveal().prepare().expect("the reveal root");
         let slot = Prepared { path: PathBuf::from(&destination), generation: root.generation };
@@ -16155,18 +16173,22 @@ mod tests {
         assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
-        assert_eq!(lines.len(), 1, "one line for the one action: {}", audit_text(&dir));
+        assert_eq!(lines.len(), 2, "one line per action: {}", audit_text(&dir));
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["item_id"], "item-1");
         assert_eq!(lines[0]["decision"], "approve");
         assert_eq!(lines[0]["result"], format!("failed: {message}"));
+        assert_eq!(lines[1]["tool"], "vault__folder_list");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["result"], format!("failed: {message}"));
     }
 
     /// **A refused slot refresh on the retry path after a lock audits the
     /// refusal and runs nothing.** The relock during the first refill loses
     /// the door and re-parks the retry card; the retry unlock succeeds, and
     /// the refresh after its refill fails against the unverified root, so the
-    /// call returns that error with the door-lost line then the refusal line.
+    /// call returns that error with a door-lost line then a refusal line per
+    /// action.
     #[tokio::test]
     async fn a_batch_retry_refresh_failure_audits_the_refusal_per_action() {
         use crate::vault::crypto::encrypt_str;
@@ -16217,10 +16239,13 @@ mod tests {
                 facade
                     .batch(
                         &asked,
-                        vec![VaultAction::Get {
-                            id: "item-1".to_owned(),
-                            fields: vec!["password".to_owned()],
-                        }],
+                        vec![
+                            VaultAction::Get {
+                                id: "item-1".to_owned(),
+                                fields: vec!["password".to_owned()],
+                            },
+                            VaultAction::FolderList,
+                        ],
                     )
                     .await
             })
@@ -16259,16 +16284,30 @@ mod tests {
         assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
-        assert_eq!(lines.len(), 2, "the lost door then the refusal: {}", audit_text(&dir));
+        assert_eq!(
+            lines.len(),
+            4,
+            "the lost door then the refusal, one line per action: {}",
+            audit_text(&dir)
+        );
         assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["item_id"], "item-1");
         assert_eq!(
             lines[0]["result"],
             "failed: the session locked after the operation was approved; the door was lost"
         );
-        assert_eq!(lines[1]["tool"], "vault__get");
-        assert_eq!(lines[1]["item_id"], "item-1");
-        assert_eq!(lines[1]["decision"], "approve");
-        assert_eq!(lines[1]["result"], format!("failed: {message}"));
+        assert_eq!(lines[1]["tool"], "vault__folder_list");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: the session locked after the operation was approved; the door was lost"
+        );
+        assert_eq!(lines[2]["tool"], "vault__get");
+        assert_eq!(lines[2]["item_id"], "item-1");
+        assert_eq!(lines[2]["decision"], "approve");
+        assert_eq!(lines[2]["result"], format!("failed: {message}"));
+        assert_eq!(lines[3]["tool"], "vault__folder_list");
+        assert_eq!(lines[3]["decision"], "approve");
+        assert_eq!(lines[3]["result"], format!("failed: {message}"));
     }
 
     /// **A batch confirmation card answered decline or send-back runs
@@ -17973,7 +18012,9 @@ mod tests {
         let first_id = first.id.to_string();
         let declined_lines: Vec<&str> = log
             .lines()
-            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&first_id))
+            .filter(|line| {
+                line.contains("event_name=\"vault_ask_resolved\"") && line.contains(&first_id)
+            })
             .collect();
         assert_eq!(declined_lines.len(), 1, "one ending for the declined card: {log}");
         assert!(
@@ -17984,7 +18025,9 @@ mod tests {
         let second_id = second.id.to_string();
         let sent_lines: Vec<&str> = log
             .lines()
-            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&second_id))
+            .filter(|line| {
+                line.contains("event_name=\"vault_ask_resolved\"") && line.contains(&second_id)
+            })
             .collect();
         assert_eq!(sent_lines.len(), 1, "one ending for the sent-back card: {log}");
         assert!(
@@ -18409,7 +18452,7 @@ mod tests {
 
         let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
         let resolved: Vec<&str> =
-            log.lines().filter(|line| line.contains("vault_ask_resolved")).collect();
+            log.lines().filter(|line| line.contains("event_name=\"vault_ask_resolved\"")).collect();
         assert_eq!(resolved.len(), 2, "one ending per answered card, never a duplicate: {log}");
         for line in &resolved {
             assert!(line.contains("ending=\"approved\""), "the answer's own ending: {line}");
@@ -20698,14 +20741,14 @@ mod tests {
     /// **A confirmation card whose seat went before registration parks
     /// nothing and audits the gone-seat result per action.** The intent is
     /// swept before the confirmation path registers its card, so the call
-    /// returns Abandoned and the action's audit line records the refusal.
+    /// returns Abandoned and each action's audit line records the refusal.
     #[tokio::test]
     async fn a_confirmation_card_registration_failure_audits_every_action_and_parks_nothing() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
         use forge_primitives::AskSource;
 
         let user_key = make_symmetric_key();
-        let cipher = serde_json::json!({
+        let first_cipher = serde_json::json!({
             "id": "item-1",
             "type": 1,
             "name": encrypt_str("bank", &user_key).expect("the name"),
@@ -20714,11 +20757,24 @@ mod tests {
             },
         })
         .to_string();
-        let address = serve_vault(vec![("/api/ciphers/item-1", cipher)]).await;
+        let second_cipher = serde_json::json!({
+            "id": "item-2",
+            "type": 1,
+            "name": encrypt_str("mail", &user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let address = serve_vault(vec![
+            ("/api/ciphers/item-1", first_cipher),
+            ("/api/ciphers/item-2", second_cipher),
+        ])
+        .await;
         let (workspace, facade, caller, dir, mut rx, session) =
             unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
         let group = uuid::Uuid::new_v4();
-        let item = facade
+        let first = facade
             .prepare_action(
                 &session,
                 &caller,
@@ -20727,24 +20783,47 @@ mod tests {
                 None,
             )
             .await
-            .expect("an unlocked get prepares");
-        let parked_rows = vec![VaultBatchItem::from_draft(&item.draft)];
+            .expect("the first unlocked get prepares");
+        let second = facade
+            .prepare_action(
+                &session,
+                &caller,
+                VaultAction::Get { id: "item-2".to_owned(), fields: vec!["password".to_owned()] },
+                RevealSlot::Batch(group),
+                None,
+            )
+            .await
+            .expect("the second unlocked get prepares");
+        let parked_rows = vec![
+            VaultBatchItem::from_draft(&first.draft),
+            VaultBatchItem::from_draft(&second.draft),
+        ];
         let intent = workspace.asks.begin(&caller);
         workspace.asks.abandon(&caller);
+        // Unit seam: the public batch path cannot deterministically sweep the
+        // intent between the refresh and the confirmation card's registration,
+        // so this drives the confirmation path directly with two actions.
+        let mut items = [first, second];
         let result = facade
-            .confirm_moved_destination(&caller, &intent, &session, &mut [item], &parked_rows)
+            .confirm_moved_destination(&caller, &intent, &session, &mut items, &parked_rows)
             .await;
         assert!(matches!(result, Err(VaultToolError::Abandoned)), "{result:?}");
         assert!(workspace.asks.asks(&caller).is_empty(), "no confirmation card parks");
         assert_no_card_frames(&mut rx);
         let lines = tool_audit_lines(&dir);
-        assert_eq!(lines.len(), 1, "one line for the one action: {}", audit_text(&dir));
+        assert_eq!(lines.len(), 2, "one line per action: {}", audit_text(&dir));
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["item_id"], "item-1");
         assert_eq!(lines[0]["item_name"], "bank");
         assert_eq!(lines[0]["field"], "password");
         assert_eq!(lines[0]["decision"], "approve");
         assert_eq!(lines[0]["result"], "failed: the session went away before the card was shown");
+        assert_eq!(lines[1]["tool"], "vault__get");
+        assert_eq!(lines[1]["item_id"], "item-2");
+        assert_eq!(lines[1]["item_name"], "mail");
+        assert_eq!(lines[1]["field"], "password");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["result"], "failed: the session went away before the card was shown");
     }
 
     /// **Every refreshed destination in a multi-row batch is confirmed and
