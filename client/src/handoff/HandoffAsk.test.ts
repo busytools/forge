@@ -274,6 +274,59 @@ describe('the shared hand-off ask deck', () => {
     expect(onabandon, 'cancel abandons the take').toHaveBeenCalledTimes(1);
   });
 
+  it('returns deck focus when the take card swaps with the field', async () => {
+    app = mount(HandoffAsk, {
+      target: document.body,
+      props: {
+        reason: 'Sign in to the staging console.',
+        onprimary: () => {},
+        take: running,
+        onabandon: () => {},
+        get phase(): 'recording' | null {
+          return terminalRecord.seat !== null ? 'recording' : null;
+        },
+      },
+    });
+    flushSync();
+    const body = document.body;
+    const field = body.querySelector<HTMLTextAreaElement>('.hf-field');
+    if (field === null) throw new Error('the deck drew no note field');
+    field.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the note field holds focus').toBe(field);
+
+    terminalRecord.seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
+    flushSync();
+
+    expect(field.isConnected, 'the take card replaced the field').toBe(false);
+    await vi.waitFor(() => {
+      const active = document.activeElement;
+      const cancel = body.querySelector('[aria-label="abandon the take"]');
+      expect(active, 'focus does not fall to the page body').not.toBe(document.body);
+      expect(
+        active === body.querySelector('.hf-ask') || active === cancel,
+        'the take card or the deck root takes the focus',
+      ).toBe(true);
+    });
+
+    const cancel = body.querySelector<HTMLButtonElement>('[aria-label="abandon the take"]');
+    if (cancel === null) throw new Error('the card drew no cancel');
+    cancel.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the cancel door holds focus').toBe(cancel);
+
+    terminalRecord.seat = null;
+    flushSync();
+
+    expect(cancel.isConnected, 'cancelling the take brought the field back').toBe(false);
+    await vi.waitFor(() => {
+      expect(document.activeElement, 'the note field takes the focus back').toBe(
+        body.querySelector('.hf-field'),
+      );
+    });
+    expect(document.activeElement, 'not the page body').not.toBe(document.body);
+  });
+
   it('draws the hint and its warning tone, and the surface panel slot', () => {
     const panel = createRawSnippet(() => ({ render: () => '<span class="panel">settings</span>' }));
     const body = drawn({ hint: 'approve may carry this empty', hintWarn: true, panel });

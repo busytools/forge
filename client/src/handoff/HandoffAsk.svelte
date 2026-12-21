@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { tick, type Snippet } from 'svelte';
 
   import type { Dictation, RowPhase } from '../composer/dictate.svelte';
   import type { Take } from '../composer/wire';
@@ -119,6 +119,48 @@
       const target = rowPhase === null ? (noteEl ?? askEl) : askEl;
       target?.focus({ preventScroll: true });
     }
+  });
+
+  /**
+   * **A take card replacing the focused field keeps the keyboard in the
+   * deck.** The field unmounts with focus inside it; the take card's cancel
+   * door, or the deck root while the card is mounting, takes it instead of
+   * letting it fall to the page body.
+   */
+  let shownPhase: RowPhase | null = null;
+  $effect.pre(() => {
+    const rowPhase = phase;
+    const active = document.activeElement;
+    if (shownPhase === null && rowPhase !== null && noteEl !== null && active === noteEl) {
+      askEl?.focus({ preventScroll: true });
+      void tick().then(() => {
+        const cancel =
+          askEl?.querySelector<HTMLButtonElement>('[aria-label="abandon the take"]') ?? null;
+        if (document.activeElement === askEl || document.activeElement === document.body) {
+          (cancel ?? askEl)?.focus({ preventScroll: true });
+        }
+      });
+    }
+    shownPhase = rowPhase;
+  });
+
+  /**
+   * **The field gets the keyboard back when the card leaves.** Cancelling a
+   * take unmounts the focused cancel door and remounts the field; when that
+   * leaves nothing holding focus (the body), the field takes it.
+   */
+  let settledPhase: RowPhase | null = null;
+  $effect(() => {
+    const rowPhase = phase;
+    if (settledPhase !== null && rowPhase === null) {
+      void tick().then(() => {
+        const active = document.activeElement;
+        if (active === document.body || active === null || active === askEl) {
+          (noteEl ?? askEl)?.focus({ preventScroll: true });
+        }
+      });
+    }
+    settledPhase = rowPhase;
   });
 </script>
 
