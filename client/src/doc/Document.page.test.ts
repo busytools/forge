@@ -1881,7 +1881,10 @@ describe('the hand-off answers', () => {
     ).toBeDefined();
 
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-left')?.textContent).toContain('sent back');
+      expect(
+        document.querySelector('.doc-left')?.textContent,
+        'the full finish line names the agent',
+      ).toBe('sent back - the agent has it.');
     });
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
@@ -1914,7 +1917,10 @@ describe('the hand-off answers', () => {
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
     buttonByText('Approve').click();
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+      expect(
+        document.querySelector('.doc-left')?.textContent,
+        'the full finish line names the review and the agent',
+      ).toBe('approved - review left (R4) - the agent has it.');
     });
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
