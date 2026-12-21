@@ -2969,6 +2969,21 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'and returns focus to the control').toBe(control);
   });
 
+  it('counts a resolved thread in the bar comment count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [
+        htmlThread('t-open', anchor, { line: 2, text: 'still open' }),
+        htmlThread('t-resolved', anchor, { line: 2, status: 'Resolved', text: 'settled note' }),
+      ],
+    });
+
+    expect(
+      commentsControl()?.textContent?.trim(),
+      'the bar count includes the resolved thread',
+    ).toBe('2 comments');
+  });
+
   it('measures the wide layout on the content box, not the padded box', () => {
     const callbacks: ((entries: ResizeObserverEntry[]) => void)[] = [];
     class StubObserver {
