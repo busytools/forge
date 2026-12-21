@@ -18,7 +18,7 @@ itself - an address read back from the URL carries neither, and a
 deep-linked viewer has no parked call to release. The route's `reviewable`
 is the session's request flag, recorded on the pending ask: `true` is the
 agent asking for comments, adds `, where the session asked for comments` to
-the dock card's description, and is refused on a PDF (below). The READ
+the dock card's description, and is refused on a PDF (below). The read
 answers `reviewable` for the document by kind, so a cold open draws the same
 body a hand-off's Open does whoever opened it; the request flag gates no
 comment chrome. The parked call is the only thing the hand-off adds. **The
@@ -132,7 +132,7 @@ sent because the connection was closed: nothing on the wire could carry a
 reason, so the page draws its own sentence, `the document could not be
 opened: the connection is down`. A commentable kind - markdown, text, HTML,
 SVG or a commentable code extension such as `.rs` or `.toml` - that is not
-UTF-8 is refused at the READ: decoding it here would draw replacement
+UTF-8 is refused at the read: decoding it here would draw replacement
 characters as if they were the document.
 
 **A PDF opens read-only, and asking for one reviewable is refused with the
