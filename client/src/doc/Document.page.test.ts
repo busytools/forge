@@ -5344,8 +5344,14 @@ describe('the HTML and SVG document viewer', () => {
     expect(link?.getAttribute('href'), 'the link survives the sanitizer').toBe(
       'https://example.com/x',
     );
-    link?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    const press = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    link?.dispatchEvent(press);
     flushSync();
+    expect(press.defaultPrevented, 'the link press leaves navigation its default').toBe(false);
     expect(
       document.querySelector('.doc-html-compose'),
       'the link press opens no composer',
