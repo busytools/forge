@@ -3527,6 +3527,10 @@ describe('the HTML and SVG document viewer', () => {
     expect(stale?.textContent).toContain('Same words.');
     expect(stale?.textContent).toContain('matches 2 places');
     expect(document.querySelector('.doc-html-card'), 'neither draws in the rail').toBeNull();
+    expect(
+      commentsControl()?.textContent?.trim(),
+      'the bar count includes both unplaced threads',
+    ).toBe('2 comments');
   });
 
   it('draws the HTML anchor quote for an unplaceable thread with empty context', () => {
