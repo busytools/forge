@@ -416,6 +416,8 @@ describe('the terminal surface store', () => {
       line({ terminal: terminalSummary({ state: { ...terminalSummary().state, running: true } }) }),
       "the agent's run",
     ).toBe('the agent is running a command');
+    // Nobody holds it and the agent is idle: the bar says the default.
+    expect(line({}), 'an idle uncontrolled terminal').toBe('view only');
     // A parked hand-off nobody took waits for the person's own take.
     expect(line({ terminal: terminalSummary({ held: true }) }), 'the hand-off waits').toBe(
       'waiting for you',
