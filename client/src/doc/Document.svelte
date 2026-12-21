@@ -1200,6 +1200,19 @@
    *  still names it. */
   let filedReview = $state<{ reviewId: string | null; number: number | null } | null>(null);
 
+  /** The answer press that has not yet left the page: approve or send
+   *  feedback through the crossing and its confirmation beat, or not now
+   *  through its pre-navigation beat. The answer commands are fire-and-forget,
+   *  so their dispatch resolves before the server's refusal frame arrives;
+   *  this is what keeps the page listening for that frame after the write.
+   *  Cleared on refusal, or once the beat ends or the press fails. */
+  let pendingAnswer = $state<'approve' | 'feedback' | 'not_now' | null>(null);
+
+  /** How long a fire-and-forget answer stays watched for a refusal frame
+   *  after its write resolved: the answer's confirmation beat, and the
+   *  not-now beat before the page leaves. */
+  const ANSWER_BEAT_MS = 1200;
+
   /** A refusal or landing line the deck carries in its own slot. */
   let deckLine = $state<HandoffLine | null>(null);
 
@@ -1278,7 +1291,17 @@
         subjectKey({ session: message.seat }) !== seat
       )
         return;
-      if (finishState.kind !== 'sending' || finishState.answer === 'done') return;
+      if (pendingAnswer === null) return;
+      if (pendingAnswer === 'not_now') {
+        pendingAnswer = null;
+        deckLine = { tone: 'bad', text: message.why };
+        return;
+      }
+      // The confirmation beat after the write resolved still belongs to the
+      // answer: the refusal can land after the dispatch's promise settled.
+      if (finishState.kind !== 'sending' && finishState.kind !== 'done') return;
+      if (finishState.answer === 'done') return;
+      pendingAnswer = null;
       finishState = { kind: 'refused', answer: finishState.answer, why: message.why };
     });
   });
@@ -2103,15 +2126,20 @@
    * sends nothing.
    */
   async function answer(outcome: 'approve' | 'feedback'): Promise<void> {
+    if (pendingAnswer !== null) return;
     if (outcome === 'feedback' && feedbackText.trim() === '') {
       feedbackHint = true;
       feedbackField?.focus();
       return;
     }
     feedbackHint = false;
+    pendingAnswer = outcome;
     finishState = { kind: 'sending', answer: outcome };
     const filed = await fileDrafts(outcome);
-    if (filed === null) return;
+    if (filed === null) {
+      pendingAnswer = null;
+      return;
+    }
     if (handoff !== null) {
       const note = feedbackText.trim();
       try {
@@ -2131,22 +2159,27 @@
           slot,
         );
       } catch (why) {
+        pendingAnswer = null;
         finishState = { kind: 'refused', answer: outcome, why: reasonOf(why) };
         return;
       }
       // The error frame can land before the dispatch's promise resolves: a
       // refusal drawn while it was in flight is the page's answer, not a
       // confirmation the return path overwrites.
-      if (answerRefused()) return;
+      if (answerRefused()) {
+        pendingAnswer = null;
+        return;
+      }
     }
     filedReview = null;
-    returnTo(outcome, filed.number, 1200);
+    returnTo(outcome, filed.number, ANSWER_BEAT_MS);
   }
 
   /** Decline the parked hand-off: the note's words still reach the session
    *  as a prompt under the answer, so nothing typed is dropped. */
   async function notNow(text: string): Promise<void> {
-    if (handoff === null) return;
+    if (handoff === null || pendingAnswer !== null) return;
+    pendingAnswer = 'not_now';
     deckLine = null;
     const words = text.trim();
     try {
@@ -2171,10 +2204,25 @@
         slot,
       );
     } catch {
+      pendingAnswer = null;
       deckLine = REFUSED_ANSWER;
       return;
     }
-    goTo({ name: 'session', slot });
+    // A refusal frame that landed while the write was crossing is the page's
+    // answer: the listener has cleared the pending press and drawn its line.
+    if (pendingAnswer !== 'not_now') return;
+    returnNotNow();
+  }
+
+  /** Leave for the session after the Not now beat, unless a refusal landed
+   *  inside it (the listener clears `pendingAnswer` and draws its line). */
+  function returnNotNow(): void {
+    setTimeout(() => {
+      if (left) return;
+      if (pendingAnswer !== 'not_now') return;
+      pendingAnswer = null;
+      goTo({ name: 'session', slot });
+    }, ANSWER_BEAT_MS);
   }
 
   /**
@@ -2189,7 +2237,7 @@
     const filed = await fileDrafts('done');
     if (filed === null) return;
     filedReview = null;
-    returnTo('done', filed.number, 1200);
+    returnTo('done', filed.number, ANSWER_BEAT_MS);
   }
 
   /** Whether the socket refused the answer while it was in flight. A
@@ -2209,6 +2257,7 @@
       // the page stays and draws it rather than leaving as though the call
       // had landed.
       if (answerRefused()) return;
+      pendingAnswer = null;
       goTo({ name: 'session', slot });
     }, after);
   }

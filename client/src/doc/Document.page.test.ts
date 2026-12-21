@@ -1854,6 +1854,33 @@ describe('the hand-off answers', () => {
     });
   });
 
+  /** **A refusal that lands after the write resolved still draws.** The
+   *  answer command is fire-and-forget, so its dispatch resolves before the
+   *  socket's error frame arrives; the confirmation beat must keep listening
+   *  and withdraw the confirmation when the frame says the call refused. */
+  it('draws a socket refusal that lands after the answer beat starts', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left'), 'the confirmation beat starts').not.toBeNull();
+    });
+    page.emit({
+      kind: 'error',
+      what: 'respond_document_hand_off',
+      why: 'that document hand-off is no longer waiting',
+      seat: SLOT,
+    });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('no longer waiting');
+    expect(document.querySelector('.doc-left'), 'the confirmation is withdrawn').toBeNull();
+    expect(buttonByText('Approve'), 'the deck draws the parked ask again').toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 1400));
+    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+  });
+
   /** **No outcome chosen is no answer**: writing a comment files nothing
    *  and releases nothing, and the two answers stay the only doors out. */
   it('leaves the parked call held when no answer is chosen', () => {
@@ -4644,7 +4671,9 @@ describe('the HTML and SVG document viewer', () => {
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     buttonByText('Not now').click();
-    await vi.waitFor(() => expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT }));
+    await vi.waitFor(() => expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT }), {
+      timeout: 3000,
+    });
 
     const sent = page.sent as Record<string, Record<string, unknown>>[];
     const prompt = sent.find((command) => 'prompt_under' in command)?.['prompt_under'];
@@ -4681,6 +4710,50 @@ describe('the HTML and SVG document viewer', () => {
       );
     });
     expect(document.querySelector('.hf-ask .hf-line')?.classList.contains('bad')).toBe(true);
+    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+  });
+
+  /** **The Not now beat keeps listening after the write resolved.** A late
+   *  socket refusal draws its words in the deck, keeps the drafts, and keeps
+   *  the page from walking away as though the answer had landed. */
+  it('draws a socket refusal that lands during the Not now beat', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'a note to keep';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+
+    buttonByText('Not now').click();
+    // Let the write resolve and the pre-navigation beat start before the
+    // refusal lands, as a socket's error frame does.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    page.emit({
+      kind: 'error',
+      what: 'respond_document_hand_off',
+      why: 'that document hand-off is no longer waiting',
+      seat: SLOT,
+    });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('no longer waiting');
+    expect(document.querySelector('.doc-draft'), 'the draft stays').not.toBeNull();
+    expect(buttonByText('Not now'), 'the deck keeps the parked ask').toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 1400));
     expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
   });
 
