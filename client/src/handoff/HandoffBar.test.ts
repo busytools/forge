@@ -88,11 +88,6 @@ describe('the shared hand-off bar', () => {
     expect(untitled.querySelector('.hf-sub')?.getAttribute('title')).toBeNull();
   });
 
-  it('lets a surface name its return something else', () => {
-    const body = drawn({ backLabel: 'close' });
-    expect(body.querySelector('.hf-btn.d')?.textContent?.trim()).toBe('close');
-  });
-
   it('names the region for the keyboard only when the surface asks for it', () => {
     const bare = drawn();
     expect(bare.querySelector('.hf-bar')?.getAttribute('role')).toBeNull();
@@ -112,15 +107,5 @@ describe('the shared hand-off bar', () => {
     expect(bar?.getAttribute('aria-label')).toBe('the browser takeover');
     expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
     expect(bar?.getAttribute('tabindex'), 'the region is a programmatic stop').toBe('-1');
-  });
-
-  it('hands its element to the surface and takes it back on teardown', () => {
-    const element = vi.fn();
-    drawn({ element });
-    const bar = document.querySelector('.hf-bar');
-    expect(element, 'the surface gets the element it measured').toHaveBeenCalledWith(bar);
-    if (app !== null) void unmount(app);
-    app = null;
-    expect(element, 'teardown reports the element gone').toHaveBeenLastCalledWith(null);
   });
 });

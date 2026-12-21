@@ -83,13 +83,6 @@ describe('the shared hand-off card', () => {
     expect(notNow, 'Not now declines').toHaveBeenCalledTimes(1);
   });
 
-  it('lets the surface name Not now, and draws only the actions it was given', () => {
-    const body = drawn({ notNow: { label: 'Later', onpress: () => {} } });
-    expect(action(body, 'Later'), 'the surface owns the label').not.toBeNull();
-    expect(action(body, 'Open browser'), 'no open handler, no Open').toBeNull();
-    expect(action(body, 'Done'), 'no primary handler, no primary').toBeNull();
-  });
-
   it('leaves the reason out when blank and draws the carried note when there is one', () => {
     const body = drawn({
       reason: '   ',

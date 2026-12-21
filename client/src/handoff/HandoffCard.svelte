@@ -24,7 +24,7 @@
     live?: string | null;
     open?: { label: string; onpress: () => void } | null;
     primary?: { label: string; onpress: () => void } | null;
-    notNow?: { label?: string; onpress: () => void } | null;
+    notNow?: { onpress: () => void } | null;
     fold?: Snippet;
   } = $props();
 </script>
@@ -49,7 +49,7 @@
       {#if primary !== null}<button class="btn" onclick={primary.onpress}>{primary.label}</button
         >{/if}
       {#if notNow !== null}
-        <button class="btn d" onclick={notNow.onpress}>{notNow.label ?? 'Not now'}</button>
+        <button class="btn d" onclick={notNow.onpress}>Not now</button>
       {/if}
     </div>
   {/if}
