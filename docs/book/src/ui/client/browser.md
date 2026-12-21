@@ -511,8 +511,9 @@ see why the page ignores input.
 The takeover is the whole window, under a bar that is one row at a mouse's
 width, with the ask deck docked at the bottom while a hand-off is parked.
 **A narrow window or a finger's screen gives the page label a line of its own
-and wraps the controls onto another** - the bar is wider than a 393-point
-phone - so **Done**, **send feedback** and **Not now** keep their
+and wraps the bar's controls onto another** - the bar is wider than a
+393-point phone - while **the deck wraps its field and actions onto rows of
+their own**, so **Done**, **send feedback** and **Not now** keep their
 44px targets and stay on screen; the canvas is the rest, between the measured
 bar height and deck height.
 
