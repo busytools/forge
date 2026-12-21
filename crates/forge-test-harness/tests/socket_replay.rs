@@ -1778,6 +1778,7 @@ fn frames_record() -> Value {
             id: uuid::Uuid::new_v4(),
             path: "/proj/docs/readme.md".to_owned(),
             reviewable: true,
+            reason: "approve the plan before I cut it".to_owned(),
         })),
     );
     // The ask's resolution: a view that did not answer it closes on the id,

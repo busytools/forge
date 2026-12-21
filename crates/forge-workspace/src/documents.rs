@@ -61,14 +61,20 @@ impl Workspace {
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
+        reason: &str,
     ) -> (uuid::Uuid, oneshot::Receiver<DocumentHandOffEnding>) {
         let (id, receiver) = {
             let id = uuid::Uuid::new_v4();
             let (sender, receiver) = oneshot::channel();
-            let ask = DocumentHandOffAsk { id, path: path.to_owned(), reviewable };
+            let ask = DocumentHandOffAsk {
+                id,
+                path: path.to_owned(),
+                reviewable,
+                reason: reason.to_owned(),
+            };
             let mut registry = self.document_handoffs.lock();
             registry.parked.insert(id, ParkedDocument { seat: seat.clone(), ask, sender });
-            self.announce_document_hand_off(seat, id, path, reviewable);
+            self.announce_document_hand_off(seat, id, path, reviewable, reason);
             (id, receiver)
         };
         self.note_ask(seat);
@@ -85,18 +91,24 @@ impl Workspace {
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
+        reason: &str,
         epoch: u64,
     ) -> Option<(uuid::Uuid, oneshot::Receiver<DocumentHandOffEnding>)> {
         let (id, receiver) = {
             let id = uuid::Uuid::new_v4();
             let (sender, receiver) = oneshot::channel();
-            let ask = DocumentHandOffAsk { id, path: path.to_owned(), reviewable };
+            let ask = DocumentHandOffAsk {
+                id,
+                path: path.to_owned(),
+                reviewable,
+                reason: reason.to_owned(),
+            };
             let mut registry = self.document_handoffs.lock();
             if registry.epochs.get(seat).copied().unwrap_or(0) != epoch {
                 return None;
             }
             registry.parked.insert(id, ParkedDocument { seat: seat.clone(), ask, sender });
-            self.announce_document_hand_off(seat, id, path, reviewable);
+            self.announce_document_hand_off(seat, id, path, reviewable, reason);
             (id, receiver)
         };
         self.note_ask(seat);
@@ -112,6 +124,7 @@ impl Workspace {
         id: uuid::Uuid,
         path: &str,
         reviewable: bool,
+        reason: &str,
     ) {
         // Delivered to whoever is attached; the send's report on whether an
         // answering subscriber took it no longer decides the hand-off.
@@ -120,6 +133,7 @@ impl Workspace {
             id,
             path: path.to_owned(),
             reviewable,
+            reason: reason.to_owned(),
         });
     }
 
@@ -193,12 +207,14 @@ impl Workspace {
     /// call with the decision, note and filed review, `NotNow` releases it
     /// with their decline, and the waiter's own drop with
     /// [`DocumentHandOffEnding::Abandoned`]. A refused read raises nothing
-    /// and parks on nothing.
+    /// and parks on nothing. `reason` is what the session needs done, in its
+    /// own words, carried on the ask.
     pub async fn hand_off_document(
         self: &Arc<Self>,
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
+        reason: &str,
     ) -> Result<(String, DocumentHandOffEnding), String> {
         // Captured before the read's await: a teardown while the read is in
         // flight bumps the seat's epoch, so the registration below refuses
@@ -236,7 +252,7 @@ impl Workspace {
         // read, so the flag is the hand-off's own fact and nothing gates on
         // the read's answer.
         let Some((id, ending)) =
-            self.register_document_hand_off_at_epoch(seat, &resolved, reviewable, epoch)
+            self.register_document_hand_off_at_epoch(seat, &resolved, reviewable, reason, epoch)
         else {
             return Err(format!(
                 "the session {} ended while the document was being read; the hand-off was not \
@@ -339,7 +355,7 @@ mod tests {
         let task = tokio::spawn({
             let ws = Arc::clone(&ws);
             let seat = seat.clone();
-            async move { ws.hand_off_document(&seat, "docs/readme.md", false).await }
+            async move { ws.hand_off_document(&seat, "docs/readme.md", false, "read the readme").await }
         });
         // The ask lands in the registry, which is what the blocked call just
         // did.
@@ -399,7 +415,9 @@ mod tests {
             let ws = Arc::clone(&ws);
             let seat = seat.clone();
             let plan = plan.clone();
-            tokio::spawn(async move { ws.hand_off_document(&seat, &plan, false).await })
+            tokio::spawn(
+                async move { ws.hand_off_document(&seat, &plan, false, "read the plan").await },
+            )
         };
         let mut parked = false;
         for _ in 0..400 {
@@ -419,12 +437,17 @@ mod tests {
             Some(plan.as_str()),
             "a configured-root hand-off keeps resolving the absolute path as given",
         );
+        assert_eq!(
+            parked_ask.as_ref().map(|ask| ask.reason.as_str()),
+            Some("read the plan"),
+            "and carries the session's reason through the pending ask read",
+        );
         handed.abort();
         let _ = handed.await;
 
         let (no_roots, no_roots_seat) = ws_with_project(&tree.to_string_lossy(), Vec::new());
         let refusal = no_roots
-            .hand_off_document(&no_roots_seat, &plan, false)
+            .hand_off_document(&no_roots_seat, &plan, false, "read the plan")
             .await
             .expect_err("outside the tree and every root");
         assert!(
@@ -455,7 +478,8 @@ mod tests {
             let ws = Arc::clone(&ws);
             let seat = seat.clone();
             tokio::spawn(async move {
-                ws.hand_off_document(&seat, "specs/2026-12-20-x.html", true).await
+                ws.hand_off_document(&seat, "specs/2026-12-20-x.html", true, "approve the spec")
+                    .await
             })
         };
         let mut parked = None;
@@ -476,6 +500,7 @@ mod tests {
             "the ask carries the resolved absolute path under the documents directory",
         );
         assert!(ask.reviewable, "and the hand-off's own reviewable flag");
+        assert_eq!(ask.reason, "approve the spec", "and the session's own reason");
         handed.abort();
         let _ = handed.await;
     }
@@ -500,7 +525,7 @@ mod tests {
         .expect("the escaped document");
 
         let refusal = ws
-            .hand_off_document(&seat, "../escape.html", false)
+            .hand_off_document(&seat, "../escape.html", false, "read the escape")
             .await
             .expect_err("the escape is refused");
         assert!(
@@ -525,7 +550,13 @@ mod tests {
         let epoch = ws.document_handoff_epoch(&seat);
         // The teardown sweep that can land while the read is in flight.
         ws.abandon_document_handoffs(&seat);
-        let refused = ws.register_document_hand_off_at_epoch(&seat, "docs/readme.md", false, epoch);
+        let refused = ws.register_document_hand_off_at_epoch(
+            &seat,
+            "docs/readme.md",
+            false,
+            "read the readme",
+            epoch,
+        );
         assert!(refused.is_none(), "the epoch moved, so registration refuses the stale hand-off");
         assert!(ws.document_handoffs.lock().parked.is_empty(), "and parks nothing");
         assert!(ws.pending_asks(&seat).is_empty(), "no ask is raised for the gone seat");
@@ -543,7 +574,13 @@ mod tests {
 
         let epoch = ws.document_handoff_epoch(&seat);
         let (id, ending) = ws
-            .register_document_hand_off_at_epoch(&seat, "docs/readme.md", true, epoch)
+            .register_document_hand_off_at_epoch(
+                &seat,
+                "docs/readme.md",
+                true,
+                "approve the readme",
+                epoch,
+            )
             .expect("an unchanged epoch registers");
         assert_eq!(
             ws.pending_asks(&seat)
@@ -555,6 +592,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![id],
             "the hand-off parked on the seat",
+        );
+        let parked = ws.pending_asks(&seat).into_iter().find_map(|ask| match ask {
+            crate::protocol::PendingAsk::DocumentHandOff(held) => Some(*held),
+            _ => None,
+        });
+        assert_eq!(
+            parked.map(|ask| ask.reason),
+            Some("approve the readme".to_owned()),
+            "the pending ask read carries the reason",
         );
         assert!(ws.resolve_document_hand_off(
             id,

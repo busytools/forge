@@ -1324,7 +1324,11 @@ mod tests {
                     method: "tools/call".to_owned(),
                     params: Some(serde_json::json!({
                         "name": "documents__hand_off",
-                        "arguments": { "path": "docs/plan.md", "reviewable": true },
+                        "arguments": {
+                            "path": "docs/plan.md",
+                            "reviewable": true,
+                            "reason": "approve the plan before I cut it",
+                        },
                     })),
                 })
                 .await

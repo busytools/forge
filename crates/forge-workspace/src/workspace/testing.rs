@@ -1245,7 +1245,12 @@ impl Workspace {
             PendingInteractionKind::DocumentHandOff => {
                 // The registration parks the ask and takes its number.
                 for _ in 0..count {
-                    let _ = self.register_document_hand_off(slot, TEST_DOCUMENT_PATH, true);
+                    let _ = self.register_document_hand_off(
+                        slot,
+                        TEST_DOCUMENT_PATH,
+                        true,
+                        "read the test document",
+                    );
                 }
             }
             PendingInteractionKind::SlackDraft => {

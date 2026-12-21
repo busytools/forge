@@ -17770,8 +17770,12 @@ provider = "anthropic"
                 tagged: Vec::new(),
             },
         );
-        let (document_id, mut document) =
-            workspace.register_document_hand_off(&key, "/proj/docs/plan.md", true);
+        let (document_id, mut document) = workspace.register_document_hand_off(
+            &key,
+            "/proj/docs/plan.md",
+            true,
+            "approve the plan before I cut it",
+        );
         assert_eq!(workspace.pending_asks(&key).len(), 4, "the control: four asks are parked");
 
         let mut task = SessionTask {

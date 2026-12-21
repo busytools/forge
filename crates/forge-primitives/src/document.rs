@@ -12,12 +12,15 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// A parked hand-off as the read surface carries it: the id an answer
-/// names, the resolved path the viewer opens at, and the reviewable flag.
+/// names, the resolved path the viewer opens at, the reviewable flag and
+/// what the session needs done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentHandOffAsk {
     pub id: uuid::Uuid,
     pub path: String,
     pub reviewable: bool,
+    /// What the session needs done, in its own words.
+    pub reason: String,
 }
 
 /// How a document hand-off ended, as the reader's answer and the parked
@@ -135,6 +138,27 @@ mod tests {
 
         let back: DocumentKind = serde_json::from_value(other).expect("decodes");
         assert_eq!(back, DocumentKind::Other("rs".to_owned()));
+    }
+
+    /// **The hand-off ask carries a reason under its own key.** What the
+    /// session needs done, in its own words, is what the reader decides
+    /// from, so it crosses the wire as `reason` and survives the round trip.
+    #[test]
+    fn the_hand_off_ask_carries_its_reason_through_a_round_trip() {
+        let ask = DocumentHandOffAsk {
+            id: uuid::Uuid::nil(),
+            path: "/proj/docs/plan.md".to_owned(),
+            reviewable: true,
+            reason: "approve the plan before I cut it".to_owned(),
+        };
+        let value = serde_json::to_value(&ask).expect("the ask encodes");
+        assert_eq!(
+            value.get("reason"),
+            Some(&serde_json::json!("approve the plan before I cut it")),
+            "the reason crosses under `reason`: {value}",
+        );
+        let back: DocumentHandOffAsk = serde_json::from_value(value).expect("the ask decodes");
+        assert_eq!(back, ask);
     }
 
     /// HTML and SVG cross as their own names, so the viewer and the client

@@ -30,10 +30,11 @@ impl DocumentFacade for ProdDocumentFacade {
         seat: &SessionSlot,
         path: &str,
         reviewable: bool,
+        reason: &str,
     ) -> Result<(String, DocumentHandOffEnding), String> {
         let Some(workspace) = self.workspace.upgrade() else {
             return Err("the workspace went away before the document was handed".to_owned());
         };
-        workspace.hand_off_document(seat, path, reviewable).await
+        workspace.hand_off_document(seat, path, reviewable, reason).await
     }
 }

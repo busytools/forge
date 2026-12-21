@@ -23821,7 +23821,9 @@ mod tests {
         let handed = {
             let ws = fleet.workspace();
             let seat = seat.clone();
-            tokio::spawn(async move { ws.hand_off_document(&seat, "docs/readme.md", false).await })
+            tokio::spawn(async move {
+                ws.hand_off_document(&seat, "docs/readme.md", false, "read the readme").await
+            })
         };
         // The late connection: nothing was subscribed when the ask was
         // raised, so the seat's own record is what carries it.
@@ -23876,7 +23878,9 @@ mod tests {
         let again = {
             let ws = fleet.workspace();
             let seat = seat.clone();
-            tokio::spawn(async move { ws.hand_off_document(&seat, "docs/readme.md", false).await })
+            tokio::spawn(async move {
+                ws.hand_off_document(&seat, "docs/readme.md", false, "read the readme").await
+            })
         };
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {

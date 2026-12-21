@@ -98,8 +98,13 @@ rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
 chat. `path` is relative to the working directory or to the seat's project \
 documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. An HTML or SVG document for review should be one \
-self-contained file (inline CSS and SVG, `data:` URIs only) with \
+or that documents directory. Pass `reason`: what the person should do with \
+it, in your own words; it is what they read while deciding. An HTML document \
+written for a reader uses the shipped `d-*` design vocabulary from the \
+forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
+figures): the viewer styles those classes from the one theme, so the document \
+looks designed with no author CSS. An HTML or SVG document for review should \
+be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
@@ -133,8 +138,13 @@ rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
 chat. `path` is relative to the working directory or to the seat's project \
 documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. An HTML or SVG document for review should be one \
-self-contained file (inline CSS and SVG, `data:` URIs only) with \
+or that documents directory. Pass `reason`: what the person should do with \
+it, in your own words; it is what they read while deciding. An HTML document \
+written for a reader uses the shipped `d-*` design vocabulary from the \
+forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
+figures): the viewer styles those classes from the one theme, so the document \
+looks designed with no author CSS. An HTML or SVG document for review should \
+be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
@@ -193,8 +203,13 @@ impl Tool for HandOffTool {
                                     client can read offers its review either way; a PDF always \
                                     opens read-only.",
                 },
+                "reason": {
+                    "type": "string",
+                    "description": "What the person should do with it, in your own words - shown \
+                                    verbatim while they decide.",
+                },
             },
-            "required": ["path"],
+            "required": ["path", "reason"],
             "additionalProperties": false,
         })
     }
@@ -238,7 +253,17 @@ impl HandOffTool {
             Some(Value::Bool(flag)) => *flag,
             Some(other) => return Err(format!("`reviewable` is true or false, not {other}")),
         };
-        let (resolved, ending) = self.facade.hand_off(&self.slot, path, reviewable).await?;
+        let Some(reason) = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned)
+        else {
+            return Err("documents__hand_off needs `reason`: what the person should do".to_owned());
+        };
+        let (resolved, ending) =
+            self.facade.hand_off(&self.slot, path, reviewable, &reason).await?;
         Ok(match ending {
             DocumentHandOffEnding::Approve { review_id, note } => {
                 let opened = format!(
@@ -325,8 +350,8 @@ mod tests {
         HandOffTool { facade, slot: seat(), review_available }
     }
 
-    /// The whole call: the path and the reviewable flag cross to the
-    /// hand-off for the caller's own seat, and the answer carries the
+    /// The whole call: the path, the reviewable flag and the reason cross to
+    /// the hand-off for the caller's own seat, and the answer carries the
     /// resolved path and the ending the park released on.
     #[tokio::test]
     async fn a_hand_off_carries_the_path_and_the_flag_for_the_callers_seat() {
@@ -337,14 +362,18 @@ mod tests {
         ));
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "docs/readme.md", "reviewable": true }))
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
             mock.calls.lock().as_slice(),
-            [("docs/readme.md".to_owned(), true)],
-            "the path and the flag cross verbatim",
+            [("docs/readme.md".to_owned(), true, "approve the plan before I cut it".to_owned(),)],
+            "the path, the flag and the reason cross verbatim",
         );
         assert_eq!(
             mock.seats.lock().as_slice(),
@@ -364,7 +393,7 @@ mod tests {
             Err("the path resolves outside the session's tree: ../../etc/passwd".to_owned());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "../../etc/passwd" }))
+            .call(json!({ "path": "../../etc/passwd", "reason": "check the file" }))
             .await;
 
         assert!(out.is_error, "{:?}", out.blocks);
@@ -384,7 +413,8 @@ mod tests {
         ));
         let tool = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>);
 
-        let with_review = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let with_review =
+            tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(!with_review.is_error, "{:?}", with_review.blocks);
         let text = crate::test_support::block_text(&with_review.blocks[0]);
         assert!(text.contains("r-7"), "the answer names the review: {text}");
@@ -398,7 +428,8 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: None, note: None },
         ));
-        let without = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let without =
+            tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(!without.is_error, "{:?}", without.blocks);
         let text = crate::test_support::block_text(&without.blocks[0]);
         assert!(!text.contains("doc:"), "nothing commented, so no scope to name: {text}");
@@ -420,7 +451,13 @@ mod tests {
                 note: Some("ship it".to_owned()),
             },
         ));
-        let approved = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let approved = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(!approved.is_error, "an approval is a success: {:?}", approved.blocks);
         let text = crate::test_support::block_text(&approved.blocks[0]);
         assert!(text.contains("approved"), "the answer says what happened: {text}");
@@ -434,7 +471,13 @@ mod tests {
                 note: Some("the table is wrong".to_owned()),
             },
         ));
-        let refused = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let refused = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(refused.is_error, "feedback is not a hand-off success: {:?}", refused.blocks);
         let text = crate::test_support::block_text(&refused.blocks[0]);
         assert!(text.contains("sent feedback"), "the reader's answer is named: {text}");
@@ -463,7 +506,13 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: Some("r-7".to_owned()), note: None },
         ));
-        let out = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let out = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("r-7"), "the review is still named: {text}");
@@ -510,14 +559,14 @@ mod tests {
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::NotNow));
-        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let out = tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(out.is_error, "a decline is not a success: {:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("not now"), "{text}");
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::Abandoned));
-        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let out = tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(out.is_error, "an abandoned hand-off is not a success: {:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert_eq!(text, "The session went away before the hand-off was answered.", "{text}");
@@ -530,13 +579,13 @@ mod tests {
         let mock = Arc::new(MockDocumentFacade::new());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "notes.md" }))
+            .call(json!({ "path": "notes.md", "reason": "check the notes" }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
             mock.calls.lock().as_slice(),
-            [("notes.md".to_owned(), false)],
+            [("notes.md".to_owned(), false, "check the notes".to_owned())],
             "an absent flag reads as read-only",
         );
     }
@@ -552,6 +601,65 @@ mod tests {
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`path`"), "{text}");
         assert!(mock.calls.lock().is_empty(), "and nothing read");
+    }
+
+    /// A blank reason is no ask: it would hand a document to a person with
+    /// nothing to say what to do with it. Missing and whitespace-only are
+    /// both refused, before anything reads.
+    #[tokio::test]
+    async fn a_hand_off_without_a_reason_is_refused() {
+        let mock = Arc::new(MockDocumentFacade::new());
+        for input in [
+            json!({ "path": "docs/readme.md" }),
+            json!({ "path": "docs/readme.md", "reason": "  \t " }),
+        ] {
+            let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>).call(input.clone()).await;
+            assert!(out.is_error, "a blank reason is refused for {input}: {:?}", out.blocks);
+            let text = crate::test_support::block_text(&out.blocks[0]);
+            assert!(text.contains("`reason`"), "{text}");
+        }
+        assert!(mock.calls.lock().is_empty(), "and nothing read");
+    }
+
+    /// The schema tells a caller `reason` is required, so a model reading
+    /// the tool learns the person reads it before the call.
+    #[test]
+    fn the_hand_off_schema_requires_a_reason() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        assert_eq!(
+            spec.schema["properties"]["reason"]["type"], "string",
+            "the reason is a string property: {}",
+            spec.schema,
+        );
+        assert_eq!(
+            spec.schema["required"],
+            json!(["path", "reason"]),
+            "and is listed as required beside path: {}",
+            spec.schema,
+        );
+    }
+
+    /// **Both descriptions state the reason and the design vocabulary
+    /// before the call.** The reason is what the person reads while
+    /// deciding, and a document written for a reader uses the shipped `d-*`
+    /// classes the viewer styles from the one theme.
+    #[test]
+    fn both_descriptions_state_the_reason_and_the_d_design_vocabulary() {
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in [
+                "Pass `reason`: what the person should do with it, in your own words; it is what they read while deciding.",
+                "An HTML document written for a reader uses the shipped `d-*` design vocabulary from the forge-document template",
+                "the viewer styles those classes from the one theme, so the document looks designed with no author CSS",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the description states it (review_available: {review_available}): {description}",
+                );
+            }
+        }
     }
 
     /// The description is read at the moment a caller reaches for the tool,

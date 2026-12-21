@@ -2265,12 +2265,15 @@ pub enum SessionUpdate {
     /// `path` is the
     /// resolved absolute path, the viewer's stable address; `reviewable` is
     /// what the hand-off asked for - the ask's own fact rather than the
-    /// document's, because a readable document offers its review either way.
+    /// document's, because a readable document offers its review either way;
+    /// `reason` is what the asking session needs done, in its own words,
+    /// drawn verbatim while the reader decides.
     DocumentHandOffPending {
         key: SessionSlot,
         id: Uuid,
         path: String,
         reviewable: bool,
+        reason: String,
     },
     /// A document hand-off left the core's registry: finished in some view,
     /// declined, or its asking session gone. `ending` is what a view that
