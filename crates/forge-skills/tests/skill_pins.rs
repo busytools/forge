@@ -2818,7 +2818,15 @@ fn the_test_skills_carry_the_test_bar() {
             "cross-language wire mirrors that read the other side's source",
             "the structural guard scan examples name the cross-language wire mirrors",
         ),
-        ("exact user-facing copy", "exact user-facing copy is behaviour and its tests stay"),
+        (
+            "is behaviour in a project that tests it and stays",
+            "Step 1 keeps exact user-facing copy as behaviour in a project that tests it and stays",
+        ),
+        (
+            "exact user-facing copy - error sentences, ask-card summaries - is behaviour and its \
+             tests stay",
+            "Step 3 keeps exact user-facing copy as behaviour and its tests stay",
+        ),
         ("duplication census", "the duplication census runs over the inventory"),
         (
             "every assertion and its failure message into the survivor",
@@ -2851,8 +2859,9 @@ fn the_test_skills_carry_the_test_bar() {
         ),
         ("one test may prove several criteria", "one test may prove several criteria"),
         (
-            "Exact user-facing copy (error sentences, ask-card summaries) is behaviour and its \
-             tests stay",
+            "An exact-source-text pin of a project literal, a restated constant, or a derived \
+             Default or PartialEq assertion is a change-detector candidate; exact user-facing \
+             copy (error sentences, ask-card summaries) is behaviour and its tests stay",
             "check 12 keeps the exact user-facing copy boundary",
         ),
         (
