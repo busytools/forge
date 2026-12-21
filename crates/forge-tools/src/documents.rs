@@ -113,7 +113,10 @@ keys stable across revisions. \
 Set `reviewable` \
 when you want review comments back: the reader opens it, comments on \
 lines and answers, and their review then arrives filed under the \
-document's own scope. A PDF always opens read-only. **The answer is \
+document's own scope. A PDF opens read-only when `reviewable` is absent or \
+false; passing `reviewable: true` for a PDF is refused at the hand-off, \
+before any ask, with \"a PDF opens read-only; it cannot be handed \
+reviewable\". **The answer is \
 approve or send feedback**: feedback means revise the document, hand it \
 off again, and keep handing it off until the reader approves; approval \
 is the one signal to proceed, and neither may be read as the other; the \
@@ -155,7 +158,10 @@ to ask the reader for a review of it: they open it, comment on lines \
 and answer, and their review is filed under the document's own scope. \
 This session was spawned without the `review` MCP family, so you cannot \
 read it back; the answer names the review's id and scope, which your orchestrator \
-reads with review__get. A PDF always opens read-only. **The answer is \
+reads with review__get. A PDF opens read-only when `reviewable` is absent \
+or false; passing `reviewable: true` for a PDF is refused at the hand-off, \
+before any ask, with \"a PDF opens read-only; it cannot be handed \
+reviewable\". **The answer is \
 approve or send feedback**: feedback means revise the document, hand it \
 off again, and keep handing it off until the reader approves; approval \
 is the one signal to proceed, and neither may be read as the other; the \
@@ -202,8 +208,11 @@ impl Tool for HandOffTool {
                 "reviewable": {
                     "type": "boolean",
                     "description": "Ask the reader for a review of this document. A document a \
-                                    client can read offers its review either way; a PDF always \
-                                    opens read-only.",
+                                    client can read offers its review either way; a PDF opens \
+                                    read-only when `reviewable` is absent or false, and passing \
+                                    `reviewable: true` for a PDF is refused at the hand-off, \
+                                    before any ask, with \"a PDF opens read-only; it cannot be \
+                                    handed reviewable\".",
                 },
                 "reason": {
                     "type": "string",
@@ -640,6 +649,37 @@ mod tests {
             "and is listed as required beside path: {}",
             spec.schema,
         );
+    }
+
+    /// **A PDF is refused for a review at the hand-off itself.** Both
+    /// descriptions and the schema say `reviewable: true` on a PDF is
+    /// refused before any ask, with the read's own sentence.
+    #[test]
+    fn both_descriptions_and_the_schema_refuse_a_reviewable_pdf() {
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in [
+                "for a PDF is refused at the hand-off, before any ask",
+                "a PDF opens read-only; it cannot be handed reviewable",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the refusal is stated (review_available: {review_available}): {description}",
+                );
+            }
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+            .as_str()
+            .expect("the reviewable description is a string");
+        for phrase in [
+            "for a PDF is refused at the hand-off, before any ask",
+            "a PDF opens read-only; it cannot be handed reviewable",
+        ] {
+            assert!(reviewable.contains(phrase), "the schema states the refusal: {reviewable}");
+        }
     }
 
     /// **Both descriptions state the reason and the design vocabulary
