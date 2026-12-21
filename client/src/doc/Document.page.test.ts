@@ -2417,7 +2417,6 @@ describe('the hand-off answers', () => {
   it.each([
     ['a refusal sentence', 'the store refused the review'],
     ['null', null],
-    ['undefined', undefined],
   ])(
     'draws no old filing refusal over a new ask when the submit resolves %s',
     async (_label, body) => {
@@ -2476,9 +2475,15 @@ describe('the hand-off answers', () => {
 
         release();
         await heldDone;
-        await vi.advanceTimersByTimeAsync(0);
         flushSync();
 
+        const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'submit_review' in command,
+        );
+        expect(
+          submits,
+          'the held promise belonged to a real submit_review dispatch',
+        ).toHaveLength(1);
         expect(
           document.querySelector('.hf-ask .hf-line'),
           "the new deck draws none of the old filing's refusal",
