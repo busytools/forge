@@ -2041,6 +2041,136 @@ describe('the hand-off answers', () => {
     ).toBeNull();
   });
 
+  /** **A new ask's deck is live the moment it parks.** An answer still
+   *  crossing for the old ask has its state reset, so the new ask's answers
+   *  can be pressed at once - and the old press draws no confirmation over it. */
+  it('keeps a new ask answerable when it parks during an answer', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let crossed: () => void = () => {};
+    const crossing = new Promise<void>((resolve) => {
+      crossed = resolve;
+    });
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (
+        typeof command === 'object' &&
+        command !== null &&
+        'answer_document_hand_off' in command
+      ) {
+        crossed();
+        return held.then(() => send(command, seat));
+      }
+      return send(command, seat);
+    };
+
+    buttonByText('Approve').click();
+    await crossing;
+    flushSync();
+    expect(
+      buttonByText('approving...').disabled,
+      'the approval holds the deck while it crosses',
+    ).toBe(true);
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+    expect(buttonByText('Not now').disabled, 'including its Not now').toBe(false);
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+    expect(document.querySelector('.doc-left'), 'the old answer draws no confirmation').toBeNull();
+    expect(buttonByText('Approve').disabled, "and the new ask's deck stays live").toBe(false);
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => (command['answer_document_hand_off'] as { id?: unknown }).id);
+    expect(answers, 'only the ask the press was for is answered').toEqual(['h-1']);
+  });
+
+  /** **A new ask takes the Not now beat with it.** The beat the old ask was
+   *  leaving on is cut: the new ask's answers are live and the old beat
+   *  cannot walk off the new ask. */
+  it('cancels the Not now beat when a new ask parks', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, 'the Not now press holds the answers').toBe(true);
+
+      // Part of the old ask's beat has already run when the new one parks.
+      await vi.advanceTimersByTimeAsync(300);
+      flushSync();
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      flushSync();
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      expect(buttonByText('Not now').disabled, 'including its Not now').toBe(false);
+
+      // The new ask's own Not now starts a beat of its own; the old ask's
+      // beat must not fire inside it and walk the page away early.
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, "the new ask's Not now holds its beat").toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(get(currentRoute), 'the old beat does not walk off the new ask').toMatchObject({
+        name: 'doc',
+      });
+      expect(buttonByText('Not now'), "the new ask's deck is still drawn").toBeDefined();
+      await vi.advanceTimersByTimeAsync(300);
+      flushSync();
+      expect(get(currentRoute), "the new ask's own beat still leaves").toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A continuation from the old ask never answers the new one.** An
    *  answer still crossing when a new ask parks in the same viewer must not
    *  resume and send the old outcome, note and review under the new ask's id. */
