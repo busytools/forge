@@ -4069,7 +4069,6 @@ export class Chat {
             Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
-          if (sameOccupant && validPage) this.adoptBoundary(headerSeq, fresh);
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
               if (!validPage) {
@@ -4109,6 +4108,7 @@ export class Chat {
             this.inFlightToken = null;
             this.askedBefore = null;
             if (validPage) {
+              this.adoptBoundary(headerSeq, fresh);
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
               this.recordSeq = headerSeq === null ? null : headerSeq - 1;
               if (sameOccupant) this.armed(message.data);
@@ -4159,10 +4159,20 @@ export class Chat {
             // nothing; a floor-waiting empty tail window walks the below-floor
             // read through `takePage`'s post-fold floor walk instead.
             if (validPage) {
+              this.adoptBoundary(headerSeq, fresh);
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             } else {
               report('a seat snapshot carried no conversation cursor', message.data);
             }
+          } else if (
+            sameOccupant &&
+            rows.length === 0 &&
+            validPage &&
+            (this.inFlight === null || this.inFlight === 'newest')
+          ) {
+            // A restarted run's empty newest answer lowers the boundary; an answer
+            // racing an older-history ask is ignored with its page.
+            this.adoptBoundary(headerSeq, fresh);
           } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
             // **This is what keeps a stale answer out.** `takePage` places the
             // page after everything held, and a snapshot can be a picture the
@@ -4178,8 +4188,13 @@ export class Chat {
               if (!validPage) {
                 report('a seat snapshot carried no conversation cursor', message.data);
               } else {
+                this.adoptBoundary(headerSeq, fresh);
                 this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
               }
+            } else if (validPage && heldNewest === null && pageNewest === null) {
+              // Neither side carries a stamp, so the page is not provably
+              // stale; its record still advances the boundary.
+              this.adoptBoundary(headerSeq, fresh);
             }
           }
           if (sameOccupant) {

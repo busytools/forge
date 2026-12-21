@@ -11434,6 +11434,34 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('does not suppress a repair row after an ignored same-occupant snapshot', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(
+      recordOf('occ', [rowAt('t1', 'first page', '2026-01-01T00:00:05.000Z')], 'c0', false, 5),
+    );
+    expect(words(chat), 'precondition: loaded').toContain('first page');
+    // An untracked same-occupant answer with a higher count whose newest stamp
+    // is not newer than what Chat already holds, so its page is ignored as stale.
+    server.send(
+      recordOf('occ', [rowAt('t1', 'first page', '2026-01-01T00:00:05.000Z')], 'c0', false, 20),
+    );
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 6, update: { chat_appended: { key: ORCHESTRATOR, msg: said('repaired row') } } },
+      ],
+    });
+    expect(words(chat), 'the repaired row was suppressed by the ignored page boundary').toContain(
+      'repaired row',
+    );
+    stop();
+  });
+
   it('sets the record boundary from a pushed snapshot record', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
