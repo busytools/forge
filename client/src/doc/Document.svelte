@@ -1342,6 +1342,9 @@
 
   /** A new parked ask starts with an empty note and no carried line. */
   let lastParkedId: string | null = null;
+  /** Bumped with every reset, so an answer continuation still crossing from
+   *  the ask it was pressed for can tell the deck has moved on. */
+  let askGeneration = 0;
   /** The exact note Not now already sent as a prompt for this ask: a retry
    *  skips the prompt while the field still carries those words, and sends
    *  edited words afresh. */
@@ -1375,6 +1378,7 @@
     if (id === lastParkedId) return;
     lastParkedId = id;
     if (id === null) return;
+    askGeneration += 1;
     cancelBeat();
     cancelFeedbackTake();
     feedbackText = '';
@@ -2158,6 +2162,13 @@
     else if (edit.draftId !== null) editedDraft(edit.draftId, text);
   }
 
+  /** Whether a press started for `askId` under `turn` has lost its ask: a
+   *  new one parked and reset the deck, or the route handed the viewer
+   *  another. */
+  function askMoved(turn: number, askId: string | null): boolean {
+    return turn !== askGeneration || askId !== handoff;
+  }
+
   /**
    * File the drafts as one review, through the same command a code review
    * rides. A refusal keeps the drafts and says why, and `null` means the
@@ -2167,6 +2178,9 @@
     reviewId: string | null;
     number: number | null;
   } | null> {
+    const turn = askGeneration;
+    const askId = handoff;
+    const turnScope = scope;
     // **A review already filed by a refused answer is still this round's.**
     // The drafts went with the filing, so a retry has nothing to submit; it
     // must answer with the review the first press filed rather than telling
@@ -2180,13 +2194,15 @@
       const summary = feedbackText.trim();
       try {
         filed = await connection.dispatch(
-          submitCommand(slot, scope, ids, summary === '' ? null : summary),
+          submitCommand(slot, turnScope, ids, summary === '' ? null : summary),
           slot,
         );
       } catch (why) {
+        if (askMoved(turn, askId)) return null;
         finishState = { kind: 'refused', answer, why: reasonOf(why) };
         return null;
       }
+      if (askMoved(turn, askId)) return null;
       if (typeof filed === 'string') {
         finishState = { kind: 'refused', answer, why: filed };
         return null;
@@ -2195,7 +2211,7 @@
         finishState = { kind: 'refused', answer, why: 'the review could not be filed' };
         return null;
       }
-      clearDrafts(scope, ids);
+      clearDrafts(turnScope, ids);
       draftsVersion += 1;
       const held = filed as { id?: unknown; number?: unknown };
       reviewId = typeof held.id === 'string' ? held.id : null;
@@ -2219,7 +2235,7 @@
             {
               prompt_under: {
                 key: slot,
-                text: `Review #${number} ready on the document - scope ${scope}. Read it back under that scope.`,
+                text: `Review #${number} ready on the document - scope ${turnScope}. Read it back under that scope.`,
                 attachments: [],
                 uuid,
                 source: 'you',
@@ -2254,24 +2270,27 @@
       feedbackField?.focus();
       return;
     }
+    const turn = askGeneration;
+    const askId = handoff;
     feedbackHint = false;
     deckLine = null;
     cancelBeat();
     pendingAnswer = outcome;
     finishState = { kind: 'sending', answer: outcome };
     const filed = await fileDrafts(outcome);
+    if (askMoved(turn, askId)) return;
     if (filed === null) {
       pendingAnswer = null;
       return;
     }
-    if (handoff !== null) {
+    if (askId !== null) {
       const note = feedbackText.trim();
       try {
         await connection.dispatch(
           {
             answer_document_hand_off: {
               key: slot,
-              id: handoff,
+              id: askId,
               answer: {
                 [outcome]: {
                   review_id: filed.reviewId,
@@ -2283,6 +2302,7 @@
           slot,
         );
       } catch (why) {
+        if (askMoved(turn, askId)) return;
         pendingAnswer = null;
         finishState = { kind: 'refused', answer: outcome, why: reasonOf(why) };
         return;
@@ -2290,6 +2310,7 @@
       // The error frame can land before the dispatch's promise resolves: a
       // refusal drawn while it was in flight is the page's answer, not a
       // confirmation the return path overwrites.
+      if (askMoved(turn, askId)) return;
       if (answerRefused()) {
         pendingAnswer = null;
         return;
@@ -2302,6 +2323,8 @@
    *  as a prompt under the answer, so nothing typed is dropped. */
   async function notNow(text: string): Promise<void> {
     if (handoff === null || pendingAnswer !== null) return;
+    const turn = askGeneration;
+    const askId = handoff;
     cancelBeat();
     finishState = { kind: 'idle' };
     pendingAnswer = 'not_now';
@@ -2323,32 +2346,37 @@
           },
           slot,
         );
+        if (askMoved(turn, askId)) return;
         // The words crossed with the prompt, so a retry after a refused
         // answer does not send them a second time.
         promptedWords = words;
       }
       await connection.dispatch(
-        { answer_document_hand_off: { key: slot, id: handoff, answer: 'not_now' } },
+        { answer_document_hand_off: { key: slot, id: askId, answer: 'not_now' } },
         slot,
       );
     } catch {
+      if (askMoved(turn, askId)) return;
       pendingAnswer = null;
       deckLine = REFUSED_ANSWER;
       return;
     }
+    if (askMoved(turn, askId)) return;
     // A refusal frame that landed while the write was crossing is the page's
     // answer: the listener has cleared the pending press and drawn its line.
     if (pendingAnswer !== 'not_now') return;
-    returnNotNow();
+    returnNotNow(turn, askId);
   }
 
   /** Leave for the session after the Not now beat, unless a refusal landed
-   *  inside it (the listener clears `pendingAnswer` and draws its line). */
-  function returnNotNow(): void {
+   *  inside it (the listener clears `pendingAnswer` and draws its line) or a
+   *  new ask took the deck. */
+  function returnNotNow(turn: number, askId: string | null): void {
     cancelBeat();
     beatTimer = setTimeout(() => {
       beatTimer = null;
       if (left) return;
+      if (askMoved(turn, askId)) return;
       if (pendingAnswer !== 'not_now') return;
       pendingAnswer = null;
       goTo({ name: 'session', slot });
@@ -2363,9 +2391,12 @@
    * reader is still owed the way back.
    */
   async function done(): Promise<void> {
+    const turn = askGeneration;
+    const askId = handoff;
     cancelBeat();
     finishState = { kind: 'sending', answer: 'done' };
     const filed = await fileDrafts('done');
+    if (askMoved(turn, askId)) return;
     if (filed === null) return;
     returnTo('done', filed.number, ANSWER_BEAT_MS);
   }

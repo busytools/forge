@@ -2041,6 +2041,94 @@ describe('the hand-off answers', () => {
     ).toBeNull();
   });
 
+  /** **A continuation from the old ask never answers the new one.** An
+   *  answer still crossing when a new ask parks in the same viewer must not
+   *  resume and send the old outcome, note and review under the new ask's id. */
+  it('drops an answer continuation when a new ask parks', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, so its continuation is still crossing when
+    // ask B parks in the same viewer.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+    release();
+    await heldDone;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    flushSync();
+
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => command['answer_document_hand_off']);
+    expect(answers, "ask A's continuation answers nobody").toEqual([]);
+    expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+    expect(buttonByText('Not now').disabled, 'and its other answer too').toBe(false);
+
+    // The new ask's own press answers the new ask, not the one that was left.
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+    });
+    const fresh = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id: unknown } };
+          },
+      );
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]?.id, 'the new ask is the one answered').toBe('h-2');
+    expect(fresh[0]?.answer?.approve?.review_id, "and the new ask's press filed its review").toBe(
+      'r9',
+    );
+  });
+
   /** **A stale answer is refused where it was pressed.** The answer command
    *  is fire-and-forget, so the socket's own error frame is what says the
    *  call was gone; the page must draw it and stay rather than leave as
