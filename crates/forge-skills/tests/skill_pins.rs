@@ -640,6 +640,32 @@ fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
     );
 }
 
+/// **The shipped-command list is pinned to the shipped skills.** A name
+/// that ships as a command but is not a shipped skill, or a shipped skill
+/// that the command list omits, is a roster drift the surface guard cannot
+/// see.
+#[test]
+fn the_shipped_commands_match_the_shipped_skills() {
+    for skill in shipped_skills() {
+        assert!(
+            SHIPPED_COMMANDS.contains(&skill.name),
+            "SHIPPED_COMMANDS drops shipped skill '{}'",
+            skill.name,
+        );
+    }
+    for command in SHIPPED_COMMANDS {
+        assert!(
+            shipped_skills().iter().any(|skill| skill.name == command),
+            "SHIPPED_COMMANDS carries '{command}', which is not a shipped skill",
+        );
+    }
+    assert_eq!(
+        SHIPPED_COMMANDS.len(),
+        shipped_skills().len(),
+        "SHIPPED_COMMANDS and shipped_skills() carry the same number of names",
+    );
+}
+
 /// A prose or shell asset the shipped-surface prose rules speak to: a
 /// markdown file or a shell script. Code and data assets (`.py`, `.js`,
 /// `.xsd`, `.xml`) are upstream code and schema data whose tokens and
@@ -2765,6 +2791,14 @@ fn the_test_skills_carry_the_test_bar() {
         ("never one per config item", "never one test per config item"),
         ("literal source-text pin", "a literal source-text pin"),
         ("not a behaviour test", "a literal source-text pin is not a behaviour test"),
+        (
+            "fold them into one table or one shared runner",
+            "sibling tests fold into one table or shared runner",
+        ),
+        (
+            "A merge carries every assertion and its failure message into the survivor",
+            "a merge preserves every assertion and its failure message",
+        ),
     ] {
         assert!(bar.contains(token), "forge-test-driven-development drops '{token}' ({why})");
     }
@@ -2774,6 +2808,17 @@ fn the_test_skills_carry_the_test_bar() {
         ("plausible production change would break", "the behaviour a plausible change breaks"),
         ("deletion that leaves behaviour uncovered", "a deletion covering behaviour"),
         ("not TRIM", "a deletion that leaves behaviour uncovered is not TRIM"),
+        ("merge campaign", "a cleanup is a merge campaign"),
+        ("structural guard scans", "the structural guard scans stay where runtime cannot reach"),
+        ("duplication census", "the duplication census runs over the inventory"),
+        (
+            "every assertion and its failure message into the survivor",
+            "a merge preserves every assertion and its failure message",
+        ),
+        (
+            "follow-up change to that shipped text",
+            "the cleanup closes a gap with a follow-up shipped-text change",
+        ),
     ] {
         assert!(cleanup.contains(token), "forge-test-cleanup drops '{token}' ({why})");
     }
@@ -2796,6 +2841,10 @@ fn the_test_skills_carry_the_test_bar() {
             "each finding names the tests to delete or merge",
         ),
         ("one test may prove several criteria", "one test may prove several criteria"),
+        (
+            "the surviving test carries every assertion and its failure message from the removed tests",
+            "a merge preserves every assertion and its failure message",
+        ),
     ] {
         assert!(reviewer.contains(token), "forge-test-reviewer drops '{token}' ({why})");
     }
@@ -2810,6 +2859,31 @@ fn the_test_skills_carry_the_test_bar() {
     ] {
         assert!(review_loop.contains(token), "forge-review-loop drops '{token}' ({why})");
     }
+}
+
+/// **A gap in shipped text closes with a follow-up change.** The cleanup,
+/// the thread skill and the orchestrator charter carry the same default, so
+/// a gap surfaced during a run becomes a shipped-text edit and not a chat
+/// note.
+#[test]
+fn the_shipped_text_follow_up_rides_the_thread_and_charter() {
+    let thread = body("forge-thread").expect("forge-thread ships SKILL.md");
+    assert!(
+        thread.contains("follow-up change to that shipped text"),
+        "forge-thread drops the shipped-text follow-up default: {thread}",
+    );
+    assert!(
+        thread.contains("never a chat note"),
+        "forge-thread drops the never-a-chat-note default: {thread}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("follow-up change to that shipped text"),
+        "the orchestrator charter drops the shipped-text follow-up default",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("never a chat note"),
+        "the orchestrator charter drops the never-a-chat-note default",
+    );
 }
 
 /// **The D2 adaptation pins.** The registered portfolio carries no
