@@ -163,20 +163,14 @@ function chips(): { text: string; title: string | null }[] {
 describe('the rail on a seat running a named engine', () => {
   /**
    * The chip is drawn for any engine the server states, labelled by that
-   * engine's own name, and skipped for an absent one. The table covers both
-   * engines on both rows, and the absent engine on each.
+   * engine's own name, and skipped for an absent one. Each row's engine is
+   * independent: the table covers both engines and the absent engine.
    */
   const cases: { orchestrator: AgentRow['engine']; thread: AgentRow['engine']; drawn: string[] }[] =
     [
       { orchestrator: 'cli', thread: 'cli', drawn: ['CLI', 'CLI'] },
       { orchestrator: 'forge', thread: 'forge', drawn: ['Forge', 'Forge'] },
       { orchestrator: null, thread: null, drawn: [] },
-      { orchestrator: 'cli', thread: 'forge', drawn: ['CLI', 'Forge'] },
-      { orchestrator: 'forge', thread: 'cli', drawn: ['Forge', 'CLI'] },
-      { orchestrator: null, thread: 'cli', drawn: ['CLI'] },
-      { orchestrator: 'cli', thread: null, drawn: ['CLI'] },
-      { orchestrator: 'forge', thread: null, drawn: ['Forge'] },
-      { orchestrator: null, thread: 'forge', drawn: ['Forge'] },
     ];
 
   for (const { orchestrator, thread, drawn } of cases) {

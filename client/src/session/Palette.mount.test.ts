@@ -153,19 +153,37 @@ describe('the command palette', () => {
 
   /**
    * **A columned rail offers no peek**: the doing would have nothing to
-   * open, and a row that silently does nothing is worse than no row.
+   * open, and a row that silently does nothing is worse than no row. And a
+   * seat with no occupant offers no copy, for the same reason.
    */
-  it('drops the peek doing while the rail is the column', () => {
-    draw({ onpeek: null });
-    type('peek at the fleet');
-    expect(rows(), 'a peek row survived with nothing to open').toHaveLength(0);
-  });
-
-  /** And a seat with no occupant offers no copy, for the same reason. */
-  it('drops the copy doing where there is no occupant', () => {
-    draw({ sessionId: null });
-    type('copy the session id');
-    expect(rows(), 'a copy row survived with nothing to copy').toHaveLength(0);
+  it('drops a doing that has nothing to act on', async () => {
+    const cases: {
+      name: string;
+      over: { onpeek?: (() => void) | null; sessionId?: string | null };
+      query: string;
+      message: string;
+    }[] = [
+      {
+        name: 'drops the peek doing while the rail is the column',
+        over: { onpeek: null },
+        query: 'peek at the fleet',
+        message: 'a peek row survived with nothing to open',
+      },
+      {
+        name: 'drops the copy doing where there is no occupant',
+        over: { sessionId: null },
+        query: 'copy the session id',
+        message: 'a copy row survived with nothing to copy',
+      },
+    ];
+    for (const c of cases) {
+      draw(c.over);
+      type(c.query);
+      expect(rows(), `${c.name}: ${c.message}`).toHaveLength(0);
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+    }
   });
 
   /** A filter that matches nothing says so rather than drawing an empty box. */

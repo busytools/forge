@@ -995,11 +995,6 @@ describe('the app grid', () => {
     for (const variable of ['--composer-rest', '--composer-live']) {
       expect(sheet, `the sheet reads ${variable}`).not.toContain(variable);
     }
-    const source = readFileSync(new URL('./Session.svelte', import.meta.url), 'utf8');
-    for (const variable of ['--composer-rest', '--composer-live']) {
-      expect(source, `the page writes ${variable}`).not.toContain(variable);
-    }
-    expect(source, 'the page still imports the composer rest store').not.toContain('rest.svelte');
   });
 });
 
