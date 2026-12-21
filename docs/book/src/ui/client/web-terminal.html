@@ -39,35 +39,107 @@
   .tcap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); margin-bottom: 10px; }
   .tcap b { color: var(--text); font-weight: 400; }
   .tnote { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 9px; }
+  .tnote b { color: var(--muted); font-weight: 400; }
 
-  /* The surface: bar over the terminal. */
-  .term { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg); }
-  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 44px;
-    padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--s1);
-    font-family: var(--mono); font-size: var(--fs-label); }
-  .bar .back, .bar .act { min-height: 32px; padding: 3px 10px; border: 1px solid var(--line);
-    border-radius: 6px; background: var(--s2); color: var(--text); font: inherit; }
-  .bar .back { margin-right: auto; }
-  .bar .title { color: var(--text); }
-  .bar .state { color: var(--muted); }
-  .bar .state.held { color: var(--warn); }
-  /* The parked ask's reason rides the raised bar too: the dock is behind it. */
-  .bar.ask { padding: 6px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
-    gap: 6px 12px; }
-  .bar.ask .why { color: var(--warn); overflow-wrap: anywhere; }
+  /* The shared hand-off shell (client/src/assets/web.css `.hf-*`). */
+  .tn { display: flex; flex-direction: column; border: 1px solid var(--line);
+    border-radius: 12px; overflow: hidden; background: var(--bg); }
+  .hf-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+    min-height: 44px; background: var(--s1); border-bottom: 1px solid var(--line); flex: none; }
+  .hf-kind { width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--s2); display: inline-grid; place-items: center; flex: none;
+    color: var(--muted); }
+  .hf-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--text);
+    white-space: nowrap; }
+  .hf-sub { font-size: 13px; color: var(--muted); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hf-state { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+    white-space: nowrap; }
+  .hf-state.muted { color: var(--muted); }
+  .hf-state.accent { color: var(--accent); }
+  .hf-state.warn { color: var(--warn); }
+  .hf-state.bad { color: var(--bad); }
+  /* The terminal's fixed slot, so taking or giving up the keyboard does not
+     reflow the bar. */
+  .hf-state.tn-state { min-width: 238px; white-space: nowrap; }
+  .hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+  .hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--ctl); border-radius: 8px; padding: 4px 11px;
+    min-height: 28px; background: var(--s3); color: var(--text);
+    font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
+  .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
+  .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+    font-weight: 500; }
+  .hf-btn:disabled { opacity: .45; }
+  .tn-control { min-width: 153px; }
+  .hf-ask { border-top: 1px solid var(--line); background: var(--s2);
+    padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+  .hf-reason { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-data);
+    color: var(--text); line-height: 1.5; }
+  .hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
+    text-transform: uppercase; letter-spacing: .05em; flex: none; }
+  .hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
+    border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
+    font: inherit; font-size: 13.5px; }
+  .hf-field.typed { color: var(--text); }
+  .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
+    flex: none; }
+  .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
+    flex-wrap: wrap; }
+  .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
+  .hf-line.bad { color: var(--bad); }
+  .tc { display: flex; max-width: 100%; align-items: center; gap: 10px; padding: 5px 10px;
+    border: 1px solid rgba(244,118,0,.45); border-radius: 8px;
+    background: linear-gradient(180deg, #1b1622, #12161f);
+    font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap;
+    flex: 1 1 auto; min-width: 0; }
+  .tc .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
+  .tc .clock { color: var(--text); }
+  .tc .wave { flex: 1 1 auto; min-width: 0; height: 22px; align-self: center; }
+  .tc .wave .edge { fill: none; stroke: var(--hot); stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke; }
+  .tc .fr, .tc .kb, .tc .x { color: var(--dim); }
+  .tc .pace { color: var(--ok); }
+
   .screen { padding: 10px 12px 14px; font-family: var(--mono); font-size: 13px; line-height: 1.45;
-    min-height: 260px; white-space: pre-wrap; }
+    min-height: 190px; white-space: pre-wrap; flex: 1 1 auto; }
   .p { color: var(--ansi-green); } .c { color: var(--text); }
   .g { color: var(--ansi-bright-black, #6e7681); }
   .r { color: var(--ansi-red); } .y { color: var(--ansi-yellow); }
   .b { color: var(--ansi-blue); } .cur { background: var(--accent); color: var(--bg); }
+  .plain { display: grid; place-items: center; color: var(--muted); min-height: 140px;
+    background: var(--s1); }
+  .plain.bad { color: var(--bad); }
   .keys { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; border-top: 1px solid var(--line);
     background: var(--s1); }
   .keys span { min-width: 44px; min-height: 44px; display: grid; place-items: center;
     border: 1px solid var(--line); border-radius: 8px; background: var(--s2);
     font-family: var(--mono); font-size: var(--fs-label); }
 
-  /* The strip row and the ask card. */
+  /* The dictation panel the deck's mic holds open. */
+  .dpanel { border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .dpanel .hd { display: flex; align-items: baseline; gap: 8px; }
+  .dpanel .hd b { color: var(--text); font-weight: 500; }
+  .dpanel .hd .x { margin-left: auto; color: var(--dim); }
+  .dpanel .ax { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .dpanel .ax .lbl { color: var(--dim); min-width: 72px; }
+  .dpanel .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px;
+    background: var(--s2); color: var(--muted); }
+  .dpanel .chip.on { border-color: var(--accent); background: var(--s3); color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--accent); }
+  .dpanel .row { display: flex; gap: 8px; align-items: center; }
+  .dpanel .row .btn { border: 1px solid var(--line); border-radius: 8px; padding: 3px 9px;
+    background: var(--s2); color: var(--text); }
+
+  /* The strip row and the shared hand-off card. */
   .strip { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
   .seg { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px;
     border: 1px solid transparent; border-radius: 999px; background: none;
@@ -81,37 +153,64 @@
     clip-path: polygon(50% 3%, 97% 95%, 3% 95%); }
   .x { color: var(--bad); font-weight: 500; }
   .ring { width: 8px; height: 8px; border: 2px solid var(--accent); border-radius: 50%; display: inline-block; }
-  .btn { min-height: 28px; padding: 2px 10px; border: 1px solid var(--line); border-radius: 6px;
-    background: var(--s2); color: var(--text); font: inherit; }
-  .btn.p { border-color: var(--accent); color: var(--accent); }
-  .btn.d { color: var(--muted); }
-  .card { border: 1px solid var(--line); border-radius: 14px; background: var(--s1);
-    padding: 14px 16px; margin-top: 12px; max-width: 760px; }
-  .card h3 { font-size: var(--fs-prose); font-weight: 500; }
-  .card .why { color: var(--muted); margin: 6px 0 12px; }
-  .card .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .dockcard { width: 420px; max-width: 100%; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--s2); padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 6px; }
+  .hc-head { display: flex; align-items: center; gap: 8px; }
+  .hc-kind { width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--muted);
+    flex: none; }
+  .hc-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hc-tag { font-family: var(--mono); font-size: 11.5px; color: var(--warn);
+    white-space: nowrap; flex: none; }
+  .hc-title { font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hc-end { margin-left: auto; color: var(--dim); font-size: 12px; flex: none; }
+  .hc-reason { font-size: 15px; line-height: 1.5; color: var(--text); margin: 2px 0 0; }
+  .hc-desc { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .hc-live { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .hc-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+
+  @media (pointer: coarse) {
+    .hf-btn { min-height: 44px; min-width: 44px; padding: 4px 9px; }
+    .hf-mic { width: 44px; height: 44px; }
+    .hf-field { min-height: 44px; }
+    .tn-control { min-width: 0; }
+  }
+  @media (pointer: coarse), (max-width: 560px) {
+    .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
+    .hf-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+    .hf-sub { flex-basis: 100%; order: 8; }
+    .hf-acts { margin-left: 0; flex-basis: 100%; order: 10; flex-wrap: wrap; }
+    .hf-state { order: 9; flex-basis: 100%; }
+    .hf-state.tn-state { min-width: 0; }
+    .hf-field { flex-basis: 100%; }
+    .hf-acts-row { margin-left: 0; width: 100%; }
+    .hf-btn { flex: 1 1 auto; }
+    .hf-bar .hf-btn { flex: none; }
+  }
 </style>
 </head>
 <body>
 <div class="page">
   <h1>the terminal surface</h1>
-  <p class="sub">One terminal per seat, in the server process. The bar names the terminal, its
-    shell and its cwd, and carries the state in words. The screen is the server's own grid,
+  <p class="sub">One terminal per seat, in the server process. The shared hand-off bar names the terminal, its
+    shell and its cwd, carries the state in words and the take/release control; the docked ask deck at the
+    bottom carries the parked hand-off's reason, note, mic and answer. The screen is the server's own grid,
     repainted as a VT stream on attach and then fed the shell's bytes.</p>
 
   <div class="tile">
-    <div class="tcap"><b>the surface</b> · raised by the strip's show or a hand-off's Open</div>
-    <div class="term">
-      <div class="bar">
-        <span class="back">back to chat</span>
-        <span class="title">terminal 1 · zsh · /Users/you/Projects/forge</span>
-        <span class="state held">waiting for you</span>
-        <span class="act">take control</span>
-        <span class="act">Done</span>
-        <span class="act">Not now</span>
+    <div class="tcap"><b>the surface, a hand-off parked</b> · the shared bar, the screen, the deck</div>
+    <div class="tn">
+      <div class="hf-bar">
+        <span class="hf-btn d">back to chat</span>
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal hand-off &middot; terminal 1</span>
+        <span class="hf-sub">zsh &middot; /Users/you/Projects/forge</span>
+        <span class="hf-state warn tn-state" role="status">waiting for you</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
       </div>
-      <div class="bar ask"><span class="why">sudo needs the account password before the
-        reinstall can run</span></div>
       <div class="screen"><span class="p">user@mac:~/Projects/forge $</span> <span class="c">cargo nextest run -p forge-terminal</span>
 <span class="g">   Compiling forge-terminal v1.2.0</span>
 <span class="g">    Finished `test` profile [unoptimized + debuginfo] target(s)</span>
@@ -119,63 +218,233 @@
 <span class="ok">test result: ok.</span> 32 passed; 0 failed; 0 ignored
 <span class="p">user@mac:~/Projects/forge $</span> <span class="c">sudo -v</span>
 <span class="y">Password:</span> <span class="cur"> </span></div>
-      <div class="keys">
-        <span>Ctrl</span><span>Alt</span><span>Esc</span><span>Tab</span><span>^C</span>
-        <span>↑</span><span>↓</span><span>←</span><span>→</span><span>Enter</span>
-        <span>/</span><span>-</span><span>|</span><span>~</span>
+      <div class="hf-ask">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-row">
+          <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          <span class="hf-acts-row">
+            <span class="hf-btn p">Done</span>
+            <span class="hf-btn d">Not now</span>
+          </span>
+        </div>
       </div>
     </div>
-    <div class="tnote">the touch key bar is drawn under <span class="mono">pointer: coarse</span>: a
-      finger cannot produce Escape, Tab or an arrow, and every key is a 44px target. Ctrl and Alt
-      are sticky for the next character the soft keyboard types, and the whole bar is inert
-      outside the person's own control: the surface is a viewer then, and the server refuses a
-      keystroke that arrives anyway. A parked hand-off raises the surface as a viewer too - take
-      control there to type. Whoever loses the role reads
-      <span class="mono">another client has the keyboard</span>, or
-      <span class="mono">the agent took the keyboard</span> when an agent's call took it.</div>
+    <div class="tnote">the bar is the shared <b>HandoffBar</b>: back to chat, the terminal mark, the title (the ask's
+      <span class="mono">terminal hand-off &middot; terminal 1</span> while a hand-off is parked), the shell and cwd as
+      its subtitle, the state word in its tone in one fixed-width slot, and <b>take control</b> whenever the surface
+      is live, a parked hand-off included. The deck is the shared <b>HandoffAsk</b>: the reason, the note row with
+      the composer's own mic, and <b>Done</b>, <b>send feedback</b> once the note has words and <b>Not now</b>.
+      A parked hand-off raises the surface as a viewer - take control there to type - and the ending hands the
+      keyboard back to the agent.</div>
   </div>
 
   <div class="tile">
     <div class="tcap"><b>the bar, no ask parked</b> · the person's own door to the keyboard</div>
-    <div class="term"><div class="bar">
-      <span class="back">back to chat</span>
-      <span class="title">terminal 1 · zsh · /Users/you/Projects/forge</span>
-      <span class="state">view only</span>
-      <span class="act">take control</span>
-    </div></div>
-    <div class="tnote">while this page holds the role the state says <span class="mono">you have control</span>
-      and the door reads <b>release control</b>. One holder at a time, like the browser's controller: another
-      client's take overrides it, an agent's write or hand-off takes it back, and going back to chat
+    <div class="tn">
+      <div class="hf-bar">
+        <span class="hf-btn d">back to chat</span>
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /Users/you/Projects/forge</span>
+        <span class="hf-state muted tn-state" role="status">view only</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
+      </div>
+      <div class="screen" style="min-height:70px"><span class="p">user@mac:~/Projects/forge $</span> <span class="cur"> </span></div>
+    </div>
+    <div class="tnote">with no ask parked the title is <span class="mono">terminal N &middot; shell &middot; cwd</span>, there is
+      no subtitle and no deck. While this page holds the role the state says <span class="mono">you have control</span>
+      in the accent tone and the door reads <b>release control</b>. One holder at a time, like the browser's controller:
+      another client's take overrides it, an agent's write or hand-off takes it back, and going back to chat
       gives it up - a lower never keeps the agent out. The person takes it explicitly every time.</div>
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>the bar while a take is answered</b> · the press, the refusal and the other holder</div>
-    <div class="term"><div class="bar">
-      <span class="back">back to chat</span>
-      <span class="title">terminal 1 · zsh · /Users/you/Projects/forge</span>
-      <span class="state">view only</span>
-      <span class="act">taking control...</span>
-    </div></div>
-    <div class="term"><div class="bar">
-      <span class="back">back to chat</span>
-      <span class="title">terminal 1 · zsh · /Users/you/Projects/forge</span>
-      <span class="state">this connection is not viewing that terminal</span>
-      <span class="act">take control</span>
-    </div></div>
-    <div class="term"><div class="bar">
-      <span class="back">back to chat</span>
-      <span class="title">terminal 1 · zsh · /Users/you/Projects/forge</span>
-      <span class="state">another client has the keyboard</span>
-      <span class="act">take control</span>
-    </div></div>
-    <div class="tnote">a take or release is drawn while the server answers - <b>taking control...</b>,
-      <b>releasing...</b> - and a refusal replaces the state line in the server's own words, until the
-      terminal hand-off ask ends, the control push lands or a fresh repaint arrives; the bar carries the
-      parked ask's <b>Done</b> and <b>Not now</b> while that terminal hand-off is the front ask. A client
-      that lost the keyboard to another client's take reads
-      <span class="mono">another client has the keyboard</span>; a client that
-      lost it to an agent's call reads <span class="mono">the agent took the keyboard</span>.</div>
+    <div class="tcap"><b>the state word's tones</b> · muted, warn, accent and bad</div>
+    <div class="tn">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state accent tn-state" role="status">you have control</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">release control</button></span>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state muted tn-state" role="status">another client has the keyboard</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state muted tn-state" role="status">the shell exited</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
+      </div>
+      <div class="screen" style="min-height:48px"><span class="g">[process exited with code 130]</span></div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state bad tn-state" role="status">the terminal stopped answering</span>
+      </div>
+      <div class="plain bad"><span>the terminal stopped answering</span></div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state muted tn-state" role="status">taking control...</span>
+        <span class="hf-acts"><button class="hf-btn tn-control" disabled>taking control...</button></span>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-bar">
+        <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+        <span class="hf-title">terminal 1 &middot; zsh &middot; /tmp</span>
+        <span class="hf-state muted tn-state" role="status">this connection is not viewing that terminal</span>
+        <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
+      </div>
+    </div>
+    <div class="tnote">the state is always words as well as colour: muted for the routine states
+      (<span class="mono">view only</span>, <span class="mono">the agent is running a command</span>,
+      <span class="mono">another client has the keyboard</span>, <span class="mono">the agent took the keyboard</span>,
+      <span class="mono">the shell exited</span>, <span class="mono">the terminal closed</span>,
+      <span class="mono">opening the terminal</span>), warn for <span class="mono">waiting for you</span>, accent for
+      <span class="mono">you have control</span> and bad for a failure. The fixed <span class="mono">tn-state</span>
+      slot keeps taking or giving up the keyboard from reflowing the bar; a longer refusal widens it for its own
+      sentence. A take or release is drawn while the server answers - <b>taking control...</b>,
+      <b>releasing...</b>, disabled until it lands - and a refusal replaces the state line in the server's own
+      words until the terminal hand-off ask ends, the control push lands or a fresh repaint arrives. The door is
+      drawn whenever the surface is live - a parked hand-off included - and not while it is opening or failed.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap"><b>the deck's states</b> · words, take, and a refused answer</div>
+    <div class="tn">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-row">
+          <input class="hf-field typed" value="the sudo prompt is waiting" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          <span class="hf-acts-row">
+            <span class="hf-btn p">Done</span>
+            <span class="hf-btn">send feedback</span>
+            <span class="hf-btn d">Not now</span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-row">
+          <span class="tc">
+            <span class="dot" aria-hidden="true"></span>
+            <span class="clock">0:07</span>
+            <svg class="wave" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="M 0 70 C 8 30, 16 62, 24 48 S 40 76, 48 40 S 64 66, 72 52 S 88 44, 100 58"/></svg>
+            <span class="fr">341 fr</span>
+            <span class="x" aria-label="abandon the take">&#10005;</span>
+          </span>
+          <span class="hf-mic" aria-label="stop dictating"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <div class="tn" style="margin-top:8px">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-line bad">Not sent - the connection is down.</div>
+        <div class="hf-row">
+          <input class="hf-field typed" value="the sudo prompt is waiting" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          <span class="hf-acts-row">
+            <span class="hf-btn p">Done</span>
+            <span class="hf-btn">send feedback</span>
+            <span class="hf-btn d">Not now</span>
+          </span>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">the note goes to the agent as a prompt under the answer (<span class="mono">prompt_under</span>)
+      before the ending, so the session reads it beside the answer - for <b>Done</b> and <b>Not now</b> alike, and
+      for <b>send feedback</b>, which needs words and ends the park as the feedback ending (source
+      <span class="mono">feedback</span>). <b>send feedback</b> appears once the note has words. A running take
+      replaces the field with the shared take card and hides the action row while the card stands; the words land
+      at the end of the field. A send that never crosses draws <b>Not sent - the connection is down.</b> in the
+      deck's line, keeps the words in the field and leaves the ask and surface up for the retry. Every answer
+      lowers the surface; the shell, its scrollback and its state keep running.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap"><b>the deck's mic held open</b> · the dictation settings panel hangs under the row</div>
+    <div class="tn">
+      <div class="hf-ask" style="border-top:0">
+        <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+        <div class="hf-row">
+          <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+          <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          <span class="hf-acts-row">
+            <span class="hf-btn p">Done</span>
+            <span class="hf-btn d">Not now</span>
+          </span>
+        </div>
+        <div class="dpanel">
+          <div class="hd"><b>Dictation</b><span>what a take is set to</span><span class="x">close</span></div>
+          <div class="ax"><span class="lbl">prompt</span><span class="chip on">as written</span><span class="chip">polished</span><span class="chip">verbatim</span></div>
+          <div class="ax"><span class="lbl">take ends</span><span class="chip on">on release</span><span class="chip">on a pause</span></div>
+          <div class="row"><span class="lbl">device</span><span class="chip on">system default</span></div>
+          <div class="row"><span class="lbl">models</span><span class="chip on">the role's model</span><span class="btn">change</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">a press on the deck's mic starts or ends a take; a hold opens the dictation settings panel, the
+      composer's own <b>DictationPanel</b>, under the row. Each axis is a short exclusive row of chips, the in-force
+      chip filled and outlined as well as coloured; the input device and the models each role runs sit below, and
+      the close control returns focus to the note field. There is no push-to-talk binding on the terminal in this
+      cut: the deck's mic is the only way into dictation here.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap"><b>the phone</b> · the bar and deck wrapped, the touch key bar above the deck</div>
+    <div style="display:flex; justify-content:center;">
+      <div class="tn" style="width:330px;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+          <span class="hf-title">terminal hand-off &middot; terminal 1</span>
+          <span class="hf-sub">zsh &middot; /tmp</span>
+          <span class="hf-state warn tn-state" role="status">waiting for you</span>
+          <span class="hf-acts"><button class="hf-btn tn-control">take control</button></span>
+        </div>
+        <div class="screen" style="min-height:90px"><span class="p">user@mac:~/Projects/forge $</span> <span class="c">sudo -v</span>
+<span class="y">Password:</span> <span class="cur"> </span></div>
+        <div class="keys">
+          <span>Ctrl</span><span>Alt</span><span>Esc</span><span>Tab</span><span>^C</span>
+          <span>↑</span><span>↓</span><span>←</span><span>→</span><span>Enter</span>
+          <span>/</span><span>-</span><span>|</span><span>~</span>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">the touch key bar is drawn under <span class="mono">pointer: coarse</span>, above the deck: a
+      finger cannot produce Escape, Tab or an arrow, and every key is a 44px target. Ctrl and Alt are sticky for the
+      next character the soft keyboard types, and the whole bar is inert outside the person's own control: the
+      surface is a viewer then, and the server refuses a keystroke that arrives anyway. A parked hand-off raises the
+      surface as a viewer too - take control there to type. The bar and the deck wrap to rows at a finger's width,
+      and the state keeps its own line.</div>
   </div>
 
   <div class="tile">
@@ -197,17 +466,42 @@
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>the hand-off's card</b> · the one thing only the person can do</div>
-    <div class="card">
-      <h3>terminal hand-off · terminal 1</h3>
-      <p class="why">sudo needs the account password before the reinstall can run.</p>
-      <div class="acts">
-        <button class="btn p">Open terminal</button>
-        <button class="btn">Done</button>
-        <button class="btn d">Not now</button>
+    <div class="tcap"><b>the hand-off's card</b> · before Open and while the terminal is open</div>
+    <div style="display:flex; flex-wrap:wrap; gap:12px;">
+      <div class="dockcard">
+        <div class="hc-head">
+          <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+          <span class="hc-tag">&#9888; needs you</span>
+          <span class="hc-title">terminal hand-off &middot; terminal 1</span>
+          <span class="hc-end">&#9662;</span>
+        </div>
+        <p class="hc-reason">sudo needs the account password before the reinstall can run.</p>
+        <p class="hc-desc">Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does.</p>
+        <div class="hc-acts">
+          <span class="hf-btn p">Open terminal</span>
+          <span class="hf-btn">Done</span>
+          <span class="hf-btn d">Not now</span>
+        </div>
+      </div>
+      <div class="dockcard">
+        <div class="hc-head">
+          <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+          <span class="hc-tag">&#9888; needs you</span>
+          <span class="hc-title">terminal hand-off &middot; terminal 1</span>
+          <span class="hc-end">&#9662;</span>
+        </div>
+        <p class="hc-reason">sudo needs the account password before the reinstall can run.</p>
+        <p class="hc-live">the terminal is open over the window</p>
       </div>
     </div>
-    <div class="tnote">the agent is blind while this is parked: <span class="mono">terminal__read</span> and <span class="mono">terminal__write</span> are refused, and the tool gets the ending only. <b>Open terminal</b> raises the surface as a viewer - take control there to type - and the ending hands the keyboard back to the agent. The keystrokes go to the PTY, not into the agent's turn; the shell may echo them, so a read after the hand-off can carry what was typed.</div>
+    <div class="tnote">one shared <b>HandoffCard</b> draws the terminal ask in the dock: the terminal mark, <b>&#9888; needs
+      you</b>, the title, the reason, the description, and <b>Open terminal</b>, <b>Done</b>, <b>Not now</b>. Once the
+      surface is live its live line replaces the description and the actions: <b>the terminal is open over the
+      window</b>. The agent is blind while the ask is parked: <span class="mono">terminal__read</span> and
+      <span class="mono">terminal__write</span> are refused, and the tool gets the ending only. <b>Open terminal</b>
+      raises the surface as a viewer - take control there to type - and the ending hands the keyboard back to the
+      agent. The keystrokes go to the PTY, not into the agent's turn; the shell may echo them, so a read after the
+      hand-off can carry what was typed.</div>
   </div>
 </div>
 </body>

@@ -11,2018 +11,501 @@
       rel="stylesheet"
     />
     <style>
-      /* The same token set the client ships (theme.ts) and the same class names
-     the page draws with (`client/src/assets/web.css`, the `.doc-page` block), so
-     this file and the page can be read side by side. The prose rules are
-     web-session.html's own block, repeated here because the viewer renders
-     markdown through the chat's exact renderer and Prose component. */
-      *,
-      *::before,
-      *::after {
-        box-sizing: border-box;
-        margin: 0;
-        padding: 0;
-      }
+      /* The same token set the client ships (theme.ts), the shared hand-off
+         shell's `.hf-*` classes and the document viewer's `.doc-*` section from
+         `client/src/assets/web.css`, plus the viewer's DESIGN_STYLE for the
+         d-* vocabulary, so this file and the page can be read side by side. The
+         prose rules are web-session.html's own block, repeated here because
+         the viewer renders markdown through the chat's exact renderer. */
+      *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
       :root {
-        --bg: #04050a;
-        --s1: #0d111a;
-        --s2: #141926;
-        --s3: #1b2130;
-        --line: #222a3c;
-        --text: #c9d1d9;
-        --muted: #8f98a8;
-        --dim: #788294;
-        --accent: #f47600;
-        --ok: #82c76b;
-        --bad: #e0683e;
-        --warn: #c9a13b;
-        --blue: #61a0e0;
-        --hot: #ffb058;
+        --bg: #04050a; --s1: #0d111a; --s2: #141926; --s3: #1b2130;
+        --line: #222a3c; --ctl: #516590;
+        --text: #c9d1d9; --muted: #8f98a8; --dim: #788294;
+        --accent: #f47600; --hot: #ffb058; --ok: #82c76b; --bad: #e0683e;
+        --warn: #c9a13b; --blue: #61a0e0; --teal: #4ec9c9; --violet: #b79ae0;
         --sel: #20140a;
-        --ctl: #516590;
         --ui: "Fira Code", system-ui, -apple-system, "Segoe UI", sans-serif;
         --mono: "Fira Code", ui-monospace, Menlo, monospace;
         --r: 10px;
-        --fs-prose: 15.5px;
-        --fs-base: 15.5px;
-        --fs-data: 14px;
-        --fs-label: 12.5px;
+        --fs-prose: 15.5px; --fs-base: 15.5px; --fs-data: 14px; --fs-label: 12.5px;
       }
-      html,
-      body {
-        height: 100%;
-      }
+      html, body { min-height: 100%; }
       body {
         background:
-          radial-gradient(
-            1100px 520px at 8% -12%,
-            rgba(244, 118, 0, 0.07),
-            transparent 60%
-          ),
-          radial-gradient(
-            900px 460px at 96% 108%,
-            rgba(91, 156, 248, 0.05),
-            transparent 62%
-          ),
+          radial-gradient(1100px 520px at 8% -12%, rgba(244, 118, 0, 0.07), transparent 60%),
+          radial-gradient(900px 460px at 96% 108%, rgba(91, 156, 248, 0.05), transparent 62%),
           var(--bg);
-        color: var(--text);
-        font-family: var(--ui);
-        font-size: 15.5px;
-        line-height: 1.5;
+        color: var(--text); font-family: var(--ui); font-size: 15.5px; line-height: 1.5;
         -webkit-font-smoothing: antialiased;
       }
+      .page { max-width: 1400px; margin: 0 auto; padding: 30px 22px 90px; }
+      h1 { font-size: 18px; font-weight: 500; margin-bottom: 6px; }
+      .sub { color: var(--dim); max-width: 98ch; margin-bottom: 8px; }
+      h2 { font-size: var(--fs-prose); font-weight: 500; margin: 44px 0 10px; }
+      h3.sec { font-size: 14px; font-weight: 500; margin: 24px 0 8px; color: var(--muted); }
+      .mono { font-family: var(--mono); } .dim { color: var(--dim); }
+      .legend { display: flex; flex-wrap: wrap; gap: 14px; font-family: var(--mono);
+        font-size: var(--fs-label); color: var(--dim); margin-top: 8px; }
+      .tile { border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+        background: linear-gradient(180deg, rgba(13,17,26,.65), rgba(4,5,10,.4));
+        padding: 12px 14px 14px; margin-top: 18px; }
+      .tcap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); margin-bottom: 10px; }
+      .tcap b { color: var(--text); font-weight: 400; }
+      .tnote { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 9px; }
+      .tnote b { color: var(--muted); font-weight: 400; }
+      .tcode { font-family: var(--mono); font-size: 12px; color: var(--muted); }
 
-      /* ---------- the viewer's column (web.css `.wrap` and `.doc-page`) ----------
-         The route fills the surface and is its own scroller; the one scrollbar
-         skin covers every part of it, the corner included, so no white block
-         shows at the bottom-right. */
-      .wrap {
-        padding: 30px 40px 64px;
-      }
-      .doc-page {
-        max-width: none;
-        margin: 0;
-        height: 100dvh;
-        overflow-y: auto;
-        overflow-x: hidden;
-        scrollbar-gutter: stable;
-      }
-      .doc-page::-webkit-scrollbar {
-        width: 8px;
-        cursor: pointer;
-      }
-      .doc-page::-webkit-scrollbar-track {
-        background: transparent;
-        cursor: pointer;
-      }
-      .doc-page::-webkit-scrollbar-corner {
-        background: transparent;
-        cursor: pointer;
-      }
-      .doc-page::-webkit-scrollbar-thumb {
-        background: var(--s3);
-        border-radius: 99px;
-        cursor: pointer;
-      }
-      .doc-page::-webkit-scrollbar-thumb:hover {
-        background: var(--line);
-      }
-      .doc-page::-webkit-scrollbar-thumb:active {
-        background: var(--muted);
-      }
-      /* the sheet is a wide centred page that uses the space; the page
-         background stays the window's and prose runs the sheet's width */
-      .doc-body {
-        max-width: 1400px;
-        margin-inline: auto;
-        container-type: inline-size;
-        background: var(--s1);
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        padding: 46px 48px 40px;
-      }
-      /* a readable markdown or text document: every top-level block is a
-         comment target with a `+` on its own line - the block or the `+`
-         under the pointer is marked, and the `+` comments on its line */
-      .doc-blocks {
-        font-size: var(--fs-base);
-      }
-      .doc-block {
-        position: relative;
-        border-radius: 6px;
-        cursor: pointer;
-        padding: 0 12px;
-        margin: 0 -12px;
-      }
-      .doc-block:hover,
-      .doc-block.target,
-      .doc-block:focus-within {
-        background: var(--s2);
-      }
-      /* the `+` is a plain mark in the margin, no chip: drawn on hover or
-         focus and always on a finger-driven surface */
-      .doc-add {
-        position: absolute;
-        left: -1.4rem;
-        top: 0.15rem;
-        width: 1.4rem;
-        height: 1.4rem;
-        display: grid;
-        place-items: center;
-        padding: 0;
-        border: 0;
-        background: none;
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: 16px;
-        line-height: 1;
-        cursor: pointer;
-        opacity: 0;
-        transition: color 120ms ease, opacity 120ms ease;
-      }
-      .doc-block:hover .doc-add,
-      .doc-block:focus-within .doc-add,
-      .doc-block.target .doc-add {
-        opacity: 1;
-      }
-      .doc-add:hover {
-        color: var(--text);
-      }
-      .doc-block-body {
-        min-width: 0;
-      }
+      /* ============================================================
+         The shared hand-off shell: hf-* (client/src/handoff/)
+         ============================================================ */
+      .hf-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+        min-height: 44px; background: var(--s1); border-bottom: 1px solid var(--line); flex: none; }
+      .hf-kind { width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+        background: var(--s2); display: inline-grid; place-items: center; flex: none;
+        color: var(--muted); }
+      .hf-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+        stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+      .hf-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--text);
+        white-space: nowrap; }
+      .hf-sub { font-size: 13px; color: var(--muted); overflow: hidden;
+        text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+      .hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        border: 1px solid var(--ctl); border-radius: 8px; padding: 4px 11px;
+        min-height: 28px; background: var(--s3); color: var(--text);
+        font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
+      .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
+      .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+        font-weight: 500; }
+      .hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+      .hf-btn:disabled { opacity: .45; }
+      .hf-ask { border-top: 1px solid var(--line); background: var(--s2);
+        padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+      .hf-reason { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-data);
+        color: var(--text); line-height: 1.5; }
+      .hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
+        text-transform: uppercase; letter-spacing: .05em; flex: none; }
+      .hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
+        border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
+        font: inherit; font-size: 13.5px; }
+      .hf-field.typed { color: var(--text); }
+      .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
+        background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
+        flex: none; }
+      .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
+        stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+      .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
+        flex-wrap: wrap; }
+      .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
+      .hf-line.bad { color: var(--bad); }
+      .hf-hint { font-size: 12px; color: var(--dim); }
+      .hf-hint.warn { color: var(--warn); }
+
+      /* ============================================================
+         The document viewer's CSS (web.css: the doc section) and the
+         HTML overlay layer. Everything below mirrors the real selectors
+         and values.
+         ============================================================ */
+      .doc-shell { height: 812px; overflow: hidden; display: flex; flex-direction: column;
+        background: var(--s1); border: 1px solid var(--line); border-radius: 14px; }
+      .doc-shell.short { height: auto; min-height: 0; }
+      .doc-canvas { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden;
+        scrollbar-gutter: stable; background: var(--s1); }
+      .doc-canvas::-webkit-scrollbar { width: 8px; cursor: pointer; }
+      .doc-canvas::-webkit-scrollbar-track, .doc-canvas::-webkit-scrollbar-corner { background: transparent; }
+      .doc-canvas::-webkit-scrollbar-thumb { background: var(--s3); border-radius: 99px; }
+      .doc-canvas::-webkit-scrollbar-thumb:hover { background: var(--line); }
+      .doc-body { background: var(--s1); container-type: inline-size; }
+      .doc-canvas .doc-body { max-width: none; margin: 0; border: 0; border-radius: 0;
+        padding: 30px 38px 40px; }
+      .doc-canvas .doc-body.doc-blocks :is(p, li) { max-width: 72ch; }
+      .doc-body.doc-blocks h1 { font-size: 30px; line-height: 1.25; font-weight: 500;
+        letter-spacing: -0.01em; margin: 0 0 18px; }
+      .doc-body.doc-blocks h2 { font-size: 19px; font-weight: 500; letter-spacing: -0.005em;
+        margin: 38px 0 12px; padding-top: 22px; border-top: 1px solid var(--line); }
+      .doc-body.doc-blocks h3 { font-size: 16px; font-weight: 500; margin: 26px 0 8px; }
+      .doc-body.doc-blocks p, .doc-body.doc-blocks li { font-size: 15px; line-height: 1.72; }
+      .doc-body.doc-blocks blockquote { border-left: 3px solid var(--line); padding-left: 14px;
+        color: var(--muted); margin: 0 0 20px; }
+      .doc-body.doc-blocks pre { font-family: var(--mono); font-size: 13px; line-height: 1.6;
+        background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+        padding: 10px 12px; overflow-x: auto; margin: 10px 0 20px; }
+      .doc-body.doc-blocks table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+      .doc-body.doc-blocks th, .doc-body.doc-blocks td { border-bottom: 1px solid var(--line); padding: 7px 9px;
+        text-align: left; vertical-align: top; }
+      .doc-said { margin-top: 10vh; color: var(--muted); font-size: var(--fs-base);
+        text-align: center; }
+      .doc-empty { margin-top: 10vh; color: var(--dim); font-size: var(--fs-base);
+        text-align: center; }
+      .pending { color: var(--muted); text-align: center; margin-top: 10vh; }
+      .doc-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+        font-family: var(--mono); font-size: var(--fs-data); color: var(--text); line-height: 1.6; }
+      .doc-pdf { width: 100%; height: 78dvh; border: 1px solid var(--line);
+        border-radius: var(--r); background: var(--s1); }
+      .doc-shell.short .doc-pdf { height: 220px; }
+
+      /* markdown / text blocks (scoped so the rules stay off the designed host) */
+      .doc-blocks { font-size: var(--fs-base); }
+      .doc-block { position: relative; border-radius: 6px; cursor: pointer;
+        padding: 0 12px; margin: 0 -12px; }
+      .doc-block:hover, .doc-block.target, .doc-block:focus-within {
+        background: var(--s2); outline: none; }
+      .doc-add { position: absolute; left: -1.4rem; top: 0.15rem; width: 1.4rem;
+        height: 1.4rem; display: grid; place-items: center; padding: 0; border: 0;
+        background: none; color: var(--dim); font-family: var(--mono); font-size: 16px;
+        line-height: 1; cursor: pointer; opacity: 0; }
+      .doc-block:hover .doc-add, .doc-block:focus-within .doc-add, .doc-block.target .doc-add {
+        opacity: 1; }
+      .doc-block-body { min-width: 0; }
       .doc-block:has(> .doc-block-body > p) + .doc-block:has(> .doc-block-body > p)
-        > .doc-block-body
-        > p {
-        margin-top: 20px;
-      }
-      .doc-block:has(> .doc-block-body > hr)::before {
-        content: '';
-        position: absolute;
-        inset: -10px 0;
-        border-radius: 6px;
-      }
-      .doc-blocks > .doc-block:first-child > .doc-block-body > :first-child {
-        margin-top: 0;
-      }
-      .doc-blocks > .doc-block:not(:has(~ .doc-block)) > .doc-block-body > :last-child {
-        margin-bottom: 0;
-      }
-      /* The answer row sits in the sheet's column: one feedback box, the
-         requirement said under it, and the two answers beside the mic. */
-      .doc-exit {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 10px;
-        max-width: 1400px;
-        margin-inline: auto;
-        margin-top: 26px;
-        padding: 14px 48px 0;
-        border-top: 1px solid var(--line);
-      }
-      .doc-exitbox {
-        width: 100%;
-        min-height: 52px;
-        background: var(--bg);
-        color: var(--dim);
-        border: 1px solid var(--ctl);
-        border-radius: var(--r);
-        padding: 8px 10px;
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      .doc-hint {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-      }
-      .doc-hint.warn {
-        color: var(--warn);
-      }
-      /* A refusal in the answer row draws where the buttons are, left-aligned,
-         not centred 40px below them. */
-      .doc-exit .doc-said {
-        margin: 0;
-        text-align: left;
-      }
-      .rv-finishacts {
-        display: flex;
-        gap: 8px;
-        justify-content: flex-end;
-        align-items: center;
-      }
-      .doc-answer-btn {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        border-radius: 9px;
-        padding: 6px 12px;
-        cursor: pointer;
-        border: 1px solid var(--ctl);
-        background: var(--s1);
-        color: var(--muted);
-      }
-      .doc-answer-btn:not(:disabled):hover {
-        color: var(--text);
-        border-color: var(--text);
-      }
-      .doc-answer-btn:disabled {
-        color: var(--dim);
-        cursor: default;
-      }
-      /* a comment under the block its placed line lives in: every turn the
-         thread carries, with its acts on a line of their own */
-      .doc-note {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        margin: 4px 0 8px 2.2rem;
-        padding: 6px 10px;
-        background: var(--s1);
-        border-left: 2px solid var(--line);
-        border-radius: 0 var(--r) var(--r) 0;
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      .doc-note.doc-outdated {
-        border-left-color: var(--warn);
-      }
-      .doc-notehead {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        align-items: baseline;
-      }
-      .rv-who {
-        display: flex;
-        gap: 8px;
-        align-items: baseline;
-        color: var(--muted);
-        font-size: var(--fs-label);
-      }
-      .rv-nm {
-        color: var(--muted);
-      }
-      .rv-at {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-      }
-      .rv-a {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--muted);
-        border: 1px solid var(--ctl);
-        border-radius: 8px;
-        padding: 2px 9px;
-      }
-      .rv-acts {
-        display: flex;
-        gap: 8px;
-        margin-left: auto;
-      }
-      .doc-movedfrom {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--warn);
-      }
-      .doc-why {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-      }
-      .doc-cc {
-        color: var(--warn);
-        font-size: var(--fs-label);
-        font-family: var(--mono);
-      }
-      .doc-pending {
-        color: var(--muted);
-        font-size: var(--fs-base);
-        margin-top: 12vh;
-        text-align: center;
-      }
-      .doc-said {
-        color: var(--muted);
-        font-size: var(--fs-base);
-        text-align: center;
-        margin: 40px 0;
-      }
-      .doc-empty {
-        color: var(--dim);
-        font-size: var(--fs-base);
-        text-align: center;
-        margin: 40px 0;
-      }
-      .doc-text {
-        margin: 0;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        font-family: var(--mono);
-        font-size: var(--fs-data);
-        color: var(--text);
-        line-height: 1.6;
-      }
-      .doc-pdf {
-        width: 100%;
-        height: 420px;
-        border: 1px solid var(--line);
-        border-radius: var(--r);
-        background: var(--s1);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-      }
+        > .doc-block-body > p { margin-top: 20px; }
 
-      /* ---------- an HTML/SVG document: the sanitized shadow host ----------
-         The document renders sanitized inside a shadow root: a quiet notice
-         above when active content or a remote asset was removed, the host in
-         the main column, the comment rail beside it when the body is wide
-         enough, and the badges and doors overlaid in the body's coordinates.
-         At a wide sheet the main column reserves --doc-marker-gutter so the
-         markers hanging past a target's right edge stop at the column edge
-         and stay clear of the rail: 28px fine, 48px coarse; a no-rail layout
-         takes one full-width column and a 0 gutter. The host block below
-         copies the app style the shadow root carries (`--doc-*` mapped to
-         the app tokens), followed by the template's own CSS, so this file
-         draws the same document the viewer draws. */
-      .doc-html-body {
-        position: relative;
-        --doc-marker-gutter: 28px;
-      }
-      .doc-html-notice {
-        margin: 0 0 14px;
-        padding: 6px 10px;
-        border-left: 2px solid var(--warn);
-        background: var(--s2);
-        color: var(--muted);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-      }
-      .doc-html-layout {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: 20px;
-        align-items: start;
-      }
-      .doc-html-main {
-        min-width: 0;
-      }
+      /* comment cards, shared by markdown threads and HTML track/inline/panel cards */
+      .doc-note { display: flex; flex-direction: column; gap: 6px;
+        margin: 4px 0 8px 2.2rem; padding: 6px 10px; background: var(--s1);
+        border-left: 2px solid var(--line); border-radius: 0 var(--r) var(--r) 0;
+        font-family: var(--ui); font-size: var(--fs-base); }
+      .doc-note.doc-outdated { border-left-color: var(--warn); }
+      .doc-notehead { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+      .doc-movedfrom { font-family: var(--mono); font-size: var(--fs-label); color: var(--warn); }
+      .doc-why { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
+      .doc-who { color: var(--muted); font-size: var(--fs-label); }
+      .doc-where { color: var(--dim); font-family: var(--mono); font-size: var(--fs-label); }
+      .doc-note .prose { color: var(--text); }
+      .prose p { margin: 0 0 6px; font-size: var(--fs-base); line-height: 1.55; }
+      .prose p:last-child { margin-bottom: 0; }
+      .doc-cc { color: var(--warn); font-size: var(--fs-label); font-family: var(--mono); }
+      .rv-acts { display: flex; gap: 8px; margin-left: auto; }
+      .rv-a { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+        border: 1px solid var(--ctl); border-radius: 8px; padding: 2px 9px; background: none;
+        text-decoration: none; }
+      .rv-who { display: flex; gap: 8px; align-items: baseline; color: var(--muted);
+        font-size: var(--fs-label); }
+      .rv-nm { color: var(--muted); }
+      .rv-at { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
+      .rv-marker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+        border: 1px solid var(--line); border-radius: 10px; background: var(--s2);
+        padding: 8px 12px; font-size: 12.5px; color: var(--muted); width: 100%; text-align: left; }
+      .rv-mk { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+      .rv-mk-word { color: var(--ok); }
+      .rv-mk-first { color: var(--text); }
+      .rv-where { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+
+      .doc-compose { margin: 4px 0 10px 2.2rem; display: flex; flex-direction: column;
+        gap: 8px; position: relative; }
+      .doc-compose textarea, .doc-compose .box { width: 100%; min-height: 64px; resize: vertical;
+        background: var(--bg); color: var(--text); border: 1px solid var(--ctl);
+        border-radius: var(--r); padding: 8px 10px; font-family: var(--ui);
+        font-size: var(--fs-base); }
+      .doc-compose .box { min-height: 24px; color: var(--dim); }
+      .doc-compose-acts { display: flex; gap: 8px; justify-content: flex-end; }
+      .doc-compose-acts .mic { margin-left: auto; }
+      .mic { flex: none; width: 24px; height: 24px; display: grid; place-items: center;
+        color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; }
+      .mic .ic { width: 15px; height: 15px; display: block; }
+      .doc-comment-btn, .doc-cancel-btn { font-family: var(--mono); font-size: var(--fs-label);
+        border-radius: 9px; padding: 6px 12px; cursor: pointer; border: 1px solid var(--ctl);
+        background: var(--s1); color: var(--muted); }
+      .doc-comment-btn:disabled { color: var(--dim); cursor: default; }
+      .doc-stale { margin: 24px 0 8px; border-top: 1px solid var(--line); padding-top: 14px; }
+      .doc-stale h2 { font-size: var(--fs-label); font-weight: 400; color: var(--dim);
+        font-family: var(--mono); margin: 0 0 10px; padding: 0; border: 0; }
+      .doc-quoted { margin-left: 0; }
+      .doc-quote { width: 100%; font-family: var(--mono); font-size: var(--fs-label);
+        color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+        border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+      /* the bottom slot: deck, finish line, or the deep link's done row */
+      .doc-bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px;
+        border-top: 1px solid var(--line); background: var(--s2); flex: none; }
+      .doc-left { color: var(--ok); font-family: var(--ui); font-size: var(--fs-base);
+        margin: 0; padding: 10px 12px; border-top: 1px solid var(--line);
+        background: var(--s2); flex: none; }
+
+      /* HTML/SVG body, host, layout, track, markers, pill, composer, panels */
+      .doc-canvas .doc-body.doc-html-body { position: relative; padding: 0 0 0 0;
+        border: 0; border-radius: 0; --doc-marker-gutter: 38px; }
+      .doc-html-notice { margin: 0 0 14px; padding: 6px 10px;
+        border-left: 2px solid var(--warn); background: var(--s2); color: var(--muted);
+        font-family: var(--mono); font-size: var(--fs-label); }
+      .doc-html-layout { display: grid; grid-template-columns: minmax(0, 1fr);
+        gap: 20px; align-items: start; }
+      .doc-html-layout.wide { grid-template-columns: minmax(0, 1fr) 340px; }
+      .doc-html-main { position: relative; min-width: 0;
+        padding: 30px var(--doc-marker-gutter) 40px 38px; }
+      .doc-html-host { display: block; min-width: 0; }
+      .doc-html-overlay { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+      .doc-html-add { position: absolute; pointer-events: auto; transform: translateY(-50%);
+        width: 24px; height: 24px; display: grid; place-items: center; padding: 0;
+        border: 0; background: none; color: var(--dim); font-family: var(--mono);
+        font-size: 16px; line-height: 1; cursor: pointer; opacity: 0; }
+      .doc-html-add.is-active { opacity: 1; color: var(--text); }
+      .doc-html-scroll { position: absolute; pointer-events: auto; transform: translateY(-50%);
+        padding: 4px 8px; border: 1px solid var(--ctl); border-radius: 999px;
+        background: var(--s1); color: var(--text); font-family: var(--mono);
+        font-size: var(--fs-label); cursor: pointer; }
+      .doc-html-pill { position: absolute; pointer-events: auto; z-index: 7;
+        transform: translateY(-100%); display: inline-flex; align-items: center; gap: 5px;
+        padding: 4px 10px; border-radius: 8px; border: 1px solid var(--ctl);
+        background: var(--s3); color: var(--text); font-family: var(--mono);
+        font-size: var(--fs-label); white-space: nowrap; cursor: pointer;
+        box-shadow: 0 6px 18px rgb(0 0 0 / 0.35); }
+      .doc-html-pill .plus { color: var(--accent); }
+      .doc-html-compose { position: absolute; left: 38px; right: 38px; z-index: 6;
+        border: 1px solid var(--ctl); border-radius: 10px; background: var(--s1); padding: 10px; }
+      .doc-html-compose .doc-compose { margin: 0; }
+      .doc-inline-layer { position: absolute; inset: 0; pointer-events: none; }
+      .doc-track-card { position: absolute; left: 20px; right: 16px; }
+      .doc-inline-card { position: absolute; left: 38px; right: 38px; pointer-events: auto; }
+      .doc-html-track { display: none; }
+      .doc-html-layout.wide .doc-html-track { display: block; position: relative;
+        border-left: 1px solid var(--line); padding: 30px 16px 40px 20px; }
+      .doc-html-panel { display: flex; flex-direction: column; gap: 8px; overflow-y: auto;
+        max-height: 70dvh; padding: 12px 16px; background: var(--s1);
+        border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
+        box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3); }
+      .doc-html-track .doc-note, .doc-inline-layer .doc-note, .doc-html-panel .doc-note {
+        margin: 0; }
+      .doc-html-card { cursor: pointer; }
+      .doc-note.doc-html-card-hidden, .doc-html-resolved.doc-html-card-hidden .rv-marker {
+        border-left-style: dashed; border-left-color: var(--dim); }
+      .doc-html-card.is-active, .doc-html-resolved.is-active {
+        border-left-color: var(--accent); background: var(--s2); }
+
+      /* The d-* design layer: DESIGN_STYLE from client/src/doc/html.ts, copied
+         verbatim, and the app style's token map on the host (the app injects
+         APP_STYLE then DESIGN_STYLE then author CSS into the shadow root). */
       .doc-html-host {
-        display: block;
-        min-width: 0;
-        contain: layout paint;
-        background: var(--s1);
-        color: var(--text);
-        --doc-text: var(--text);
-        --doc-muted: var(--muted);
-        --doc-line: var(--line);
-        --doc-accent: var(--accent);
-        --doc-bg: var(--s1);
+        --doc-text: var(--text); --doc-muted: var(--muted); --doc-line: var(--line);
+        --doc-accent: var(--accent); --doc-bg: var(--s1); --doc-s2: var(--s2);
+        --doc-s3: var(--s3); --doc-ctl: var(--ctl); --doc-dim: var(--dim);
+        --doc-ok: var(--ok); --doc-warn: var(--warn); --doc-bad: var(--bad);
+        --doc-blue: var(--blue); --doc-teal: var(--teal); --doc-violet: var(--violet);
+        color: var(--doc-text); background: var(--doc-bg);
         font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-        font-size: 15px;
-        line-height: 1.55;
-        overflow-wrap: anywhere;
-      }
-      .doc-html-host *,
-      .doc-html-host *::before,
-      .doc-html-host *::after {
-        box-sizing: border-box;
-      }
-      .doc-html-host svg,
-      .doc-html-host img,
-      .doc-html-host pre,
-      .doc-html-host table {
-        max-width: 100%;
-      }
-      .doc-html-host [data-forge-active] {
-        outline: 2px solid var(--doc-accent);
-        outline-offset: 2px;
-      }
-      .doc-html-host .doc {
-        max-width: 860px;
-        margin: 0 auto;
-        padding: 28px 24px 48px;
-        color: var(--doc-text);
-        background: var(--doc-bg);
-      }
-      .doc-html-host .doc-head {
-        margin-bottom: 24px;
-      }
-      .doc-html-host .meta {
-        margin: 0 0 6px;
-        color: var(--doc-muted);
-        font-size: 13px;
-      }
-      .doc-html-host .doc h1 {
-        margin: 0 0 8px;
-        font-size: 28px;
-        line-height: 1.2;
-        font-weight: 650;
-      }
-      .doc-html-host .doc h2 {
-        margin: 0 0 10px;
-        padding-top: 0;
-        border-top: 0;
-        font-size: 19px;
-        line-height: 1.3;
-        font-weight: 620;
-        letter-spacing: 0;
-      }
-      .doc-html-host .doc p {
-        margin: 0 0 10px;
-        font-size: 15px;
-        line-height: 1.55;
-      }
-      .doc-html-host .lede {
-        margin: 0;
-        color: var(--doc-muted);
-      }
-      .doc-html-host .doc section {
-        margin-top: 28px;
-      }
-      .doc-html-host .tldr {
-        padding: 16px 18px;
-        border: 1px solid var(--doc-line);
-        border-left: 4px solid var(--doc-accent);
-        border-radius: 8px;
-        background: var(--doc-bg);
-      }
-      .doc-html-host .tldr h2 {
-        margin-bottom: 8px;
-        font-size: 14px;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-        color: var(--doc-accent);
-      }
-      .doc-html-host .tldr p {
-        margin: 0 0 6px;
-      }
-      .doc-html-host .tldr table {
-        margin-top: 12px;
-      }
-      .doc-html-host table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 14px;
-      }
-      .doc-html-host th,
-      .doc-html-host td {
-        padding: 8px 10px;
-        border: 1px solid var(--doc-line);
-        text-align: left;
-        vertical-align: top;
-      }
-      .doc-html-host thead th {
-        background: var(--doc-line);
-        color: var(--doc-text);
-        font-weight: 620;
-      }
-      .doc-html-host tbody th {
-        font-weight: 600;
-      }
-      .doc-html-host figure {
-        margin: 16px 0 0;
-      }
-      .doc-html-host .diagram {
-        padding: 14px;
-        border: 1px solid var(--doc-line);
-        border-radius: 8px;
-        background: var(--doc-bg);
-      }
-      .doc-html-host .diagram svg {
-        display: block;
-        width: 100%;
-        height: auto;
-        max-width: 100%;
-      }
-      .doc-html-host .diagram text {
-        fill: var(--doc-text);
-        font-size: 13px;
-      }
-      .doc-html-host .diagram .node {
-        fill: var(--doc-bg);
-        stroke: var(--doc-muted);
-        stroke-width: 1.5;
-      }
-      .doc-html-host .diagram .node-accent {
-        fill: var(--doc-bg);
-        stroke: var(--doc-accent);
-        stroke-width: 1.5;
-      }
-      .doc-html-host .diagram .arrow {
-        fill: none;
-        stroke: var(--doc-muted);
-        stroke-width: 1.5;
-        stroke-linecap: round;
-        stroke-linejoin: round;
-      }
-      .doc-html-host .diagram .arrow-head {
-        fill: var(--doc-muted);
-      }
-      .doc-html-host .diagram .label {
-        fill: var(--doc-muted);
-        font-size: 11px;
-      }
-      .doc-html-host figcaption {
-        margin: 8px 0;
-        color: var(--doc-muted);
-        font-size: 13px;
-      }
-      .doc-html-host ul {
-        margin: 0 0 12px;
-        padding-left: 20px;
-      }
-      .doc-html-host li {
-        margin-bottom: 4px;
-      }
-      .doc-html-host details {
-        margin-top: 14px;
-        padding: 10px 12px;
-        border: 1px solid var(--doc-line);
-        border-radius: 8px;
-      }
-      .doc-html-host summary {
-        cursor: pointer;
-        font-weight: 600;
-      }
-      .doc-html-host code {
-        padding: 1px 4px;
-        border-radius: 4px;
-        background: var(--doc-line);
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 13px;
-      }
-      .doc-html-host a {
-        color: var(--doc-accent);
-      }
-      .doc-html-rail {
-        display: none;
-      }
-      .doc-html-overlay {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        z-index: 5;
-      }
-      .doc-html-badge {
-        position: absolute;
-        pointer-events: auto;
-        transform: translateY(-50%);
-        min-width: 24px;
-        min-height: 24px;
-        height: 24px;
-        padding: 0 5px;
-        display: inline-grid;
-        place-items: center;
-        border: 1px solid var(--accent);
-        border-radius: 999px;
-        background: var(--s1);
-        color: var(--text);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        line-height: 1;
-        cursor: pointer;
-      }
-      .doc-html-badge.is-active {
-        background: var(--accent);
-        color: var(--s1);
-      }
-      .doc-html-add {
-        position: absolute;
-        pointer-events: auto;
-        transform: translateY(-50%);
-        width: 24px;
-        height: 24px;
-        display: grid;
-        place-items: center;
-        padding: 0;
-        border: 0;
-        background: none;
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: 16px;
-        line-height: 1;
-        cursor: pointer;
-        opacity: 0;
-        transition:
-          color 120ms ease,
-          opacity 120ms ease;
-      }
-      .doc-html-add.is-active,
-      .doc-html-add:hover,
-      .doc-html-add:focus-visible {
-        opacity: 1;
-      }
-      .doc-html-add:hover,
-      .doc-html-add:focus-visible {
-        color: var(--text);
-      }
-      .doc-html-scroll {
-        position: absolute;
-        pointer-events: auto;
-        transform: translateY(-50%);
-        padding: 4px 8px;
-        border: 1px solid var(--ctl);
-        border-radius: 999px;
-        background: var(--s1);
-        color: var(--text);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        cursor: pointer;
-      }
-      .doc-html-comments {
-        position: fixed;
-        right: 16px;
-        bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-        z-index: 39;
-        padding: 8px 14px;
-        border: 1px solid var(--ctl);
-        border-radius: 999px;
-        background: var(--s1);
-        color: var(--text);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        cursor: pointer;
-      }
-      .doc-html-panel {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 0;
-        z-index: 40;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        max-height: 70dvh;
-        overflow-y: auto;
-        padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
-        background: var(--s1);
-        border-top: 1px solid var(--line);
-        border-radius: 14px 14px 0 0;
-        box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3);
-      }
-      .doc-html-panel .doc-note,
-      .doc-html-rail .doc-note {
-        margin-left: 0;
-      }
-      .doc-html-card {
-        cursor: pointer;
-      }
-      /* A card whose target sits inside a closed fold keeps its rail place
-         with a dashed muted left edge, so the hidden state is drawn and not
-         only named in the label. */
-      .doc-page .doc-note.doc-html-card-hidden,
-      .doc-page .doc-html-resolved.doc-html-card-hidden .rv-marker {
-        border-left-style: dashed;
-        border-left-color: var(--dim);
-      }
-      .doc-html-card.is-active {
-        border-left-color: var(--accent);
-        background: var(--s2);
-      }
-      .doc-html-main .doc-html-compose {
-        margin: 12px 0 0;
-      }
-      .doc-html-compose {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .doc-html-compose .box {
-        width: 100%;
-        min-height: 44px;
-        background: var(--bg);
-        color: var(--muted);
-        border: 1px solid var(--ctl);
-        border-radius: var(--r);
-        padding: 8px 10px;
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      .doc-html-compose .doc-compose-acts {
-        display: flex;
-        gap: 8px;
-        justify-content: flex-end;
-        align-items: center;
-      }
-      .doc-who {
-        color: var(--muted);
-        font-size: var(--fs-label);
-      }
-      .doc-where {
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-      }
-      .doc-comment-btn,
-      .doc-cancel-btn,
-      .doc-finish-btn {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        border-radius: 9px;
-        padding: 6px 12px;
-        border: 1px solid var(--ctl);
-        background: var(--s1);
-        color: var(--muted);
-        cursor: pointer;
-      }
-      .doc-comment-btn {
-        color: var(--text);
-        border-color: var(--text);
-      }
-      /* The wide sheet layout breaks on the body's own container query, not
-         the window, exactly as web.css's `@container (min-width: 1100px)`
-         does: at a 430 window the body's content box is below 1100, so the
-         layout stays one column and the rail is hidden. At the wide
-         breakpoint the main column reserves the marker gutter (28px fine,
-         48px coarse) while the rail is mounted; a layout with no rail takes
-         one full-width column and gives the gutter back. */
-      @container (min-width: 1100px) {
-        .doc-page .doc-html-layout {
-          grid-template-columns: minmax(0, 1fr) 320px;
-        }
-        /* The markers sit 4px outside a target's right edge; the main column
-           reserves that gutter so a full-width target's door and badge stop
-           at the column edge and the grid gap keeps them clear of the rail. */
-        .doc-page .doc-html-main {
-          padding-right: var(--doc-marker-gutter);
-        }
-        .doc-page .doc-html-layout.no-rail {
-          grid-template-columns: minmax(0, 1fr);
-        }
-        .doc-page .doc-html-layout.no-rail .doc-html-main {
-          padding-right: 0;
-        }
-        .doc-page .doc-html-rail {
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-          position: sticky;
-          top: 16px;
-          max-height: calc(100dvh - 32px);
-          overflow-y: auto;
-        }
-        .doc-page .doc-html-comments {
-          display: none;
-        }
-      }
-      @media (pointer: coarse) {
-        /* The HTML markers join the 44px floor; the `+` and `scroll` doors
-           are drawn always for a finger. The badge's inline top is 28px below
-           the + door's; 44px boxes on that drop would overlap, so it steps
-           20px further down (centres 48px apart). The coarse markers are 44px
-           wide, so the wide main column reserves a wider gutter (4px gap +
-           44px marker) to keep them off the rail. */
-        .doc-page .doc-body.doc-html-body {
-          --doc-marker-gutter: 48px;
-        }
-        .doc-html-add,
-        .doc-html-badge,
-        .doc-html-scroll,
-        .doc-html-comments {
-          min-height: 44px;
-          min-width: 44px;
-        }
-        .doc-html-add,
-        .doc-html-scroll {
-          width: 44px;
-          height: 44px;
-          opacity: 1;
-        }
-        .doc-html-badge {
-          transform: translateY(calc(-50% + 20px));
-        }
-      }
-      /* The states strip draws the same pieces as specimens. */
-      .strip .doc-html-panel {
-        position: relative;
-        left: auto;
-        right: auto;
-        bottom: auto;
-        max-height: none;
-        border-radius: var(--r);
-        margin-top: 10px;
-        box-shadow: none;
-      }
-      .strip .doc-html-comments {
-        position: static;
-        display: block;
-        margin: 8px 0 0 auto;
-      }
-      /* Each specimen's doors sit on their targets: the frame is the overlay's
-         positioning context, as the body is in the live page. */
-      .strip .spec-frame {
-        position: relative;
-      }
-      /* A standalone SVG fills the live host: the doc-body's 1400px sheet
-         less its 2px border, 96px padding, 20px gap, 320px rail and 28px
-         marker gutter is 934px. */
-      .strip .doc-html-host .diagram {
-        max-width: 934px;
-      }
-      .strip .doc-html-add {
-        opacity: 1;
-      }
-      .strip .doc-html-rail {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        position: static;
-        max-height: none;
-        overflow: visible;
-      }
-      .strip .doc-html-panel .doc-note,
-      .strip .doc-html-rail .doc-note {
-        margin-left: 0;
-      }
-      .strip .doc-html-host .doc {
-        padding: 12px 4px;
-      }
-      .strip .wide-pre {
-        white-space: pre;
-      }
-      .strip .doc-answers .doc-said {
-        margin: 0;
-        text-align: left;
-      }
-      .narrow-demo {
-        max-width: 430px;
-        margin: 0 auto;
-        padding: 10px;
-        border: 1px solid var(--line);
-        border-radius: var(--r);
-        background: var(--bg);
-      }
-      .doc-stale {
-        margin: 24px 0 8px;
-        border-top: 1px solid var(--line);
-        padding-top: 14px;
-      }
-      .doc-stale h2 {
-        margin-bottom: 10px;
-        font-size: var(--fs-label);
-        font-weight: 400;
-        color: var(--dim);
-        font-family: var(--mono);
-      }
-      .doc-demo-head {
-        max-width: 1400px;
-        margin: 40px auto 14px;
-        font-size: var(--fs-label);
-        font-weight: 400;
-        color: var(--dim);
-        font-family: var(--mono);
-      }
+        font-size: 15px; line-height: 1.55; overflow-wrap: anywhere;
+      }
+      .doc-html-host svg, .doc-html-host img, .doc-html-host pre, .doc-html-host table {
+        max-width: 100%; }
+      .doc-html-host [data-forge-active] { outline: 2px solid var(--doc-accent);
+        outline-offset: 2px; }
+      .d-doc { color: var(--doc-text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+      .d-doc h1 { font-size: 29px; line-height: 1.18; font-weight: 500; letter-spacing: -0.015em; margin: 0 0 10px; }
+      .d-doc h2 { font-size: 19px; line-height: 1.25; font-weight: 500; margin: 0 0 6px; }
+      .d-doc h3 { font-size: 15.5px; font-weight: 500; margin: 18px 0 6px; }
+      .d-doc p, .d-doc li { max-width: 72ch; }
+      .d-doc p { margin: 0 0 10px; }
+      .d-doc a { color: var(--doc-accent); }
+      .d-doc code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+      .d-doc header { padding-bottom: 16px; border-bottom: 1px solid var(--doc-line); }
+      .d-kicker { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--doc-accent); margin: 0 0 8px; }
+      .d-lede { font-size: 15.5px; line-height: 1.55; color: var(--doc-muted); margin: 0 0 12px; }
+      .d-meta { display: flex; gap: 8px; flex-wrap: wrap; }
+      .d-pill { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--doc-line); background: var(--doc-s2); color: var(--doc-muted); }
+      .d-pill.on { border-color: var(--doc-accent); color: var(--doc-text); }
+      .d-eyebrow { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--doc-dim); margin: 0 0 8px; font-weight: 400; }
+      .d-tldr { margin-top: 20px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; padding: 16px 18px; border: 1px solid var(--doc-line); border-left: 3px solid var(--doc-accent); border-radius: 0 10px 10px 0; background: var(--doc-s2); }
+      .d-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; align-content: start; margin: 0; }
+      .d-facts dt { color: var(--doc-dim); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+      .d-facts dd { margin: 0; }
+      .d-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; }
+      .d-kpi { display: block; border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); padding: 11px 13px; }
+      .d-kpi .n { display: block; font-size: 25px; line-height: 1.1; font-weight: 500; }
+      .d-kpi .l { display: block; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--doc-muted); margin-top: 4px; line-height: 1.4; }
+      .d-section { margin-top: 30px; padding-top: 20px; border-top: 1px solid var(--doc-line); }
+      .d-claim { color: var(--doc-muted); max-width: 70ch; margin: 0 0 12px; }
+      .d-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+      .d-callout { display: flex; flex-direction: column; gap: 3px; margin: 12px 0; padding: 11px 13px; border: 1px solid var(--doc-line); border-left: 3px solid var(--doc-blue); border-radius: 0 10px 10px 0; background: var(--doc-s2); }
+      .d-callout .k { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--doc-blue); }
+      .d-callout.warn { border-left-color: var(--doc-warn); }
+      .d-callout.warn .k { color: var(--doc-warn); }
+      .d-callout.decision { border-left-color: var(--doc-accent); }
+      .d-callout.decision .k { color: var(--doc-accent); }
+      .d-callout.ok { border-left-color: var(--doc-ok); }
+      .d-callout.ok .k { color: var(--doc-ok); }
+      .d-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 8px 0 12px; }
+      .d-step { border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); padding: 11px 12px; }
+      .d-step .n { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: var(--doc-accent); }
+      .d-step .t { font-weight: 500; margin: 3px 0; }
+      .d-step p { font-size: 12.5px; color: var(--doc-muted); margin: 0; line-height: 1.5; max-width: none; }
+      .d-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 4px; }
+      .d-table th { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--doc-dim); font-weight: 400; text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--doc-line); }
+      .d-table td { padding: 8px 9px; border-bottom: 1px solid var(--doc-line); vertical-align: top; line-height: 1.5; }
+      .d-figure { margin: 10px 0 12px; padding: 12px; border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); }
+      .d-figure svg { display: block; width: 100%; height: auto; }
+      .d-code { margin: 8px 0 4px; padding: 11px 13px; border: 1px solid var(--doc-line); border-radius: 8px; background: var(--doc-bg); font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .d-tag { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--doc-muted); border: 1px solid var(--doc-line); border-radius: 5px; padding: 0 5px; background: var(--doc-s2); }
+      .d-node { fill: var(--doc-bg); stroke: var(--doc-ctl); stroke-width: 1.4; }
+      .d-node-a { fill: var(--doc-bg); stroke: var(--doc-accent); stroke-width: 1.4; }
+      .d-arrow { fill: none; stroke: var(--doc-dim); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+      .d-arrow-head { fill: var(--doc-dim); }
+      .d-text { fill: var(--doc-text); font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
+      .d-label { fill: var(--doc-muted); font-size: 11.5px; }
+      .d-doc details { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--doc-line);
+        border-radius: 8px; background: var(--doc-bg); }
+      .d-doc summary { cursor: pointer; font-size: 13.5px; color: var(--doc-muted); }
+      .c-mark { background: color-mix(in srgb, var(--accent) 30%, transparent);
+        color: var(--text); border-radius: 3px; padding: 0 2px; }
 
-      /* prose, as web-session.html draws it */
-      .prose p + p {
-        margin-top: 20px;
-      }
-      .prose ul,
-      .prose ol {
-        padding-left: 22px;
-        margin: 20px 0;
-        list-style-position: outside;
-      }
-      .prose ol {
-        padding-left: 3.2em;
-      }
-      .prose li + li {
-        margin-top: 4px;
-      }
-      .prose code {
-        font-family: var(--mono);
-        font-size: 0.87em;
-        color: var(--muted);
-        background: var(--s2);
-        border: 1px solid var(--line);
-        border-radius: 5px;
-        padding: 1px 5px;
-      }
-      .prose h1,
-      .prose h2,
-      .prose h3,
-      .prose h4,
-      .prose h5,
-      .prose h6 {
-        font-size: var(--fs-prose);
-        font-weight: 500;
-        margin: 20px 0;
-      }
-      .prose strong {
-        font-weight: 500;
-      }
-      .prose a {
-        color: var(--blue);
-      }
-      .prose {
-        overflow-wrap: anywhere;
-      }
-      .prose blockquote {
-        border-left: 2px solid var(--line);
-        color: var(--muted);
-        padding: 2px 0 2px 12px;
-        margin: 20px 0;
-      }
-      .prose table {
-        border-collapse: collapse;
-        margin: 20px 0;
-      }
-      .prose th,
-      .prose td {
-        text-align: left;
-        padding: 2px 12px 2px 0;
-      }
-      .prose td {
-        overflow-wrap: break-word;
-      }
-      .prose th {
-        color: var(--muted);
-        font-weight: 500;
-        overflow-wrap: normal;
-        border-bottom: 1px solid var(--line);
-      }
-      /* A prose table too wide for the column stacks, as the terminal stacks
-         it: one field per line, each cell labelled with its heading. */
-      @container (max-width: 760px) {
-        .doc-block table,
-        .doc-block thead,
-        .doc-block tbody,
-        .doc-block tr,
-        .doc-block th,
-        .doc-block td {
-          display: block;
-        }
-        .doc-block table:has(tbody tr) thead {
-          display: none;
-        }
-        .doc-block tr {
-          padding: 10px 0;
-        }
-        .doc-block tr + tr {
-          border-top: 1px solid var(--line);
-        }
-        .doc-block td[data-label]::before {
-          content: attr(data-label);
-          display: block;
-          color: var(--muted);
-          font-size: var(--fs-label);
-        }
-      }
-      /* a list or quote renders one target per child: its wrapper's margins
-         must not space the targets apart */
-      .doc-block :is(ul, ol, blockquote) {
-        margin-block: 0;
-      }
-      .doc-block:has(> .doc-block-body > :is(ul, ol, blockquote)) {
-        padding-block: 2px;
-      }
-      .prose hr {
-        border: 0;
-        height: 1px;
-        background: var(--line);
-        margin: 20px 0;
-      }
-      /* The sheet's own reading scale. In web.css these win by specificity
-         (`.doc-page .doc-body h2` over `.prose h2`); here both are equal, so
-         their place after the prose block is what carries the override. */
-      .doc-body h1 {
-        font-size: 30px;
-        line-height: 1.25;
-        font-weight: 500;
-        letter-spacing: -0.01em;
-        margin: 0 0 18px;
-      }
-      .doc-body h2 {
-        font-size: 19px;
-        font-weight: 500;
-        letter-spacing: -0.005em;
-        margin: 38px 0 12px;
-        padding-top: 22px;
-        border-top: 1px solid var(--line);
-      }
-      .doc-body h3 {
-        font-size: 16px;
-        font-weight: 500;
-        margin: 26px 0 8px;
-      }
-      .doc-body p,
-      .doc-body li {
-        font-size: 15px;
-        line-height: 1.72;
-      }
-      .prose .code {
-        margin: 20px 0;
-        background: var(--s1);
-        border: 1px solid var(--line);
-        border-radius: var(--r);
-        padding: 12px 14px;
-        font-family: var(--mono);
-        font-size: var(--fs-data);
-        overflow-wrap: anywhere;
-      }
-      .prose .code .head {
-        color: var(--dim);
-        font-size: var(--fs-label);
-        margin-bottom: 6px;
-      }
+      /* Narrow shell (430) and the comments list. */
+      .phone { width: 430px; max-width: 100%; }
+      .phone .doc-shell { height: auto; }
+      .phone .doc-canvas { overflow: visible; }
+      .phone .doc-canvas .doc-body { padding: 28px 20px 30px; }
+      .phone .doc-canvas .doc-html-main { padding: 24px 56px 30px 20px; }
+      .phone .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
+      .phone .hf-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+      .phone .hf-sub { flex-basis: 100%; order: 8; }
+      .phone .hf-acts { margin-left: 0; flex-basis: 100%; order: 10; flex-wrap: wrap; }
+      .phone .hf-field { flex-basis: 100%; }
+      .phone .hf-acts-row { margin-left: 0; width: 100%; }
+      .phone .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
+      .phone .hf-bar .hf-btn { flex: none; }
+      .phone .hf-mic { width: 44px; height: 44px; }
+      .doc-inline-flow { margin: 8px 0 16px; display: flex; flex-direction: column; gap: 8px; }
+      .doc-inline-flow .doc-note { margin: 0; }
+      .state { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+      .state:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
+      .state .cap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+        margin-bottom: 8px; }
+      .state .cap b { color: var(--text); font-weight: 400; }
+      .stack { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+      .spec-frame { position: relative; border: 1px solid var(--line); border-radius: 10px;
+        padding: 14px; background: var(--s1); }
+      .mini-doc { position: relative; background: var(--s1); border: 1px solid var(--line);
+        border-radius: 10px; padding: 18px 20px; min-height: 90px; }
+      .mini-doc .doc-html-overlay { position: absolute; inset: 0; pointer-events: none; }
+      .mini-doc .doc-html-compose { left: 20px; right: 20px; }
+      .vocab { width: 100%; border-collapse: collapse; font-size: 13px; }
+      .vocab th { font-family: var(--mono); font-size: 10.5px; letter-spacing: .05em;
+        text-transform: uppercase; color: var(--dim); font-weight: 400; text-align: left;
+        padding: 7px 9px; border-bottom: 1px solid var(--line); }
+      .vocab td { padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+      .vocab tr:last-child td { border-bottom: 0; }
+      .vocab code { font-family: var(--mono); font-size: 12px; color: var(--accent); }
 
-      /* the states below the measure, each in its own frame */
-      .strip {
-        max-width: none;
-        margin: 40px 0 0;
-        padding-top: 18px;
-        border-top: 1px solid var(--line);
-      }
-      .strip h2 {
-        font-size: var(--fs-label);
-        color: var(--dim);
-        font-weight: 400;
-        font-family: var(--mono);
-        margin-bottom: 14px;
-      }
-      .strip .state {
-        border: 1px dashed var(--line);
-        border-radius: var(--r);
-        padding: 18px 16px;
-        margin-bottom: 12px;
-      }
-      .strip .state .cap {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-        margin-bottom: 8px;
-      }
-      .strip .doc-blocks {
-        font-size: var(--fs-base);
-      }
-      .strip .doc-block {
-        position: relative;
-        border-radius: 6px;
-        padding: 0 10px;
-        margin: 0 -10px;
-        display: block;
-      }
-      .strip .doc-block.target {
-        background: var(--s2);
-      }
-      .strip .doc-block h1 {
-        font-size: calc(var(--fs-base) * 1.6);
-        margin: 6px 0;
-        font-weight: 500;
-      }
-      .strip .doc-block p {
-        margin: 8px 0;
-        line-height: 1.55;
-      }
-      .strip .doc-note {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        margin: 4px 0 8px 2.2rem;
-        padding: 6px 10px;
-        background: var(--s1);
-        border-left: 2px solid var(--line);
-        border-radius: 0 var(--r) var(--r) 0;
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      .strip .doc-note.doc-outdated {
-        border-left-color: var(--warn);
-      }
-      .strip .doc-notehead {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        align-items: baseline;
-      }
-      .strip .doc-why {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-      }
-      .strip .doc-movedfrom {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--warn);
-      }
-      .strip .doc-who {
-        color: var(--muted);
-        font-size: var(--fs-label);
-      }
-      .strip .doc-where {
-        color: var(--dim);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-      }
-      .strip .doc-cc {
-        color: var(--warn);
-        font-size: var(--fs-label);
-        font-family: var(--mono);
-      }
-      .strip .doc-compose {
-        margin: 4px 0 10px 2.2rem;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .strip .doc-compose .box,
-      .strip .doc-exitbox {
-        width: 100%;
-        min-height: 44px;
-        background: var(--bg);
-        color: var(--muted);
-        border: 1px solid var(--ctl);
-        border-radius: var(--r);
-        padding: 8px 10px;
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      .strip .doc-compose-acts,
-      .strip .doc-answeracts {
-        display: flex;
-        gap: 8px;
-        justify-content: flex-end;
-      }
-      .strip .doc-answers {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-      .strip .doc-comment-btn,
-      .strip .doc-cancel-btn,
-      .strip .doc-finish-btn,
-      .strip .doc-answer-btn {
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        border-radius: 9px;
-        padding: 6px 12px;
-        border: 1px solid var(--ctl);
-        background: var(--s1);
-        color: var(--muted);
-      }
-      .strip .doc-comment-btn {
-        color: var(--text);
-        border-color: var(--text);
-      }
-      .strip .doc-stale {
-        margin: 16px 0 8px;
-        border-top: 1px solid var(--line);
-        padding-top: 12px;
-      }
-      .strip .doc-stale :is(h2, h3) {
-        font-size: var(--fs-label);
-        font-weight: 400;
-        color: var(--dim);
-        font-family: var(--mono);
-        margin-bottom: 10px;
-      }
-      .strip .doc-quoted {
-        margin-left: 0;
-      }
-      .strip .doc-quote {
-        width: 100%;
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--muted);
-        background: var(--bg);
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        padding: 6px 8px;
-        white-space: pre-wrap;
-      }
-      .strip .doc-finish {
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-      }
-      .strip .doc-left {
-        color: var(--ok);
-        font-family: var(--ui);
-        font-size: var(--fs-base);
-      }
-      /* A resolved thread collapsed to one line, the shared marker every
-         surface draws (`ResolvedMarker.svelte`, web.css `.rv-marker`). */
-      .rv-marker {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        margin: 0;
-        max-width: 100%;
-        min-width: 0;
-        box-sizing: border-box;
-        padding: 5px 10px;
-        border: 1px solid var(--ctl);
-        border-radius: 8px;
-        background: var(--s1);
-        font-family: var(--mono);
-        font-size: var(--fs-label);
-        color: var(--dim);
-      }
-      .rv-mk-word {
-        color: var(--muted);
-        flex: none;
-      }
-      .rv-mk-first {
-        flex: 1 1 auto;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .rv-mk {
-        width: 10px;
-        height: 10px;
-        flex: 0 0 10px;
-      }
-      .rv-mk.resolved {
-        border-radius: 50%;
-        background: var(--ok);
-      }
-      .rv-where {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .strip .doc-answer-btn:disabled {
-        color: var(--dim);
-        cursor: default;
-      }
-      /* The phone's page rules, copied from web.css: the sheet keeps its
-         padding, the `+` moves inside it, and the answer row aligns to it. */
       @media (max-width: 760px) {
-        .wrap {
-          padding: 18px 16px 56px;
-        }
-        .doc-body {
-          padding: 28px 20px 30px;
-        }
-        /* The overlay markers sit 4px past their target's right edge; the
-           sheet reserves that gutter so the body stays unclipped on a phone. */
-        .doc-body.doc-html-body:has(> .doc-html-overlay) {
-          padding-right: 56px;
-        }
-        .doc-exit {
-          padding-inline: 20px;
-        }
-        .doc-block {
-          padding-left: 2.1rem;
-          margin-left: 0;
-        }
-        .doc-add {
-          left: 0;
-        }
-      }
-      @media (pointer: coarse) and (max-width: 760px) {
-        .doc-block {
-          padding-left: 3rem;
-        }
-        .doc-add {
-          width: 44px;
-          height: 44px;
-          left: 0;
-          top: 0.1rem;
-        }
+        .d-tldr, .d-cols { grid-template-columns: minmax(0, 1fr); }
+        .d-kpis, .d-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
     </style>
   </head>
   <body>
-    <!-- The mic the composer wears, which this page's boxes wear too. -->
+    <!-- The mic the composer wears, which the boxes wear too. -->
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
-      <symbol
-        id="i-mic"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        ><rect width="10" height="12" x="7" y="3" rx="5" /><path d="M5 11a7 7 0 0 0 14 0" /><path
-          d="M12 18v3" /></symbol
-      >
+      <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5" /><path d="M5 11a7 7 0 0 0 14 0" /><path d="M12 18v3" /></symbol>
+      <symbol id="i-doc" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></symbol>
     </svg>
-    <main class="wrap doc-page">
-      <article class="doc-body">
-        <div class="doc-blocks">
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 1">+</button>
-            <div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 2">+</button>
-            <div class="doc-block-body">
-              <p>
-                The agent hands the reader a document, and it opens here: the
-                client's own viewer, on every surface the client runs. The sheet
-                is one wide centred page; prose runs its width while code and
-                tables take its content width.
-              </p>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 3">+</button>
-            <div class="doc-block-body">
-              <p>
-                A press on a target's <strong>+</strong> comments on that exact
-                source line, the line first in its captured context - so a
-                revision can re-find the thread by it.
-              </p>
-            </div>
-          </div>
-          <!-- a thread the landing MOVED: it draws at its new line, the old
-               line named, and the agent's reply still beside the comment -->
-          <div class="doc-note">
-            <div class="doc-notehead">
-              <span class="doc-movedfrom">moved from 2</span>
-              <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
-            </div>
-            <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span><span class="rv-a">edit</span></div>
-            <div class="prose"><p>name which document this is</p></div>
-            <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">12m</span></div>
-            <div class="prose"><p>named at the top, and the address follows</p></div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 4">+</button>
-            <div class="doc-block-body"><h2>The ask, and the answer</h2></div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 5">+</button>
-            <div class="doc-block-body">
-              <ul>
-                <li>
-                  The hand-off arrives as the dock's ask - <strong>Open</strong>
-                  or <strong>Not now</strong> - and Open lands here, at the
-                  document's resolved path.
-                </li>
-              </ul>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 6">+</button>
-            <div class="doc-block-body">
-              <ul>
-                <li>
-                  The answer is <strong>approve</strong> or
-                  <strong>send feedback</strong>: feedback means revise the
-                  document and hand it off again, and keep handing it off
-                  until approval; a bare done is not an answer.
-                </li>
-              </ul>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 7">+</button>
-            <div class="doc-block-body">
-              <ul>
-                <li>
-                  The parked call waits until one is chosen: a reader who
-                  presses neither leaves it parked, and nothing on the page
-                  releases it.
-                </li>
-              </ul>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 8">+</button>
-            <div class="doc-block-body">
-              <blockquote>
-                <p>
-                  Approval is the one signal to proceed; feedback is never read
-                  as it.
-                </p>
-              </blockquote>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 9">+</button>
-            <div class="doc-block-body">
-              <p>A fence takes the chat's own code panel:</p>
-              <div class="code">
-                <div class="head">toml</div>
-                <pre>
-[documents]
-max_size_mib = 10</pre>
-              </div>
-            </div>
-          </div>
-          <div class="doc-block prose">
-            <button class="doc-add" aria-label="comment on line 13">+</button>
-            <div class="doc-block-body">
-              <table>
-                <thead>
-                  <tr>
-                    <th>surface</th>
-                    <th>the PDF rides</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td data-label="surface">desktop app</td>
-                    <td data-label="the PDF rides">WKWebView's own viewer (measured)</td>
-                  </tr>
-                  <tr>
-                    <td data-label="surface">a browser</td>
-                    <td data-label="the PDF rides">its own viewer (Chromium measured)</td>
-                  </tr>
-                  <tr>
-                    <td data-label="surface">the phone</td>
-                    <td data-label="the PDF rides">pdf.js, in the page</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-          <div class="doc-block prose target">
-            <button class="doc-add" aria-label="comment on line 20">+</button>
-            <div class="doc-block-body">
-              <p>
-                The document sits on the app as one centred page on a desk, its
-                scroller wearing the theme's bar, corner included, so no white
-                block shows at the bottom-right.
-              </p>
-            </div>
-          </div>
-          <!-- a thread the revision could not re-find: inline, marked -->
-          <div class="doc-note doc-outdated">
-            <div class="doc-notehead">
-              <span class="doc-cc">outdated</span>
-              <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
-            </div>
-            <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R2</span><span class="rv-a">edit</span></div>
-            <div class="prose"><p>the address belongs in this paragraph</p></div>
-            <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">3m</span></div>
-            <div class="prose"><p>moved it above; the anchor did not survive the rewrite</p></div>
-          </div>
-        </div>
-
-        <!-- only a thread whose captured line is past this version draws here -->
-        <section class="doc-stale">
-          <h2>cannot be placed in this version of the document</h2>
-          <div class="doc-note doc-quoted">
-            <div class="doc-quote">
-              the block this was written beside, as it stood then
-            </div>
-            <p class="doc-why">line 42 is past this version's 21 lines</p>
-            <div class="doc-notehead">
-              <span class="doc-cc">outdated</span>
-              <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
-            </div>
-            <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
-            <div class="prose"><p>state the 10 MiB default here</p></div>
-          </div>
-        </section>
-
-      </article>
-
-      <div class="doc-exit">
-        <div class="doc-wordline">
-          <div class="doc-exitbox">feedback on the document...</div>
-        </div>
-        <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
-        <div class="rv-finishacts">
-          <button class="doc-answer-btn">approve</button>
-          <button class="doc-answer-btn">send feedback</button>
-          <span class="mic" title="dictation"
-            ><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span
-          >
-        </div>
+    <div class="page">
+      <h1>a document</h1>
+      <p class="sub">The document viewer as a full-window shell: the shared hand-off bar on top, the document
+        canvas filling the window between, and a bottom slot carrying the parked ask's deck, the finish line after
+        an answer, or a deep link's one done row. No centred sheet, no desk and no rounded card: prose is capped at
+        a reading measure, structured blocks span the column, and a reviewable HTML document draws the comment
+        track beside its anchors, the selection pill above a selection and the composer at the anchor.</p>
+      <div class="legend">
+        <span>the shared HandoffBar and HandoffAsk</span>
+        <span>the canvas between bar and deck</span>
+        <span>340px margin track at wide, inline cards at narrow</span>
+        <span>the d-* design layer, zero author CSS</span>
       </div>
 
-      <h2 class="doc-demo-head">
-        an HTML document - sanitized in a shadow host, badge-numbered and commented
-      </h2>
-      <article class="doc-body doc-html-body">
-        <p class="doc-html-notice">
-          viewed as a static document; scripts removed, relative asset blocked
-        </p>
-        <div class="doc-html-layout">
-          <div class="doc-html-main">
-            <div class="doc-html-host">
-              <div class="doc">
-                <header class="doc-head" data-anchor="header">
-                  <p class="meta" data-anchor="meta">2026-12-20 | pricing hand-off | ved</p>
-                  <h1 data-anchor="title">Pricing hand-off &middot; the spec</h1>
-                  <p class="lede" data-anchor="lede">
-                    One sentence saying what this document is and what it settles.
-                  </p>
-                </header>
-                <section class="tldr" data-anchor="tldr">
-                  <h2 data-anchor="tldr-title">TLDR</h2>
-                  <p data-anchor="tldr-line-1">Line one: what this is and why it exists.</p>
-                  <table data-anchor="tldr-table">
-                    <thead>
-                      <tr>
-                        <th>What this is</th>
-                        <th>What changes</th>
-                        <th>What the reader decides</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr>
-                        <td>The pricing hand-off</td>
-                        <td>Metering moves from users to seats</td>
-                        <td>Approve, or send it back to revise</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </section>
-                <section data-anchor="overview">
-                  <h2 data-anchor="overview-title">Overview</h2>
-                  <p data-anchor="overview-p" data-forge-active>
-                    The model bills per seat, and the change moves the meter from users to seats.
-                  </p>
-                  <figure class="diagram" data-anchor="diagram">
-                    <svg viewBox="0 0 720 110" role="img" aria-label="Before, change and after">
-                      <rect class="node" x="30" y="25" width="160" height="60" rx="8" />
-                      <rect class="node-accent" x="280" y="25" width="160" height="60" rx="8" />
-                      <rect class="node" x="530" y="25" width="160" height="60" rx="8" />
-                      <path class="arrow" d="M190 55 H280 M440 55 H530" />
-                      <text x="110" y="60" text-anchor="middle">Before</text>
-                      <text x="360" y="60" text-anchor="middle">Change</text>
-                      <text x="610" y="60" text-anchor="middle">After</text>
-                    </svg>
-                    <figcaption data-anchor="diagram-caption">
-                      Figure 1. The flow the document is about.
-                    </figcaption>
-                  </figure>
-                </section>
-                <section data-anchor="details">
-                  <h2 data-anchor="details-title">Details</h2>
-                  <p data-anchor="details-p">Each row states the choice and its consequence.</p>
-                  <table data-anchor="data-figure">
-                    <tbody>
-                      <tr>
-                        <th>Seats</th>
-                        <td>Billed per active seat</td>
-                      </tr>
-                      <tr>
-                        <th>Overage</th>
-                        <td>Priced at the public rate</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </section>
-              </div>
-            </div>
-            <div class="doc-compose doc-html-compose">
-              <div class="line"><div class="box">comment on this part...</div></div>
-              <div class="doc-compose-acts">
-                <button class="doc-comment-btn">comment</button>
-                <button class="doc-cancel-btn">cancel</button>
-                <span class="mic" title="dictation"
-                  ><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span
-                >
-              </div>
-            </div>
+      <h2>1. The ordinary phone</h2>
+      <p class="sub">The document route at 430: the same shell, the bar wrapped to its rows, the canvas full-bleed
+        below it and the docked deck at the bottom.</p>
+      <div class="phone">
+        <div class="doc-shell doc-page">
+          <div class="hf-bar">
+            <span class="hf-btn d">back to chat</span>
+            <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+            <span class="hf-title">document hand-off &middot; plan.html</span>
+            <span class="hf-sub">specs/plan.html</span>
+            <span class="hf-acts"><button class="hf-btn sm">2 comments</button></span>
           </div>
-          <aside class="doc-html-rail" aria-label="document comments">
-            <div class="doc-note doc-html-card is-active" data-ordinal="11">
-              <div class="doc-notehead">
-                <span class="doc-movedfrom">moved from 1</span>
-                <div class="rv-acts">
-                  <span class="rv-a">resolve</span>
-                  <span class="rv-a">delete</span>
+          <div class="doc-canvas">
+            <article class="doc-body doc-html-body">
+              <div class="doc-html-layout">
+                <div class="doc-html-main">
+                  <div class="doc-html-host">
+                    <article class="d-doc" data-anchor="document">
+                      <header data-anchor="header">
+                        <p class="d-kicker" data-anchor="meta">SPEC &middot; DRAFT</p>
+                        <h1 data-anchor="title">One handoff family</h1>
+                        <p class="d-lede" data-anchor="lede">One shell for browser, terminal and document.</p>
+                      </header>
+                      <section class="d-section" data-anchor="comments">
+                        <h2 data-anchor="comments-title">Comments at the anchor</h2>
+                        <p class="d-claim" data-anchor="comments-claim">A comment starts where the reader is pointing.</p>
+                        <p data-anchor="comments-p" data-forge-active>The composer opens at the anchor, not under the
+                          document, and the thread lands beneath the anchored block.</p>
+                      </section>
+                    </article>
+                  </div>
+                  <div class="doc-inline-flow">
+                    <div class="doc-note doc-html-card is-active" role="group" tabindex="0" aria-label="Show Comments at the anchor &middot; p on the page">
+                      <div class="doc-notehead">
+                        <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                      </div>
+                      <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">just now</span></div>
+                      <div class="prose"><p>Does the note follow its anchor when a revision moves it?</p></div>
+                      <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">2m</span></div>
+                      <div class="prose"><p>Yes: key first, then the scored quote, with moved from N.</p></div>
+                    </div>
+                    <div class="doc-note doc-draft doc-html-card" role="group" tabindex="0" aria-label="Show Overview &middot; p on the page">
+                      <span class="doc-who">you</span>
+                      <span class="doc-where">Overview &middot; p</span>
+                      <div class="prose"><p>Keep the state word on the terminal bar.</p></div>
+                      <span class="doc-cc">drafted</span>
+                      <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div class="rv-who">
-                <span class="rv-nm">you</span><span class="rv-at">R1</span
-                ><span class="rv-a">edit</span>
-              </div>
-              <div class="prose"><p>The model bills per seat, not per user.</p></div>
-              <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">4m</span></div>
-              <div class="prose">
-                <p>Reworded the paragraph; the kept key placed the thread here.</p>
-              </div>
+            </article>
+          </div>
+          <div class="hf-ask">
+            <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+            <div class="hf-row">
+              <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             </div>
-            <div class="doc-note doc-draft doc-html-card" data-ordinal="16">
-              <span class="doc-who">you</span>
-              <span class="doc-where">Details &middot; p</span>
-              <div class="prose"><p>Show the seat count in the table too.</p></div>
-              <span class="doc-cc">drafted</span>
-              <div class="rv-acts">
-                <span class="rv-a">edit</span>
-                <span class="rv-a">delete</span>
-              </div>
+            <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+            <div class="hf-acts-row">
+              <span class="hf-btn p">Approve</span>
+              <span class="hf-btn">send feedback</span>
+              <span class="hf-btn d">Not now</span>
             </div>
-          </aside>
-        </div>
-        <div class="doc-html-overlay">
-          <button
-            class="doc-html-add is-active"
-            type="button"
-            aria-label="comment on Overview &middot; p"
-            data-kind="add"
-            data-target='[data-anchor="overview-p"]'
-          >
-            +
-          </button>
-          <button
-            class="doc-html-badge is-active"
-            type="button"
-            aria-label="Comment on Overview &middot; p"
-            data-kind="badge"
-            data-target='[data-anchor="overview-p"]'
-          >
-            1
-          </button>
-          <button
-            class="doc-html-badge"
-            type="button"
-            aria-label="Comment on Details &middot; p"
-            data-kind="badge"
-            data-target='[data-anchor="details-p"]'
-          >
-            2
-          </button>
-        </div>
-      </article>
-
-      <div class="doc-exit">
-        <div class="doc-wordline">
-          <div class="doc-exitbox">feedback on the document...</div>
-        </div>
-        <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
-        <div class="rv-finishacts">
-          <button class="doc-answer-btn">approve</button>
-          <button class="doc-answer-btn">send feedback</button>
-          <span class="mic" title="dictation"
-            ><svg class="ic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span
-          >
+          </div>
         </div>
       </div>
+      <p class="tnote">at 430 the cards draw inline under their anchors: an absolutely positioned layer in the main
+        column carries each card at the measured anchor bottom, clamped below the card before it with a 12px gap,
+        and a viewer-owned spacer (<b>div.doc-forge-pad</b>, created in JS inside the shadow root) after the anchor's
+        block host reserves its height. The bar's <b>N comments</b> control is here drawn as <b>2 comments</b>; at
+        this width it opens the fixed bottom comments list, and <b>Approve</b>, <b>send feedback</b> and <b>Not now</b>
+        keep their 44px targets under <b>pointer: coarse</b>.</p>
 
-      <section class="strip">
-        <h2>the states, each drawn as its own line</h2>
-        <div class="state">
-          <div class="cap">
-            a refusal (missing, unreadable, over the ceiling, outside the tree,
-            a PDF asked to be reviewable, non-UTF&nbsp;8) - the answer row still
-            draws for a parked call
-          </div>
-          <p class="doc-said">no document at /Users/me/proj/docs/plan.md</p>
-          <div class="doc-answers">
-            <div class="doc-exitbox">feedback on the document...</div>
-            <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
-            <div class="doc-answeracts">
-              <button class="doc-answer-btn">approve</button>
-              <button class="doc-answer-btn">send feedback</button>
+      <h2>2. The comments list at narrow</h2>
+      <div class="tile">
+        <div class="tcap"><b>the bar count opens the comments list</b> - close, Escape and hardware Back close it</div>
+        <div class="phone">
+          <div class="doc-shell doc-page short">
+            <div class="hf-bar">
+              <span class="hf-btn d">back to chat</span>
+              <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+              <span class="hf-title">document hand-off &middot; plan.html</span>
+              <span class="hf-sub">specs/plan.html</span>
+              <span class="hf-acts"><button class="hf-btn sm">2 comments</button></span>
             </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">a kind the viewer does not draw - as itself</div>
-          <p class="doc-said">
-            This is a .rs document; the viewer draws HTML, SVG, markdown, PDFs and text.
-          </p>
-          <p class="doc-said">
-            This document has no extension, and the viewer draws HTML, SVG, markdown, PDFs
-            and text.
-          </p>
-        </div>
-        <div class="state">
-          <div class="cap">no bytes</div>
-          <p class="doc-empty">The document is empty.</p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            a PDF in the platform's own viewer (the embed element, over a blob
-            of the read's bytes)
-          </div>
-          <div class="doc-pdf">
-            application/pdf &middot; the platform's viewer draws here
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">opening - the read is out</div>
-          <p class="doc-pending">Opening /Users/me/proj/docs/plan.md...</p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            a comment on a line: the `+` on the target's own line is the target,
-            the composer opens under the block, and a written comment draws as
-            drafted until an answer files it
-          </div>
-          <div class="doc-blocks">
-            <div class="doc-block prose">
-              <h1>Forge file hand-off &middot; the plan</h1>
-            </div>
-            <div class="doc-block target prose">
-              <button class="doc-add" aria-label="comment on line 3">+</button>
-              <p>
-                A review left arrives filed under the document's scope - the
-                `+` under the pointer is the line a press comments on.
-              </p>
-            </div>
-            <div class="doc-note">
-              <span class="doc-who">you</span>
-              <span class="doc-where">line 3</span>
-              <div class="prose"><p>state the 10 MiB default here</p></div>
-              <span class="doc-cc">drafted</span>
-            </div>
-            <div class="doc-compose">
-              <div class="box">comment on this part...</div>
-              <div class="doc-compose-acts">
-                <button class="doc-comment-btn">comment</button>
-                <button class="doc-cancel-btn">cancel</button>
-                <span class="mic"><svg class="ic" width="15" height="15"><use href="#i-mic" /></svg></span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            send feedback with nothing written: the hint turns into the
-            requirement and nothing is sent; the button stays in the tab order
-          </div>
-          <div class="doc-answers">
-            <div class="doc-exitbox">feedback on the document...</div>
-            <p class="doc-hint warn">write what is off before sending feedback</p>
-            <div class="doc-answeracts">
-              <button class="doc-answer-btn">approve</button>
-              <button class="doc-answer-btn">send feedback</button>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            both answers, sending: the pressed one says what it is doing and
-            both disable until the round files and the call is answered
-          </div>
-          <div class="doc-answers">
-            <div class="doc-exitbox">feedback on the document...</div>
-            <div class="doc-answeracts">
-              <button class="doc-answer-btn" disabled>approving...</button>
-              <button class="doc-answer-btn" disabled>send feedback</button>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            a refused answer: the core's own words beside the row and both
-            buttons live; a refused filing keeps the drafts, and a refused
-            answer keeps the filed review and its id
-          </div>
-          <div class="doc-answers">
-            <div class="doc-exitbox">feedback on the document...</div>
-            <p class="doc-hint">approve may carry this empty; send feedback needs words</p>
-            <div class="doc-answeracts">
-              <button class="doc-answer-btn">approve</button>
-              <button class="doc-answer-btn">send feedback</button>
-            </div>
-            <p class="doc-said">the store is not open</p>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            approved: one line, and the agent has it
-          </div>
-          <p class="doc-left">approved - review left (R4) - the agent has it.</p>
-        </div>
-        <div class="state">
-          <div class="cap">sent back: one line, and the agent has it</div>
-          <p class="doc-left">sent back - review left (R4) - the agent has it.</p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            done (a deep link): the round is filed and the page returns
-          </div>
-          <p class="doc-left">done - review left (R4).</p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            a resolved thread collapses to its marker; a press opens the full
-            thread, where reopen and collapse sit
-          </div>
-          <button class="rv-marker" type="button">
-            <span class="rv-mk resolved" aria-hidden="true"></span>
-            <span class="rv-mk-word">resolved</span>
-            <span class="rv-mk-first">name which document this is</span>
-            <span class="rv-where">plan.md &middot; line 3</span>
-          </button>
-        </div>
-        <div class="state">
-          <div class="cap">
-            read-only HTML - sanitized in the shadow host, no comment chrome,
-            when an answer carries reviewable: false; clean HTML draws no notice
-          </div>
-          <div class="doc-html-host">
-            <div class="doc">
-              <header class="doc-head" data-anchor="header">
-                <p class="meta" data-anchor="meta">2026-12-20 | pricing hand-off | ved</p>
-                <h1 data-anchor="title">Pricing hand-off</h1>
-                <p class="lede" data-anchor="lede">
-                  One sentence saying what this document is and what it settles.
-                </p>
-              </header>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            read-only SVG - sanitized in the shadow host with one svg root,
-            when an answer carries reviewable: false; body and notice only
-          </div>
-          <p class="doc-html-notice">viewed as a static document; active content removed</p>
-          <div class="doc-html-host">
-            <div class="diagram">
-              <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
-                <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
-                <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
-                <path class="arrow" d="M130 50 H210" />
-                <text x="75" y="55" text-anchor="middle">Before</text>
-                <text x="275" y="55" text-anchor="middle">After</text>
-              </svg>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            a sanitized notice and a relative-asset notice - the notice sits above
-            the host whenever anything was removed
-          </div>
-          <p class="doc-html-notice">viewed as a static document; scripts removed</p>
-          <p class="doc-html-notice">
-            viewed as a static document; relative asset blocked
-          </p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            reviewable SVG - one svg root drawn; SVG text and anchored groups are
-            comment targets with badges and + doors
-          </div>
-          <div class="spec-frame">
-            <div class="doc-html-host">
-              <div class="diagram">
-                <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
-                  <rect class="node" x="20" y="25" width="110" height="50" rx="8" />
-                  <rect class="node-accent" x="210" y="25" width="130" height="50" rx="8" />
-                  <path class="arrow" d="M130 50 H210" />
-                  <text data-anchor="before" x="75" y="55" text-anchor="middle">Before</text>
-                  <text id="svg-after" data-anchor="after" data-forge-active x="275" y="55" text-anchor="middle">After</text>
-                </svg>
-              </div>
-            </div>
-            <div class="doc-html-overlay">
-              <button
-                class="doc-html-add is-active"
-                type="button"
-                aria-label="comment on Document &middot; text"
-                data-kind="add"
-                data-target="#svg-after"
-              >
-                +
-              </button>
-              <button
-                class="doc-html-badge is-active"
-                type="button"
-                aria-label="Comment on Document &middot; text"
-                data-kind="badge"
-                data-target="#svg-after"
-              >
-                1
-              </button>
-            </div>
-          </div>
-        </div>
-        <div class="state">
-          <div class="cap">
-            an SVG refusal - a rootless or malformed standalone .svg draws its own
-            line and attaches no host
-          </div>
-          <p class="doc-said">
-            This .svg document has no &lt;svg&gt; root, so it cannot be drawn.
-          </p>
-          <p class="doc-said">
-            This .svg document could not be parsed, so it cannot be drawn.
-          </p>
-        </div>
-        <div class="state">
-          <div class="cap">
-            moved, outdated and unplaceable HTML threads and drafts - never
-            dropped; an unplaced thread or draft keeps its quote and reason in
-            the end section
-          </div>
-          <div class="doc-html-rail">
-            <div class="doc-note doc-html-card">
-              <div class="doc-notehead">
-                <span class="doc-movedfrom">moved from 1</span>
-                <div class="rv-acts">
-                  <span class="rv-a">resolve</span>
-                  <span class="rv-a">delete</span>
-                </div>
-              </div>
-              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
-              <div class="prose"><p>a kept key placed this thread at its new target</p></div>
-            </div>
-            <div class="doc-note doc-draft doc-html-card">
-              <span class="doc-movedfrom">moved from 2</span>
-              <span class="doc-who">you</span>
-              <span class="doc-where">Details &middot; p</span>
-              <div class="prose"><p>a key or quote placed this draft at its new target</p></div>
-              <span class="doc-cc">drafted</span>
-              <div class="rv-acts">
-                <span class="rv-a">edit</span>
-                <span class="rv-a">delete</span>
-              </div>
-            </div>
-          </div>
-          <section class="doc-stale">
-            <h2>cannot be placed in this version of the document</h2>
-            <div class="doc-note doc-quoted">
-              <div class="doc-quote">The model bills per seat.</div>
-              <p class="doc-why">text not found</p>
-              <div class="doc-notehead">
-                <span class="doc-cc">outdated</span>
-                <div class="rv-acts">
-                  <span class="rv-a">resolve</span>
-                  <span class="rv-a">delete</span>
-                </div>
-              </div>
-              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
-              <div class="prose"><p>state the seat count here</p></div>
-            </div>
-            <div class="doc-note doc-quoted">
-              <div class="doc-quote">Same words.</div>
-              <p class="doc-why">matches 2 places</p>
-              <div class="doc-notehead">
-                <span class="doc-cc">outdated</span>
-                <div class="rv-acts">
-                  <span class="rv-a">resolve</span>
-                  <span class="rv-a">delete</span>
-                </div>
-              </div>
-              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
-              <div class="prose"><p>which of the two did I mean</p></div>
-            </div>
-            <div class="doc-note doc-draft doc-quoted">
-              <div class="doc-notehead">
-                <span class="doc-cc">outdated</span>
-                <div class="rv-acts">
-                  <span class="rv-a">edit</span>
-                  <span class="rv-a">delete</span>
-                </div>
-              </div>
-              <div class="doc-quote">Billed per active seat</div>
-              <p class="doc-why">text not found</p>
-              <span class="doc-who">you</span>
-              <span class="doc-where">Details &middot; p</span>
-              <div class="prose"><p>Show the seat count in the table too.</p></div>
-              <span class="doc-cc">drafted</span>
-            </div>
-          </section>
-        </div>
-        <div class="state">
-          <div class="cap">
-            the narrow sheet at 430: the rail collapses to a fixed bottom panel
-            opened from the N comments control or a badge; close, Escape and
-            hardware Back close it and return focus to the opener
-          </div>
-          <div class="narrow-demo">
-            <div class="doc-html-host">
-              <div class="doc">
-                <h1 data-anchor="title">Pricing hand-off</h1>
-                <p data-anchor="overview-p">
-                  The model bills per seat, and the change moves the meter from
-                  users to seats.
-                </p>
-              </div>
-            </div>
-            <button class="doc-html-comments" type="button">2 comments</button>
-            <div class="doc-html-panel" role="dialog" aria-label="document comments">
-              <button class="doc-cancel-btn doc-html-panel-close" type="button">
-                close
-              </button>
+            <div class="doc-html-panel" role="dialog" aria-modal="true" aria-label="document comments" tabindex="-1">
+              <button class="doc-cancel-btn" type="button">close</button>
               <div class="doc-note doc-html-card">
                 <div class="doc-notehead">
                   <span class="doc-movedfrom">moved from 1</span>
-                  <div class="rv-acts">
-                    <span class="rv-a">resolve</span>
-                    <span class="rv-a">delete</span>
-                  </div>
+                  <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
                 </div>
                 <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
                 <div class="prose"><p>The model bills per seat, not per user.</p></div>
@@ -2032,128 +515,723 @@ max_size_mib = 10</pre>
                 <span class="doc-where">Details &middot; p</span>
                 <div class="prose"><p>Show the seat count in the table too.</p></div>
                 <span class="doc-cc">drafted</span>
+                <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
               </div>
             </div>
           </div>
         </div>
-        <div class="state">
-          <div class="cap">
-            a wide HTML document with no comments: the rail is not mounted,
-            the layout is one full-width column, and the main column reserves
-            no marker gutter (padding-right 0; 28px fine / 48px coarse while
-            the rail is mounted)
+        <div class="tnote">the list is the fixed bottom panel, capped at 70dvh and scrolling itself, listing every
+          card in document order (a thread before a draft at the same target) with the resolved marker collapsed and
+          drafts carrying their drafted chip. <b>close</b>, Escape and hardware Back all close it and return focus to
+          the control that opened it; the list is pushed onto history so Back closes it.</div>
+      </div>
+
+      <h2>3. The full-window shell at wide, with a designed specimen</h2>
+      <div class="tile">
+        <div class="tcap"><b>document hand-off &middot; plan.html</b> - the shared bar, the full-bleed canvas with the 340px margin track, the docked deck</div>
+        <div class="doc-shell doc-page" id="spec-shell">
+          <div class="hf-bar">
+            <button class="hf-btn d">back to chat</button>
+            <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+            <span class="hf-title">document hand-off &middot; plan.html</span>
+            <span class="hf-sub">specs/plan.html</span>
+            <span class="hf-acts"><button class="hf-btn sm" aria-pressed="true">3 comments</button></span>
           </div>
-          <div class="doc-html-layout no-rail">
-            <div class="doc-html-main">
-              <div class="doc-html-host">
-                <div class="doc">
-                  <h1 data-anchor="title">Pricing hand-off</h1>
-                  <p data-anchor="overview-p">
-                    No comments yet, so the sheet reads as one full-width
-                    column.
-                  </p>
+          <div class="doc-canvas">
+            <article class="doc-body doc-html-body">
+              <div class="doc-html-layout wide">
+                <div class="doc-html-main">
+                  <div class="doc-html-host">
+                    <article class="d-doc" data-anchor="document">
+                      <header data-anchor="spec-head">
+                        <p class="d-kicker" data-anchor="meta">SPEC &middot; DRAFT &middot; 21 DEC 2026</p>
+                        <h1 data-anchor="title">One handoff family for browser, terminal and document</h1>
+                        <p class="d-lede" data-anchor="lede">A bar for where you are and how to drive the surface; a docked ask deck for the agent's reason, your note and the answer; a comment track that sits at its anchor.</p>
+                        <div class="d-meta" data-anchor="meta-pills">
+                          <span class="d-pill">cut handoff-components</span>
+                          <span class="d-pill">base 58c51cdef</span>
+                          <span class="d-pill">protocol 63</span>
+                          <span class="d-pill on">in review</span>
+                        </div>
+                      </header>
+                      <section class="d-tldr" data-anchor="spec-tldr" aria-label="TLDR">
+                        <div>
+                          <h2 class="d-eyebrow">TLDR</h2>
+                          <p data-anchor="spec-tldr-1">Browser, terminal and document hand-offs today share a dock card and almost nothing else: three chromes, three answer rows, three vocabularies. This specimen draws one shell they all wear, a comment track at the anchor, and a design layer the viewer ships.</p>
+                          <p data-anchor="spec-tldr-2">What you pick: the shell, the comment track, the primary label, whether the document ask carries a reason (protocol 63), and the document look.</p>
+                        </div>
+                        <dl class="d-facts" data-anchor="spec-facts">
+                          <dt>surfaces</dt><dd>3 on one shell</dd>
+                          <dt>shared</dt><dd>bar &middot; ask deck &middot; dock card &middot; comment track</dd>
+                          <dt>wire</dt><dd>+reason on the document ask, protocol 63</dd>
+                          <dt>book</dt><dd>browser &middot; terminal &middot; document and their drawings</dd>
+                        </dl>
+                      </section>
+                      <div class="d-kpis" data-anchor="spec-kpis">
+                        <div class="d-kpi"><span class="n">3</span><span class="l">surfaces on one shell</span></div>
+                        <div class="d-kpi"><span class="n">1</span><span class="l">ask deck, docked on every surface</span></div>
+                        <div class="d-kpi"><span class="n">1</span><span class="l">comment track, aligned to the anchor</span></div>
+                      </div>
+                      <section class="d-section" data-anchor="spec-shell">
+                        <h2 data-anchor="spec-shell-title">The shell</h2>
+                        <p class="d-claim" data-anchor="spec-shell-claim">The top bar says where you are and how to drive the surface; the bottom deck says why you are here and how to answer.</p>
+                        <div class="d-callout decision" data-anchor="spec-shell-callout">
+                          <span class="k">decision</span>
+                          <p>The deck is docked at the bottom of every hand-off surface, so the reason and the answer live in one place on browser, terminal and document alike.</p>
+                        </div>
+                        <figure class="d-figure" data-anchor="spec-shell-figure">
+                          <svg viewBox="0 0 720 236" role="img" aria-label="Three bands: the bar on top, the surface in the middle, the ask deck at the bottom">
+                            <rect class="d-node-a" x="16" y="10" width="688" height="46" rx="10" />
+                            <text class="d-text" x="32" y="31" data-anchor="diagram-bar">HandoffBar</text>
+                            <text class="d-label" x="32" y="47">back to chat &middot; kind and title &middot; state or page label &middot; surface controls</text>
+                            <rect class="d-node" x="16" y="72" width="688" height="86" rx="10" />
+                            <text class="d-text" x="32" y="94" data-anchor="diagram-surface">Surface</text>
+                            <text class="d-label" x="32" y="111">browser canvas &middot; terminal grid &middot; document canvas</text>
+                            <text class="d-label" x="32" y="138">each surface keeps its own controls: take control, history arrows, comments</text>
+                            <line class="d-arrow" x1="360" y1="58" x2="360" y2="70" />
+                            <polygon class="d-arrow-head" points="355,68 365,68 360,74" />
+                            <rect class="d-node-a" x="16" y="176" width="688" height="46" rx="10" />
+                            <text class="d-text" x="32" y="197" data-anchor="diagram-ask">HandoffAsk</text>
+                            <text class="d-label" x="32" y="213">reason &middot; optional note and mic &middot; Done or Approve &middot; send feedback &middot; Not now</text>
+                            <line class="d-arrow" x1="360" y1="160" x2="360" y2="174" />
+                            <polygon class="d-arrow-head" points="355,172 365,172 360,178" />
+                          </svg>
+                          <figcaption class="d-eyebrow" data-anchor="spec-shell-caption">Figure 1. One shell, three surfaces: the bar and the ask deck are shared components; the surface slot is each hand-off's own.</figcaption>
+                        </figure>
+                      </section>
+                      <section class="d-section" data-anchor="spec-comments">
+                        <h2 data-anchor="spec-comments-title">Comments at the anchor</h2>
+                        <p class="d-claim" data-anchor="spec-comments-claim">A comment starts where the reader is pointing and lives beside the words it is about.</p>
+                        <div class="d-steps" data-anchor="spec-comments-steps">
+                          <div class="d-step"><span class="n">01</span><div class="t">Point</div><p>Select words in a block and a comment pill rides above the selection; or use the block's margin marker.</p></div>
+                          <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, in the document flow, not under the whole document.</p></div>
+                          <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws in the margin beside its anchor (inline under 1100px); the anchored text keeps a mark.</p></div>
+                          <div class="d-step"><span class="n">04</span><div class="t">Resolve</div><p>A resolved thread collapses to one line; the bar's count is always the truth.</p></div>
+                        </div>
+                        <p data-anchor="spec-comments-p" data-forge-active>A comment starts where the reader is pointing: <mark id="sel-mark" class="c-mark">select words inside a block and the pill rides above the selection</mark>, or use the block's margin marker; the composer opens at that anchor, not under the document.</p>
+                      </section>
+                      <section class="d-section" data-anchor="spec-look">
+                        <h2 data-anchor="spec-look-title">The document design layer</h2>
+                        <p class="d-claim" data-anchor="spec-look-claim">The viewer ships a component layer between its base style and the author's CSS, so an HTML document is designed with a class name and zero author CSS.</p>
+                        <div class="d-cols">
+                          <div>
+                            <p data-anchor="spec-look-p">The design layer styles a small vocabulary with the app's tokens. Author CSS follows it and still wins.</p>
+                            <div class="d-callout info" data-anchor="spec-look-callout">
+                              <span class="k">tokens</span>
+                              <p>The design layer reads <span class="d-tag">--doc-text</span>, <span class="d-tag">--doc-muted</span>, <span class="d-tag">--doc-line</span>, <span class="d-tag">--doc-accent</span>, <span class="d-tag">--doc-bg</span> and the extended set: s2, s3, ctl, dim, ok, warn, bad, blue, teal, violet. A second theme re-skins every document for free.</p>
+                            </div>
+                          </div>
+                          <table class="d-table" data-anchor="spec-vocab">
+                            <thead><tr><th>class</th><th>draws</th></tr></thead>
+                            <tbody>
+                              <tr><td><code>d-tldr</code></td><td>summary band with a fact list</td></tr>
+                              <tr><td><code>d-kpis</code></td><td>stat tiles, two to four</td></tr>
+                              <tr><td><code>d-callout</code></td><td>info, warn, decision, ok notes</td></tr>
+                              <tr><td><code>d-steps</code></td><td>a short numbered sequence</td></tr>
+                              <tr><td><code>d-table</code></td><td>scan table with a quiet header</td></tr>
+                              <tr><td><code>d-figure</code></td><td>diagram frame with caption</td></tr>
+                              <tr><td><code>d-code</code></td><td>snippet or example block</td></tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <pre class="d-code" data-anchor="spec-look-code">&lt;article class="d-doc"&gt;
+  &lt;section class="d-section"&gt;
+    &lt;p class="d-claim"&gt;One line the section proves.&lt;/p&gt;
+    &lt;div class="d-callout decision"&gt;...&lt;/div&gt;
+  &lt;/section&gt;
+&lt;/article&gt;</pre>
+                        <details data-anchor="spec-notes">
+                          <summary>Notes and sources</summary>
+                          <p data-anchor="spec-notes-p">Anchors stay on every block (<span class="d-tag">data-anchor="stable-slug"</span>), as they are today. The book pages for browser, terminal and document and their drawings move in the same PR.</p>
+                        </details>
+                      </section>
+                    </article>
+                  </div>
+                  <div class="doc-html-overlay">
+                    <button class="doc-html-add" type="button" aria-label="comment on Comments at the anchor &middot; p" data-target='[data-anchor="spec-comments-p"]'>+</button>
+                    <button class="doc-html-add is-active" type="button" aria-label="comment on The shell &middot; claim" data-target='[data-anchor="spec-shell-claim"]'>+</button>
+                    <button class="doc-html-pill" type="button" data-selection="#sel-mark"><span class="plus" aria-hidden="true">+</span> comment</button>
+                  </div>
                 </div>
+                <aside class="doc-html-track" aria-label="document comments">
+                  <div class="doc-track-card" data-track='[data-anchor="spec-shell-claim"]'>
+                    <div class="doc-html-resolved">
+                      <button class="rv-marker" type="button">
+                        <span class="rv-mk resolved" aria-hidden="true"></span>
+                        <span class="rv-mk-word">resolved</span>
+                        <span class="rv-mk-first">rename the ask deck to the ask</span>
+                        <span class="rv-where">The shell &middot; claim</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="doc-track-card" data-track='[data-anchor="spec-comments-p"]'>
+                    <div class="doc-note doc-html-card is-active" role="group" tabindex="0" aria-label="Show Comments at the anchor &middot; p on the page">
+                      <div class="doc-notehead">
+                        <span class="doc-movedfrom">moved from 2</span>
+                        <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                      </div>
+                      <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">just now</span></div>
+                      <div class="prose"><p>Does the margin note follow the anchor as it moves on a revision?</p></div>
+                      <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">2m</span></div>
+                      <div class="prose"><p>Yes: placement is the same key-then-quote scoring, so the note draws at the target's new position and says moved from N.</p></div>
+                    </div>
+                  </div>
+                  <div class="doc-track-card" data-track='[data-anchor="spec-look-claim"]'>
+                    <div class="doc-note doc-draft doc-html-card" role="group" tabindex="0" aria-label="Show The document design layer &middot; claim on the page">
+                      <span class="doc-who">you</span>
+                      <span class="doc-where">The document design layer &middot; claim</span>
+                      <div class="prose"><p>Keep the state word on the terminal bar; the browser needs none.</p></div>
+                      <span class="doc-cc">drafted</span>
+                      <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
+                    </div>
+                  </div>
+                </aside>
               </div>
+            </article>
+          </div>
+          <div class="hf-ask">
+            <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+            <div class="hf-row">
+              <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              <span class="hf-acts-row">
+                <span class="hf-btn p">Approve</span>
+                <span class="hf-btn">send feedback</span>
+                <span class="hf-btn d">Not now</span>
+              </span>
             </div>
+            <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
           </div>
         </div>
-        <div class="state">
-          <div class="cap">
-            a card for a target in a closed details: no badge or + door draws
-            for the target, its card is labelled (hidden in this view) and keeps
-            a dashed muted left edge, and a press opens the details, marks the
-            target and scrolls to it
-          </div>
+        <div class="tnote"><b>What moved:</b> the viewer is a full-window surface like the browser and terminal - bar,
+          canvas and ask deck edge to edge - instead of a centred 1400px sheet on a desk. The canvas is full-bleed:
+          prose is capped at 72ch, headings, tables, callouts, stat tiles, step grids and diagrams span the content
+          column, and the 340px margin track is a side column on the same surface while at least one card is placed
+          and the track is open. The bar carries back to chat, the title (<b>document hand-off &middot; plan.html</b> from an
+          ask's Open; <b>document &middot; plan.md</b> on a deep link), the path as its subtitle and the comment count
+          (<b>3 comments</b> here; it includes resolved and unplaced comments). The docked deck is the shared
+          <b>HandoffAsk</b>: the reason, the feedback box, the hint, and <b>Approve</b>, <b>send feedback</b>, <b>Not now</b>.
+          The specimen carries three comments: one open thread with a reply, one draft, one resolved line, with the
+          selection pill above the marked words, the margin markers on the rendered targets and the composer opening at
+          its anchor.</div>
+      </div>
+
+      <h2>4. The comment flow</h2>
+      <div class="tile">
+        <div class="tcap"><b>the composer at the anchor</b> - an overlay card inside the main column, directly under the target; focus enters and returns to the trigger on cancel</div>
+        <div class="mini-doc doc-html-body" id="compose-demo">
           <div class="doc-html-host">
-            <div class="doc">
-              <details>
-                <summary>More</summary>
-                <p data-anchor="folded">Inside the fold.</p>
-              </details>
+            <div class="d-doc">
+              <h2 data-anchor="cd-title">The composer at the anchor</h2>
+              <p id="cd-p" data-anchor="cd-p">A press on the target or on its margin marker opens the composer anchored to that element; a selection inside a target raises the pill and anchors to the target containing the selection's start.</p>
             </div>
           </div>
-          <div class="doc-html-rail">
-            <div
-              class="doc-note doc-html-card doc-html-card-hidden"
-              role="group"
-              tabindex="0"
-              aria-label="Show Document &middot; p on the page (hidden in this view)"
-              data-ordinal="2"
-            >
-              <div class="doc-notehead">
-                <div class="rv-acts">
-                  <span class="rv-a">resolve</span>
-                  <span class="rv-a">delete</span>
+          <div class="doc-html-compose" data-below="#cd-p">
+            <div class="doc-compose">
+              <textarea placeholder="comment on this part..." aria-label="comment on The composer at the anchor &middot; p">comment on this part...</textarea>
+              <div class="doc-compose-acts">
+                <button class="doc-comment-btn" disabled>comment</button>
+                <button class="doc-cancel-btn">cancel</button>
+                <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
+              </div>
+              <div class="doc-dictateline">the take's bar takes the box's line while a take runs</div>
+            </div>
+          </div>
+          <div class="doc-html-overlay">
+            <button class="doc-html-add is-active" type="button" aria-label="comment on The composer at the anchor &middot; p" data-target="#cd-p">+</button>
+          </div>
+        </div>
+        <div class="tnote">the composer's height is reserved by a viewer-owned spacer (<b>div.doc-forge-pad</b>, created in
+          JS inside the shadow root and sized inline, because web.css cannot cross the shadow boundary) inserted
+          after the target's block host (<b>blockHostOf</b>); the card itself is absolutely positioned inside the
+          main column at the measured anchor bottom. A press on a link with an href is the link's and a press on a
+          summary toggles its disclosure; neither opens the composer. A press on a target while a selection sits in it
+          leaves the composer shut - the pill owns that press.</div>
+      </div>
+
+      <h2>5. Markdown, the same shell</h2>
+      <div class="tile">
+        <div class="tcap"><b>document hand-off &middot; plan.md</b> - an ask's Open with the hand-off parked, full-bleed canvas, prose capped at the measure, the bottom deck</div>
+        <div class="doc-shell doc-page short">
+          <div class="hf-bar">
+            <span class="hf-btn d">back to chat</span>
+            <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+            <span class="hf-title">document hand-off &middot; plan.md</span>
+            <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
+          </div>
+          <div class="doc-canvas">
+            <article class="doc-body doc-blocks">
+              <div class="doc-block prose">
+                <button class="doc-add" aria-label="comment on line 1">+</button>
+                <div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div>
+              </div>
+              <div class="doc-block prose">
+                <button class="doc-add" aria-label="comment on line 2">+</button>
+                <div class="doc-block-body">
+                  <p>The agent hands the reader a document, and it opens here: the client's own viewer, on every
+                    surface the client runs. The canvas is full-bleed and the window is the page.</p>
                 </div>
               </div>
-              <div class="rv-who">
-                <span class="rv-nm">you</span><span class="rv-at">R1</span
-                ><span class="rv-a">edit</span>
+              <div class="doc-block prose">
+                <button class="doc-add" aria-label="comment on line 3">+</button>
+                <div class="doc-block-body">
+                  <p>Structured blocks span the content column while running prose keeps a reading measure.</p>
+                  <table>
+                    <thead><tr><th>surface</th><th>the PDF rides</th></tr></thead>
+                    <tbody>
+                      <tr><td>desktop app</td><td>WKWebView's own viewer (measured)</td></tr>
+                      <tr><td>a browser</td><td>its own viewer (Chromium measured)</td></tr>
+                      <tr><td>the phone</td><td>pdf.js, in the page</td></tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
-              <div class="prose"><p>The fold states which plan applies.</p></div>
-              <div class="rv-who">
-                <span class="rv-nm">implementer</span><span class="rv-at">4m</span>
+              <div class="doc-block prose target">
+                <button class="doc-add" aria-label="comment on line 4">+</button>
+                <div class="doc-block-body">
+                  <p>The deck carries the answer, the feedback box and the review's description in one place.</p>
+                </div>
               </div>
-              <div class="prose"><p>Noted inside the closed details.</p></div>
+              <div class="doc-note">
+                <div class="doc-notehead">
+                  <span class="doc-movedfrom">moved from 2</span>
+                  <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                </div>
+                <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span><span class="rv-a">edit</span></div>
+                <div class="prose"><p>name which document this is</p></div>
+                <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">12m</span></div>
+                <div class="prose"><p>named in the bar, and the path under it</p></div>
+              </div>
+              <div class="doc-note doc-outdated">
+                <div class="doc-notehead">
+                  <span class="doc-cc">outdated</span>
+                  <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                </div>
+                <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R2</span><span class="rv-a">edit</span></div>
+                <div class="prose"><p>the address belongs in this paragraph</p></div>
+              </div>
+              <section class="doc-stale">
+                <h2>cannot be placed in this version of the document</h2>
+                <div class="doc-note doc-quoted">
+                  <div class="doc-quote">the block this was written beside, as it stood then</div>
+                  <p class="doc-why">line 42 is past this version's 21 lines</p>
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                  </div>
+                  <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                  <div class="prose"><p>state the 10 MiB default here</p></div>
+                </div>
+              </section>
+            </article>
+          </div>
+          <div class="hf-ask">
+            <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+            <div class="hf-row">
+              <textarea class="hf-field typed" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea>
+              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              <span class="hf-acts-row">
+                <span class="hf-btn p">Approve</span>
+                <span class="hf-btn">send feedback</span>
+                <span class="hf-btn d">Not now</span>
+              </span>
+            </div>
+            <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+          </div>
+        </div>
+        <div class="tnote">markdown draws as the chat's own rendered blocks, each a comment target with a <b>+</b> on
+          its own line drawn on hover or focus (always on a finger). A press on the block comments on its span, a press
+          on the <b>+</b> comments on that source line; the composer opens at the anchor now, not under the host. A
+          thread the revision could not re-find stays inline at its captured line marked <b>outdated</b>; only a
+          thread whose captured line is past this version's last line collects in the end section, with its captured
+          lines kept. The bar carries <b>document hand-off &middot; plan.md</b> from the route's hand-off id - <b>document
+          &middot; plan.md</b> on a bare deep link - with the path as its subtitle. The deck's feedback box is two
+          rows, its words become the review's description and the answer's note, and <b>send feedback</b> is always
+          present because it is one of the required decisions beside Approve.</div>
+      </div>
+
+      <h2>6. The states</h2>
+      <div class="tile">
+        <div class="state">
+          <div class="cap"><b>opening, while the read is out</b> - the deck still draws for a parked call</div>
+          <div class="doc-shell doc-page short">
+            <div class="hf-bar">
+              <span class="hf-btn d">back to chat</span>
+              <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+              <span class="hf-title">document hand-off &middot; plan.md</span>
+              <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
+            </div>
+            <div class="doc-canvas"><p class="pending">Opening /Users/me/Projects/forge/docs/plan.md...</p></div>
+            <div class="hf-ask">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-row">
+                <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="hf-acts-row"><span class="hf-btn p">Approve</span><span class="hf-btn">send feedback</span><span class="hf-btn d">Not now</span></span>
+              </div>
+              <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
             </div>
           </div>
         </div>
+
         <div class="state">
-          <div class="cap">
-            a wide block - a table or pre that outgrows its column gets a
-            scroll door named Scroll &lt;label&gt; sideways; the press scrolls that
-            block alone
+          <div class="cap"><b>a refusal</b> - the server's own sentence as its line; the parked deck still draws</div>
+          <div class="doc-shell doc-page short">
+            <div class="hf-bar">
+              <span class="hf-btn d">back to chat</span>
+              <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+              <span class="hf-title">document hand-off &middot; plan.md</span>
+              <span class="hf-sub">/Users/me/proj/docs/plan.md</span>
+            </div>
+            <div class="doc-canvas"><p class="doc-said">no document at /Users/me/proj/docs/plan.md</p></div>
+            <div class="hf-ask">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-row">
+                <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="hf-acts-row"><span class="hf-btn p">Approve</span><span class="hf-btn">send feedback</span><span class="hf-btn d">Not now</span></span>
+              </div>
+              <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+            </div>
           </div>
-          <div class="spec-frame">
-            <div class="doc-html-host">
-              <div class="doc">
-                <pre id="wide-pre" class="wide-pre">seat_id    plan     billed     meter            renewal    owner          invoice_contact
-0          pro      yes        users to seats   annual     finance-team   accounts-payable@example.com
-1          pro      yes        users to seats   annual     finance-team   accounts-payable@example.com
-2          team     no         users to seats   monthly    account-team   accounts-payable@example.com</pre>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>a kind the viewer does not draw, and no bytes</b> - named as itself, before any kind is drawn</div>
+          <p class="doc-said">This is a .rs document; the viewer draws HTML, SVG, markdown, PDFs and text.</p>
+          <p class="doc-said">This document has no extension, and the viewer draws HTML, SVG, markdown, PDFs and text.</p>
+          <p class="doc-empty">The document is empty.</p>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>a PDF</b> - the platform's own viewer takes the window; no comment affordance anywhere</div>
+          <div class="doc-shell doc-page short wide">
+            <div class="hf-bar">
+              <span class="hf-btn d">back to chat</span>
+              <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+              <span class="hf-title">document hand-off &middot; report.pdf</span>
+              <span class="hf-sub">reports/report.pdf</span>
+            </div>
+            <div class="doc-canvas"><div class="doc-pdf"><span class="tcode">application/pdf &middot; the platform's viewer draws here</span></div></div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>a sanitized notice, a relative-asset notice, and an SVG refusal</b></div>
+          <p class="doc-html-notice">viewed as a static document; scripts removed, relative asset blocked</p>
+          <p class="doc-html-notice">viewed as a static document; relative asset blocked</p>
+          <p class="doc-said">This .svg document has no &lt;svg&gt; root, so it cannot be drawn.</p>
+          <p class="doc-said">This .svg document could not be parsed, so it cannot be drawn.</p>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>read-only HTML and SVG</b> - sanitized in the shadow host with no comment chrome whenever an answer carries reviewable: false; clean HTML draws no notice</div>
+          <div class="stack">
+            <div class="mini-doc doc-html-body">
+              <div class="doc-html-host">
+                <div class="d-doc">
+                  <header><p class="d-kicker">PRICING HAND-OFF</p><h1>Pricing</h1><p class="d-lede">One sentence saying what this document is and what it settles.</p></header>
+                </div>
               </div>
             </div>
-            <div class="doc-html-overlay">
-              <button
-                class="doc-html-scroll"
-                type="button"
-                aria-label="Scroll Details &middot; pre sideways"
-                data-kind="scroll"
-                data-target="#wide-pre"
-              >
-                scroll
+            <div class="mini-doc doc-html-body">
+              <p class="doc-html-notice">viewed as a static document; active content removed</p>
+              <div class="doc-html-host">
+                <div class="d-doc">
+                  <div class="d-figure">
+                    <svg viewBox="0 0 360 100" role="img" aria-label="Flow diagram">
+                      <rect class="d-node" x="20" y="25" width="110" height="50" rx="8" />
+                      <rect class="d-node-a" x="210" y="25" width="130" height="50" rx="8" />
+                      <line class="d-arrow" x1="130" y1="50" x2="210" y2="50" />
+                      <polygon class="d-arrow-head" points="210,44 222,50 210,56" />
+                      <text class="d-text" x="75" y="55" text-anchor="middle">Before</text>
+                      <text class="d-text" x="275" y="55" text-anchor="middle">After</text>
+                    </svg>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>reviewable HTML cards: moved, outdated and unplaceable</b> - never dropped; an unplaced thread or draft keeps its quote and reason in the end section</div>
+          <div class="stack">
+            <aside class="doc-html-track" style="display:block; position:relative; border-left:1px solid var(--line); padding:12px 16px 12px 20px; width:340px; max-width:100%;">
+              <div class="doc-note doc-html-card">
+                <div class="doc-notehead">
+                  <span class="doc-movedfrom">moved from 1</span>
+                  <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                </div>
+                <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                <div class="prose"><p>a kept key placed this thread at its new target</p></div>
+              </div>
+              <div class="doc-note doc-draft doc-html-card" style="margin-top:8px">
+                <span class="doc-movedfrom">moved from 2</span>
+                <span class="doc-who">you</span>
+                <span class="doc-where">Details &middot; p</span>
+                <div class="prose"><p>a key or quote placed this draft at its new target</p></div>
+                <span class="doc-cc">drafted</span>
+                <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
+              </div>
+              <div class="doc-note doc-html-card doc-html-card-hidden" style="margin-top:8px; border-left-style:dashed; border-left-color:var(--dim)" role="group" tabindex="0" aria-label="Show Document &middot; p on the page (hidden in this view)">
+                <div class="doc-notehead">
+                  <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                </div>
+                <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                <div class="prose"><p>The fold states which plan applies.</p></div>
+              </div>
+            </aside>
+            <div style="flex:1 1 260px">
+              <section class="doc-stale" style="margin-top:0">
+                <h2>cannot be placed in this version of the document</h2>
+                <div class="doc-note doc-quoted">
+                  <div class="doc-quote">The model bills per seat.</div>
+                  <p class="doc-why">text not found</p>
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                  </div>
+                  <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                  <div class="prose"><p>state the seat count here</p></div>
+                </div>
+                <div class="doc-note doc-quoted">
+                  <div class="doc-quote">Same words.</div>
+                  <p class="doc-why">matches 2 places</p>
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+                  </div>
+                  <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R1</span></div>
+                  <div class="prose"><p>which of the two did I mean</p></div>
+                </div>
+                <div class="doc-note doc-draft doc-quoted">
+                  <div class="doc-notehead">
+                    <span class="doc-cc">outdated</span>
+                    <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
+                  </div>
+                  <div class="doc-quote">Billed per active seat</div>
+                  <p class="doc-why">text not found</p>
+                  <span class="doc-who">you</span>
+                  <span class="doc-where">Details &middot; p</span>
+                  <div class="prose"><p>Show the seat count in the table too.</p></div>
+                  <span class="doc-cc">drafted</span>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>a wide block, and the resolved marker</b> - a table or pre wider than its column earns the sideways scroll door at its top-left; a resolved thread collapses to one line</div>
+          <div class="stack">
+            <div class="spec-frame" id="wide-demo">
+              <div class="doc-html-host">
+                <div class="d-doc">
+                  <pre id="wide-pre" style="white-space:pre; overflow-x:auto">seat_id    plan     billed     meter            renewal    owner          invoice_contact
+0          pro      yes        users to seats   annual     finance-team   accounts-payable@example.com</pre>
+                </div>
+              </div>
+              <div class="doc-html-overlay">
+                <button class="doc-html-scroll" type="button" aria-label="Scroll Details &middot; pre sideways" data-kind="scroll" data-target="#wide-pre">scroll</button>
+              </div>
+            </div>
+            <div style="flex:1 1 300px">
+              <button class="rv-marker" type="button">
+                <span class="rv-mk resolved" aria-hidden="true"></span>
+                <span class="rv-mk-word">resolved</span>
+                <span class="rv-mk-first">name which document this is</span>
+                <span class="rv-where">plan.md &middot; line 3</span>
               </button>
             </div>
           </div>
         </div>
-      </section>
-    </main>
+
+        <div class="state">
+          <div class="cap"><b>the answer states</b> - sending, a refused answer, and send feedback with nothing written</div>
+          <div class="doc-shell doc-page short">
+            <div class="hf-ask" style="border-top:0">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-row">
+                <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="hf-acts-row">
+                  <button class="hf-btn p" disabled>approving...</button>
+                  <button class="hf-btn" disabled>send feedback</button>
+                  <button class="hf-btn d">Not now</button>
+                </span>
+              </div>
+              <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+            </div>
+          </div>
+          <div class="doc-shell doc-page short" style="margin-top:10px">
+            <div class="hf-ask" style="border-top:0">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-line bad">the store is not open</div>
+              <div class="hf-row">
+                <input class="hf-field typed" value="a word to send" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="hf-acts-row">
+                  <span class="hf-btn p">Approve</span>
+                  <span class="hf-btn">send feedback</span>
+                  <span class="hf-btn d">Not now</span>
+                </span>
+              </div>
+              <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
+            </div>
+          </div>
+          <div class="doc-shell doc-page short" style="margin-top:10px">
+            <div class="hf-ask" style="border-top:0">
+              <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
+              <div class="hf-row">
+                <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
+                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="hf-acts-row">
+                  <span class="hf-btn p">Approve</span>
+                  <span class="hf-btn">send feedback</span>
+                  <span class="hf-btn d">Not now</span>
+                </span>
+              </div>
+              <div class="hf-hint warn">write what is off before sending feedback</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="state">
+          <div class="cap"><b>the finish lines and a deep link's done row</b></div>
+          <div class="doc-shell doc-page short">
+            <p class="doc-left">approved - review left (R4) - the agent has it.</p>
+            <p class="doc-left">sent back - review left (R4) - the agent has it.</p>
+            <p class="doc-left">done - review left (R4).</p>
+            <p class="doc-left">approved - the agent has it.</p>
+            <p class="doc-left">sent back - the agent has it.</p>
+            <p class="doc-left">done.</p>
+          </div>
+          <div class="doc-shell doc-page short" style="margin-top:10px">
+            <div class="hf-bar">
+              <span class="hf-btn d">back to chat</span>
+              <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
+              <span class="hf-title">document &middot; plan.md</span>
+              <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
+            </div>
+            <div class="doc-canvas"><article class="doc-body doc-blocks"><div class="doc-block prose"><div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div></div></article></div>
+            <div class="doc-bottom">
+              <button class="hf-btn p">done (2)</button>
+            </div>
+          </div>
+          <p class="tnote">a deep link has no call to answer and no feedback box: its bottom slot carries the one
+            <b>done</b> row, naming the drafts it would file (<b>done (2)</b>; <b>done</b> with none). It files the round,
+            leaves the review-ready line in the chat and returns to the session. A parked hand-off draws the deck in
+            the same slot; a refused answer keeps the drafts and any filed review, and draws its words in the deck's
+            line with both buttons live again.</p>
+        </div>
+      </div>
+
+      <h2>7. The d-* vocabulary, and zero author CSS</h2>
+      <div class="tile">
+        <div class="tcap"><b>the viewer-shipped classes</b> - DESIGN_STYLE maps every class onto the theme tokens; a document using none renders exactly as before, and author CSS follows and wins</div>
+        <div class="doc-html-host" style="padding:12px 14px; border:1px solid var(--line); border-radius:10px">
+          <article class="d-doc">
+            <div class="d-kpis" style="margin-top:0">
+              <div class="d-kpi"><span class="n">1</span><span class="l">stylesheet order: app style</span></div>
+              <div class="d-kpi"><span class="n">2</span><span class="l">then DESIGN_STYLE</span></div>
+              <div class="d-kpi"><span class="n">3</span><span class="l">then the author's CSS, which wins</span></div>
+            </div>
+            <div class="d-callout info"><span class="k">info</span><p>The default callout: a blue left edge and its key in the same tone.</p></div>
+            <div class="d-callout warn"><span class="k">warn</span><p>The warn variant: a warn left edge and key.</p></div>
+            <div class="d-callout decision"><span class="k">decision</span><p>The decision variant: the accent left edge and key.</p></div>
+            <div class="d-callout ok"><span class="k">ok</span><p>The ok variant: an ok left edge and key.</p></div>
+            <div class="d-steps">
+              <div class="d-step"><span class="n">01</span><div class="t">Point</div><p>A selected word or a margin marker.</p></div>
+              <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor.</p></div>
+              <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws beside its anchor.</p></div>
+            </div>
+            <table class="d-table">
+              <thead><tr><th>class</th><th>draws</th></tr></thead>
+              <tbody>
+                <tr><td><code>d-tldr</code></td><td>summary band with <code>d-facts</code></td></tr>
+                <tr><td><code>d-cols</code></td><td>side-by-side comparison</td></tr>
+                <tr><td><code>d-figure</code></td><td>a diagram frame of <code>d-node</code>, <code>d-node-a</code>, <code>d-arrow</code>, <code>d-arrow-head</code>, <code>d-text</code>, <code>d-label</code></td></tr>
+                <tr><td><code>d-code</code>, <code>d-tag</code>, <code>d-pill</code></td><td>a code block, an inline tag, a pill</td></tr>
+              </tbody>
+            </table>
+          </article>
+        </div>
+        <div class="tnote">DESIGN_STYLE's selectors are class-only - every selector names a <b>.d-</b> class, with no
+          bare element selector, no url(, no @import, no host selector and no backslash - so the layer passes the same
+          style-safety checks as author CSS and never restyles a document that uses none of the classes. The app style
+          maps the extended token set (<b>--doc-s2</b>, <b>--doc-s3</b>, <b>--doc-ctl</b>, <b>--doc-dim</b>,
+          <b>--doc-ok</b>, <b>--doc-warn</b>, <b>--doc-bad</b>, <b>--doc-blue</b>, <b>--doc-teal</b>,
+          <b>--doc-violet</b>) off the one theme, so a second <span class="mono">[client] theme</span> re-skins every
+          designed document for free. The shipped <b>forge-document</b> skill and its
+          <b>references/document-template.html</b> write in this vocabulary with zero author CSS.</div>
+      </div>
+    </div>
+
     <script>
-      /* The doors sit on their targets the way the live viewer measures them:
-         the `+` and its numbered badge start 4px past the target's right edge
-         (`left = rect.left + rect.width + 4`) and are left-anchored there (the
-         CSS translates them vertically only); the `+` is centred on the
-         target's top edge, its badge 28px below it (20px further down under a
-         coarse pointer, centres 48px apart), and the sideways door sits at the
-         block's top-left. */
+      /* The drawing's own measurement helpers, not part of the page: place the
+         margin markers and selection pill past their targets the way the live
+         viewer measures them (marker left = target right + 4, centred
+         vertically on the target's top; pill above the selection), align the
+         wide track cards to their anchors with a 12px clamp, and put the
+         composer 8px under its target. */
       (function () {
-        function place(overlay) {
-          var box = overlay.getBoundingClientRect();
-          overlay.querySelectorAll('[data-target]').forEach(function (btn) {
-            var scope = btn.closest('.doc-html-body, .strip .state') || document;
-            var target = scope.querySelector(btn.getAttribute('data-target'));
-            if (!target) return;
-            var rect = target.getBoundingClientRect();
-            var kind = btn.getAttribute('data-kind');
-            var left = kind === 'scroll' ? rect.left : rect.left + rect.width + 4;
-            btn.style.left = left - box.left + 'px';
-            btn.style.top =
-              (kind === 'scroll' ? rect.top : rect.top + (kind === 'badge' ? 28 : 0)) - box.top +
-              'px';
-          });
+        function placeShell(shell) {
+          var body = shell.querySelector('.doc-html-body');
+          var overlay = shell.querySelector('.doc-html-overlay');
+          if (overlay) {
+            var ov = overlay.getBoundingClientRect();
+            overlay.querySelectorAll('.doc-html-add[data-target]').forEach(function (btn) {
+              var target = shell.querySelector(btn.getAttribute('data-target'));
+              if (!target) return;
+              var r = target.getBoundingClientRect();
+              btn.style.left = r.right - ov.left + 4 + 'px';
+              btn.style.top = r.top - ov.top + 'px';
+            });
+            overlay.querySelectorAll('.doc-html-scroll[data-target]').forEach(function (btn) {
+              var target = shell.querySelector(btn.getAttribute('data-target'));
+              if (!target) return;
+              var r = target.getBoundingClientRect();
+              btn.style.left = r.left - ov.left + 'px';
+              btn.style.top = r.top - ov.top + 'px';
+            });
+            var pill = overlay.querySelector('.doc-html-pill[data-selection]');
+            if (pill) {
+              var sel = shell.querySelector(pill.getAttribute('data-selection'));
+              if (sel) {
+                var sr = sel.getBoundingClientRect();
+                pill.style.left = sr.left - ov.left + 'px';
+                pill.style.top = sr.top - ov.top - 6 + 'px';
+              }
+            }
+          }
+          var track = shell.querySelector('.doc-html-track');
+          if (track) {
+            var origin = track.getBoundingClientRect().top;
+            var floor = 0;
+            var cards = Array.prototype.slice.call(track.querySelectorAll('[data-track]'));
+            cards.forEach(function (card) {
+              var target = shell.querySelector(card.getAttribute('data-track'));
+              var anchorTop = target ? target.getBoundingClientRect().top - origin : 0;
+              var height = card.offsetHeight;
+              var top = Math.max(anchorTop, floor);
+              floor = top + height + 12;
+              card.style.top = top + 'px';
+            });
+          }
+          var compose = shell.querySelector('.doc-html-compose[data-below]');
+          if (compose) {
+            var main = compose.parentElement;
+            var ct = shell.querySelector(compose.getAttribute('data-below'));
+            if (main && ct) {
+              var mr = main.getBoundingClientRect();
+              var cr = ct.getBoundingClientRect();
+              compose.style.top = cr.bottom - mr.top + 8 + 'px';
+            }
+          }
         }
         function placeAll() {
-          document.querySelectorAll('.doc-html-overlay').forEach(place);
+          document.querySelectorAll('.doc-shell, .mini-doc, .spec-frame').forEach(placeShell);
         }
         window.addEventListener('resize', placeAll);
         window.addEventListener('load', placeAll);

@@ -79,8 +79,8 @@ or scrolling sideways. A segment with something waiting - the review answer, a f
 takes its tone: the accent for attention, red for a failure.
 
 **The row carries the ask too.** While an ask holds the body, a chip at the row's front names it
-(the question's position, an approval, a held post, a document, a browser hand-off, a terminal
-hand-off, a held vault call or a held configuration write) in the
+(the question's position, an approval, a held post, a document hand-off, a browser hand-off, a
+terminal hand-off, a held vault call or a held configuration write) in the
 attention tone. When the reader has words in their draft, a `draft N lines · show` chip sits on
 the row: one click swaps the field into the body, the ask stays mounted and hidden behind it, and
 the ask's chip brings it back. Nothing the reader had chosen in the ask - a toggled set, the
@@ -151,6 +151,25 @@ holds the caret, because the key names no box of its own. A take whose field clo
 words land keeps them in the composer's draft instead, so nothing spoken is lost. A take that
 never starts says so in the dock's refusal line at its foot, because the box's own notice row is
 not on screen while a prompt holds the slot.
+
+**A hand-off draws the one shared card, and its raised surface wears the shared
+shell.** A browser, terminal or document hand-off's card is one `HandoffCard`
+(`client/src/handoff/`): the kind mark, the needs-you tag, the title
+(`browser hand-off · tab N`, `terminal hand-off · terminal N`,
+`document hand-off · <name>`), the agent's reason, the description and the
+verbs - **Open browser** / **Open terminal** / **Open document**, **Done** on
+browser and terminal or **Approve** on the document, and **Not now**; every
+kind folds to its bar. While the browser or terminal surface is up its live
+line replaces the description and the actions - `the browser is open over the
+window`, `the terminal is open over the window` - and a lowered browser
+takeover's note words are named on the card instead, since the composer is
+behind it. The document ask carries a reason and may be approved from the
+card without opening. Once the browser or terminal takeover is up, the
+composer draws its shared hand-off shell: `HandoffBar` at the top and the
+docked `HandoffAsk` deck at the bottom while the ask is parked - the reason,
+the note row with its mic, and **Done**, **send feedback** once the note has
+words, and **Not now** - described on [the browser surface](./browser.md) and
+[the terminal surface](./terminal.md).
 
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
 `settings__unset` call parks every key it would change, what that key holds now and what the
@@ -662,7 +681,7 @@ or a parked ask takes the body ahead of it, because
 both are the reader's own surface; while the read wait holds the box the
 push-to-talk key begins nothing, since the field is not on screen to receive
 the words. A row the column already
-holds - a send carried across a reload, or one the takeover bar sent - still
+holds - a send carried across a reload, or one the shared hand-off deck sent - still
 draws above as the reader's own, so those words are never lost. A command the
 core answers itself draws no row: its answer is the feedback.
 

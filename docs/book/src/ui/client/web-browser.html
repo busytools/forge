@@ -38,75 +38,79 @@
   .tcap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); margin-bottom: 10px; }
   .tcap b { color: var(--text); font-weight: 400; }
   .tnote { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 9px; }
+  .tnote b { color: var(--muted); font-weight: 400; }
 
-  /* The takeover: the whole window, the bar on top, the page under it. */
-  .takeover { border: 1.5px solid var(--ctl); border-radius: 14px; overflow: hidden;
-    display: flex; flex-direction: column; min-height: 430px; background: var(--bg); }
-  .bar { display: flex; align-items: center; gap: 10px; padding: 6px 12px;
-    border-bottom: 1px solid var(--line); background: var(--s1); }
-  .bt { border: 1px solid var(--line); border-radius: 8px; padding: 4px 11px;
-    background: var(--s3); color: var(--text); font-size: var(--fs-data); }
-  .bt.d { color: var(--muted); background: transparent; }
-  .bnav { display: flex; align-items: center; gap: 4px; }
-  .bt.arrow { display: inline-flex; align-items: center; justify-content: center; padding: 4px 7px; }
-  .bt.arrow svg { width: 15px; height: 15px; }
-  .bt.off { opacity: .45; }
-  .btitle { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
-  .bacts { margin-left: auto; display: flex; gap: 8px; }
-  /* The parked ask's words, on the bar that answers it: the card carrying them
-     is behind the page, so this row is where they are read. */
-  .bask { padding: 5px 12px 8px; border-bottom: 1px solid var(--line);
-    background: var(--s2); color: var(--text); font-size: var(--fs-data);
-    white-space: pre-wrap; max-height: 6.5em; overflow-y: auto; }
-  .feedback { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-    border-bottom: 1px solid var(--line); background: var(--s2); }
-  .fld { flex: 1; font: inherit; font-size: var(--fs-data); padding: 5px 10px;
-    border: 1px solid var(--line); border-radius: 8px; background: var(--s1); color: var(--text); }
-  /* The note line's mic is the shared control the composer draws: a bare
-     glyph, no bespoke box. The answers are the bar's own row, not this line. */
-  .mic { flex: none; width: 24px; height: 24px; display: grid;
-    place-items: center; color: var(--dim); background: none; border: 0;
-    padding: 0; cursor: pointer; }
-  .mic .ic { width: 15px; height: 15px; display: block; }
-  /* The line's send appears only when the note has words, the same guard the
-     Enter key keeps. */
-  .sendb { flex: none; width: 26px; height: 26px; border-radius: 8px;
-    background: none; display: grid; place-items: center; cursor: pointer;
-    border: 1px solid rgba(244,118,0,.45); color: var(--accent); }
-  .sendb .ic { width: 15px; height: 15px; display: block; }
+  /* The shared hand-off shell's classes (client/src/assets/web.css `.hf-*`),
+     drawn here: the bar at the top, the canvas between and the ask deck
+     docked at the bottom. */
+  .hf { display: flex; flex-direction: column; min-height: 430px; background: var(--bg); }
+  .hf-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+    min-height: 44px; background: var(--s1); border-bottom: 1px solid var(--line); flex: none; }
+  .hf-kind { width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--s2); display: inline-grid; place-items: center; flex: none;
+    color: var(--muted); }
+  .hf-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--text);
+    white-space: nowrap; }
+  .hf-sub { font-size: 13px; color: var(--muted); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+  .hf-nav { display: inline-flex; gap: 4px; }
+  .hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--ctl); border-radius: 8px; padding: 4px 11px;
+    min-height: 28px; background: var(--s3); color: var(--text);
+    font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
+  .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
+  .hf-btn.ghost { background: transparent; border-color: var(--ctl); color: var(--muted); }
+  .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+    font-weight: 500; }
+  .hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+  .hf-btn:disabled, .hf-btn.off { opacity: .45; }
+  .hf-btn.sm svg { width: 14px; height: 14px; }
+  .hf-kbd { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono);
+    font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+  .hf-kbd i { font-style: normal; border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 5px; background: var(--s2); color: var(--muted); }
+  .hf-ask { border-top: 1px solid var(--line); background: var(--s2);
+    padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+  .hf-reason { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-data);
+    color: var(--text); line-height: 1.5; }
+  .hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
+    text-transform: uppercase; letter-spacing: .05em; flex: none; }
+  .hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
+    border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
+    font: inherit; font-size: 13.5px; }
+  .hf-field.typed { color: var(--text); }
+  .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
+    flex: none; }
+  .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
+    flex-wrap: wrap; }
+  .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
+  .hf-line.bad { color: var(--bad); }
+  .hf-ring { width: 14px; height: 14px; border-radius: 999px; border: 2px solid var(--line);
+    border-top-color: var(--accent); display: inline-block; margin-right: 8px;
+    vertical-align: -2px; }
   /* The take's card is the dock's own, drawn as the composer draws it. */
-  .tc { align-self: flex-start; display: flex; max-width: 100%;
-    align-items: center; gap: 10px; padding: 5px 10px; margin-bottom: 8px;
-    border-radius: 999px; font-family: var(--mono); font-size: var(--fs-label);
-    white-space: nowrap; border: 1px solid rgba(244,118,0,.45);
+  .tc { display: flex; max-width: 100%; align-items: center; gap: 10px; padding: 5px 10px;
+    border: 1px solid rgba(244,118,0,.45); border-radius: 8px;
     background: linear-gradient(180deg, #1b1622, #12161f);
-    box-shadow: 0 6px 18px rgba(0,0,0,.45); }
-  /* The take takes the line the field gave up, and the graph takes the
-     line's room: the card grows to what the controls leave. */
-  .feedback .tc { align-self: center; margin: 0; border: 0; background: none;
-    box-shadow: none; padding: 0; flex: 1 1 auto; min-width: 0; }
-  .tc .dot { width: 7px; height: 7px; flex: none; border-radius: 50%;
-    background: var(--accent); }
+    font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap;
+    flex: 1 1 auto; min-width: 0; }
+  .tc .dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--accent); }
   .tc .clock { color: var(--text); }
-  .tc .wave { flex: 1 1 auto; min-width: 0; height: 26px; align-self: center; }
+  .tc .wave { flex: 1 1 auto; min-width: 0; height: 22px; align-self: center; }
   .tc .wave .edge { fill: none; stroke: var(--hot); stroke-width: 1.5px;
     vector-effect: non-scaling-stroke; }
-  .tc .fr, .tc .kb { color: var(--dim); }
+  .tc .fr, .tc .kb, .tc .x { color: var(--dim); }
   .tc .pace { color: var(--ok); }
-  .tc .x { color: var(--dim); }
-  /* What a take pressed from the bar is doing, above the row its mic lives
-     in: the composer's own band is behind the picture. */
-  .tb-line { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-    border-top: 1px solid var(--line); background: var(--s2); font-size: var(--fs-data); }
-  .tb-line.opening { color: var(--muted); }
-  .tb-line.bad { color: var(--bad); }
-  .tb-line .ring { width: 9px; height: 9px; flex: none; border-radius: 50%;
-    border: 2px solid var(--s3); border-top-color: var(--accent);
-    animation: tbload 1s linear infinite; }
-  @keyframes tbload { to { transform: rotate(360deg); } }
 
-  /* The page area: the page itself, no browser chrome. */
-  .stage { position: relative; flex: 1; min-height: 340px; background: #fdfbf7;
+  /* The canvas between the bar and the deck: the page itself, no browser chrome. */
+  .stage { position: relative; flex: 1 1 auto; min-height: 260px; background: #fdfbf7;
     color: #1d2330; overflow: hidden; }
   .pagetop { padding: 26px 30px 0; }
   .pagetop .kicker { font-family: var(--mono); font-size: var(--fs-label);
@@ -120,19 +124,31 @@
     font-size: var(--fs-label); color: #6b7484; }
   .cursor { position: absolute; left: 208px; top: 128px; width: 12px; height: 18px;
     border-left: 1.5px solid #1d2330; }
+  .plain { display: grid; place-items: center; color: var(--muted); font-size: 13.5px;
+    background: var(--s1); }
+  .plain.bad { color: var(--bad); }
 
-  /* The dock card before Open. */
-  .dock { padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px;
-    display: flex; flex-direction: column; gap: 9px; background: var(--s2); margin-top: 12px; }
-  .dock .q { display: flex; align-items: baseline; gap: 9px; }
-  .dock .qm { color: var(--accent); font-family: var(--mono); font-size: var(--fs-data); }
-  .dock .op { display: flex; gap: 14px; align-items: baseline; flex-wrap: wrap; }
-  .dock .reason { font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
-  .dock .desc { color: var(--dim); font-size: var(--fs-data); }
-  .btn { border: 1px solid var(--line); border-radius: 9px; padding: 5px 12px;
-    background: var(--s3); color: var(--text); font-family: var(--ui); font-size: var(--fs-data); }
-  .btn.p { background: var(--accent); border-color: var(--accent); color: #140b03; }
-  .btn.d { color: var(--muted); }
+  /* The dock's hand-off card (HandoffCard: the shared head, reason, description
+     and actions before the takeover opens). */
+  .dockcard { width: 420px; max-width: 100%; border: 1px solid var(--line);
+    border-radius: 12px; background: var(--s2); padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 6px; }
+  .hc-head { display: flex; align-items: center; gap: 8px; }
+  .hc-kind { width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--muted);
+    flex: none; }
+  .hc-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hc-tag { font-family: var(--mono); font-size: 11.5px; color: var(--warn);
+    white-space: nowrap; flex: none; }
+  .hc-title { font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hc-end { margin-left: auto; color: var(--dim); font-size: 12px; flex: none; }
+  .hc-reason { font-size: 15px; line-height: 1.5; color: var(--text); margin: 2px 0 0; }
+  .hc-desc { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .hc-note { font-size: 12.5px; color: var(--dim); line-height: 1.5; margin: 0; }
+  .hc-live { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .hc-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
   /* The slot's browser badge in the strip: the terminal pill's own shape -
      glyph, mark, word, state and go word - with no count and no panel. */
@@ -152,26 +168,26 @@
   .badge .ring { width: 8px; height: 8px; border: 2px solid var(--accent); border-radius: 50%; flex: none; }
   .badge .bad { color: var(--bad); font-size: 13px; line-height: 1; flex: none; }
   .bhover { flex-basis: 100%; color: var(--dim); font-size: var(--fs-label); }
-  /* The bar's page label: the one page this surface shows, never a picker. */
-  .bpage { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  /* The pane chord hint: drawn while the page field actually holds the keyboard
-     (live surface, this viewer holding control, field and window focused). */
-  .bhint { display: inline-flex; align-items: center; gap: 4px; flex: none;
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-    white-space: nowrap; }
+
   @media (pointer: coarse) { button, input, select, textarea { min-height: 44px; } }
+  @media (pointer: coarse), (max-width: 560px) {
+    .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
+    .hf-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+    .hf-sub { flex-basis: 100%; order: 8; }
+    .hf-acts { margin-left: 0; flex-basis: 100%; order: 10; flex-wrap: wrap; }
+    .hf-field { flex-basis: 100%; }
+    .hf-acts-row { margin-left: 0; width: 100%; }
+    .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
+    .hf-bar .hf-btn { flex: none; }
+    .hf-mic { width: 44px; height: 44px; }
+  }
 </style>
 </head>
 <body>
 <div class="page">
 
   <h1>The browser surface</h1>
-  <p class="sub">The server's Chromium as a full-window takeover: the page fills the window
-  under a slim client bar, and the bar carries the hand-off's actions and the page it shows. No
-  window, no browser tab strip and no browser chrome - the page is the surface. A hand-off's
-  <b>Open</b> and the slot's browser badge both open it; the sessions drive their tabs while it is
-  closed.</p>
+  <p class="sub">The server's Chromium as a full-window takeover: the shared hand-off bar on top, the page canvas between, and the docked ask deck at the bottom while a hand-off is parked. No window, no browser tab strip and no browser chrome - the page is the surface. A hand-off's <b>Open</b> and the slot's browser badge both open it; the sessions drive their tabs while it is closed.</p>
   <div class="legend">
     <span>engine: the server's CEF host</span>
     <span>one host per org profile</span>
@@ -181,169 +197,135 @@
 
   <h2>The takeover</h2>
   <div class="tile">
-    <div class="tcap"><b>live</b> - the page under the bar, the whole window</div>
-    <div class="takeover">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-        <span class="bacts">
-          <span class="bt">release control</span>
-          <span class="bt">Done</span>
-          <span class="bt d">Not now</span>
-        </span>
-      </div>
-      <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
-      <div class="feedback">
-        <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-      </div>
-      <div class="stage">
-        <div class="pagetop">
-          <div class="kicker">hiring cafe</div>
-          <h3>Senior Rust engineer</h3>
-          <p>Remote, India. Apply with your CV and a short note on the systems you have shipped.</p>
-        </div>
-        <div class="rows">
-          <div class="row"><b>Apply now</b><span class="m">form</span></div>
-          <div class="row"><b>Upload CV</b><span class="m">pdf, docx</span></div>
-          <div class="row"><b>Save for later</b><span class="m">saved</span></div>
-        </div>
-        <div class="cursor" aria-hidden="true"></div>
-      </div>
-    </div>
-    <div class="tnote">the bar names what it is answering and the page it shows. With a hand-off
-    parked the title is <b>browser hand-off &middot; tab 2</b>; the bare <b>browser hand-off</b>
-    appears only when a delivered frame's tab is one this page cannot read, and the bar's page
-    label then names no page until a tab is known. With no ask riding it is <b>the browser
-    &middot; Busytools/work</b>, the profile.
-    The label is the one page - <b>tab N &middot; title</b>, or <b>window N &middot; title</b> when a popup
-    followed the surface in - and on the ask's own tab it drops the number the title already
-    gives, reading <b>&middot; Senior Rust engineer</b>. There is no picker: the surface never lists the
-    profile's other tabs or the person's windows.
-    this surface holds control: its clicks, keys, wheel and history arrows reach the page; a
-    watcher draws <b>take control</b>, sees no hint, its arrows are drawn disabled, and the server
-    refuses a move from anyone but the holder. The server pushes who holds the role, so another
-    surface says take control rather than guessing. The gestures land as trusted input, and the person's own cursor is
-    drawn by the page, not by the client. The two arrows are the page's own history: back was
-    enabled by the link that reached this page and forward has nowhere to go yet. The DOM claims
-    only the cancelable exact-Command chords on the hidden field: Cmd+A, Cmd+X, Cmd+C and Cmd+Z
-    reach the remote page as editing commands, and Cmd+V pastes through the field's own paste.
-    Cmd+W, Cmd+[ and Cmd+] are not claimed in the DOM: on a browser tab they stay the browser's -
-    Cmd+W closes the tab, and Cmd+[ and Cmd+] are browser Back and Forward - so the bar's back to
-    chat and arrows and the browser's Back are the doors there. On the macOS shell a thin local
-    key monitor (<code>chords.rs</code>) claims the eight exact-Command chords only while the page
-    field holds the keyboard and the main window is key with no native panel or alert up - the
-    native picker, save dialog and alerts keep their own Command chords - and forwards them as
-    <code>client://browser-chord</code>, reading the pasteboard for Cmd+V; the bar's back and
-    forward titles carry <code>(Cmd+[)</code> / <code>(Cmd+])</code> only on a client whose shell
-    has the monitor. Android is a Tauri shell without that monitor: its DOM path claims only the
-    editing chords too, and its bar buttons and hardware Back are the doors. The page clears the
-    shell's claim when the window loses focus, on pagehide, before a native picker or save dialog,
-    and at boot; the shell resets it when the window is destroyed or the app exits, and on the
-    macOS shell when the webview's content process terminates, where it also reloads the
-    webview. Cmd+Option+Up and
-    Cmd+Option+Down hand the keyboard between the page field and the bar, also from body focus
-    while the surface is live and controlled, and while the page field actually holds the
-    keyboard - live surface, this viewer holding control, field and window focused - the bar
-    draws the Cmd Opt Down hint above and carries <code>aria-keyshortcuts</code>; a watcher sees
-    no hint. The ask's own words sit under the bar
-    because the hand-off's card is
-    drawn in the chat behind this page. A window that follows the surface in is the ask's too
-    while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised
-    for another seat is lowered when that seat is left, so it never covers the seat whose ask is
-    waiting.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap"><b>a window followed in</b> - the surface shows the popup the page opened</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">window 5 &middot; Vault popup</span>
-        <span class="bacts">
-          <span class="bt">take control</span>
-          <span class="bt">Done</span>
-          <span class="bt d">Not now</span>
-        </span>
-      </div>
-      <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
-      <div class="feedback">
-        <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-      </div>
-      <div class="stage" style="min-height: 240px;">
-        <div class="pagetop">
-          <div class="kicker">vault</div>
-          <h3>Sign in</h3>
-          <p>This popup was opened by the page. No session's calls drive it, and the hand-off it
-          was opened for is answered here, as it would be on the tab that opened it.</p>
-        </div>
-      </div>
-    </div>
-    <div class="tnote">a popup or any new target the page opens is the person's window: no session's
-    calls drive it, and it is not a page of the slot's badge. Only a window born while a takeover
-    is showing its opener follows in, the bar's label names it <b>window 5 &middot; Vault popup</b>, and
-    closing it hands the surface back to the tab that opened it. The ask stays parked on that tab,
-    which the bar's title names; the window carries the ask's words and its answers too, because
-    its opener chain reaches the ask's tab. With no takeover up nothing lists or counts the window, and
-    a takeover opened later does not follow one that was already open.</div>
-  </div>
-
-  <h2>The phone</h2>
-  <div class="tile">
-    <div class="tcap"><b>the same page on the phone</b> - the same bar and the same canvas</div>
-    <div style="display:flex; justify-content:center;">
-      <div class="takeover" style="width:300px; min-height:0;">
-        <div class="bar" style="padding:5px 8px; gap:6px; flex-wrap:wrap; row-gap:4px;">
-          <span class="bt d">back to chat</span>
-          <span class="bnav">
-            <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-            <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-          </span>
-          <span class="btitle" style="flex:1 1 auto;">browser hand-off &middot; tab 2</span>
-          <span class="bpage" title="the page this surface shows" style="flex-basis:100%;">&middot; Senior Rust engineer</span>
-          <span class="bacts" style="margin-left:0; flex-basis:100%; flex-wrap:wrap; justify-content:flex-end;">
-            <span class="bt">take control</span>
-            <span class="bt">Done</span>
-            <span class="bt d">Not now</span>
+    <div class="tcap"><b>live, with a hand-off parked</b> - the bar on top, the page between, the deck at the bottom</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-kbd"><i>Cmd</i><i>Opt</i><i>Down</i> to the bar</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">release control</span>
           </span>
         </div>
-        <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
-        <div class="feedback">
-          <input class="fld" value="" placeholder="an optional note for the agent">
-          <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
+        <div class="stage">
+          <div class="pagetop">
+            <div class="kicker">hiring cafe</div>
+            <h3>Senior Rust engineer</h3>
+            <p>Remote, India. Apply with your CV and a short note on the systems you have shipped.</p>
+          </div>
+          <div class="rows">
+            <div class="row"><b>Apply now</b><span class="m">form</span></div>
+            <div class="row"><b>Upload CV</b><span class="m">pdf, docx</span></div>
+            <div class="row"><b>Save for later</b><span class="m">saved</span></div>
+          </div>
+          <div class="cursor" aria-hidden="true"></div>
         </div>
-        <div class="stage" style="min-height:400px;">
-          <div class="pagetop" style="padding:20px 18px 0;">
-            <span class="kicker">example domain</span>
-            <h3 style="font-size:20px;">This domain is for use in documentation examples</h3>
-            <p style="font-size:var(--fs-data);">The server encoded this frame; the phone painted it
-            on a canvas at the phone's own size.</p>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
           </div>
         </div>
       </div>
     </div>
-    <div class="tnote">each relayed frame is a WebP still the page draws on its canvas, on every
-    client. The picture keeps its own shape - a wide page in a portrait phone is
-    letterboxed, and taking control lays it out at the phone's shape. The bar over it is the same
-    bar, and a hand-off's row is wider than the phone in portrait: the page label takes a line of
-    its own and the actions wrap onto another, so <b>Done</b>, <b>send feedback</b> once the note has
-    words and <b>Not now</b> stay on screen and under the finger at the narrowest width. take control makes the phone the one viewer whose
-    taps, keys and swipes reach the page, the phone's keyboard rises only while the page's focused
-    node is editable - a tap on a button raises nothing unless a field still holds focus, when it
-    rises for the beat before the page's report drops it - the bar clears the status band with its
-    own safe-area padding, and the newest frame is kept for a canvas that mounts after it arrived.</div>
+    <div class="tnote">the shared <b>HandoffBar</b> is the top row: back to chat, the browser mark, the title and the page label as its subtitle, the pane chord hint while the page field holds the keyboard, the history arrows and the take/release control. The shared <b>HandoffAsk</b> deck is docked at the bottom while an ask is parked: the reason under the <b>ask</b> tag, the note row with its mic, and the action row. The canvas sits between the measured bar height and deck height. With a hand-off parked the title is <b>browser hand-off &middot; tab 2</b>; the bare <b>browser hand-off</b> appears only when a delivered frame's tab is one this page cannot read, and the page label then names no page until a tab is known. With no ask riding it is <b>the browser &middot; Busytools/work</b>, the profile, and no deck draws.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap"><b>a window followed in</b> - the surface shows the popup the page opened</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">window 5 &middot; Vault popup</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">take control</span>
+          </span>
+        </div>
+        <div class="stage" style="min-height:200px;">
+          <div class="pagetop">
+            <div class="kicker">vault</div>
+            <h3>Sign in</h3>
+            <p>This popup was opened by the page. No session's calls drive it, and the hand-off it
+            was opened for is answered here, as it would be on the tab that opened it.</p>
+          </div>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">a popup or any new target the page opens is the person's window: no session's calls drive it, and it is not a page of the slot's badge. Only a window born while a takeover is showing its opener follows in, the bar's subtitle names it <b>window 5 &middot; Vault popup</b>, and closing it hands the surface back to the tab that opened it. The ask stays parked on that tab, which the bar's title names; the window carries the deck's reason and answers too, because its opener chain reaches the ask's tab. With no takeover up nothing lists or counts the window, and a takeover opened later does not follow one that was already open.</div>
+  </div>
+
+  <h2>The phone</h2>
+  <div class="tile">
+    <div class="tcap"><b>the same page on the phone</b> - the same bar, canvas and deck, wrapped to the finger</div>
+    <div style="display:flex; justify-content:center;">
+      <div class="takeover" style="width:320px; border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+        <div class="hf" style="min-height:0;">
+          <div class="hf-bar">
+            <span class="hf-btn d">back to chat</span>
+            <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+            <span class="hf-title">browser hand-off &middot; tab 2</span>
+            <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+            <span class="hf-acts">
+              <span class="hf-nav" role="group" aria-label="the page's history">
+                <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+                <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+              </span>
+              <span class="hf-btn">take control</span>
+            </span>
+          </div>
+          <div class="stage" style="min-height:260px;">
+            <div class="pagetop" style="padding:20px 18px 0;">
+              <span class="kicker">example domain</span>
+              <h3 style="font-size:20px;">This domain is for use in documentation examples</h3>
+              <p style="font-size:var(--fs-data);">The server encoded this frame; the phone painted it
+              on a canvas at the phone's own size.</p>
+            </div>
+          </div>
+          <div class="hf-ask">
+            <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+            <div class="hf-row">
+              <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+              <span class="hf-acts-row">
+                <span class="hf-btn p">Done</span>
+                <span class="hf-btn d">Not now</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote">each relayed frame is a WebP still the page draws on its canvas, on every client. The picture keeps its own shape - a wide page in a portrait phone is letterboxed, and taking control lays it out at the phone's shape. The bar over it is the same bar, and a hand-off's head and deck are wider than the phone in portrait: the page label takes a line of its own and the controls wrap onto another (the deck's field and actions likewise), so <b>Done</b>, <b>send feedback</b> once the note has words and <b>Not now</b> stay on screen and under the finger at the narrowest width. take control makes the phone the one viewer whose taps, keys and swipes reach the page, the phone's keyboard rises only while the page's focused node is editable - a tap on a button raises nothing unless a field still holds focus, when it rises for the beat before the page's report drops it - the bar clears the status band with its own safe-area padding, and the newest frame is kept for a canvas that mounts after it arrived.</div>
   </div>
 
   <h2>The web</h2>
@@ -358,27 +340,21 @@
         </span>
         <span style="flex:1; border:1px solid var(--line); border-radius:7px; padding:3px 9px; color:var(--muted);">https://forge.example.com/session/Busytools/example/orchestrator</span>
       </div>
-      <div class="takeover" style="border:0; border-radius:0; min-height:360px;">
-        <div class="bar">
-          <span class="bt d">back to chat</span>
-          <span class="bnav">
-            <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-            <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-          </span>
-          <span class="btitle">browser hand-off &middot; tab 2</span>
-          <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-          <span class="bacts">
-            <span class="bt">take control</span>
-            <span class="bt">Done</span>
-            <span class="bt d">Not now</span>
+      <div class="hf" style="min-height:340px;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">take control</span>
           </span>
         </div>
-        <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
-        <div class="feedback">
-          <input class="fld" value="" placeholder="an optional note for the agent">
-          <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-        </div>
-        <div class="stage" style="min-height:300px;">
+        <div class="stage" style="min-height:220px;">
           <div class="pagetop" style="padding:20px 24px 0;">
             <span class="kicker">hiring cafe</span>
             <h3 style="font-size:22px;">Senior Rust engineer</h3>
@@ -386,10 +362,21 @@
             canvas sized to the tab.</p>
           </div>
         </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">the page draws the whole takeover itself on every client:
-    a fixed overlay over the viewport, the bar at its top and a canvas under it. Attaching,
+    a fixed overlay over the viewport, the bar at its top, the canvas under it and the deck at the bottom while an ask is parked. Attaching,
     reading the tab list, lowering, taking control, moving through history and laying the page
     out are the socket's own messages - the list is read in the page for the bar's page label and
     the popup follow (the check for a row newly pushed under the page on screen) - and there is
@@ -397,118 +384,157 @@
     the hand-off parked, and the chat is still under it, so the tab never leaves the app.</div>
   </div>
 
-  <h2>The bar's other two doors</h2>
+  <h2>The deck's states</h2>
   <div class="tile">
-    <div class="tcap"><b>the note line</b> - the words ride whichever answer is picked</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-        <span class="bacts">
-          <span class="bt">Done</span>
-          <span class="bt d">send feedback</span>
-          <span class="bt d">Not now</span>
-        </span>
-      </div>
-      <div class="bask">The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</div>
-      <div class="feedback">
-        <input class="fld" value="the upload form rejected the file" placeholder="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-        <span class="sendb" aria-label="send feedback"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>
+    <div class="tcap"><b>the note has words</b> - send feedback joins the action row</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">release control</span>
+          </span>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn">send feedback</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">the note rides whichever answer is picked: <b>Done</b> approves,
     <b>send feedback</b> asks for a revision and <b>Not now</b> defers the ask. For feedback the
     words go as a prompt and the session addresses them before handing the page off again. The
     mic is the composer's own, so a take here is the same capture the dock draws. Back to chat
-    closes the takeover and leaves the hand-off parked, the session still waiting.</div>
+    closes the takeover and leaves the hand-off parked, the session still waiting. <b>send
+    feedback</b> appears only once the note has words; <b>Done</b> and <b>Not now</b> are offered
+    only while the page is up on the tab the hand-off named, or on a window that tab opened (live,
+    or failed with its host gone).</div>
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>a take in the note line</b> - the field gives its line up to the card</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-      </div>
-      <div class="feedback">
-        <span class="tc">
-          <span class="dot" aria-hidden="true"></span>
-          <span class="clock">0:12</span>
-          <svg class="wave" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="M 0 70 C 8 30, 16 62, 24 48 S 40 76, 48 40 S 64 66, 72 52 S 88 44, 100 58"/></svg>
-          <span class="fr">612 fr</span>
-          <span class="kb">382.0 KB</span>
-          <span class="pace">31 KB/s</span>
-          <span class="x" aria-label="abandon the take">&#10005;</span>
-        </span>
-        <span class="mic" aria-label="stop dictating"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
+    <div class="tcap"><b>a take in the deck</b> - the field gives its line up to the card, and the action row waits</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">release control</span>
+          </span>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <span class="tc">
+              <span class="dot" aria-hidden="true"></span>
+              <span class="clock">0:12</span>
+              <svg class="wave" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="edge" d="M 0 70 C 8 30, 16 62, 24 48 S 40 76, 48 40 S 64 66, 72 52 S 88 44, 100 58"/></svg>
+              <span class="fr">612 fr</span>
+              <span class="kb">382.0 KB</span>
+              <span class="pace">31 KB/s</span>
+              <span class="x" aria-label="abandon the take">&#10005;</span>
+            </span>
+            <span class="hf-mic" aria-label="stop dictating"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">a take replaces the field with the dock's own card, and the card takes
     the line: it grows to everything the mic leaves and its graph takes that room, so what the
     take is doing is the row's meter rather than a pill in an otherwise empty row. The mic is
-    the press that ends the take, and the card's <b>&#10005;</b> abandons it without sending.</div>
+    the press that ends the take, and the card's <b>&#10005;</b> abandons it without sending.
+    While the take card stands the deck hides its action row; the answers return with the field
+    when the words land.</div>
   </div>
 
   <div class="tile">
     <div class="tcap"><b>a take still opening</b> - the press landed, and nothing else would say so</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-      </div>
-      <div class="tb-line opening"><span class="ring" aria-hidden="true"></span>opening the microphone&hellip;</div>
-      <div class="feedback">
-        <input class="fld" value="the upload form rejected the file" placeholder="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">release control</span>
+          </span>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-line muted"><span class="hf-ring" aria-hidden="true"></span>opening the microphone...</div>
+          <div class="hf-row">
+            <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">the card draws from this page's own take, which exists only once the
     capture has opened; until then the row keeps its field and mic, and nothing says the take is
     running, so a slow open reads as a dead press. The line is drawn only once the open outlasts
-    a quick one - a fast press is not a state to flash - and it goes when the card arrives.</div>
+    a quick one - a fast press is not a state to flash - and it goes when the card arrives. The
+    action row waits while this line is up.</div>
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>an answer that did not leave</b> - the words stay, and the bar says why</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-        <span class="bacts">
-          <span class="bt">Done</span>
-          <span class="bt d">send feedback</span>
-          <span class="bt d">Not now</span>
-        </span>
-      </div>
-      <div class="tb-line bad">Not sent - the connection is down.</div>
-      <div class="feedback">
-        <input class="fld" value="the upload form rejected the file" placeholder="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-        <span class="sendb" aria-label="send feedback"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>
+    <div class="tcap"><b>an answer that did not leave</b> - the words stay, and the deck's line says why</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">release control</span>
+          </span>
+        </div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-line bad">Not sent - the connection is down.</div>
+          <div class="hf-row">
+            <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn">send feedback</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="tnote">the socket was gone before the frame crossed, so the bar names the loss
+    <div class="tnote">the socket was gone before the frame crossed, so the deck names the loss
     in its own line and the field keeps the words: the hand-off is not answered, and an answer
     can be pressed again when the connection is back. An answer that does leave clears no line
     here and ends the park.</div>
@@ -516,18 +542,35 @@
 
   <h2>Before Open, and the slot's badge</h2>
   <div class="tile">
-    <div class="tcap"><b>the hand-off's card</b></div>
-    <div class="dock">
-      <div class="q"><span class="qm">&#9656;</span> browser hand-off &middot; tab 2</div>
-      <div class="reason">The Apply form needs your CV uploaded, and the upload only takes your own files.</div>
-      <div class="desc">Open browser shows the page the session prepared, exactly as it stands. The session waits, with no timeout, for your answer.</div>
-      <div class="op">
-        <span class="btn p">Open browser</span>
-        <span class="btn">Done</span>
-        <span class="btn d">Not now</span>
+    <div class="tcap"><b>the hand-off's card</b> and <b>the card while the browser is open</b></div>
+    <div style="display:flex; flex-wrap:wrap; gap:12px;">
+      <div class="dockcard">
+        <div class="hc-head">
+          <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hc-tag">&#9888; needs you</span>
+          <span class="hc-title">browser hand-off &middot; tab 2</span>
+          <span class="hc-end">&#9662;</span>
+        </div>
+        <p class="hc-reason">The Apply form needs your CV uploaded, and the upload only takes your own files.</p>
+        <p class="hc-desc">Open browser shows the page the session prepared, exactly as it stands. The session waits, with no timeout, for your answer.</p>
+        <div class="hc-acts">
+          <span class="hf-btn p">Open browser</span>
+          <span class="hf-btn">Done</span>
+          <span class="hf-btn d">Not now</span>
+        </div>
+      </div>
+      <div class="dockcard">
+        <div class="hc-head">
+          <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hc-tag">&#9888; needs you</span>
+          <span class="hc-title">browser hand-off &middot; tab 2</span>
+          <span class="hc-end">&#9662;</span>
+        </div>
+        <p class="hc-reason">The Apply form needs your CV uploaded, and the upload only takes your own files.</p>
+        <p class="hc-live">the browser is open over the window</p>
       </div>
     </div>
-    <div class="tnote">once the takeover is up the card leaves the actions to the bar.</div>
+    <div class="tnote">one shared <b>HandoffCard</b> draws all three hand-off kinds in the dock: the kind mark, <b>&#9888; needs you</b>, the title (<b>browser hand-off &middot; tab 2</b>), the reason, the description and <b>Open browser</b>, <b>Done</b>, <b>Not now</b>. Once the takeover is up the card's live line replaces the description and the actions: <b>the browser is open over the window</b>; a lowered takeover's note line names the words it handed to the chat's draft. Escape maps to Not now.</div>
     <div class="strip" style="margin-top:12px">
       <span class="badge" title="Busytools/work &middot; connected &middot; closing in 27m">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.5 9h17M3.5 15h17"/><path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/></svg>
@@ -574,7 +617,7 @@
     never do. <b>The badge names one tab and nothing else</b>: no page count, no list of the
     profile's tabs, and no other session's tab - and the person's popup windows are not pages of
     the slot, so nothing lists or counts them. Only a window born while a takeover is showing its
-    opener follows in on that surface, the bar's label naming it <b>window N &middot; title</b>, and
+    opener follows in on that surface, the bar's subtitle naming it <b>window N &middot; title</b>, and
     the hand-off's Open raises the ask's tab, never the window. The mark is an idle dot for off,
     reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a
     dialog waiting), and the bad cross when the tab list could not be read;
@@ -585,60 +628,74 @@
 
   <h2>The states before a frame</h2>
   <div class="tile">
-    <div class="tcap"><b>opening</b> - drawn in the page area</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow off" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">tab 2</span>
-      </div>
-      <div class="feedback">
-        <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-      </div>
-      <div class="stage" style="display:flex;align-items:center;justify-content:center;background:var(--s1)">
-        <span class="mono" style="color:var(--muted)">opening the browser&hellip;</span>
+    <div class="tcap"><b>opening</b> - drawn in the page area; the deck waits with its words</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">tab 2</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost off" aria-label="back" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+          </span>
+        </div>
+        <div class="stage plain"><span>opening the browser&hellip;</span></div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">the bar does name the page while the surface opens: the bare <b>tab 2</b>,
-    because the pushed list has not supplied its title yet. The label takes the title the moment
-    the list lands, and with the bar's title already naming that tab it reads <b>&middot; Senior Rust
-    engineer</b>. The note line waits with its words held, and the answers wait for the page.</div>
+    because the pushed list has not supplied its title yet, and take/release control draws only
+    once the surface is live. The label takes the title the moment the list lands, and with the
+    bar's title already naming that tab it reads <b>&middot; Senior Rust engineer</b>. The deck's
+    note row waits with its words held, and its action row is hidden until the page can answer.</div>
   </div>
   <div class="tile">
-    <div class="tcap"><b>failed</b> - the server's sentence, the hand-off still parked</div>
-    <div class="takeover" style="min-height: 0;">
-      <div class="bar">
-        <span class="bt d">back to chat</span>
-        <span class="bnav">
-          <span class="bt arrow off" aria-label="back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></span>
-          <span class="bt arrow off" aria-label="forward"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></span>
-        </span>
-        <span class="btitle">browser hand-off &middot; tab 2</span>
-        <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
-        <span class="bacts">
-          <span class="bt">try again</span>
-          <span class="bt">Done</span>
-          <span class="bt d">Not now</span>
-        </span>
-      </div>
-      <div class="feedback">
-        <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-        <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
-      </div>
-      <div class="stage" style="display:flex;align-items:center;justify-content:center;background:var(--s1)">
-        <span class="mono" style="color:var(--bad)">the browser host exited (signal 9; pid 1234); the next call brings it back</span>
+    <div class="tcap"><b>failed</b> - the server's sentence, try again in the bar, the deck still answerable</div>
+    <div class="takeover" style="border:1.5px solid var(--ctl); border-radius:14px; overflow:hidden; background:var(--bg);">
+      <div class="hf" style="min-height:0;">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 2</span>
+          <span class="hf-sub" title="the page this surface shows">&middot; Senior Rust engineer</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <button class="hf-btn sm ghost off" aria-label="back" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg></button>
+              <button class="hf-btn sm ghost off" aria-label="forward" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg></button>
+            </span>
+            <span class="hf-btn">try again</span>
+          </span>
+        </div>
+        <div class="stage plain bad"><span>the browser host exited (signal 9; pid 1234); the next call brings it back</span></div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
       </div>
     </div>
     <div class="tnote">a failure draws the server's own sentence - the host's death or stopped-answering
     sentence, <b>the tab or window N is not open</b>, or a refused hand-off page's <b>the page the
     hand-off named (X) is gone from profile ...</b> - and the hand-off stays parked until Done, Not
     now or send feedback once the note has words; <b>try again</b> asks for the surface once more,
-    and the bar's label still names the page the hand-off raised.</div>
+    and the bar's subtitle still names the page the hand-off raised. A failed page stays
+    answerable: a host that died under a parked ask is what the deck's note row is for.</div>
   </div>
 </div>
 </body>
