@@ -1060,6 +1060,7 @@
     box.feedbackLanded = null;
     box.releaseOwed = null;
     barRefused = null;
+    answeredFor = null;
   });
 
   /**
@@ -2255,7 +2256,13 @@
    * dispatch, and the draft clears only after the await, so two quick presses
    * would send the same words under two uuids.
    */
-  let answeredFor: string | null = null;
+  let answeredFor = $state<string | null>(null);
+
+  /** Whether the parked ask's answer is crossing: the deck draws it as
+   *  working and holds its actions disabled in place. */
+  const takeoverSending = $derived(
+    takeoverAsk !== null && answeredFor === takeoverAsk.request.id,
+  );
 
   /** The note goes as a prompt before the ending, so the session reads it beside the answer. */
   async function takeoverAnswerWithText(
@@ -2280,12 +2287,12 @@
     // **Feedback is the words**: an empty one would name a message nobody sent.
     if (ending === 'feedback' && trimmed === '') return;
     answeredFor = answered;
+    barRefused = null;
     if (trimmed !== '') {
       const uuid = mintPromptId();
       // The takeover answer is a send this client made, so it carries the
       // column to the foot like the composer's own press.
       echoes.remember(atKey, uuid);
-      barRefused = null;
       // **The send owns the line until its crossing answers** (row
       // d182ae95): an ask that leaves meanwhile must not carry in-flight
       // words into the chat's draft. The ask's own id, so another send's
@@ -2476,6 +2483,7 @@
       }}
       {dictation}
       takeline={barRefused !== null ? { tone: 'bad', text: barRefused } : takeoverLine}
+      sending={takeoverSending}
       opening={openingShown}
       field={keepBarField}
       ondismiss={() => {

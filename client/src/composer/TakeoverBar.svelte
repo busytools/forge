@@ -20,6 +20,7 @@
   import Icon from '../components/Icon.svelte';
   import HandoffAsk from '../handoff/HandoffAsk.svelte';
   import HandoffBar from '../handoff/HandoffBar.svelte';
+  import type { HandoffLine } from '../handoff/ask';
   import { isPaneChord } from '../browser/chords';
   import { tabRows } from '../browser/host';
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
@@ -45,6 +46,7 @@
     dictate = null,
     dictation = false,
     takeline = null,
+    sending = false,
     opening = false,
     field = () => {},
     ondismiss = () => {},
@@ -104,6 +106,9 @@
      * its mics was pressed.
      */
     takeline?: { tone: string; text: string } | null;
+    /** Whether the parked ask's answer is crossing: drawn as the deck's
+     *  working line with its actions disabled in place. */
+    sending?: boolean;
     /**
      * Whether the open has outlasted `OPEN_DRAWN_MS` - the composer's own
      * `openingShown`: false for the first 180ms and never true for an open
@@ -139,6 +144,15 @@
 
   /** Whether an answer can be given here: the ask is parked, the page is the ask's and no take is running. */
   const answers = $derived(ondone !== null && onnotnow !== null && phase === null && !opening);
+
+  /** The deck's line: the answer's working line while it crosses, else the
+   *  surface's own take line in the deck's tone vocabulary. */
+  const deckLine = $derived.by((): HandoffLine | null => {
+    if (sending) return { tone: 'muted', text: 'sending...' };
+    return takeline === null
+      ? null
+      : { tone: takeline.tone === 'bad' ? 'bad' : 'muted', text: takeline.text };
+  });
 
   /**
    * Whether an ask is parked at all. **The deck belongs to the ask**: with no
@@ -393,7 +407,7 @@
 
   function send(): void {
     // The click and the Enter agree: a line that cannot answer sends nothing.
-    if (!answers) return;
+    if (!answers || sending) return;
     const text = notes.trim();
     if (text === '' || onfeedback === null) return;
     onfeedback(text);
@@ -478,14 +492,15 @@
         {wire}
         {silent}
         {opening}
-        line={takeline === null
-          ? null
-          : { tone: takeline.tone === 'bad' ? 'bad' : 'muted', text: takeline.text }}
+        line={deckLine}
         {answers}
         primaryLabel="Done"
+        primaryDisabled={sending}
         onprimary={(text: string) => ondone?.(text)}
         onfeedback={onfeedback === null ? null : (text: string) => onfeedback(text)}
+        feedbackDisabled={sending}
         onnotnow={(text: string) => onnotnow?.(text)}
+        notNowDisabled={sending}
         onenter={send}
         {onpress}
         holdable={false}

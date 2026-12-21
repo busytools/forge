@@ -11258,6 +11258,78 @@ describe('the dock', () => {
     ).toEqual(['prompt_under', 'respond_browser_hand_off']);
   });
 
+  /// **The press is drawn as working while the ending crosses.** The deck
+  /// says `sending...` and holds its actions disabled in place, so the
+  /// focused door is not unmounted and focus stays on it until it resolves.
+  it('draws sending and disables the deck actions while Done crosses', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releasePrompt = (): void => undefined;
+    let heldPrompt = false;
+    shared.connection.dispatch = (command, slot) => {
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!heldPrompt && isPrompt) {
+        heldPrompt = true;
+        return new Promise((resolve) => {
+          releasePrompt = () => {
+            void original(command, slot).then(resolve);
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    field.value = 'the submit button did nothing';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const done = barAction('Done');
+    done.focus();
+    done.click();
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.textContent, 'the press says it is working').toContain('sending...');
+    expect(line?.classList.contains('muted'), 'in the working tone').toBe(true);
+    expect(barAction('Done'), 'the pressed door stays mounted').toBe(done);
+    expect(document.activeElement, 'and keeps the focus it had').toBe(done);
+    expect(barAction('Done').disabled, 'Done is disabled in place').toBe(true);
+    expect(barAction('Not now').disabled, 'and Not now with it').toBe(true);
+    expect(barAction('send feedback').disabled, 'and the feedback door').toBe(true);
+
+    releasePrompt();
+    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the answer resolves and lowers the page').toBe('closed'),
+    );
+  });
+
+  /// **A refused answer releases the deck's actions.** The sending state is
+  /// cleared on failure, so the doors are live again for a retry.
+  it('releases the deck actions when the answer is refused', async () => {
+    const shared = wire();
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    shared.down = true;
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'the refusal is drawn').toContain('Not sent - the connection is down.'),
+    );
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.classList.contains('bad'), 'the refusal carries its tone').toBe(true);
+    expect(barAction('Done').disabled, 'Done is live again').toBe(false);
+    expect(barAction('Not now').disabled, 'and Not now with it').toBe(false);
+  });
+
   /// **A note of spaces is no note**: the feedback ending is not offered and
   /// Enter sends nothing, so the session is never told to read an empty line.
   it('answers nothing when the note is only spaces', async () => {
