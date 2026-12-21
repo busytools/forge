@@ -163,12 +163,13 @@ description of what Open does beside it, and the verbs - **Open browser** /
 **Approve** on the document, and **Not now**. Every kind folds to its bar:
 the fold control in the card's head - its top row of kind mark, tag, title and
 chevron - collapses the whole card to one bar carrying the kind mark, the
-subject and a chevron that unfolds it. Once the terminal surface is live, or the browser
-surface is live on the tab the hand-off named (or when the ask named no tab),
-the live line replaces the description and the actions - `the terminal is open
-over the window`, `the browser is open over the window` - while a followed
-person window or another tab keeps the description and the actions; a lowered
-browser takeover's note words are named on the card instead, since the
+subject and a chevron that unfolds it. Once the terminal surface is live, or
+the browser surface is live on the tab the hand-off named (or when the ask
+named no tab), the live line replaces the description and the actions - `the
+terminal is open over the window`, `the browser is open over the window` -
+while a followed person window or another tab keeps the description and the
+actions; when the browser takeover lowers with words in its note field, those
+words go to the chat's draft and the card names them instead, since the
 composer is behind it. The document ask carries a reason and may be approved
 from the card without opening. Once the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
