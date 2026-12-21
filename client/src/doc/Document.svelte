@@ -2429,17 +2429,11 @@
   /** Leave the viewer for the session it came from, drawing the one-line
    *  confirmation first when `after` gives it a beat to be read. */
   function returnTo(outcome: Finish, number: number | null, after: number): void {
-    const turn = askGeneration;
-    const askId = handoff;
     finishState = { kind: 'done', answer: outcome, number };
     cancelBeat();
     beatTimer = setTimeout(() => {
       beatTimer = null;
       if (left) return;
-      // The ask this beat belongs to can be replaced under it - the route
-      // hands the viewer another hand-off, or a new ask parks: the leave is
-      // the old ask's and must not pull the reader off the next one.
-      if (askMoved(turn, askId)) return;
       // A refusal that arrived during the beat overrides the confirmation:
       // the page stays and draws it rather than leaving as though the call
       // had landed.
