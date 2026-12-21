@@ -611,6 +611,53 @@ describe('the raised terminal bar and deck', () => {
   });
 
   /**
+   * **A new take clears the deck's old refusal.** An answer's refusal line
+   * must not outrank the take's own opening or failure line.
+   */
+  it('clears an answer refusal when the deck take starts', async () => {
+    handOff.current = {
+      id: 'h1',
+      reason: REASON,
+      terminal: 1,
+      line: { tone: 'bad', text: 'Not sent - the connection is down.' },
+      sending: false,
+      respond: () => {},
+    };
+    let rejectOpen: (why: unknown) => void = () => {};
+    const pending = new Promise<MicSource>((_, reject) => {
+      rejectOpen = reject;
+    });
+    setPlatform(fakePlatform({ openMic: () => pending }));
+    open(true, seat, standaloneConnection(), true);
+    vi.useFakeTimers();
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+      'precondition: the stale refusal is drawn',
+    ).toContain('Not sent - the connection is down.');
+    mic?.click();
+    flushSync();
+    vi.advanceTimersByTime(OPEN_DRAWN_MS + 1);
+    flushSync();
+    const opening = document.querySelector('.tn .hf-ask .hf-line')?.textContent;
+    expect(opening, 'the take opening replaces the stale refusal').toContain(
+      'opening the microphone...',
+    );
+    expect(opening, 'and the stale refusal is gone').not.toContain(
+      'Not sent - the connection is down.',
+    );
+
+    rejectOpen(new DOMException('refused', 'NotAllowedError'));
+    await pending.catch(() => {});
+    flushSync();
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+      'and the take failure replaces it too',
+    ).toContain('the microphone was refused');
+  });
+
+  /**
    * **The deck's note field is named, not only placeheld.** A screen reader
    * reads the placeholder as a hint, not the field's name.
    */

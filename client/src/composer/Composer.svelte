@@ -282,6 +282,7 @@
       const target = boxes.of(boxKey(untrack(() => slot)));
       lineBox = target;
       target.dictateLine = null;
+      barRefused = null;
       // **The arm is set where the take truly begins** - this page's own
       // capture, at the press - with the notice the record was already showing
       // when it did, which the memory skips rather than spending the arm on.

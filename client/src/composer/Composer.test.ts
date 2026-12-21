@@ -13026,6 +13026,45 @@ describe("the takeover bar's note line", () => {
     ).not.toContain('the microphone was refused');
   });
 
+  /// **A new take clears the bar's old answer refusal.** A refused answer's
+  /// line must not outrank the take's own opening or failure line.
+  it('clears an answer refusal when the bar take starts', async () => {
+    const shared = wire();
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }), dictation: true }, shared);
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    shared.down = true;
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'precondition: the answer refusal is drawn').toContain(
+        'Not sent - the connection is down.',
+      ),
+    );
+    flushSync();
+    shared.down = false;
+
+    const button = document.querySelector('.takeover-region .mic');
+    if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
+    mic.held.refuse = true;
+    try {
+      button.click();
+      await opened();
+    } finally {
+      mic.held.refuse = false;
+    }
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.textContent, 'the take failure replaces the stale answer refusal').toContain(
+      'the microphone was refused',
+    );
+    expect(line?.textContent, 'and the stale refusal is gone').not.toContain(
+      'Not sent - the connection is down.',
+    );
+  });
+
   /** **The open itself is the bar's to say.** The card comes from this page's
    *  own take, which exists only once the capture has opened, and the
    *  composer's own band is behind the picture while the takeover is up - so

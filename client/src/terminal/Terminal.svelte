@@ -215,6 +215,7 @@
     onStart: () => {
       takeIn = 'notes';
       dictateLine = null;
+      if (handOff.current !== null) handOff.current.line = null;
       landing.arm(boxKey(seat), composer.notice);
     },
     onDropped: () => landing.drop(),
