@@ -113,7 +113,7 @@ const SPAWNED_SEAT_STATE: crate::store::sessions::SeatState =
 /// does nothing, so the pooled and refused paths both end in a plain drop.
 /// The remembered documents root is written at the pool-insert commit instead
 /// of before the launch, so a rollback never has a root of its own to clear
-/// and cannot erase one another attempt committed.
+/// and cannot erase one that another attempt committed.
 struct SpawnRollback {
     workspace: Arc<Workspace>,
     slot: SessionSlot,
@@ -3691,8 +3691,9 @@ impl Workspace {
         // Every project's live catalog key is resolved before the catalog
         // lock is taken: `live_catalog_key_for` resolves the key through
         // `live_project_key_for_path`, which canonicalizes the project path
-        // on the filesystem and hands that walk off a multi-threaded runtime
-        // worker, and this synchronous read runs on async transport paths, so
+        // on the filesystem and yields the worker's queued tasks to another
+        // thread for that walk (block_in_place) when on a multi-threaded
+        // runtime, and this synchronous read runs on async transport paths, so
         // no workspace mutex is held across it. The catalog lock then covers
         // only the HashMap lookups and the bounded cloning of the owned
         // session info. The prior per-iteration acquire/drop showed up as the
@@ -5590,16 +5591,26 @@ impl Workspace {
     /// them: the kind decides the worktree pins, and the row's own
     /// `interactive` flag decides the question.
     ///
-    /// Returns the receipt for the remembered documents root write. A
-    /// caller whose dispatch fails hands it to
-    /// [`Self::rollback_documents_root`] so the old occupant's remembered
-    /// root is restored; a caller that drops it keeps the stamped root.
+    /// `owner` fences the remembered-documents-root write and the pool
+    /// registration update: only the task holding the pool entry's handle
+    /// may make them. A superseded task whose seat now belongs to a
+    /// successor still stamps the launch settings, but returns `None`
+    /// without remembering a root or updating the pool entry, and a slot
+    /// with no pool entry also returns `None`.
+    ///
+    /// Returns the receipt for the remembered documents root write when
+    /// this owner made it. A caller whose dispatch fails hands the receipt
+    /// to [`Self::rollback_documents_root`] so the old occupant's
+    /// remembered root is restored; a caller that drops it keeps the
+    /// stamped root. `None` means the seat was released or a successor owns
+    /// the pool entry, so nothing was remembered or updated.
     pub(crate) fn stamp_respawn_overrides(
         &self,
         slot: &SessionSlot,
         session_id: &str,
+        owner: &Arc<AgentHandle>,
         launch_settings: &mut SessionLaunchSettings,
-    ) -> DocumentsRootWrite {
+    ) -> Option<DocumentsRootWrite> {
         // One project snapshot answers the engine fallback and the
         // documents root, so a reload between them cannot pair a seat's
         // engine with another generation's directory.
@@ -5619,8 +5630,7 @@ impl Workspace {
         // the previous occupant's remembered root back without clobbering a
         // later write.
         let documents_root = self.launch_documents_root_for(project.as_ref());
-        let documents_root_write = self.remember_documents_root(slot, documents_root.as_deref());
-        launch_settings.documents_root = documents_root;
+        launch_settings.documents_root.clone_from(&documents_root);
         // The seat's record moves with the stamp. The successor's
         // `SessionReplaced` already makes every client re-read the record,
         // so the header redraws the engine from this field with no frame of
@@ -5671,23 +5681,27 @@ impl Workspace {
             }
             Self::apply_orchestrator_delegation(launch_settings, kind);
         }
-        let (registration, replaced) = {
+        let (registration, replaced, documents_root_write) = {
             let mut pool = self.pool.lock();
-            let Some(entry) = pool.get_mut(slot) else { return documents_root_write };
+            let entry = pool.get_mut(slot)?;
+            if !std::sync::Arc::ptr_eq(&entry.handle, owner) {
+                return None;
+            }
+            let write = self.remember_documents_root(slot, documents_root.as_deref());
             let Some(registration) = entry.registration.as_mut() else {
-                return documents_root_write;
+                return Some(write);
             };
             let replaced = std::mem::replace(&mut registration.session, session_id.to_owned());
-            let owned = registration.clone();
+            let current_registration = registration.clone();
             session_id.clone_into(&mut entry.session_id);
-            (owned, replaced)
+            (current_registration, replaced, write)
         };
         launch_settings.env_overrides = self.gateway.bindings.respawn_env_overrides(
             &registration,
             &replaced,
             &self.gateway_listener_url(),
         );
-        documents_root_write
+        Some(documents_root_write)
     }
 
     /// Resolves a `SessionTarget` to the slot it names. A
@@ -6232,28 +6246,40 @@ impl Workspace {
         Self::live_project_key_for_path(&project.path)
     }
 
-    /// The live catalog key for a project path, off the runtime worker when
-    /// it is a multi-threaded one: `project_key_for_project_path` runs a
-    /// synchronous `std::fs::canonicalize` walk (plus NFC), and callers reach
-    /// here on async transport paths, where that walk would block a
-    /// co-scheduled worker. `block_in_place` hands this thread's tasks to
-    /// another thread for the call; a current-thread runtime has no other
+    /// Run a synchronous filesystem walk off a multi-threaded runtime worker:
+    /// `block_in_place` yields this thread's queued tasks to another thread
+    /// and runs the walk on this one; a current-thread runtime has no other
     /// thread and stays inline. A blocking-pool thread (e.g. inside
     /// `spawn_blocking`) also reports `MultiThread`, and `block_in_place`
     /// runs inline there safely on the repo's tokio. A `LocalSet` is not
     /// detected - tokio still reports `MultiThread` there, where
     /// `block_in_place` panics - and the workspace runs none. Same idiom as
     /// `spawn::worktree_dirty_verdict`.
-    fn live_project_key_for_path(path: &std::path::Path) -> String {
+    fn off_runtime_worker<T>(work: impl FnOnce() -> T) -> T {
         let on_runtime_worker = tokio::runtime::Handle::try_current().is_ok_and(|handle| {
             handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
         });
         if on_runtime_worker {
-            return tokio::task::block_in_place(|| {
-                crate::config::project_key_for_project_path(path)
-            });
+            return tokio::task::block_in_place(work);
         }
-        crate::config::project_key_for_project_path(path)
+        work()
+    }
+
+    /// The live catalog key for a project path, resolved through the
+    /// off-worker guard because `project_key_for_project_path` runs a
+    /// synchronous `std::fs::canonicalize` walk (plus NFC), and callers reach
+    /// here on async transport paths.
+    fn live_project_key_for_path(path: &std::path::Path) -> String {
+        Self::off_runtime_worker(|| crate::config::project_key_for_project_path(path))
+    }
+
+    /// The CLI's on-disk catalog key for a session cwd no loaded project
+    /// claims, resolved through the same off-worker guard because
+    /// `project_key_for_directory` also canonicalizes the path synchronously.
+    fn catalog_key_for_unmatched_cwd(cwd: &str) -> String {
+        Self::off_runtime_worker(|| {
+            forge_userdata::catalog::scan::project_key_for_directory(Some(cwd))
+        })
     }
 
     /// The catalog key for a session's cwd: the live key of the loaded
@@ -6285,7 +6311,7 @@ impl Workspace {
                 return Self::live_project_key_for_path(&project_path);
             }
         }
-        forge_userdata::catalog::scan::project_key_for_directory(Some(cwd))
+        Self::catalog_key_for_unmatched_cwd(cwd)
     }
 
     /// The boot catalog's group for the project at `cwd`, or `None` while the
@@ -8124,7 +8150,7 @@ impl Workspace {
                     && let Command::NewSession { launch_settings, .. }
                     | Command::ResumeSession { launch_settings, .. } = &mut cmd
                 {
-                    Some(self.stamp_respawn_overrides(&key, respawn_id, launch_settings))
+                    self.stamp_respawn_overrides(&key, respawn_id, &handle, launch_settings)
                 } else {
                     None
                 };
@@ -26581,9 +26607,11 @@ mod thread_respawn_tests {
     #[test]
     fn a_respawn_rebuilds_an_orchestrators_charter_and_preamble() {
         let (ws, _rx) = Workspace::testing_stub();
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
         let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         let mut settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&orchestrator, "new-id", &mut settings);
+        let _ = ws.stamp_respawn_overrides(&orchestrator, "new-id", &owner, &mut settings);
         assert!(
             settings.charter.as_deref().is_some_and(
                 |charter| charter.contains("You are the orchestrator for this project")
@@ -26595,7 +26623,7 @@ mod thread_respawn_tests {
 
         let thread = SessionSlot::thread("TestOrg", "forge", "handoff-cut");
         let mut thread_settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&thread, "new-id", &mut thread_settings);
+        let _ = ws.stamp_respawn_overrides(&thread, "new-id", &owner, &mut thread_settings);
         assert!(thread_settings.charter.is_none(), "a thread's charter is its own row's");
         assert!(
             thread_settings.delegation_preamble.is_none(),
@@ -26614,6 +26642,8 @@ mod thread_respawn_tests {
         let project_path = base.join("doc-craft-respawn-project");
         assert!(!project_path.exists(), "the project path is absent");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
         ws.seed_test_project("docraft", &project_path.to_string_lossy());
         // The canonical resolved path keys the root independently of
         // `project_key_for_project_path`.
@@ -26625,7 +26655,7 @@ mod thread_respawn_tests {
 
         let thread = SessionSlot::thread("TestOrg", "docraft", "handoff-cut");
         let mut settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&thread, "new-id", &mut settings);
+        let _ = ws.stamp_respawn_overrides(&thread, "new-id", &owner, &mut settings);
         assert_eq!(
             settings.documents_root.as_deref(),
             expected.to_str(),
@@ -26634,7 +26664,8 @@ mod thread_respawn_tests {
 
         let orchestrator = SessionSlot::orchestrator("TestOrg", "docraft");
         let mut orchestrator_settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&orchestrator, "new-id", &mut orchestrator_settings);
+        let _ =
+            ws.stamp_respawn_overrides(&orchestrator, "new-id", &owner, &mut orchestrator_settings);
         assert_eq!(
             orchestrator_settings.documents_root.as_deref(),
             expected.to_str(),
@@ -26653,11 +26684,13 @@ mod thread_respawn_tests {
         use forge_agent::client::{Engine, EngineScope, EngineSetting};
 
         let (ws, _rx) = Workspace::testing_stub();
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
         ws.seed_test_project_with_engine("engine-proj", "/tmp/engine-respawn", Engine::Cli);
         let orchestrator = SessionSlot::orchestrator("TestOrg", "engine-proj");
         let domain = ws.register_domain_session(orchestrator.clone(), None);
         let mut settings = SessionLaunchSettings::default();
-        ws.stamp_respawn_overrides(&orchestrator, "new-id", &mut settings);
+        let _ = ws.stamp_respawn_overrides(&orchestrator, "new-id", &owner, &mut settings);
         assert_eq!(
             settings.engine.as_ref().map(|engine| engine.engine),
             Some(Engine::Cli),
@@ -26681,7 +26714,7 @@ mod thread_respawn_tests {
             }),
             ..SessionLaunchSettings::default()
         };
-        ws.stamp_respawn_overrides(&plain, "new-id", &mut stale);
+        let _ = ws.stamp_respawn_overrides(&plain, "new-id", &owner, &mut stale);
         assert_eq!(
             stale.engine.as_ref().map(|engine| engine.engine),
             Some(Engine::Forge),
@@ -26711,6 +26744,8 @@ mod thread_respawn_tests {
         ];
         for (recorded, project_engine, launch_engine, configured) in cases {
             let (ws, _rx) = Workspace::testing_stub();
+            let (owner, _owner_rx) = Workspace::testing_stub_handle();
+            let owner = Arc::new(owner);
             let dir = tempfile::tempdir().expect("tempdir");
             ws.install_db_for_test(
                 crate::store::Db::open(&dir.path().join("db.redb")).expect("db"),
@@ -26738,7 +26773,7 @@ mod thread_respawn_tests {
             let domain = ws.register_domain_session(thread.clone(), None);
 
             let mut settings = SessionLaunchSettings::default();
-            ws.stamp_respawn_overrides(&thread, "new-id", &mut settings);
+            let _ = ws.stamp_respawn_overrides(&thread, "new-id", &owner, &mut settings);
 
             assert_eq!(
                 settings.engine,
@@ -32403,7 +32438,8 @@ provider = "anthropic"
     /// on a multi-threaded runtime worker it runs through `block_in_place`,
     /// and from the blocking pool (whose thread also reports `MultiThread`)
     /// it stays inline safely. Both paths resolve the same key
-    /// `project_key_for_project_path` derives, with no panic, and
+    /// `project_key_for_project_path` derives, and the unmatched-cwd fallback
+    /// resolves `project_key_for_directory` the same way, with no panic, and
     /// `list_projects` exercises that resolution over the loaded config.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn live_project_key_resolves_on_a_worker_and_the_blocking_pool_without_panicking() {
@@ -32411,22 +32447,29 @@ provider = "anthropic"
         let project_path = dir.path().join("project");
         std::fs::create_dir_all(&project_path).expect("project dir");
         let absent_tail = project_path.join("not-yet");
+        let unmatched_path = dir.path().join("unmatched");
+        std::fs::create_dir_all(&unmatched_path).expect("unmatched dir");
         let cfg = dir.path().join("cfg");
         let ws = ws_with_loaded_projects(
             &cfg,
             vec![loaded_project_with_roots("TestOrg", "live", &project_path, Vec::new())],
         );
         let cwd = project_path.to_string_lossy().into_owned();
+        let unmatched_cwd = unmatched_path.to_string_lossy().into_owned();
         let expected = crate::config::project_key_for_project_path(&project_path);
         let absent_expected = crate::config::project_key_for_project_path(&absent_tail);
+        let unmatched_expected =
+            forge_userdata::catalog::scan::project_key_for_directory(Some(unmatched_cwd.as_str()));
 
         // On a runtime worker.
         let worker_ws = Arc::clone(&ws);
         let worker_path = project_path.clone();
         let worker_absent = absent_tail.clone();
         let worker_cwd = cwd.clone();
+        let worker_unmatched_cwd = unmatched_cwd.clone();
         let worker_expected = expected.clone();
         let worker_absent_expected = absent_expected.clone();
+        let worker_unmatched_expected = unmatched_expected.clone();
         tokio::spawn(async move {
             assert_eq!(Workspace::live_project_key_for_path(&worker_path), worker_expected);
             assert_eq!(
@@ -32434,6 +32477,11 @@ provider = "anthropic"
                 worker_absent_expected,
             );
             assert_eq!(worker_ws.catalog_key_for_cwd(&worker_cwd), worker_expected);
+            assert_eq!(
+                worker_ws.catalog_key_for_cwd(&worker_unmatched_cwd),
+                worker_unmatched_expected,
+                "the unmatched-cwd fallback resolves on the worker without panicking",
+            );
             assert!(
                 worker_ws.list_projects().iter().any(|view| view.name == "live"),
                 "list_projects resolves the live key on the worker",
@@ -32451,6 +32499,11 @@ provider = "anthropic"
             assert_eq!(Workspace::live_project_key_for_path(&blocking_path), expected);
             assert_eq!(Workspace::live_project_key_for_path(&blocking_absent), absent_expected,);
             assert_eq!(blocking_ws.catalog_key_for_cwd(&blocking_cwd), expected);
+            assert_eq!(
+                blocking_ws.catalog_key_for_cwd(&unmatched_cwd),
+                unmatched_expected,
+                "the unmatched-cwd fallback resolves from the blocking pool without panicking",
+            );
             assert!(
                 blocking_ws.list_projects().iter().any(|view| view.name == "live"),
                 "list_projects resolves the live key from the blocking pool",
@@ -32637,7 +32690,9 @@ provider = "anthropic"
             documents_root: Some("/stale/documents".to_owned()),
             ..SessionLaunchSettings::default()
         };
-        ws.stamp_respawn_overrides(&thread, "new-id", &mut settings);
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
+        let _ = ws.stamp_respawn_overrides(&thread, "new-id", &owner, &mut settings);
         assert_eq!(
             settings.documents_root, None,
             "a respawn clears a stale stamp instead of carrying a relative root",
@@ -32696,9 +32751,23 @@ provider = "anthropic"
         std::fs::write(forge_toml_path(dir.path()), toml).expect("write forge.toml");
         let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
         let slot = SessionSlot::orchestrator("Default", "proj");
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
+        workspace.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "stamped-id".to_owned(),
+            },
+        );
 
         let mut launch_settings = SessionLaunchSettings::default();
-        workspace.stamp_respawn_overrides(&slot, "stamped-id", &mut launch_settings);
+        workspace
+            .stamp_respawn_overrides(&slot, "stamped-id", &owner, &mut launch_settings)
+            .expect("the matching owner's stamp remembers the documents root");
         let stamped_root = launch_settings
             .documents_root
             .as_deref()
@@ -32789,12 +32858,26 @@ provider = "anthropic"
             vec![loaded_project_with_roots("TestOrg", "respawn", &project_path, Vec::new())],
         );
         let slot = SessionSlot::orchestrator("TestOrg", "respawn");
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
+        ws.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "old-id".to_owned(),
+            },
+        );
         ws.remember_documents_root(&slot, Some("/old-occupant/documents"));
         let previous = PathBuf::from("/old-occupant/documents");
         assert_eq!(ws.remembered_documents_root(&slot), Some(previous.clone()));
 
         let mut settings = SessionLaunchSettings::default();
-        let write = ws.stamp_respawn_overrides(&slot, "new-id", &mut settings);
+        let write = ws
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the matching owner's stamp returns the remembered-root receipt");
         let stamped = expected_documents_root(&cfg, &project_path);
         assert_eq!(
             settings.documents_root.as_deref(),
@@ -32812,6 +32895,161 @@ provider = "anthropic"
             ws.remembered_documents_root(&slot),
             Some(previous),
             "a failed dispatch puts the old occupant's remembered root back",
+        );
+    }
+
+    /// A superseded task's respawn stamp cannot touch a successor's seat:
+    /// the owner-handle fence returns `None` before the remembered root or
+    /// the pool entry's id and registration are written, while the launch
+    /// settings still carry the stamp. A slot with no pool entry writes no
+    /// remembered root either.
+    #[test]
+    fn a_stale_respawn_stamp_cannot_overwrite_a_successors_root_or_registration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "fenced", &project_path, Vec::new())],
+        );
+        let slot = SessionSlot::orchestrator("TestOrg", "fenced");
+        let (successor, _successor_rx) = Workspace::testing_stub_handle();
+        let successor = Arc::new(successor);
+        let (stale, _stale_rx) = Workspace::testing_stub_handle();
+        let stale = Arc::new(stale);
+        ws.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&successor),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "TestOrg".to_owned(),
+                    project: "fenced".to_owned(),
+                    session: "successor-id".to_owned(),
+                    account: AccountKey("Acct".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "successor-id".to_owned(),
+            },
+        );
+        ws.remember_documents_root(&slot, Some("/successor/documents"));
+        let successor_root = Some(PathBuf::from("/successor/documents"));
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            successor_root,
+            "the control: the successor's root is remembered",
+        );
+
+        let mut settings = SessionLaunchSettings::default();
+        let write = ws.stamp_respawn_overrides(&slot, "stale-id", &stale, &mut settings);
+        assert!(write.is_none(), "a stale owner gets no remembered-root receipt");
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            successor_root,
+            "the successor's remembered documents root survives the stale stamp",
+        );
+        {
+            let pool = ws.pool.lock();
+            let entry = pool.get(&slot).expect("the successor's pool entry survives");
+            assert_eq!(
+                entry.session_id, "successor-id",
+                "the successor's pooled session id is unchanged",
+            );
+            assert_eq!(
+                entry.registration.as_ref().map(|registration| registration.session.as_str()),
+                Some("successor-id"),
+                "the successor's registration is unchanged",
+            );
+        }
+        let stamped = expected_documents_root(&cfg, &project_path);
+        assert_eq!(
+            settings.documents_root.as_deref(),
+            stamped.to_str(),
+            "the launch settings still carry the stamp even when the seat was superseded",
+        );
+
+        let unpooled = SessionSlot::orchestrator("TestOrg", "unpooled");
+        let mut unpooled_settings = SessionLaunchSettings::default();
+        assert!(
+            ws.stamp_respawn_overrides(&unpooled, "unpooled-id", &stale, &mut unpooled_settings)
+                .is_none(),
+            "a released seat gets no remembered-root receipt",
+        );
+        assert_eq!(
+            ws.remembered_documents_root(&unpooled),
+            None,
+            "and leaves no remembered documents root behind",
+        );
+        assert!(
+            !ws.session_documents_roots.lock().contains_key(&unpooled),
+            "not even an empty remembered-root entry",
+        );
+    }
+
+    /// The matching owner's respawn stamp remembers the new documents root
+    /// and moves the pool entry's session id and registration with it.
+    #[test]
+    fn the_matching_owners_respawn_stamp_remembers_the_root_and_updates_the_pool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let project_path = dir.path().join("project");
+        std::fs::create_dir_all(&project_path).expect("project dir");
+        let cfg = dir.path().join("cfg");
+        let ws = ws_with_loaded_projects(
+            &cfg,
+            vec![loaded_project_with_roots("TestOrg", "owner", &project_path, Vec::new())],
+        );
+        let slot = SessionSlot::orchestrator("TestOrg", "owner");
+        let (owner, _owner_rx) = Workspace::testing_stub_handle();
+        let owner = Arc::new(owner);
+        ws.pool.lock().insert(
+            slot.clone(),
+            PooledAgent {
+                handle: Arc::clone(&owner),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: Some(forge_gateway::binding::Registration {
+                    org: "TestOrg".to_owned(),
+                    project: "owner".to_owned(),
+                    session: "old-id".to_owned(),
+                    account: AccountKey("Acct".to_owned()),
+                    provider: forge_primitives::account::Provider::Anthropic,
+                }),
+                session_id: "old-id".to_owned(),
+            },
+        );
+        ws.remember_documents_root(&slot, Some("/old/documents"));
+
+        let mut settings = SessionLaunchSettings::default();
+        let write = ws
+            .stamp_respawn_overrides(&slot, "new-id", &owner, &mut settings)
+            .expect("the matching owner's stamp returns the remembered-root receipt");
+        let stamped = expected_documents_root(&cfg, &project_path);
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(stamped),
+            "the matching owner's stamp remembers the new derived root",
+        );
+        {
+            let pool = ws.pool.lock();
+            let entry = pool.get(&slot).expect("the pool entry survives");
+            assert_eq!(
+                entry.session_id, "new-id",
+                "the pooled session id moves to the respawned occupant",
+            );
+            assert_eq!(
+                entry.registration.as_ref().map(|registration| registration.session.as_str()),
+                Some("new-id"),
+                "and the registration follows the occupant",
+            );
+        }
+
+        ws.rollback_documents_root(write);
+        assert_eq!(
+            ws.remembered_documents_root(&slot),
+            Some(PathBuf::from("/old/documents")),
+            "the receipt rolls the previous root back",
         );
     }
 

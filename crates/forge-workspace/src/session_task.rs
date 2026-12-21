@@ -2340,7 +2340,12 @@ impl SessionTask {
                     && let Command::NewSession { launch_settings, .. }
                     | Command::ResumeSession { launch_settings, .. } = &mut other
                 {
-                    Some(workspace.stamp_respawn_overrides(&self.key, respawn_id, launch_settings))
+                    workspace.stamp_respawn_overrides(
+                        &self.key,
+                        respawn_id,
+                        &self.handle,
+                        launch_settings,
+                    )
                 } else {
                     None
                 };
@@ -13967,11 +13972,11 @@ mod tests {
         let (workspace, _rx) = crate::Workspace::testing_stub();
         let slot = SessionSlot::thread("Busytools", "forge", "reviewer");
         let account = forge_gateway::AccountKey("OpenRouter".to_owned());
-        let (handle, _cmds) = Agent::testing_stub();
+        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
         workspace.pool.lock().insert(
             slot.clone(),
             crate::workspace::PooledAgent {
-                handle: Arc::new(handle),
+                handle: Arc::clone(&task.handle),
                 account: account.clone(),
                 permission_mode: None,
                 registration: Some(forge_gateway::binding::Registration {
@@ -13985,7 +13990,6 @@ mod tests {
             },
         );
         workspace.gateway.bindings.bind("Busytools", "forge", "spawn-id", account.clone());
-        let (mut task, mut agent_rx) = command_task_for(&workspace, &slot);
 
         let stamped_base_url = |launch_settings: &serde_json::Value| -> Option<String> {
             launch_settings

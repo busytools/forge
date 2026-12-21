@@ -798,8 +798,9 @@ fn external_tag(encoded: &Value) -> String {
 /// background_tasks_changed; thinking_tokens, turn_duration, tool_progress,
 /// rate_limit_event, command_lifecycle and stream_event; the result and
 /// error frames; and rich assistant and user content with their tool-use
-/// results (the stats keys ride the result sample). The floor in this file
-/// guards the record's path and key counts against a dropped sample.
+/// results (the `subagent_stats` and `toolStats` fields ride the result and
+/// user samples). The floor in this file guards the record's path and key
+/// counts against a dropped sample.
 const CHAT_SAMPLES: &[&str] = &[
     r#"{"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"SessionStart:startup","hook_event":"SessionStart","uuid":"u2","session_id":"s"}"#,
     r#"{"type":"system","subtype":"init","session_id":"s","cwd":"/tmp","tools":["Edit","Read"],"mcp_servers":[],"model":"claude-opus-5","permissionMode":"default","apiKeySource":"ANTHROPIC_API_KEY"}"#,
