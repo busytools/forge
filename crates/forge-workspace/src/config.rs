@@ -2326,56 +2326,6 @@ provider = "anthropic"
         (loaded, logged)
     }
 
-    /// `[gateway] port = 0` is refused at load: the port is fixed, and
-    /// a 0 would ask the OS for an ephemeral port no child was told
-    /// about.
-    #[test]
-    fn gateway_port_zero_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-
-[gateway]
-port = 0
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("port 0 must not load");
-        assert!(
-            err.to_string().contains("port 0"),
-            "the error names the unusable port, got: {err}",
-        );
-    }
-
-    #[test]
-    fn gateway_port_defaults_when_the_section_is_absent() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("absent section loads");
-        assert_eq!(config.gateway_port, DEFAULT_GATEWAY_PORT);
-    }
-
-    #[test]
-    fn gateway_rotation_numbers_default_when_keys_are_absent() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("absent keys load");
-        assert_eq!(config.gateway_rotation, forge_gateway::rotation::RotationNumbers::default(),);
-    }
-
     #[test]
     fn gateway_rotation_numbers_parse_from_the_section() {
         let dir = tempdir().expect("tempdir");
@@ -2407,16 +2357,6 @@ no_reset_cooldown_secs = 90
         assert_eq!(config.gateway_rotation.no_reset_cooldown, Duration::from_secs(90));
     }
 
-    /// The document ceiling's default, stated where the key lives: an absent
-    /// `[documents]` section means 10 MiB.
-    #[test]
-    fn document_ceiling_defaults_when_the_section_is_absent() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("absent section loads");
-        assert_eq!(config.document_max_bytes, 10 * 1024 * 1024, "the 10 MiB default");
-    }
-
     #[test]
     fn document_ceiling_parses_from_the_section() {
         let dir = tempdir().expect("tempdir");
@@ -2443,39 +2383,6 @@ max_size_mib = 3
         );
         let config = load_from_dir(dir.path()).expect("section loads");
         assert_eq!(config.document_max_bytes, 3 * 1024 * 1024);
-    }
-
-    /// `max_size_mib = 0` is refused at load: it would refuse every document
-    /// the moment one is handed, which reads as a bug rather than a choice.
-    #[test]
-    fn document_ceiling_zero_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-
-[documents]
-max_size_mib = 0
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("0 must not load");
-        assert!(
-            err.to_string().contains("max_size_mib = 0"),
-            "the error names the unusable key, got: {err}",
-        );
     }
 
     /// **A ceiling past what the wire can carry is refused at load, with
@@ -2519,16 +2426,6 @@ max_size_mib = 0
         assert_eq!(config.document_max_bytes, DOCUMENT_MAX_MIB_LIMIT * 1024 * 1024);
     }
 
-    /// The usage poller's interval default, stated where the key lives: an
-    /// absent `[usage]` section means 60 s.
-    #[test]
-    fn usage_poll_interval_defaults_when_the_section_is_absent() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("absent section loads");
-        assert_eq!(config.usage_poll_interval, Duration::from_secs(60), "the 60 s default");
-    }
-
     #[test]
     fn usage_poll_interval_parses_from_the_section() {
         let dir = tempdir().expect("tempdir");
@@ -2537,37 +2434,23 @@ max_size_mib = 0
         assert_eq!(config.usage_poll_interval, Duration::from_secs(30));
     }
 
-    /// `poll_seconds = 0` is refused at load: a zero interval would probe
-    /// continuously.
-    #[test]
-    fn usage_poll_interval_zero_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), &format!("{}\n[usage]\npoll_seconds = 0\n", minimal_config()));
-        let err = load_from_dir(dir.path()).expect_err("0 must not load");
-        assert!(
-            err.to_string().contains("[usage] poll_seconds"),
-            "the error names the unusable key, got: {err}",
-        );
-    }
-
-    #[test]
-    fn usage_section_rejects_an_unknown_key() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), &format!("{}\n[usage]\npoll_second = 30\n", minimal_config()));
-        let err = load_from_dir(dir.path()).expect_err("a near-miss key must not load");
-        assert!(
-            err.to_string().contains("poll_second"),
-            "the error names the offending key, got: {err}",
-        );
-    }
-
-    /// An absent `[sessions]` table takes the four settled defaults: healing
-    /// on, three restarts at 5 s, 30 s and 2 min, and a 10 min stable window.
+    /// An absent section takes its settled defaults: the gateway port and
+    /// rotation numbers, the document ceiling, the usage poll interval, and
+    /// the sessions heal settings (healing on, three restarts at 5 s, 30 s
+    /// and 2 min, and a 10 min stable window).
     #[test]
     fn sessions_default_when_the_section_is_absent() {
         let dir = tempdir().expect("tempdir");
         write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("absent section loads");
+        let config = load_from_dir(dir.path()).expect("absent sections load");
+        assert_eq!(config.gateway_port, DEFAULT_GATEWAY_PORT, "an absent [gateway] takes its port");
+        assert_eq!(
+            config.gateway_rotation,
+            forge_gateway::rotation::RotationNumbers::default(),
+            "an absent [gateway] takes its rotation numbers",
+        );
+        assert_eq!(config.document_max_bytes, 10 * 1024 * 1024, "the 10 MiB default");
+        assert_eq!(config.usage_poll_interval, Duration::from_secs(60), "the 60 s default");
         assert!(config.sessions.heal, "a durable seat heals unless it is turned off");
         assert_eq!(config.sessions.heal_attempts, 3, "three restarts");
         assert_eq!(
@@ -2615,33 +2498,60 @@ max_size_mib = 0
         assert_eq!(config.sessions.heal_backoff, vec![Duration::from_secs(7); 3]);
     }
 
-    /// Zero restart attempts would leave a dead seat dead while claiming
-    /// healing is on, so it is refused by name.
+    /// Values outside their usable range are refused at load, naming the
+    /// key or value that is unusable.
     #[test]
     fn sessions_heal_attempts_zero_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), &format!("{}\n[sessions]\nheal_attempts = 0\n", minimal_config()));
-        let err = load_from_dir(dir.path()).expect_err("0 attempts must not load");
-        assert!(
-            err.to_string().contains("sessions.heal_attempts"),
-            "the error names the unusable key, got: {err}",
-        );
-    }
-
-    /// A duration with no unit is a typo, not seconds: reading "10" as 10 s
-    /// would silently heal slower or faster than the file says.
-    #[test]
-    fn sessions_duration_without_a_unit_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[sessions]\nheal_stable = \"10\"\n", minimal_config()),
-        );
-        let err = load_from_dir(dir.path()).expect_err("a bare number must not load");
-        assert!(
-            err.to_string().contains("sessions.heal_stable"),
-            "the error names the unusable key, got: {err}",
-        );
+        for (case, stanza, expected, refusal) in [
+            ("gateway port zero", "\n[gateway]\nport = 0\n", "port 0 must not load", "port 0"),
+            (
+                "document ceiling zero",
+                "\n[documents]\nmax_size_mib = 0\n",
+                "0 must not load",
+                "max_size_mib = 0",
+            ),
+            (
+                "usage poll interval zero",
+                "\n[usage]\npoll_seconds = 0\n",
+                "0 must not load",
+                "[usage] poll_seconds",
+            ),
+            (
+                "sessions heal attempts zero",
+                "\n[sessions]\nheal_attempts = 0\n",
+                "0 attempts must not load",
+                "sessions.heal_attempts",
+            ),
+            (
+                "sessions duration without a unit",
+                "\n[sessions]\nheal_stable = \"10\"\n",
+                "a bare number must not load",
+                "sessions.heal_stable",
+            ),
+            ("server port zero", "\n[server]\nport = 0\n", "port 0 must not load", "server port 0"),
+            (
+                "systemone timeout zero",
+                "\n[systemone]\nbase_url = \"https://api.typesafe.ai\"\nmodel = \
+                 \"jev-latest\"\ntimeout_ms = 0\n",
+                "a zero timeout is refused",
+                "[systemone] `timeout_ms` must be greater than zero",
+            ),
+            (
+                "vault idle bound zero",
+                "\n[vault]\nurl = \"https://vault.example.com\"\nemail = \
+                 \"vault@example.com\"\nidle_minutes = 0\n",
+                "zero would lock instantly",
+                "`idle_minutes` must be at least 1",
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            write_config(dir.path(), &format!("{}{stanza}", minimal_config()));
+            let err = load_from_dir(dir.path()).expect_err(expected);
+            assert!(
+                err.to_string().contains(refusal),
+                "{case}: the error names the unusable value or key, got: {err}",
+            );
+        }
     }
 
     /// On unless it is turned off, and on loopback: "on by default" must
@@ -2946,28 +2856,6 @@ browser_profile = "two words"
         assert_eq!(config.client.mark.as_deref(), Some("anvilish"), "the name is carried as given");
     }
 
-    #[test]
-    fn a_near_miss_key_fails_loudly_in_both_sections() {
-        for (section, key) in [("[server]", "portt"), ("[client]", "themes")] {
-            let err = toml::from_str::<ForgeToml>(&format!("{section}\n{key} = 0\n"))
-                .expect_err("a near-miss key must fail loudly");
-            assert!(err.to_string().contains(key), "{section} ignored {key}: {err}");
-        }
-    }
-
-    /// A browser is pointed at this port by hand, so an OS-assigned one
-    /// is unguessable rather than merely unhelpful.
-    #[test]
-    fn server_port_zero_is_refused_at_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), &format!("{}\n[server]\nport = 0\n", minimal_config()));
-        let err = load_from_dir(dir.path()).expect_err("port 0 must not load");
-        assert!(
-            err.to_string().contains("server port 0"),
-            "the error names the unusable port, got: {err}",
-        );
-    }
-
     /// Compared against the gateway's resolved port rather than its
     /// default: whichever listener binds second loses, and the listener
     /// being on by default means the loss reads as the listener broken.
@@ -3138,6 +3026,7 @@ base_url = "http://localhost:18765"
         let config = load_from_dir(dir.path()).expect("happy path");
         let account = &config.accounts[0];
         assert_eq!(account.display_name, "Codex");
+        assert_eq!(account.env.len(), 2, "no [env] -> env is exactly the derived stamps");
         assert_eq!(
             account.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://localhost:18765"),
@@ -3194,122 +3083,95 @@ base_url = "http://127.0.0.1:4010"
         );
     }
 
+    /// An account declaration must name its provider, the provider's base
+    /// url where it needs one, its token and its models; a model slug it
+    /// maps must be one the account declares, and an openrouter base must
+    /// end in `/api`. Each refusal names the account, key or value that is
+    /// wrong.
     #[test]
     fn account_without_provider_fails_the_load_naming_the_account() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("absent provider must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("Stargate"),
-            "the error has to name the offending account, got: {message}",
-        );
-        assert!(
-            message.contains("anthropic") && message.contains("codex"),
-            "the error has to list the accepted providers, got: {message}",
-        );
-    }
-
-    #[test]
-    fn codex_provider_without_a_base_url_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("codex without a base url must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("Codex") && message.contains("base_url"),
-            "the error has to name the account and the missing key, got: {message}",
-        );
-    }
-
-    /// `https://openrouter.ai/v1/key` answers 200 with a marketing page,
-    /// and 200 is the one status the probe treats as success, so a bare
-    /// host reaches the decode arm, retries twelve times and bails the
-    /// account - which stops forge starting. Catch the base at load
-    /// instead, where the user can act on it.
-    #[test]
-    fn a_blank_slug_value_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-base_url = "http://localhost:18765"
-[accounts.model_slugs]
-"claude-sonnet-5" = "   "
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a blank slug value must not load");
-        let message = err.to_string();
-        assert!(message.contains("blank slug"), "the error names the blank slug, got: {message}");
-    }
-
-    #[test]
-    fn a_project_model_no_account_declares_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-model = "gpt-5.6-luna"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-base_url = "http://localhost:18765"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("an undeclared project model must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("gpt-5.6-luna") && message.contains("forge"),
-            "the error names the project and the model, got: {message}",
-        );
+        for (case, account, extra, expected, refusals) in [
+            (
+                "absent provider",
+                "Stargate",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\n",
+                "absent provider must not load",
+                &["Stargate", "anthropic", "codex"][..],
+            ),
+            (
+                "codex without a base url",
+                "Codex",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"codex\"\n",
+                "codex without a base url must not load",
+                &["Codex", "base_url"][..],
+            ),
+            (
+                "blank slug value",
+                "Codex",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"codex\"\n\
+                 base_url = \"http://localhost:18765\"\n[accounts.model_slugs]\n\
+                 \"claude-sonnet-5\" = \"   \"\n",
+                "a blank slug value must not load",
+                &["blank slug"][..],
+            ),
+            (
+                "openrouter base url without the api suffix",
+                "Router",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"openrouter\"\n\
+                 base_url = \"https://openrouter.ai\"\n",
+                "a bare host must not load",
+                &["Router", "/api"][..],
+            ),
+            (
+                "whitespace-only base url",
+                "Codex",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"codex\"\n\
+                 base_url = \"   \"\n",
+                "a blank base url must not satisfy the check",
+                &["base_url"][..],
+            ),
+            (
+                "account without a token",
+                "Codex",
+                "models = [\"claude-sonnet-5\"]\nprovider = \"codex\"\n",
+                "a tokenless account must not load",
+                &["Codex", "token"][..],
+            ),
+            (
+                "account without models",
+                "Codex",
+                "token = \"t\"\nprovider = \"codex\"\n",
+                "a modelless account must not load",
+                &["models"][..],
+            ),
+            (
+                "slug for an undeclared model",
+                "Codex",
+                "token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"codex\"\n\
+                 base_url = \"http://localhost:18765\"\n[accounts.model_slugs]\n\
+                 \"deepseek/deepseek-v4.1-flash\" = \"deepseek/deepseek-v4.1-flash\"\n",
+                "an undeclared slug key must not load",
+                &["deepseek/deepseek-v4.1-flash"][..],
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            write_config(
+                dir.path(),
+                &format!(
+                    "[[orgs]]\nname = \"Personal\"\naccounts = [\"{account}\"]\n\
+                     [[orgs.projects]]\nname = \"forge\"\npath = \"~/Projects/forge\"\n\
+                     [[accounts]]\ndisplay_name = \"{account}\"\n{extra}"
+                ),
+            );
+            let err = load_from_dir(dir.path()).expect_err(expected);
+            let message = err.to_string();
+            for refusal in refusals {
+                assert!(
+                    message.contains(*refusal),
+                    "{case}: the error names {refusal:?}, got: {message}",
+                );
+            }
+        }
     }
 
     #[test]
@@ -3363,162 +3225,112 @@ provider = "anthropic"
         assert_eq!(config.projects[0].model.as_deref(), Some("claude-opus-5"));
     }
 
-    #[test]
-    fn a_project_model_that_is_neither_declared_nor_an_alias_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Granite"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-model = "claude-sonnet-5"
-[[accounts]]
-display_name = "Granite"
-token = "t"
-models = ["claude-opus-5[1m]"]
-provider = "anthropic"
-[accounts.model_aliases]
-"claude-opus-5[1m]" = ["claude-opus-5"]
-"#,
-        );
-        let err = load_from_dir(dir.path())
-            .expect_err("holding aliases must not make the account serve everything");
-        let message = err.to_string();
-        assert!(
-            message.contains("claude-sonnet-5"),
-            "the error names the undeclared model, got: {message}",
-        );
-    }
-
-    #[test]
-    fn an_alias_for_an_undeclared_model_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Granite"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Granite"
-token = "t"
-models = ["claude-opus-5[1m]"]
-provider = "anthropic"
-[accounts.model_aliases]
-"claude-opus-5" = ["claude-opus-5[1m]"]
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("an undeclared alias key must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("'claude-opus-5'"),
-            "the error quotes the undeclared alias key, not the declared marker, got: {message}",
-        );
-    }
-
-    #[test]
-    fn an_empty_alias_list_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Granite"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Granite"
-token = "t"
-models = ["claude-opus-5[1m]"]
-provider = "anthropic"
-[accounts.model_aliases]
-"claude-opus-5[1m]" = []
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("an empty alias list must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("empty alias list"),
-            "the error says the list is empty, got: {message}",
-        );
-    }
-
-    /// One alias names one model: the same alias under two models would
-    /// otherwise resolve by map order, so the load refuses it and names
-    /// the alias and both models. The model names are sorted before the
-    /// message is built, so the same file produces the same error in
-    /// every process.
-    #[test]
-    fn a_duplicated_alias_across_two_models_fails_the_load() {
-        let raw = r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Granite"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Granite"
-token = "t"
-models = ["claude-opus-5", "claude-sonnet-5"]
-provider = "anthropic"
-[accounts.model_aliases]
-"claude-opus-5" = ["shared-alias"]
-"claude-sonnet-5" = ["shared-alias"]
-"#;
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), raw);
-        let err = load_from_dir(dir.path()).expect_err("an alias on two models must not load");
-        let message = err.to_string();
-        assert!(message.contains("shared-alias"), "the error names the alias, got: {message}");
-        assert!(
-            message.contains("claude-opus-5, claude-sonnet-5"),
-            "the error names both models in sorted order, not map order, got: {message}",
-        );
-    }
-
-    /// **The refusal names every model sharing the alias, sorted.** With
-    /// three models, naming the first conflicting pair the map's
-    /// iteration order happens to visit leaves the third for a second
-    /// failed load and changes the message per process. The whole sorted
-    /// set is the stable answer.
+    /// The refusal names every model sharing the alias, sorted, and every
+    /// other model or alias declaration a project can get wrong: a project
+    /// model no account declares, an alias key for an undeclared model, an
+    /// empty alias list, and one alias on two models (the refusal names both
+    /// models in sorted order, not map order). With three models the whole
+    /// sorted set is the stable answer.
     #[test]
     fn a_duplicated_alias_across_three_models_names_the_whole_sorted_set() {
-        let raw = r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Granite"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Granite"
-token = "t"
-models = ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]
-provider = "anthropic"
-[accounts.model_aliases]
-"claude-sonnet-5" = ["shared-alias"]
-"claude-haiku-5" = ["shared-alias"]
-"claude-opus-5" = ["shared-alias"]
-"#;
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), raw);
-        let err = load_from_dir(dir.path()).expect_err("an alias on three models must not load");
-        let message = err.to_string();
-        assert!(message.contains("shared-alias"), "the error names the alias, got: {message}");
-        assert!(
-            message.contains("claude-haiku-5, claude-opus-5, claude-sonnet-5"),
-            "the error names every model sharing the alias, in sorted order, got: {message}",
-        );
+        for (
+            case,
+            project_model,
+            account,
+            models,
+            provider,
+            base_url,
+            aliases,
+            expected,
+            refusals,
+        ) in [
+            (
+                "a project model no account declares",
+                "model = \"gpt-5.6-luna\"",
+                "Codex",
+                "[\"claude-sonnet-5\"]",
+                "codex",
+                "base_url = \"http://localhost:18765\"",
+                "",
+                "an undeclared project model must not load",
+                &["gpt-5.6-luna", "forge"][..],
+            ),
+            (
+                "a project model that is neither declared nor an alias",
+                "model = \"claude-sonnet-5\"",
+                "Granite",
+                "[\"claude-opus-5[1m]\"]",
+                "anthropic",
+                "",
+                "[accounts.model_aliases]\n\"claude-opus-5[1m]\" = [\"claude-opus-5\"]",
+                "holding aliases must not make the account serve everything",
+                &["claude-sonnet-5"][..],
+            ),
+            (
+                "an alias for an undeclared model",
+                "",
+                "Granite",
+                "[\"claude-opus-5[1m]\"]",
+                "anthropic",
+                "",
+                "[accounts.model_aliases]\n\"claude-opus-5\" = [\"claude-opus-5[1m]\"]",
+                "an undeclared alias key must not load",
+                &["'claude-opus-5'"][..],
+            ),
+            (
+                "an empty alias list",
+                "",
+                "Granite",
+                "[\"claude-opus-5[1m]\"]",
+                "anthropic",
+                "",
+                "[accounts.model_aliases]\n\"claude-opus-5[1m]\" = []",
+                "an empty alias list must not load",
+                &["empty alias list"][..],
+            ),
+            (
+                "an alias on two models",
+                "",
+                "Granite",
+                "[\"claude-opus-5\", \"claude-sonnet-5\"]",
+                "anthropic",
+                "",
+                "[accounts.model_aliases]\n\"claude-opus-5\" = [\"shared-alias\"]\n\
+                     \"claude-sonnet-5\" = [\"shared-alias\"]",
+                "an alias on two models must not load",
+                &["shared-alias", "claude-opus-5, claude-sonnet-5"][..],
+            ),
+            (
+                "an alias on three models",
+                "",
+                "Granite",
+                "[\"claude-opus-5\", \"claude-sonnet-5\", \"claude-haiku-5\"]",
+                "anthropic",
+                "",
+                "[accounts.model_aliases]\n\"claude-sonnet-5\" = [\"shared-alias\"]\n\
+                     \"claude-haiku-5\" = [\"shared-alias\"]\n\
+                     \"claude-opus-5\" = [\"shared-alias\"]",
+                "an alias on three models must not load",
+                &["shared-alias", "claude-haiku-5, claude-opus-5, claude-sonnet-5"][..],
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let raw = format!(
+                "[[orgs]]\nname = \"Personal\"\naccounts = [\"{account}\"]\n\
+                 [[orgs.projects]]\nname = \"forge\"\npath = \"~/Projects/forge\"\n\
+                 {project_model}\n[[accounts]]\ndisplay_name = \"{account}\"\ntoken = \"t\"\n\
+                 models = {models}\nprovider = \"{provider}\"\n{base_url}\n{aliases}"
+            );
+            write_config(dir.path(), &raw);
+            let err = load_from_dir(dir.path()).expect_err(expected);
+            let message = err.to_string();
+            for refusal in refusals {
+                assert!(
+                    message.contains(*refusal),
+                    "{case}: the error names {refusal:?}, got: {message}",
+                );
+            }
+        }
     }
 
     /// **A model that lists the same alias twice still names one model.**
@@ -3549,38 +3361,6 @@ provider = "anthropic"
     }
 
     #[test]
-    fn openrouter_base_url_without_the_api_suffix_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Router"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Router"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "openrouter"
-base_url = "https://openrouter.ai"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a bare host must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("Router"),
-            "the error has to name the offending account, got: {message}",
-        );
-        assert!(
-            message.contains("/api"),
-            "the error has to say what the base url is expected to end in, got: {message}",
-        );
-    }
-
-    #[test]
     fn openrouter_base_url_with_the_api_suffix_loads() {
         let dir = tempdir().expect("tempdir");
         write_config(
@@ -3601,67 +3381,6 @@ base_url = "https://openrouter.ai/api/"
 "#,
         );
         load_from_dir(dir.path()).expect("a trailing slash after /api is still the api base");
-    }
-
-    #[test]
-    fn account_rejects_an_unknown_key() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-providers = "anthropic"
-"#,
-        );
-        // A near-miss key is the failure `provider` exists to prevent:
-        // without the reject it loads, probes the wrong endpoint and
-        // hangs preflight.
-        let err = load_from_dir(dir.path()).expect_err("a mistyped account key must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("providers"),
-            "the error has to name the offending key, got: {message}",
-        );
-    }
-
-    #[test]
-    fn project_entry_rejects_an_unknown_key() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-gatewy = true
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        // The near-miss matters: a project key that loaded as nothing
-        // would silently drop whatever behaviour it configured.
-        let err = load_from_dir(dir.path()).expect_err("a mistyped project key must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("gatewy"),
-            "the error has to name the offending key, got: {message}",
-        );
     }
 
     #[test]
@@ -3696,31 +3415,13 @@ poll_second = 45
     #[test]
     fn slack_poll_seconds_defaults_to_five() {
         let toml = "[[slack]]\nworkspace = \"a\"\ntoken = \"x\"\n";
-        let parsed: ForgeToml = toml::from_str(toml).expect("parses without poll_seconds");
+        let parsed: ForgeToml = toml::from_str(toml).expect("parses without the Slack timer keys");
         assert_eq!(parsed.slack[0].poll_seconds, 5);
-    }
-
-    #[test]
-    fn slack_dm_poll_seconds_defaults_to_a_hundred_and_fifty() {
-        let toml = "[[slack]]\nworkspace = \"a\"\ntoken = \"x\"\n";
-        let parsed: ForgeToml = toml::from_str(toml).expect("parses without dm_poll_seconds");
         assert_eq!(
             parsed.slack[0].dm_poll_seconds, 150,
             "the DM class shares the token's allowance with the conversation sweep",
         );
-    }
-
-    #[test]
-    fn slack_thread_idle_days_defaults_to_fourteen() {
-        let toml = "[[slack]]\nworkspace = \"a\"\ntoken = \"x\"\n";
-        let parsed: ForgeToml = toml::from_str(toml).expect("parses without thread_idle_days");
         assert_eq!(parsed.slack[0].thread_idle_days, 14);
-    }
-
-    #[test]
-    fn slack_stale_after_hours_defaults_to_twenty_four() {
-        let toml = "[[slack]]\nworkspace = \"a\"\ntoken = \"x\"\n";
-        let parsed: ForgeToml = toml::from_str(toml).expect("parses without stale_after_hours");
         assert_eq!(parsed.slack[0].stale_after_hours, 24);
     }
 
@@ -3837,72 +3538,36 @@ token = "x"
     }
 
     /// A binding that names no `[[slack]]` entry would boot with every
-    /// Slack tool dead, so it is refused, naming the label it asked for and
-    /// the ones that exist.
+    /// Slack tool dead, so it is refused, naming the scope it was declared
+    /// on, the label it asked for and the ones that exist.
     #[test]
     fn a_project_binding_naming_an_unknown_label_is_refused_with_both_names() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Busytools"
-accounts = ["Acct"]
-[[orgs.projects]]
-name = "forge"
-path = "/tmp/forge"
-[orgs.projects.slack]
-workspace = "typo"
-
-[[accounts]]
-display_name = "Acct"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-[[slack]]
-workspace = "real-one"
-token = "x"
-"#,
-        );
-
-        let error = load_from_dir(dir.path()).expect_err("an unknown label is refused");
-        let message = error.to_string();
-        assert!(message.contains("[[orgs.projects]] slack"), "names the scope: {message}");
-        assert!(message.contains("'typo'"), "names the label it asked for: {message}");
-        assert!(message.contains("real-one"), "names the labels that exist: {message}");
-    }
-
-    #[test]
-    fn an_org_binding_naming_an_unknown_label_is_refused_with_both_names() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Busytools"
-accounts = ["Acct"]
-[orgs.slack]
-workspace = "typo"
-[[orgs.projects]]
-name = "forge"
-path = "/tmp/forge"
-
-[[accounts]]
-display_name = "Acct"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-[[slack]]
-workspace = "real-one"
-token = "x"
-"#,
-        );
-
-        let error = load_from_dir(dir.path()).expect_err("an unknown label is refused");
-        let message = error.to_string();
-        assert!(message.contains("[[orgs]] slack"), "names the scope: {message}");
-        assert!(message.contains("'typo'"), "names the label it asked for: {message}");
-        assert!(message.contains("real-one"), "names the labels that exist: {message}");
+        for (case, org_binding, project_binding, scope) in [
+            (
+                "a project binding",
+                "",
+                "[orgs.projects.slack]\nworkspace = \"typo\"\n",
+                "[[orgs.projects]] slack",
+            ),
+            ("an org binding", "[orgs.slack]\nworkspace = \"typo\"\n", "", "[[orgs]] slack"),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            write_config(
+                dir.path(),
+                &format!(
+                    "[[orgs]]\nname = \"Busytools\"\naccounts = [\"Acct\"]\n{org_binding}\n\
+                     [[orgs.projects]]\nname = \"forge\"\npath = \"/tmp/forge\"\n\
+                     {project_binding}\n[[accounts]]\ndisplay_name = \"Acct\"\ntoken = \"t\"\n\
+                     models = [\"claude-sonnet-5\"]\nprovider = \"anthropic\"\n\
+                     [[slack]]\nworkspace = \"real-one\"\ntoken = \"x\"\n"
+                ),
+            );
+            let error = load_from_dir(dir.path()).expect_err("an unknown label is refused");
+            let message = error.to_string();
+            assert!(message.contains(scope), "{case}: names the scope: {message}");
+            assert!(message.contains("'typo'"), "{case}: names the label it asked for: {message}");
+            assert!(message.contains("real-one"), "{case}: names the labels that exist: {message}",);
+        }
     }
 
     /// A padded label is the same label: `[[slack]]` labels are matched
@@ -3973,31 +3638,6 @@ provider = "anthropic"
             error.to_string().contains("configured: none"),
             "the message says the file configures no workspace: {error}",
         );
-    }
-
-    #[test]
-    fn a_whitespace_only_base_url_is_not_a_base_url() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-base_url = "   "
-"#,
-        );
-        let err =
-            load_from_dir(dir.path()).expect_err("a blank base url must not satisfy the check");
-        assert!(err.to_string().contains("base_url"), "got: {err}");
     }
 
     #[test]
@@ -4142,88 +3782,6 @@ model = "jev-latest"
     }
 
     #[test]
-    fn an_account_without_a_token_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-models = ["claude-sonnet-5"]
-provider = "codex"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a tokenless account must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("Codex") && message.contains("token"),
-            "the error names the account and the missing key, got: {message}",
-        );
-    }
-
-    #[test]
-    fn an_account_without_models_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-provider = "codex"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a modelless account must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("models"),
-            "the error names the missing declaration, got: {message}",
-        );
-    }
-
-    #[test]
-    fn a_slug_for_an_undeclared_model_fails_the_load() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-base_url = "http://localhost:18765"
-[accounts.model_slugs]
-"deepseek/deepseek-v4.1-flash" = "deepseek/deepseek-v4.1-flash"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("an undeclared slug key must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("deepseek/deepseek-v4.1-flash"),
-            "the error names the undeclared slug key, got: {message}",
-        );
-    }
-
-    #[test]
     fn project_permission_mode_defaults_to_auto_when_absent() {
         let dir = tempdir().expect("tempdir");
         write_config(dir.path(), minimal_config());
@@ -4233,29 +3791,15 @@ base_url = "http://localhost:18765"
             PermissionMode::Auto,
             "a project with no per-project keys at all still lands on auto",
         );
-    }
 
-    #[test]
-    fn project_permission_mode_defaults_to_auto_when_the_table_omits_it() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-max_threads = 2
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
+        let with_table = tempdir().expect("tempdir");
+        let raw = minimal_config().replacen(
+            "path = \"~/Projects/forge\"",
+            "path = \"~/Projects/forge\"\nmax_threads = 2",
+            1,
         );
-        let config = load_from_dir(dir.path()).expect("a table without the key loads");
+        write_config(with_table.path(), &raw);
+        let config = load_from_dir(with_table.path()).expect("a table without the key loads");
         assert_eq!(
             config.projects[0].permission_mode,
             PermissionMode::Auto,
@@ -4265,58 +3809,29 @@ provider = "anthropic"
 
     #[test]
     fn project_permission_mode_parses_an_explicit_value() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-permission_mode = "bypassPermissions"
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let config = load_from_dir(dir.path()).expect("happy path");
-        assert_eq!(
-            config.projects[0].permission_mode,
-            PermissionMode::BypassPermissions,
-            "a valid mode lands on the LoadedProject verbatim",
-        );
-    }
-
-    #[test]
-    fn project_permission_mode_accepts_the_snake_case_alias() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-permission_mode = "bypass_permissions"
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let config = load_from_dir(dir.path()).expect("the from_wire aliases still work");
-        assert_eq!(
-            config.projects[0].permission_mode,
-            PermissionMode::BypassPermissions,
-            "the alias set must not shrink now the key moved tables",
-        );
+        for (spelling, expected, message) in [
+            ("bypassPermissions", "happy path", "a valid mode lands on the LoadedProject verbatim"),
+            (
+                "bypass_permissions",
+                "the from_wire aliases still work",
+                "the alias set must not shrink now the key moved tables",
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let raw = format!(
+                "[[orgs]]\nname = \"Personal\"\naccounts = [\"Stargate\"]\n\
+                 [[orgs.projects]]\nname = \"forge\"\npath = \"~/Projects/forge\"\n\
+                 permission_mode = \"{spelling}\"\n[[accounts]]\ndisplay_name = \"Stargate\"\n\
+                 token = \"t\"\nmodels = [\"claude-sonnet-5\"]\nprovider = \"anthropic\"\n"
+            );
+            write_config(dir.path(), &raw);
+            let config = load_from_dir(dir.path()).expect(expected);
+            assert_eq!(
+                config.projects[0].permission_mode,
+                PermissionMode::BypassPermissions,
+                "{message} ({spelling})",
+            );
+        }
     }
 
     #[test]
@@ -4351,110 +3866,11 @@ provider = "anthropic"
         );
     }
 
-    #[test]
-    fn mistyped_permission_mode_key_is_still_rejected() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-permissionmode = "bypassPermissions"
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a mistyped project key must not load");
-        assert!(
-            err.to_string().contains("permissionmode"),
-            "deny_unknown_fields has to catch the near-miss, got: {err}",
-        );
-    }
-
-    /// The engine resolves project, then org, then the built-in `forge`.
-    /// Each level is pinned by a case that would answer differently if
-    /// another level were read instead.
-    #[test]
-    fn the_engine_resolves_project_over_org_over_built_in() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Alpha"
-accounts = ["Stargate"]
-engine = "cli"
-
-[[orgs.projects]]
-name = "inherit"
-path = "~/Projects/inherit"
-
-[[orgs.projects]]
-name = "override"
-path = "~/Projects/override"
-engine = "forge"
-
-[[orgs]]
-name = "Beta"
-accounts = ["Stargate"]
-
-[[orgs.projects]]
-name = "plain"
-path = "~/Projects/plain"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let config = load_from_dir(dir.path()).expect("both engine values are valid");
-
-        let inherit = named(&config, "inherit");
-        assert_eq!(inherit.engine.engine, Engine::Cli, "a project with no engine takes its org's");
-        assert_eq!(
-            inherit.engine.scope,
-            EngineScope::Org { org: "Alpha".to_owned() },
-            "the scope names the key that chose it, for the spawn error",
-        );
-        assert_eq!(
-            config.org_engines.get("Alpha"),
-            Some(&Engine::Cli),
-            "the org's own value resolves for the settings document",
-        );
-
-        let override_project = named(&config, "override");
-        assert_eq!(
-            override_project.engine.engine,
-            Engine::Forge,
-            "a project's own `forge` beats its org's `cli`",
-        );
-        assert_eq!(
-            override_project.engine.scope,
-            EngineScope::Project { org: "Alpha".to_owned(), project: "override".to_owned() },
-            "the scope names the project that overrode the org",
-        );
-
-        let plain = named(&config, "plain");
-        assert_eq!(
-            plain.engine.engine,
-            Engine::Forge,
-            "nothing set is the built-in `forge` engine"
-        );
-        assert_eq!(plain.engine.scope, EngineScope::Default, "and no key chose it");
-        assert!(!config.org_engines.contains_key("Beta"), "an org with no engine key keeps no row");
-    }
-
     /// Every combination of the two levels: the project's own value wins,
-    /// then the org's, then the built-in `forge`.
+    /// then the org's, then the built-in `forge`. Each level is pinned by a
+    /// case that would answer differently if another level were read
+    /// instead, and the org's own resolved value is checked for the settings
+    /// document while an org with no engine key keeps no row.
     #[test]
     fn every_engine_combination_resolves_by_precedence() {
         let project_scope =
@@ -4503,111 +3919,78 @@ provider = "anthropic"
                 (engine, scope),
                 "org {org:?} and project {project:?} must resolve to {engine:?}",
             );
+            match org {
+                None => assert!(
+                    !config.org_engines.contains_key("Alpha"),
+                    "an org with no engine key keeps no row (project {project:?})",
+                ),
+                Some("cli") => assert_eq!(
+                    config.org_engines.get("Alpha"),
+                    Some(&Engine::Cli),
+                    "the org's own value resolves for the settings document (project {project:?})",
+                ),
+                Some(_) => assert_eq!(
+                    config.org_engines.get("Alpha"),
+                    Some(&Engine::Forge),
+                    "the org's own value resolves for the settings document (project {project:?})",
+                ),
+            }
         }
-    }
-
-    #[test]
-    fn an_unknown_engine_fails_the_load_naming_the_key_and_values() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Alpha"
-accounts = ["Stargate"]
-engine = "claude"
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let err =
-            load_from_dir(dir.path()).expect_err("an engine outside the choice must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("engine") && message.contains("claude") && message.contains("Alpha"),
-            "the error names the key, the value and the org, got: {message}",
-        );
-        assert!(
-            message.contains("cli") && message.contains("forge"),
-            "the error lists the accepted values, got: {message}",
-        );
     }
 
     /// **`default` no longer names an engine.** The flip renamed the CLI's
     /// stored spelling to `cli`, and a config that kept the old word is a
     /// load error quoting the accepted set - never a quiet reading of it as
-    /// the built-in, and never a compatibility shim (rule 31).
+    /// the built-in, and never a compatibility shim (rule 31). An unknown
+    /// engine on an org or a project names the key, the value, the scope it
+    /// was declared on and the accepted values.
     #[test]
-    fn the_old_default_spelling_fails_the_load_naming_the_new_values() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Alpha"
-accounts = ["Stargate"]
-engine = "default"
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("the old spelling must not load");
-        let message = err.to_string();
-        for needed in ["engine", "\"default\"", "\"cli\"", "\"forge\"", "Alpha"] {
-            assert!(message.contains(needed), "the failure names {needed}: {message}");
+    fn an_unknown_engine_fails_the_load_naming_the_key_and_values() {
+        for (case, scope, value, needed) in [
+            (
+                "unknown org engine",
+                "org",
+                "claude",
+                &["engine", "claude", "Alpha", "cli", "forge"][..],
+            ),
+            (
+                "the old default spelling",
+                "org",
+                "default",
+                &["engine", "\"default\"", "\"cli\"", "\"forge\"", "Alpha"][..],
+            ),
+            ("unknown project engine", "project", "Claude", &["engine", "Claude", "forge"][..]),
+        ] {
+            let org_engine =
+                if scope == "org" { format!("engine = \"{value}\"\n") } else { String::new() };
+            let project_engine =
+                if scope == "project" { format!("engine = \"{value}\"\n") } else { String::new() };
+            let dir = tempdir().expect("tempdir");
+            write_config(
+                dir.path(),
+                &format!(
+                    "[[orgs]]\nname = \"Alpha\"\naccounts = [\"Stargate\"]\n{org_engine}\n\
+                     [[orgs.projects]]\nname = \"forge\"\npath = \"~/Projects/forge\"\n\
+                     {project_engine}\n[[accounts]]\ndisplay_name = \"Stargate\"\ntoken = \"t\"\n\
+                     models = [\"claude-sonnet-5\"]\nprovider = \"anthropic\"\n"
+                ),
+            );
+            let err =
+                load_from_dir(dir.path()).expect_err("an engine outside the choice must not load");
+            let message = err.to_string();
+            for fragment in needed {
+                assert!(
+                    message.contains(*fragment),
+                    "{case}: the error names {fragment:?}, got: {message}",
+                );
+            }
         }
     }
 
-    #[test]
-    fn an_unknown_project_engine_fails_the_load_naming_the_project() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Alpha"
-accounts = ["Stargate"]
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-engine = "Claude"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a bad project engine must not load");
-        let message = err.to_string();
-        assert!(
-            message.contains("engine") && message.contains("Claude") && message.contains("forge"),
-            "the error names the key, the value and the project, got: {message}",
-        );
-    }
-
-    /// The four sections that used to ignore an unknown key. A
-    /// misspelled `fallback_accounts` parses clean as "no fallbacks",
-    /// which is a silent behaviour change from a typo rather than a
-    /// refused boot.
+    /// Every section that used to ignore an unknown key, and the near-miss
+    /// parser cases in the sections that always rejected one. A misspelled
+    /// `fallback_accounts` parses clean as "no fallbacks", which is a silent
+    /// behaviour change from a typo rather than a refused boot.
     #[test]
     fn mistyped_keys_are_rejected_in_every_section() {
         let base = minimal_config();
@@ -4639,6 +4022,61 @@ provider = "anthropic"
                 "[client]",
                 format!("{base}\n[client]\nbrowser_idle_minutes = 45\n"),
                 "browser_idle_minutes",
+            ),
+            ("[usage]", format!("{base}\n[usage]\npoll_second = 30\n"), "poll_second"),
+            ("[server] near-miss", format!("{base}\n[server]\nportt = 0\n"), "portt"),
+            ("[client] near-miss", format!("{base}\n[client]\nthemes = 0\n"), "themes"),
+            (
+                "an account entry",
+                base.replacen(
+                    "provider = \"anthropic\"",
+                    "provider = \"anthropic\"\nproviders = \"anthropic\"",
+                    1,
+                ),
+                "providers",
+            ),
+            (
+                "a project entry",
+                base.replacen(
+                    "path = \"~/Projects/forge\"",
+                    "path = \"~/Projects/forge\"\ngatewy = true",
+                    1,
+                ),
+                "gatewy",
+            ),
+            (
+                "a mistyped permission mode key",
+                base.replacen(
+                    "path = \"~/Projects/forge\"",
+                    "path = \"~/Projects/forge\"\npermissionmode = \"bypassPermissions\"",
+                    1,
+                ),
+                "permissionmode",
+            ),
+            ("mistyped env table", format!("{base}\nenvs = {{ K = \"v\" }}\n"), "envs"),
+            (
+                "a mistyped [models] key",
+                r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."claude-sonnet-5"]
+auto_compact_windows = 983040
+"#
+                .to_owned(),
+                "auto_compact_windows",
             ),
         ];
         // Collected rather than asserted one at a time: a section that
@@ -4799,36 +4237,6 @@ provider = "anthropic"
         );
     }
 
-    #[test]
-    fn no_global_env_leaves_account_env_untouched() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Codex"]
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-[[accounts]]
-display_name = "Codex"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "codex"
-base_url = "http://localhost:18765"
-"#,
-        );
-        let config = load_from_dir(dir.path()).expect("happy path");
-        let account = &config.accounts[0];
-        assert_eq!(account.env.len(), 2, "no [env] -> env is exactly the derived stamps");
-        assert_eq!(
-            account.env.get("ANTHROPIC_BASE_URL").map(String::as_str),
-            Some("http://localhost:18765"),
-        );
-        assert_eq!(account.env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str), Some("t"),);
-    }
-
     /// One key per precedence boundary, so a test can assert a single
     /// boundary and a future reordering of the merge fails on exactly
     /// the boundary it broke.
@@ -4864,22 +4272,6 @@ ALL_THREE = "account"
         let config = load_from_dir(dir.path()).expect("precedence fixture loads");
         let account = &config.accounts[0];
         session_env(named(&config, "forge"), &account.env)
-    }
-
-    /// Every near-miss shape for declaring project env. Each loads
-    /// clean and applies nothing without the `deny_unknown_fields`
-    /// attributes; the point of the table is that they are all one
-    /// class rather than five separate bugs.
-    #[test]
-    fn near_miss_env_declarations_are_rejected() {
-        // (label, stanza appended to the base config, text the error must name)
-        let cases = [("mistyped inner table", "envs = { K = \"v\" }\n", "envs")];
-        for (label, stanza, needle) in cases {
-            let dir = tempdir().expect("tempdir");
-            write_config(dir.path(), &format!("{}\n{stanza}", minimal_config()));
-            let msg = load_from_dir(dir.path()).expect_err(label).to_string();
-            assert!(msg.contains(needle), "{label}: error must name `{needle}`, got: {msg}");
-        }
     }
 
     /// Write an env file and a config pointing at it. Returns the dir
@@ -5192,6 +4584,11 @@ base_url = "http://localhost:18765"
                 client_token: "Cabc".to_owned(),
             })
         );
+
+        let bare = tempdir().expect("tempdir");
+        write_config(bare.path(), minimal_config());
+        let config = load_from_dir(bare.path()).expect("happy path");
+        assert_eq!(config.gotify, None);
     }
 
     /// The `[dictate]` plumbing leg, which the section's own serde tests
@@ -5243,14 +4640,6 @@ base_url = "http://localhost:18765"
     }
 
     #[test]
-    fn absent_gotify_block_is_none() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("happy path");
-        assert_eq!(config.gotify, None);
-    }
-
-    #[test]
     fn parses_systemone_block() {
         let dir = tempdir().expect("tempdir");
         let raw = format!(
@@ -5268,63 +4657,67 @@ base_url = "http://localhost:18765"
                 timeout_ms: 15_000,
             })
         );
-    }
 
-    #[test]
-    fn absent_systemone_block_is_none() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("happy path");
+        let bare = tempdir().expect("tempdir");
+        write_config(bare.path(), minimal_config());
+        let config = load_from_dir(bare.path()).expect("happy path");
         assert_eq!(config.systemone, None);
-    }
 
-    #[test]
-    fn disabled_systemone_block_is_none() {
-        let dir = tempdir().expect("tempdir");
+        let disabled = tempdir().expect("tempdir");
         let raw = format!(
             "{}\n[systemone]\nenabled = false\nbase_url = \"https://api.typesafe.ai\"\nmodel = \"jev-latest\"\n",
             minimal_config()
         );
-        write_config(dir.path(), &raw);
-        let config = load_from_dir(dir.path()).expect("a disabled section loads");
+        write_config(disabled.path(), &raw);
+        let config = load_from_dir(disabled.path()).expect("a disabled section loads");
         assert_eq!(config.systemone, None);
     }
 
+    /// The systemone and vault sections require their own keys: systemone an
+    /// enabled section's `base_url` and `model`, and vault a `https://` url
+    /// and an email. Each refusal names the missing or unusable key.
     #[test]
     fn enabled_systemone_without_base_url_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[systemone]\nmodel = \"jev-latest\"\n", minimal_config()),
-        );
-        let err = load_from_dir(dir.path()).expect_err("an enabled section needs a base_url");
-        assert!(err.to_string().contains("[systemone] `base_url` is required"), "{err}");
-    }
-
-    #[test]
-    fn systemone_without_model_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[systemone]\nbase_url = \"https://api.typesafe.ai\"\n", minimal_config()),
-        );
-        let err = load_from_dir(dir.path()).expect_err("an enabled section needs a model");
-        assert!(err.to_string().contains("[systemone] `model` is required"), "{err}");
-    }
-
-    #[test]
-    fn zero_systemone_timeout_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        let raw = format!(
-            "{}\n[systemone]\nbase_url = \"https://api.typesafe.ai\"\nmodel = \"jev-latest\"\ntimeout_ms = 0\n",
-            minimal_config()
-        );
-        write_config(dir.path(), &raw);
-        let err = load_from_dir(dir.path()).expect_err("a zero timeout is refused");
-        assert!(
-            err.to_string().contains("[systemone] `timeout_ms` must be greater than zero"),
-            "{err}"
-        );
+        for (case, stanza, expected, refusal) in [
+            (
+                "systemone without base_url",
+                "\n[systemone]\nmodel = \"jev-latest\"\n",
+                "an enabled section needs a base_url",
+                "[systemone] `base_url` is required",
+            ),
+            (
+                "systemone without model",
+                "\n[systemone]\nbase_url = \"https://api.typesafe.ai\"\n",
+                "an enabled section needs a model",
+                "[systemone] `model` is required",
+            ),
+            (
+                "plain http vault url",
+                "\n[vault]\nurl = \"http://vault.example.com\"\nemail = \"vault@example.com\"\n",
+                "http is refused",
+                "https://",
+            ),
+            (
+                "vault without url",
+                "\n[vault]\nemail = \"vault@example.com\"\n",
+                "a section needs a url",
+                "[vault] `url` is required",
+            ),
+            (
+                "vault without email",
+                "\n[vault]\nurl = \"https://vault.example.com\"\n",
+                "a section needs an email",
+                "[vault] `email` is required",
+            ),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            write_config(dir.path(), &format!("{}{stanza}", minimal_config()));
+            let err = load_from_dir(dir.path()).expect_err(expected);
+            assert!(
+                err.to_string().contains(refusal),
+                "{case}: the error names the missing or unusable key, got: {err}",
+            );
+        }
     }
 
     /// The account's email is the salt the master key derives with, so it is
@@ -5358,78 +4751,22 @@ base_url = "http://localhost:18765"
         assert_eq!(vault.url, "https://vault.example.com");
         assert_eq!(vault.email, "vault@example.com");
         assert_eq!(vault.idle_minutes, Some(30));
-    }
 
-    #[test]
-    fn an_absent_idle_bound_is_no_idle_lock() {
-        let dir = tempdir().expect("tempdir");
+        let unbounded = tempdir().expect("tempdir");
         write_config(
-            dir.path(),
+            unbounded.path(),
             &format!(
                 "{}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\n",
                 minimal_config()
             ),
         );
-        let config = load_from_dir(dir.path()).expect("a complete section loads");
+        let config = load_from_dir(unbounded.path()).expect("a complete section loads");
         assert_eq!(config.vault.expect("the section reaches the loaded config").idle_minutes, None,);
-    }
 
-    #[test]
-    fn a_zero_idle_bound_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!(
-                "{}\n[vault]\nurl = \"https://vault.example.com\"\nemail = \"vault@example.com\"\nidle_minutes = 0\n",
-                minimal_config()
-            ),
-        );
-        let err = load_from_dir(dir.path()).expect_err("zero would lock instantly");
-        assert!(err.to_string().contains("`idle_minutes` must be at least 1"), "{err}");
-    }
-
-    #[test]
-    fn absent_vault_block_is_none() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("happy path");
+        let bare = tempdir().expect("tempdir");
+        write_config(bare.path(), minimal_config());
+        let config = load_from_dir(bare.path()).expect("happy path");
         assert_eq!(config.vault, None, "an absent section injects no vault tools");
-    }
-
-    #[test]
-    fn a_plain_http_vault_url_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!(
-                "{}\n[vault]\nurl = \"http://vault.example.com\"\nemail = \"vault@example.com\"\n",
-                minimal_config()
-            ),
-        );
-        let err = load_from_dir(dir.path()).expect_err("http is refused");
-        assert!(err.to_string().contains("https://"), "{err}");
-    }
-
-    #[test]
-    fn vault_without_url_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[vault]\nemail = \"vault@example.com\"\n", minimal_config()),
-        );
-        let err = load_from_dir(dir.path()).expect_err("a section needs a url");
-        assert!(err.to_string().contains("[vault] `url` is required"), "{err}");
-    }
-
-    #[test]
-    fn vault_without_email_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            &format!("{}\n[vault]\nurl = \"https://vault.example.com\"\n", minimal_config()),
-        );
-        let err = load_from_dir(dir.path()).expect_err("a section needs an email");
-        assert!(err.to_string().contains("[vault] `email` is required"), "{err}");
     }
 
     /// The `[plugins]` section and the two keys the loader used to accept
@@ -5517,12 +4854,6 @@ provider = "anthropic"
     }
 
     #[test]
-    fn forge_data_dir_is_the_forge_subfolder() {
-        let dir = tempdir().expect("tempdir");
-        assert_eq!(forge_data_dir(dir.path()), dir.path().join("forge"));
-    }
-
-    #[test]
     fn ensure_forge_data_dir_creates_the_subfolder() {
         let dir = tempdir().expect("tempdir");
         let created = ensure_forge_data_dir(dir.path()).expect("create forge/");
@@ -5546,14 +4877,6 @@ provider = "anthropic"
         let dir = tempdir().expect("tempdir");
         let err = load_from_dir(dir.path()).expect_err("missing should error");
         assert!(matches!(err, WorkspaceError::ConfigMissing { .. }));
-    }
-
-    #[test]
-    fn reads_forge_toml_from_forge_subfolder() {
-        let dir = tempdir().expect("tempdir");
-        write_config(dir.path(), minimal_config());
-        let config = load_from_dir(dir.path()).expect("loads from forge/");
-        assert_eq!(config.default_project().name, "forge");
     }
 
     #[test]
@@ -6733,41 +6056,6 @@ provider = "anthropic"
             !logged.warns("provider_block_unread"),
             "an empty block sets and sends nothing, so it is not unread: {:?}",
             logged.names(),
-        );
-    }
-
-    /// A mistyped key inside a `[models]` table is refused at load rather
-    /// than silently applying nothing.
-    #[test]
-    fn a_mistyped_models_key_is_refused() {
-        let dir = tempdir().expect("tempdir");
-        write_config(
-            dir.path(),
-            r#"
-[[orgs]]
-name = "Personal"
-accounts = ["Stargate"]
-
-[[orgs.projects]]
-name = "forge"
-path = "~/Projects/forge"
-model = "claude-sonnet-5"
-
-[[accounts]]
-display_name = "Stargate"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-
-[models."claude-sonnet-5"]
-auto_compact_windows = 983040
-"#,
-        );
-        let err = load_from_dir(dir.path()).expect_err("a mistyped key should be a parse failure");
-        let message = err.to_string();
-        assert!(
-            message.contains("auto_compact_windows"),
-            "the refusal names the key that was not recognized, got: {message}",
         );
     }
 
