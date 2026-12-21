@@ -488,10 +488,12 @@ drafts and any filed review kept for the retry.
 **The done files the review and leaves on a deep link.** `done (n)` submits
 the drafted threads as one round through the same command a code review
 uses, under the document's scope (`doc:<path>`), stamped with the asking
-seat as the origin - and then returns to the session, with no call to
-answer. **The review page's finish is the model** for the line it leaves: the
-same one-line `prompt_under` nudge - a prompt sent into the reviewed seat's
-chat under the round - that [the review page's finish](./review.md) sends when
+seat as the origin - and then holds the finish line for the short
+confirmation beat before returning to the session, with no call to
+answer. **The review page's finish is the model** for the line it leaves:
+the same one-line `prompt_under` nudge - a prompt sent into the reviewed
+seat's chat under the round - that [the review page's finish](./review.md)
+sends when
 it seals a round (`Review #N ready - scope <branch>. Read it back under that
 scope.`), sent here as `Review #N ready on the document - scope doc:<path>.
 Read it back under that scope.` - so the reader sees the line in the
@@ -536,16 +538,17 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   that button `approving...` or `sending...`, and all three answer buttons
   disable while the round files and the call is answered; pressing **Not
   now** draws `sending...` in the deck's line while the three buttons stay
-  disabled. After a settled **Approve** or **send feedback** the viewer holds
-  the finish line for a short confirmation beat (1.2 s) and then returns to
-  the session; **Not now** holds its `sending...` line for the same beat
-  before returning.
+  disabled. After a settled **Approve**, **send feedback** or the deep
+  link's `done`, the viewer holds the finish line for a short confirmation
+  beat (1.2 s) and then returns to the session; **Not now** holds its
+  `sending...` line for the same beat before returning.
 - **A new parked ask replaces the deck**: a new hand-off parking in the
   viewer resets the deck to its own reason and an empty note, with its answers
   live at once; the old ask's refusal, deck line, finish line, filed review
   and pending answer are cleared, any unsubmitted feedback take is cancelled,
-  and any Not now or confirmation beat is cut. A press still crossing for the
-  old ask drops its continuation: no further answer for the old ask goes out,
+  and any running beat - the **Not now** hold or the confirmation beat - is
+  cut. A press still crossing for the old ask drops its continuation: no
+  further answer for the old ask goes out,
   no refusal or confirmation draws over the new deck, and it never answers the
   new ask - though a filing the old press made stands, its drafts cleared and
   the review-ready line still sent.
@@ -555,7 +558,8 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   id, so the next press still names it.
 - **Approved**: `approved - review left (R{n}) - the agent has it.`
 - **Sent back**: `sent back - review left (R{n}) - the agent has it.`
-- **Done (a deep link)**: `done - review left (R{n}).`
+- **Done (a deep link)**: `done - review left (R{n}).`, held for the short
+  confirmation beat before the viewer returns to the session.
 - **A finish with no review**: when nothing was commented the
   ` - review left (R{n})` clause is absent: `approved - the agent has it.`,
   `sent back - the agent has it.` or `done.`.
