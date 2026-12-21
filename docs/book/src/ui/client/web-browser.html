@@ -149,6 +149,13 @@
   .hc-note { font-size: 12.5px; color: var(--dim); line-height: 1.5; margin: 0; }
   .hc-live { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
   .hc-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  /* HandoffCard.svelte's verbs wear the dock's own button classes. */
+  .dock .btn { border: 1px solid var(--ctl); border-radius: 9px; color: var(--muted);
+    font-family: var(--mono); font-size: var(--fs-label); padding: 7px 13px; }
+  .dock .btn.p { border-color: rgba(244,118,0,.5); color: var(--hot);
+    background: rgba(244,118,0,.1); }
+  .dock .btn.d { border-color: rgba(224,104,62,.45); color: var(--bad); }
+  .dock .btn.off { opacity: .45; }
 
   /* The slot's browser badge in the strip: the terminal pill's own shape -
      glyph, mark, word, state and go word - with no count and no panel. */
@@ -544,7 +551,7 @@
   <div class="tile">
     <div class="tcap"><b>the hand-off's card</b> and <b>the card while the browser is open</b></div>
     <div style="display:flex; flex-wrap:wrap; gap:12px;">
-      <div class="dockcard">
+      <div class="dockcard dock">
         <div class="hc-head">
           <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
           <span class="hc-tag">&#9888; needs you</span>
@@ -554,9 +561,9 @@
         <p class="hc-reason">The Apply form needs your CV uploaded, and the upload only takes your own files.</p>
         <p class="hc-desc">Open browser shows the page the session prepared, exactly as it stands. The session waits, with no timeout, for your answer.</p>
         <div class="hc-acts">
-          <span class="hf-btn p">Open browser</span>
-          <span class="hf-btn">Done</span>
-          <span class="hf-btn d">Not now</span>
+          <span class="btn p">Open browser</span>
+          <span class="btn">Done</span>
+          <span class="btn d">Not now</span>
         </div>
       </div>
       <div class="dockcard">

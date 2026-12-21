@@ -171,6 +171,13 @@
   .hc-desc { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
   .hc-live { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
   .hc-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  /* HandoffCard.svelte's verbs wear the dock's own button classes. */
+  .dock .btn { border: 1px solid var(--ctl); border-radius: 9px; color: var(--muted);
+    font-family: var(--mono); font-size: var(--fs-label); padding: 7px 13px; }
+  .dock .btn.p { border-color: rgba(244,118,0,.5); color: var(--hot);
+    background: rgba(244,118,0,.1); }
+  .dock .btn.d { border-color: rgba(224,104,62,.45); color: var(--bad); }
+  .dock .btn.off { opacity: .45; }
 
   @media (pointer: coarse) {
     .hf-btn { min-height: 44px; min-width: 44px; padding: 4px 9px; }
@@ -468,7 +475,7 @@
   <div class="tile">
     <div class="tcap"><b>the hand-off's card</b> · before Open and while the terminal is open</div>
     <div style="display:flex; flex-wrap:wrap; gap:12px;">
-      <div class="dockcard">
+      <div class="dockcard dock">
         <div class="hc-head">
           <span class="hc-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
           <span class="hc-tag">&#9888; needs you</span>
@@ -478,9 +485,9 @@
         <p class="hc-reason">sudo needs the account password before the reinstall can run.</p>
         <p class="hc-desc">Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does.</p>
         <div class="hc-acts">
-          <span class="hf-btn p">Open terminal</span>
-          <span class="hf-btn">Done</span>
-          <span class="hf-btn d">Not now</span>
+          <span class="btn p">Open terminal</span>
+          <span class="btn">Done</span>
+          <span class="btn d">Not now</span>
         </div>
       </div>
       <div class="dockcard">
