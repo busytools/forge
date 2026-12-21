@@ -189,19 +189,21 @@ commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
 `plugin_check_updates`, `marketplace_add`, `marketplace_repair`) and the five
 `Plugins*` updates (`plugins_inventory_refresh_failed`,
 `plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
-`plugins_update_run_progress`, `plugins_update_run_finished`), and a wait on
-the user gains an additive optional `raised_at` timestamp on `waiting_on`;
-nothing else changes shape. From v61: a `document_read` answer's `document_kind` carries
-the HTML and SVG document kinds (`"html"` and `"svg"`) for the two kinds the
-viewer renders sanitized in a Shadow DOM host, with comments on anchored
-elements, and a review thread's anchor gains an additive `html` object
-(absent on code, tree and Markdown document threads) carrying the author
-key, quote, prefix, suffix, occurrence, label and display path; an HTML or
-SVG read's threads cross with `resolution: null` and the client viewer
-places them against its rendered DOM. From v62: the CLI version view is gone -
-the home snapshot's `cli_version` field and the `cli_version_changed` update,
-with the header's `claude` build pair and the rail footer's CLI version line;
-nothing else changes shape.
+`plugins_update_run_progress`, `plugins_update_run_finished`). A board row's
+wait object (`task.waiting_on`) gains an additive optional `raised_at`
+timestamp, recording when the orchestrator last re-raised the wait to the
+person (the wait's own start stays `since`); nothing else changes shape.
+From v61: a `document_read` answer's `document_kind` carries the HTML and SVG
+document kinds (`"html"` and `"svg"`) for the two kinds the viewer renders
+sanitized in a Shadow DOM host, with comments on anchored elements, and a
+review thread's anchor gains an additive `html` object (absent on code, tree
+and Markdown document threads) carrying the author key, quote, prefix,
+suffix, occurrence, label and display path; an HTML or SVG read's threads
+cross with `resolution: null` and the client viewer places them against its
+rendered DOM. From v62: the CLI version view is gone - the home snapshot's
+`cli_version` field and the `cli_version_changed` update, with the header's
+`claude` build pair and the rail footer's CLI version line; nothing else
+changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
