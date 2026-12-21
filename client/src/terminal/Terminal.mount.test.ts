@@ -489,6 +489,42 @@ describe('the raised terminal bar and deck', () => {
     );
   });
 
+  it('sends the note once when an answer is retried', async () => {
+    const shared = openParked();
+    const field = type('the sudo prompt is waiting');
+    const original = shared.connection.dispatch;
+    let refuseEnding = true;
+    shared.connection.dispatch = (command, at) => {
+      const kind =
+        typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (refuseEnding && kind === 'respond_terminal_hand_off') {
+        refuseEnding = false;
+        return Promise.reject(new Error('the connection is down'));
+      }
+      return original(command, at);
+    };
+    buttonNamed('send feedback')?.click();
+
+    await vi.waitFor(() =>
+      expect(handOff.current?.line?.text, 'the ending refusal is drawn').toBe(
+        'Not sent - the connection is down.',
+      ),
+    );
+    flushSync();
+    expect(
+      shared.sent.map((entry) => Object.keys(entry.command)[0]),
+      'the prompt crossed before the ending failed',
+    ).toEqual(['prompt_under']);
+    expect(field.value, 'the words stay in the deck field').toBe('the sudo prompt is waiting');
+
+    buttonNamed('send feedback')?.click();
+    await vi.waitFor(() => expect(shared.sent).toHaveLength(2));
+    expect(
+      shared.sent.map((entry) => Object.keys(entry.command)[0]),
+      'the retry sends only the ending',
+    ).toEqual(['prompt_under', 'respond_terminal_hand_off']);
+  });
+
   it('draws the refusal line and keeps the surface and its words when the dispatch fails', async () => {
     const shared = openParked();
     const field = type('the sudo prompt is waiting');

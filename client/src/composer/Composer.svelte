@@ -632,12 +632,16 @@
   /** The terminal ask an answer is crossing for, so a second press sends
    *  nothing and a failure can be retried. */
   let terminalAnsweredFor: string | null = null;
+  /** The terminal ask whose note already crossed as `prompt_under`, so a
+   *  retry after a failed ending sends only the ending. */
+  let terminalPromptSentFor: string | null = null;
 
   /**
    * Answer one terminal hand-off: the note goes as a prompt before the
    * ending, so the session reads it beside the answer. A failed dispatch
    * leaves the surface and ask up, the line above the note row, and the
-   * note's words in the terminal's own field.
+   * note's words in the terminal's own field. The note crosses once per ask:
+   * a retry after the ending failed sends only the ending.
    */
   async function terminalAnswer(
     id: string,
@@ -651,13 +655,14 @@
     terminalAnsweredFor = id;
     current.sending = true;
     try {
-      if (trimmed !== '') {
+      if (trimmed !== '' && terminalPromptSentFor !== id) {
         const uuid = mintPromptId();
         echoes.remember(boxKey(slot), uuid);
         await connection.dispatch(
           { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
           slot,
         );
+        terminalPromptSentFor = id;
       }
       await connection.dispatch(
         {
@@ -703,6 +708,7 @@
       if (terminalShown !== id) {
         terminalShown = id;
         terminalAnsweredFor = null;
+        terminalPromptSentFor = null;
         handOff.current = {
           id,
           reason: held.request.reason,
@@ -740,6 +746,7 @@
       }
       terminalShown = null;
       terminalAnsweredFor = null;
+      terminalPromptSentFor = null;
       handOff.current = null;
     }
   });
