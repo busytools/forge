@@ -537,6 +537,15 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   disable while the round files and the call is answered; pressing **Not
   now** draws `sending...` in the deck's line during its beat while the three
   buttons stay disabled.
+- **A new parked ask replaces the deck**: a new hand-off parking in the
+  viewer resets the deck to its own reason and an empty note, with its answers
+  live at once; the old ask's refusal, deck line, finish line, filed review
+  and pending answer are cleared, any unsubmitted feedback take is cancelled,
+  and any Not now or confirmation beat is cut. A press still crossing for the
+  old ask drops its continuation: no further answer for the old ask goes out,
+  no refusal or confirmation draws over the new deck, and it never answers the
+  new ask - though a filing the old press made stands, its drafts cleared and
+  the review-ready line still sent.
 - **A refused answer**: the core's own words in the deck's line and all three
   buttons live again. A refused FILING keeps the drafts exactly where they
   were; a refused answer after the filing keeps the review it filed and its
