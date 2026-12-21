@@ -2264,6 +2264,65 @@ describe('the hand-off answers', () => {
       expect.objectContaining({ text: 'actually, wait for the release' }),
     ]);
   });
+
+  /** **A refusal during the confirmation beat keeps the filed review.** The
+   *  drafts left with the filing, so the retry must name the same review id
+   *  rather than telling the agent a review exists with none. */
+  it('keeps the filed review id across a refusal during the beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the confirmation beat starts',
+      ).not.toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(1400);
+
+      const answers = (page.sent as Record<string, Record<string, unknown>>[])
+        .filter((command) => 'answer_document_hand_off' in command)
+        .map(
+          (command) =>
+            (
+              command['answer_document_hand_off'] as {
+                answer: { approve: { review_id: string | null } };
+              }
+            ).answer.approve.review_id,
+        );
+      expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**

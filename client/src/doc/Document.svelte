@@ -2284,7 +2284,6 @@
         return;
       }
     }
-    filedReview = null;
     returnTo(outcome, filed.number, ANSWER_BEAT_MS);
   }
 
@@ -2357,7 +2356,6 @@
     finishState = { kind: 'sending', answer: 'done' };
     const filed = await fileDrafts('done');
     if (filed === null) return;
-    filedReview = null;
     returnTo('done', filed.number, ANSWER_BEAT_MS);
   }
 
@@ -2381,6 +2379,9 @@
       // had landed.
       if (answerRefused()) return;
       pendingAnswer = null;
+      // The answer landed with the beat: a later round files its own review,
+      // while a refusal inside the beat still keeps this one's id for a retry.
+      filedReview = null;
       goTo({ name: 'session', slot });
     }, after);
   }
