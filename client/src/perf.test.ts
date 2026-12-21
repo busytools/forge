@@ -579,6 +579,10 @@ describe('the frame probe', () => {
    * notification state with - and no event corrects a window that never had
    * focus, so a login item or an OS restore would otherwise run the loop for
    * the whole unfocused period.
+   *
+   * **An initial `pageshow` must not undo the boot reading.** It fires on
+   * every load, after `startPerfProbe`, so arming on it would run the loop
+   * for an unfocused window exactly as the boot read just refused to.
    */
   it('schedules no frame when the page boots visible but unfocused', () => {
     const h = harness({ focused: false });
@@ -586,21 +590,14 @@ describe('the frame probe', () => {
 
     h.watching(true);
     expect(h.scheduled, 'a focus report arms the loop').toBe(true);
-  });
 
-  /**
-   * **An initial `pageshow` must not undo the boot reading.** It fires on
-   * every load, after `startPerfProbe`, so arming on it would run the loop
-   * for an unfocused window exactly as the boot read just refused to.
-   */
-  it('does not arm an unfocused boot from the initial pageshow', () => {
-    const h = harness({ focused: false, realAttention: true });
+    const live = harness({ focused: false, realAttention: true });
     try {
-      expect(h.scheduled, 'an unfocused boot schedules nothing').toBe(false);
+      expect(live.scheduled, 'an unfocused boot schedules nothing').toBe(false);
       window.dispatchEvent(new Event('pageshow'));
-      expect(h.scheduled, 'the initial pageshow is not a restore').toBe(false);
+      expect(live.scheduled, 'the initial pageshow is not a restore').toBe(false);
     } finally {
-      h.probe.stop();
+      live.probe.stop();
     }
   });
 
@@ -1631,22 +1628,18 @@ describe('the open a conversation begins', () => {
 });
 
 describe('the surface a record names', () => {
-  it('names the seat on a seat route', () => {
-    expect(
-      perfSurface({
-        name: 'session',
-        slot: { org: 'Busytools', project: 'forge', label: 'orchestrator' },
-      }),
-    ).toEqual({ surface: 'session', session: 'Busytools/forge/orchestrator' });
-  });
-
   /**
    * **One builder, one spelling.** The surface a frame carries and the seat
    * an open's marks name are paired by this string, so a second hand-rolled
-   * join is exactly how that pairing silently stops finding anything.
+   * join is exactly how that pairing silently stops finding anything. A seat
+   * route names its seat and its surface.
    */
   it('names a seat the same way for a frame and for an open', () => {
     const slot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+    expect(perfSurface({ name: 'session', slot }), 'the seat route drew no seat surface').toEqual({
+      surface: 'session',
+      session: 'Busytools/forge/orchestrator',
+    });
     expect(seatLabel(slot)).toBe('Busytools/forge/orchestrator');
     expect(perfSurface({ name: 'session', slot }).session).toBe(seatLabel(slot));
   });

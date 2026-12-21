@@ -21,11 +21,12 @@ import {
   type ServerMessage,
   type Subject,
 } from '../protocol';
-import type { Connection, ConnectionStatus } from '../socket';
+import type { ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
 import { coversHome } from '../wire/fleet';
 import type { SessionSlot } from '../wire/types';
 import RouteHost from '../testing/RouteHost.svelte';
+import { refusingConnection } from './testing/router-mount';
 
 const FIRST: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 const SECOND: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'thread' };
@@ -53,54 +54,57 @@ function recording() {
   const asked: { kind: 'subscribe' | 'unsubscribe' | 'refresh'; subject: Subject }[] = [];
   const listeners = new Set<(message: ServerMessage) => void>();
   const quiet = (): (() => void) => () => {};
-  const connection = {
-    subscribe: (what: Subject) => {
-      asked.push({ kind: 'subscribe', subject: what });
-      return stores.open(what);
+  const connection = refusingConnection(
+    'the board stream mount reached a part of the connection it should not have',
+    {
+      subscribe: (what: Subject) => {
+        asked.push({ kind: 'subscribe', subject: what });
+        return stores.open(what);
+      },
+      unsubscribe: (what: Subject) => {
+        asked.push({ kind: 'unsubscribe', subject: what });
+        return stores.close(what);
+      },
+      refresh: (what: Subject) => {
+        asked.push({ kind: 'refresh', subject: what });
+        return true;
+      },
+      holds: (what: Subject) => stores.get(what) !== undefined,
+      showing: () => {},
+      relist: () => {},
+      declare: () => {},
+      claimVaultEnrolment: () => {},
+      release: () => {},
+      dispatch: () => Promise.resolve(null),
+      more: () => false,
+      commitDiff: () => false,
+      fileContent: () => false,
+      readDocument: () => false,
+      seatRange: () => false,
+      frame: () => false,
+      browserInput: () => false,
+      onBrowserFrame: quiet,
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      onStatus: (fn: (status: ConnectionStatus) => void) => {
+        fn('open');
+        return () => {};
+      },
+      store: (what: Subject) => stores.get(what),
+      settings: () => null,
+      skew: () => null,
+      serverProtocol: () => PROTOCOL_VERSION,
+      status: () => 'open' as const,
+      lastHeard: () => null,
+      onHeard: quiet,
+      probe: () => {},
+      close: () => {},
     },
-    unsubscribe: (what: Subject) => {
-      asked.push({ kind: 'unsubscribe', subject: what });
-      return stores.close(what);
-    },
-    refresh: (what: Subject) => {
-      asked.push({ kind: 'refresh', subject: what });
-      return true;
-    },
-    holds: (what: Subject) => stores.get(what) !== undefined,
-    showing: () => {},
-    relist: () => {},
-    declare: () => {},
-    claimVaultEnrolment: () => {},
-    release: () => {},
-    dispatch: () => Promise.resolve(null),
-    more: () => false,
-    commitDiff: () => false,
-    fileContent: () => false,
-    readDocument: () => false,
-    seatRange: () => false,
-    frame: () => false,
-    browserInput: () => false,
-    onBrowserFrame: quiet,
-    onMessage: (fn: (message: ServerMessage) => void) => {
-      listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
-    },
-    onStatus: (fn: (status: ConnectionStatus) => void) => {
-      fn('open');
-      return () => {};
-    },
-    store: (what: Subject) => stores.get(what),
-    settings: () => null,
-    skew: () => null,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: () => 'open' as const,
-    lastHeard: () => null,
-    onHeard: quiet,
-    probe: () => {},
-    close: () => {},
-  } as unknown as Connection;
+  );
   // **The transport's own dictate subscription is part of opening**, as it is
   // on both real connections, so a dictate frame here lands on a held store
   // rather than on nothing.

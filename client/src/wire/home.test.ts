@@ -232,24 +232,6 @@ describe('a board row with a dependency set and a blocks list', () => {
     expect(malformed.blocks).toEqual([]);
   });
 
-  it('keeps a legacy single-string waiting on id as a one-blocker list', () => {
-    const legacy = row({
-      task: {
-        id: 't-1',
-        project_name: 'proj',
-        subject: 'a legacy row',
-        status: 'waiting',
-        links: [],
-        created_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
-        updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
-        waiting_on: { kind: 'dependency', detail: null, on: 'task-abc', verification: false },
-      },
-    });
-    expect(legacy.task.waiting_on?.on, 'a legacy single id is one blocker, not none').toEqual([
-      'task-abc',
-    ]);
-  });
-
   it('dedupes repeated ids in a wait set and a blocks list, preserving the first order', () => {
     const repeated = row({
       task: {

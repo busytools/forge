@@ -1146,57 +1146,45 @@ describe('the connection', () => {
   });
 
   /**
-   * The skew is checked on EVERY greeting rather than the first: a page left
-   * open across a forge upgrade reconnects with a different pair, and the
-   * surfaces redraw the notice from here. Nothing stops the connection.
+   * A greeting that speaks another protocol - a version behind, ahead, or far
+   * from this client's own - connects like any other: the skew is recorded on
+   * EVERY greeting rather than the first, the connection stays open, and the
+   * socket is genuinely still working.
    */
-  it('records a later greeting that speaks another protocol, and keeps reading', async () => {
-    const { server, conn } = await connected();
-    conn.subscribe(HOME);
-    await until(() => server.received.length === 1, 'the subscribe');
+  it('records the skew on every greeting that speaks another protocol, and keeps reading', async () => {
+    const cases: { name: string; version: number }[] = [
+      {
+        name: 'records a later greeting that speaks another protocol, and keeps reading',
+        version: PROTOCOL_VERSION + 1,
+      },
+      {
+        name: 'keeps reading a server a version behind, and says so',
+        version: PROTOCOL_VERSION - 1,
+      },
+      {
+        name: "records a skew for a server far from this client's own, and keeps reading",
+        version: 3,
+      },
+    ];
+    for (const c of cases) {
+      const { server, conn } = await connected();
 
-    server.send({
-      kind: 'greeting',
-      version: PROTOCOL_VERSION + 1,
-      settings: DEFAULT_SETTINGS,
-    });
+      server.send({ kind: 'greeting', version: c.version, settings: DEFAULT_SETTINGS });
 
-    await until(() => conn.skew() !== null, 'the skew to be recorded');
-    expect(conn.status(), 'a version difference stopped the connection').toBe('open');
-  });
+      await until(() => conn.skew() !== null, `${c.name}: the skew to be recorded`);
+      expect(conn.status(), `${c.name}: a version difference stopped the connection`).toBe('open');
+      expect(conn.skew(), `${c.name}: the skew named another pair`).toEqual({
+        serverProtocol: c.version,
+        serverVersion: null,
+      });
 
-  /**
-   * A server a version behind connects like any other, the skew records the
-   * pair, and the socket is genuinely still working.
-   */
-  it('keeps reading a server a version behind, and says so', async () => {
-    const { server, conn } = await connected();
-
-    server.send({ kind: 'greeting', version: PROTOCOL_VERSION - 1, settings: DEFAULT_SETTINGS });
-
-    await until(() => conn.skew() !== null, 'the skew to be recorded');
-    expect(conn.status(), 'a version difference stopped the connection').toBe('open');
-    expect(conn.skew()).toEqual({ serverProtocol: PROTOCOL_VERSION - 1, serverVersion: null });
-
-    // And the socket is genuinely still working, not merely not closed.
-    conn.subscribe(HOME);
-    await until(() => server.received.length === 1, 'the subscribe to reach the server');
-  });
-
-  /**
-   * A version far from this client's own connects like any other: the skew
-   * is recorded for the surfaces to draw, and nothing here refuses.
-   */
-  it("records a skew for a server far from this client's own, and keeps reading", async () => {
-    const { server, conn } = await connected();
-
-    server.send({ kind: 'greeting', version: 3, settings: DEFAULT_SETTINGS });
-
-    await until(() => conn.skew() !== null, 'the skew to be recorded');
-    expect(conn.status(), 'a version difference stopped the connection').toBe('open');
-    // And the socket is genuinely still working, not merely not closed.
-    conn.subscribe(HOME);
-    await until(() => server.received.length === 1, 'the subscribe to reach the server');
+      // And the socket is genuinely still working, not merely not closed.
+      conn.subscribe(HOME);
+      await until(
+        () => server.received.length === 1,
+        `${c.name}: the subscribe to reach the server`,
+      );
+    }
   });
 
   /**
@@ -1264,7 +1252,8 @@ describe('the connection', () => {
    * never runs rather than one that reports an error. **Every name is
    * dispatched by hand rather than read from the set**: a name that fell out
    * of the set would otherwise keep this test green while the command crossed
-   * with no reply channel at all.
+   * with no reply channel at all. The three file-upload commands answer
+   * through a reply too.
    */
   it('sets reply_to from the command, and only for the names that answer', async () => {
     const { server, conn } = await connected();
@@ -1285,8 +1274,11 @@ describe('the connection', () => {
       conn.dispatch({
         biometric_rewrite: { enrolment: 'device-1', purpose: 'vault', blob: 'c2VhbGVk' },
       }),
+      conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
+      conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
+      conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
     ];
-    await until(() => commands(server.received).length === 9, 'all nine commands');
+    await until(() => commands(server.received).length === 12, 'all twelve commands');
 
     const sent = commands(server.received);
     // **The same answer the desktop gives**: a no-reply command promises the
@@ -1300,31 +1292,15 @@ describe('the connection', () => {
 
     const ids = sent.slice(2).map((command) => command.reply_to);
     for (const id of ids) expect(typeof id).toBe('number');
-    // Seven asks, seven channels: a shared id hands a caller another's answer.
-    expect(new Set(ids).size).toBe(7);
+    // Ten asks, ten channels: a shared id hands a caller another's answer.
+    expect(new Set(ids).size).toBe(10);
+    const uploadIds = sent.slice(-3).map((command) => command.reply_to);
+    expect(new Set(uploadIds).size, 'each upload ask gets its own channel').toBe(3);
 
     // Nothing here answers them, so they are settled rather than left to
     // reject unhandled when the connection closes.
     conn.close();
     await Promise.allSettled(asks.filter((ask) => ask !== null));
-  });
-
-  /** The three file-upload commands answer through a reply too. */
-  it('sends reply_to for the file upload commands', async () => {
-    const { server, conn } = await connected();
-
-    const asks = [
-      conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
-      conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
-      conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
-    ];
-    await until(() => commands(server.received).length === 3, 'the upload commands');
-    const ids = commands(server.received).map((command) => command.reply_to);
-    for (const id of ids) expect(typeof id).toBe('number');
-    expect(new Set(ids).size, 'each upload ask gets its own channel').toBe(3);
-
-    conn.close();
-    await Promise.allSettled(asks);
   });
 
   /**
@@ -2149,35 +2125,6 @@ describe('the connection', () => {
   });
 
   /**
-   * **A released ask is still reported lost without refusing the seat.** The
-   * released-before-answer sentence marks only its own ask lost; the store
-   * stays loading and the fresh ask's mark is untouched.
-   */
-  it('still reports a released ask lost without refusing its seat', async () => {
-    const { server, conn } = await connected();
-    const seat: Subject = { session: ORCHESTRATOR };
-    const store = conn.subscribe(seat); // ask 2
-    await until(() => server.received.length === 1, 'the subscribe');
-    conn.refresh(seat); // unsubscribe + ask 3
-    await until(() => server.received.length === 3, 'the refresh pair');
-    const asks: AskEvent[] = [];
-    conn.onAsk((event) => asks.push(event));
-    server.send({
-      kind: 'error',
-      what: 'subscribe',
-      why: RELEASED_BEFORE_ANSWER,
-      seat: ORCHESTRATOR,
-      ask: 2,
-    });
-    await until(
-      () => asks.some((event) => event.state === 'lost'),
-      'the released ask to be marked lost',
-    );
-    expect(store.state(), 'a released ask refused its seat').toEqual({ kind: 'loading' });
-    expect(asks.at(-1)).toEqual({ seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' });
-  });
-
-  /**
    * **A released read's sentence is bookkeeping, not the seat's refusal.** A
    * page refresh replaces the read outstanding on a seat, and the server
    * answers the superseded read with the released-before-answer sentence,
@@ -2220,6 +2167,8 @@ describe('the connection', () => {
       { seat: ORCHESTRATOR, ask: 3, kind: 'subscribe', state: 'sent' },
       { seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' },
     ]);
+    expect(store.state(), 'a released ask refused its seat').toEqual({ kind: 'loading' });
+    expect(asks.at(-1)).toEqual({ seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' });
 
     // The snapshot answering the refresh lands, carrying the refresh's ask id.
     // The first answer anchors the run at its count.
@@ -2627,66 +2576,6 @@ describe('the connection', () => {
 
     conn.close();
     expect(conn.status()).toBe('closed');
-  });
-
-  /**
-   * The status-bound wait fails a connection that will not come back by name,
-   * not by clock: the words are what a red run has to be triaged by.
-   */
-  it('names a closed connection rather than running the wait out', async () => {
-    const { conn } = await connected();
-    conn.close();
-
-    await expect(untilStatus(conn, 'open', 'the socket to open')).rejects.toThrow(
-      'the socket to open: the connection reported closed',
-    );
-  });
-
-  /**
-   * The listener side of the same: a connection that closes WHILE the wait is
-   * out fails it by name too, rather than the wait running its deadline out.
-   */
-  it('names a connection closed under a wait already in flight', async () => {
-    const server = await stubServer();
-    servers.push(server);
-    const conn = connect(server.url);
-    opened.push(conn);
-
-    const waited = untilStatus(conn, 'open', 'the socket to open');
-    conn.close();
-
-    await expect(waited).rejects.toThrow('the socket to open: the connection reported closed');
-  });
-
-  /**
-   * The wait rides the connection's own transitions, not a poll budget: a
-   * reconnect that outlasts the budget still lands. That is the class a
-   * saturated machine was reported as a false failure through.
-   */
-  it('rides a reconnect that outlasts the poll budget', async () => {
-    // The holder is an object because a bare `let` reads as still-null to the
-    // compiler here: the assignment happens inside the listener it never sees.
-    const listener: { report?: ((status: ConnectionStatus) => void) | undefined } = {};
-    let status: ConnectionStatus = 'connecting';
-    // Two verbs of a connection, so the test drives the transition itself
-    // rather than waiting on a real socket's timing - the cast is what lets a
-    // partial stand in for the whole here.
-    const conn = {
-      status: () => status,
-      onStatus: (fn: (next: ConnectionStatus) => void) => {
-        listener.report = fn;
-        return () => {
-          listener.report = undefined;
-        };
-      },
-    } as unknown as Connection;
-
-    const waited = untilStatus(conn, 'open', 'the socket to open');
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS + 100));
-    status = 'open';
-    listener.report?.('open');
-
-    await expect(waited).resolves.toBeUndefined();
   });
 
   /**

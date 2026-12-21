@@ -20,13 +20,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installResizeObserver } from '../chat/testing/viewport';
-import { homeWire } from '../dev/fixture.data';
 import type { ServerMessage, SessionUpdate, Subject } from '../protocol';
 import { PROTOCOL_VERSION, subjectKey } from '../protocol';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import type { Connection, ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
 import Router from './Router.svelte';
+import { offeredHome, refusingConnection } from './testing/router-mount';
 
 installResizeObserver();
 
@@ -40,23 +40,6 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
-/** The home wire with every dictation model ready, which is what offers the mic. */
-function offered(): typeof homeWire {
-  return {
-    ...homeWire,
-    dictate: {
-      ...homeWire.dictate,
-      snapshot: {
-        ...homeWire.dictate.snapshot,
-        models: homeWire.dictate.snapshot.models.map((model) => ({
-          ...model,
-          state: 'ready' as const,
-        })),
-      },
-    },
-  };
-}
-
 /**
  * A connection a seat's page can run over: the stores are real (a frame folds
  * the way it does on the socket), and the test speaks the seat's own messages
@@ -68,47 +51,50 @@ function live(): { connection: Connection; say: (message: ServerMessage) => void
   const wants = new Set<string>();
   const listeners = new Set<(message: ServerMessage) => void>();
   const quiet = (): (() => void) => () => {};
-  const connection = {
-    subscribe: (what: Subject) => {
-      wants.add(subjectKey(what));
-      return stores.open(what);
+  const connection = refusingConnection(
+    'this panel mount reached a part of the connection it should not have',
+    {
+      subscribe: (what: Subject) => {
+        wants.add(subjectKey(what));
+        return stores.open(what);
+      },
+      unsubscribe: (what: Subject) => {
+        wants.delete(subjectKey(what));
+        return stores.close(what);
+      },
+      holds: (what: Subject) => wants.has(subjectKey(what)),
+      refresh: () => true,
+      showing: () => {},
+      relist: () => {},
+      release: () => {},
+      dispatch: () => null,
+      more: () => false,
+      seatRange: () => false,
+      frame: () => false,
+      onBrowserAsk: quiet,
+      browserRole: () => true,
+      browserRoleKnown: () => true,
+      onBrowserRole: quiet,
+      onProfilesChanged: quiet,
+      takeBrowserRole: () => {},
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      onStatus: (fn: (status: ConnectionStatus) => void) => {
+        fn('open');
+        return () => {};
+      },
+      store: (what: Subject) => stores.get(what),
+      settings: () => DEFAULT_SETTINGS,
+      skew: () => null,
+      serverProtocol: () => PROTOCOL_VERSION,
+      status: () => 'open' as const,
+      close: () => {},
     },
-    unsubscribe: (what: Subject) => {
-      wants.delete(subjectKey(what));
-      return stores.close(what);
-    },
-    holds: (what: Subject) => wants.has(subjectKey(what)),
-    refresh: () => true,
-    showing: () => {},
-    relist: () => {},
-    release: () => {},
-    dispatch: () => null,
-    more: () => false,
-    seatRange: () => false,
-    frame: () => false,
-    onBrowserAsk: quiet,
-    browserRole: () => true,
-    browserRoleKnown: () => true,
-    onBrowserRole: quiet,
-    onProfilesChanged: quiet,
-    takeBrowserRole: () => {},
-    onMessage: (fn: (message: ServerMessage) => void) => {
-      listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
-    },
-    onStatus: (fn: (status: ConnectionStatus) => void) => {
-      fn('open');
-      return () => {};
-    },
-    store: (what: Subject) => stores.get(what),
-    settings: () => DEFAULT_SETTINGS,
-    skew: () => null,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: () => 'open' as const,
-    close: () => {},
-  } as unknown as Connection;
+  );
   return {
     stores,
     connection,
@@ -196,7 +182,7 @@ describe("the dictation panel through a turn's frames", () => {
         route: { name: 'session', slot: ORCHESTRATOR },
         settings: DEFAULT_SETTINGS,
         address: '127.0.0.1:8790',
-        home: { wire: offered(), refused: null, failed: null, report: null },
+        home: { wire: offeredHome(), refused: null, failed: null, report: null },
         failure: null,
         connected: true,
         connection: wire.connection,
