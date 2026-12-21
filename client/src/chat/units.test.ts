@@ -2692,51 +2692,6 @@ describe('one turn folded into the units a view draws', () => {
     expect(read[0]?.text, 'and claims no agent either').not.toBe('Agent finished');
   });
 
-  /**
-   * **The read path holds the same report.** The transcript persists the
-   * ending as a short `<summary>` and the sub-agent's text in `<result>`; a
-   * fold reading only the summary dropped the report on every reload, so the
-   * live wall and the reloaded drop were two faces of one frame. Both paths
-   * now draw the report's own folded row.
-   */
-  it('reads a completion report from the transcript result', () => {
-    const finished = heard([
-      text(
-        `<task-notification>\n<tool-use-id>toolu_judge_2</tool-use-id>\n` +
-          `<status>completed</status>\n<summary>Agent "Judge" finished</summary>\n` +
-          `<result>${a_report()}</result>\n</task-notification>`,
-      ),
-    ]);
-    const rows = noticeRows(fold([finished], null, false, false));
-
-    expect(rows.length, 'one row').toBe(1);
-    expect(rows[0]?.body, 'the report rides the transcript carrier too').toBe(a_report());
-    expect(rows[0]?.text, 'the row line is the generated label').toBe('Agent "Judge" finished');
-    expect(rows[0]?.label, 'and the label is carried').toBe('Agent "Judge" finished');
-    expect(rows[0]?.agent, 'with the dispatch id for the card join').toBe('toolu_judge_2');
-  });
-
-  it('folds a completion report on the queued carrier as well', () => {
-    const finished = heard([
-      {
-        type: 'queued_command',
-        commandMode: 'task-notification',
-        prompt:
-          '<task-notification>\n<tool-use-id>toolu_judge_3</tool-use-id>\n' +
-          '<status>completed</status>\n<summary>Agent "Judge" finished</summary>\n' +
-          `<result>${a_report()}</result>\n</task-notification>`,
-      },
-    ]);
-    const rows = noticeRows(fold([finished], null, false, false));
-
-    expect(rows.length, 'one row').toBe(1);
-    expect(rows[0]?.body, 'the same report, on the carrier a page read hoists to').toBe(a_report());
-    expect(rows[0]?.text, 'the row line is the generated label here too').toBe(
-      'Agent "Judge" finished',
-    );
-    expect(rows[0]?.label, 'and the label is carried').toBe('Agent "Judge" finished');
-  });
-
   /** The envelope the read carrier persists: a short label, the report in `<result>`. */
   const noticeXml = (call: string, result: string, status = 'completed'): string =>
     `<task-notification>\n<tool-use-id>${call}</tool-use-id>\n` +
@@ -2744,46 +2699,84 @@ describe('one turn folded into the units a view draws', () => {
     `<result>${result}</result>\n</task-notification>`;
 
   /**
-   * **The marker from a transcript carrier keeps the report too.** Both read
-   * carriers suppress the ending while the page holds the dispatch and draw
-   * it back as the turn's marker when the turn would otherwise be blank; the
-   * marker must carry the `<result>`, not the short label, or a reloaded
-   * blank turn drops the report (rule 25).
+   * **The read path holds the same report, on both carriers and their held
+   * dispatch markers.** The transcript persists the ending as a short
+   * `<summary>` and the sub-agent's text in `<result>`; a fold reading only the
+   * summary dropped the report on every reload, so the live wall and the
+   * reloaded drop were two faces of one frame. Both read carriers suppress the
+   * ending while the page holds the dispatch and draw it back as the turn's
+   * marker when the turn would otherwise be blank; the marker carries the
+   * `<result>`, not the short label, or a reloaded blank turn drops the report
+   * (rule 25).
    */
-  it('folds the read carrier marker a held dispatch leaves', () => {
-    const dispatched = said([use('toolu_task_10', 'Task', { description: 'Judge' })]);
-    const finishedTurn = {
-      messages: [heard([text(noticeXml('toolu_task_10', a_report()))])],
-    };
-    const turns = [{ messages: [dispatched] }, finishedTurn];
-    const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
-
-    expect(rows.length, 'the turn keeps its marker').toBe(1);
-    expect(rows[0]?.body, 'and the marker keeps the report').toBe(a_report());
-    expect(rows[0]?.label, 'with the transcript label the marker would drop').toBe(
-      'Agent "Judge" finished',
-    );
-  });
-
-  it('folds the queued carrier marker a held dispatch leaves', () => {
-    const dispatched = said([use('toolu_task_11', 'Task', { description: 'Judge' })]);
-    const finishedTurn = {
-      messages: [
-        heard([
-          {
-            type: 'queued_command',
-            commandMode: 'task-notification',
-            prompt: noticeXml('toolu_task_11', a_report()),
-          },
-        ]),
-      ],
-    };
-    const turns = [{ messages: [dispatched] }, finishedTurn];
-    const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
-
-    expect(rows.length, 'the turn keeps its marker').toBe(1);
-    expect(rows[0]?.body, 'and the marker keeps the report here too').toBe(a_report());
-    expect(rows[0]?.label, 'with its label as well').toBe('Agent "Judge" finished');
+  it('folds a completion report across both carriers and their held-dispatch markers', () => {
+    const report = a_report();
+    const onRead = (xml: string): unknown => heard([text(xml)]);
+    const onQueued = (xml: string): unknown =>
+      heard([
+        {
+          type: 'queued_command',
+          commandMode: 'task-notification',
+          prompt: xml,
+        },
+      ]);
+    const carriers = [
+      {
+        name: 'reads a completion report from the transcript result',
+        frame: onRead,
+        call: 'toolu_judge_2',
+        reportMessage: 'the report rides the transcript carrier too',
+        lineMessage: 'the row line is the generated label',
+        labelMessage: 'and the label is carried',
+        agent: 'toolu_judge_2',
+      },
+      {
+        name: 'folds a completion report on the queued carrier as well',
+        frame: onQueued,
+        call: 'toolu_judge_3',
+        reportMessage: 'the same report, on the carrier a page read hoists to',
+        lineMessage: 'the row line is the generated label here too',
+        labelMessage: 'and the label is carried',
+        agent: null,
+      },
+    ];
+    for (const { name, frame, call, reportMessage, lineMessage, labelMessage, agent } of carriers) {
+      const rows = noticeRows(fold([frame(noticeXml(call, report))], null, false, false));
+      expect(rows.length, `${name}: one row`).toBe(1);
+      expect(rows[0]?.body, `${name}: ${reportMessage}`).toBe(report);
+      expect(rows[0]?.text, `${name}: ${lineMessage}`).toBe('Agent "Judge" finished');
+      expect(rows[0]?.label, `${name}: ${labelMessage}`).toBe('Agent "Judge" finished');
+      if (agent !== null) {
+        expect(rows[0]?.agent, `${name}: with the dispatch id for the card join`).toBe(agent);
+      }
+    }
+    const markers = [
+      {
+        name: 'folds the read carrier marker a held dispatch leaves',
+        call: 'toolu_task_10',
+        frame: onRead,
+        reportMessage: 'and the marker keeps the report',
+        labelMessage: 'with the transcript label the marker would drop',
+      },
+      {
+        name: 'folds the queued carrier marker a held dispatch leaves',
+        call: 'toolu_task_11',
+        frame: onQueued,
+        reportMessage: 'and the marker keeps the report here too',
+        labelMessage: 'with its label as well',
+      },
+    ];
+    for (const { name, call, frame, reportMessage, labelMessage } of markers) {
+      const dispatched = said([use(call, 'Task', { description: 'Judge' })]);
+      const finishedTurn = {
+        messages: [frame(noticeXml(call, report))],
+      };
+      const turns = [{ messages: [dispatched] }, finishedTurn];
+      const rows = noticeRows(fold(finishedTurn.messages, null, false, false, pageFactsOf(turns)));
+      expect(rows.length, `${name}: the turn keeps its marker`).toBe(1);
+      expect(rows[0]?.body, `${name}: ${reportMessage}`).toBe(report);
+      expect(rows[0]?.label, `${name}: ${labelMessage}`).toBe('Agent "Judge" finished');
+    }
   });
 
   /**
@@ -5809,195 +5802,179 @@ describe('the frames the fold had no row for', () => {
   });
 
   /**
-   * **The real 2.1.280 shape**: a `<command-name>` frame, then a
-   * `<local-command-stdout>` frame that carries `commandRun` itself. The print
-   * names the command it belongs to, so a rule that opened a row on `named`
-   * would draw two - the duplication this rework exists to end.
+   * **Every local-command shape draws one row.** The real 2.1.280 shape is a
+   * `<command-name>` frame, then a `<local-command-stdout>` frame that carries
+   * `commandRun` itself; the print names the command it belongs to, so a rule
+   * that opened a row on `named` would draw two.
    */
-  it('draws the real two-frame command as one row, even when the print names itself', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<command-name>/usage</command-name>',
-        level: 'info',
-        contextUsage: { percent: 12 },
-        usageReport: { total_cost_usd: 1.23 },
-        uuid: 'lc1',
-      },
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>Session cost: $1.23</local-command-stdout>',
-        level: 'info',
-        commandRun: { command: 'usage', args: '--verbose' },
-        contextUsage: { percent: 12 },
-        uuid: 'lc2',
-      },
-    ]);
-
-    expect(kinds(units), 'two frames, one command row').toEqual(['notice']);
-    const row = noticeOf(units[0]);
-    expect(row?.severity, 'a local command is information').toBe('info');
-    expect(row?.mark).toBe('local_command');
-    expect(row?.text, 'the row names the command once, with the slash').toBe('Ran /usage');
-    expect(row?.fields, 'the print and the name frame together').toEqual([
-      { label: 'output', value: 'Session cost: $1.23' },
-      { label: 'level', value: 'info' },
-      { label: 'context usage', value: '{"percent":12}' },
-      { label: 'usage report', value: '{"total_cost_usd":1.23}' },
-      { label: 'args', value: '--verbose' },
-    ]);
-    expect(row?.raw, 'the name frame is reachable').toContain('command-name');
-    expect(row?.raw, "and the print's own frame rides beside it").toContain('--verbose');
-  });
-
-  it('draws the modern single-frame command, name and print together, as one row', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content:
-          '<command-name>/usage</command-name>' +
-          '<local-command-stdout>Session cost: $1.23</local-command-stdout>',
-        level: 'info',
-        commandRun: { command: 'usage' },
-        uuid: 'lc12',
-      },
-    ]);
-
-    expect(kinds(units)).toEqual(['notice']);
-    const row = noticeOf(units[0]);
-    expect(row?.text, 'the single frame names its command').toBe('Ran /usage');
-    expect(row?.fields, 'and keeps its print').toContainEqual({
-      label: 'output',
-      value: 'Session cost: $1.23',
+  it('draws every local-command shape as one row', () => {
+    const localCommand = (
+      uuid: string,
+      content: string,
+      extra: Record<string, unknown> = {},
+    ): unknown => ({
+      type: 'system',
+      subtype: 'local_command',
+      content,
+      level: 'info',
+      ...extra,
+      uuid,
     });
-  });
-
-  it('draws the classic pair, a print with no commandRun, as one row', () => {
-    const units = fold([
+    const cases: Array<{
+      name: string;
+      frames: unknown[];
+      verify: (units: Unit[], label: (message: string) => string) => void;
+    }> = [
       {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<command-name>/compact</command-name>',
-        level: 'info',
-        uuid: 'lc3',
+        name: 'draws the real two-frame command as one row, even when the print names itself',
+        frames: [
+          localCommand('lc1', '<command-name>/usage</command-name>', {
+            contextUsage: { percent: 12 },
+            usageReport: { total_cost_usd: 1.23 },
+          }),
+          localCommand('lc2', '<local-command-stdout>Session cost: $1.23</local-command-stdout>', {
+            commandRun: { command: 'usage', args: '--verbose' },
+            contextUsage: { percent: 12 },
+          }),
+        ],
+        verify: (units, label) => {
+          expect(kinds(units), label('two frames, one command row')).toEqual(['notice']);
+          const row = noticeOf(units[0]);
+          expect(row?.severity, label('a local command is information')).toBe('info');
+          expect(row?.mark, label('the local command mark')).toBe('local_command');
+          expect(row?.text, label('the row names the command once, with the slash')).toBe(
+            'Ran /usage',
+          );
+          expect(row?.fields, label('the print and the name frame together')).toEqual([
+            { label: 'output', value: 'Session cost: $1.23' },
+            { label: 'level', value: 'info' },
+            { label: 'context usage', value: '{"percent":12}' },
+            { label: 'usage report', value: '{"total_cost_usd":1.23}' },
+            { label: 'args', value: '--verbose' },
+          ]);
+          expect(row?.raw, label('the name frame is reachable')).toContain('command-name');
+          expect(row?.raw, label("and the print's own frame rides beside it")).toContain(
+            '--verbose',
+          );
+        },
       },
       {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>Compacted.</local-command-stdout>',
-        level: 'info',
-        uuid: 'lc4',
-      },
-    ]);
-
-    expect(kinds(units)).toEqual(['notice']);
-    const row = noticeOf(units[0]);
-    expect(row?.text).toBe('Ran /compact');
-    expect(row?.fields).toContainEqual({ label: 'output', value: 'Compacted.' });
-  });
-
-  it('names a lone print from its commandRun, without the slash', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>no name frame</local-command-stdout>',
-        level: 'info',
-        commandRun: { command: 'usage', args: '--fast' },
-        uuid: 'lc5',
-      },
-    ]);
-
-    expect(kinds(units)).toEqual(['notice']);
-    const row = noticeOf(units[0]);
-    expect(row?.text, 'the print names its own command, normalised').toBe('Ran /usage');
-    expect(row?.fields).toContainEqual({ label: 'output', value: 'no name frame' });
-  });
-
-  it('reads the headless bare name and its args', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '/usage --fast',
-        level: 'info',
-        uuid: 'lc6',
-      },
-    ]);
-
-    const row = noticeOf(units[0]);
-    expect(row?.text, 'a bare command line names the command and keeps its args').toBe(
-      'Ran /usage --fast',
-    );
-  });
-
-  it('does not attach a print to an older command across another unit', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<command-name>/usage</command-name>',
-        level: 'info',
-        uuid: 'lc7',
-      },
-      said([text('working')]),
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>late print</local-command-stdout>',
-        level: 'info',
-        commandRun: { command: 'usage' },
-        uuid: 'lc8',
-      },
-    ]);
-
-    expect(kinds(units), 'the name row, the text, and the print as its own row').toEqual([
-      'notice',
-      'text',
-      'notice',
-    ]);
-    expect(
-      noticeOf(units[0])?.fields?.some((field) => field.label === 'output'),
-      'the older command does not gain a late output',
-    ).toBe(false);
-    expect(noticeOf(units[2])?.fields).toContainEqual({ label: 'output', value: 'late print' });
-  });
-
-  it('spends the handle: a second print opens its own row', () => {
-    const units = fold([
-      {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<command-name>/usage</command-name>',
-        level: 'info',
-        uuid: 'lc9',
+        name: 'draws the modern single-frame command, name and print together, as one row',
+        frames: [
+          localCommand(
+            'lc12',
+            '<command-name>/usage</command-name>' +
+              '<local-command-stdout>Session cost: $1.23</local-command-stdout>',
+            { commandRun: { command: 'usage' } },
+          ),
+        ],
+        verify: (units, label) => {
+          expect(kinds(units), label('one notice row')).toEqual(['notice']);
+          const row = noticeOf(units[0]);
+          expect(row?.text, label('the single frame names its command')).toBe('Ran /usage');
+          expect(row?.fields, label('and keeps its print')).toContainEqual({
+            label: 'output',
+            value: 'Session cost: $1.23',
+          });
+        },
       },
       {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>first</local-command-stdout>',
-        level: 'info',
-        uuid: 'lc10',
+        name: 'draws the classic pair, a print with no commandRun, as one row',
+        frames: [
+          localCommand('lc3', '<command-name>/compact</command-name>'),
+          localCommand('lc4', '<local-command-stdout>Compacted.</local-command-stdout>'),
+        ],
+        verify: (units, label) => {
+          expect(kinds(units), label('one notice row')).toEqual(['notice']);
+          const row = noticeOf(units[0]);
+          expect(row?.text, label('the classic pair names its command')).toBe('Ran /compact');
+          expect(row?.fields, label('and keeps its print')).toContainEqual({
+            label: 'output',
+            value: 'Compacted.',
+          });
+        },
       },
       {
-        type: 'system',
-        subtype: 'local_command',
-        content: '<local-command-stdout>second</local-command-stdout>',
-        level: 'info',
-        commandRun: { command: 'usage' },
-        uuid: 'lc11',
+        name: 'names a lone print from its commandRun, without the slash',
+        frames: [
+          localCommand('lc5', '<local-command-stdout>no name frame</local-command-stdout>', {
+            commandRun: { command: 'usage', args: '--fast' },
+          }),
+        ],
+        verify: (units, label) => {
+          expect(kinds(units), label('one notice row')).toEqual(['notice']);
+          const row = noticeOf(units[0]);
+          expect(row?.text, label('the print names its own command, normalised')).toBe(
+            'Ran /usage',
+          );
+          expect(row?.fields, label('and keeps its print')).toContainEqual({
+            label: 'output',
+            value: 'no name frame',
+          });
+        },
       },
-    ]);
-
-    expect(kinds(units), 'the first command and the second print').toEqual(['notice', 'notice']);
-    expect(
-      noticeOf(units[0])?.fields?.filter((field) => field.label === 'output'),
-      'the first row keeps one output',
-    ).toEqual([{ label: 'output', value: 'first' }]);
-    expect(noticeOf(units[1])?.fields).toContainEqual({ label: 'output', value: 'second' });
+      {
+        name: 'reads the headless bare name and its args',
+        frames: [localCommand('lc6', '/usage --fast')],
+        verify: (units, label) => {
+          const row = noticeOf(units[0]);
+          expect(row?.text, label('a bare command line names the command and keeps its args')).toBe(
+            'Ran /usage --fast',
+          );
+        },
+      },
+      {
+        name: 'does not attach a print to an older command across another unit',
+        frames: [
+          localCommand('lc7', '<command-name>/usage</command-name>'),
+          said([text('working')]),
+          localCommand('lc8', '<local-command-stdout>late print</local-command-stdout>', {
+            commandRun: { command: 'usage' },
+          }),
+        ],
+        verify: (units, label) => {
+          expect(
+            kinds(units),
+            label('the name row, the text, and the print as its own row'),
+          ).toEqual(['notice', 'text', 'notice']);
+          expect(
+            noticeOf(units[0])?.fields?.some((field) => field.label === 'output'),
+            label('the older command does not gain a late output'),
+          ).toBe(false);
+          expect(
+            noticeOf(units[2])?.fields,
+            label('the late print carries its output'),
+          ).toContainEqual({ label: 'output', value: 'late print' });
+        },
+      },
+      {
+        name: 'spends the handle: a second print opens its own row',
+        frames: [
+          localCommand('lc9', '<command-name>/usage</command-name>'),
+          localCommand('lc10', '<local-command-stdout>first</local-command-stdout>'),
+          localCommand('lc11', '<local-command-stdout>second</local-command-stdout>', {
+            commandRun: { command: 'usage' },
+          }),
+        ],
+        verify: (units, label) => {
+          expect(kinds(units), label('the first command and the second print')).toEqual([
+            'notice',
+            'notice',
+          ]);
+          expect(
+            noticeOf(units[0])?.fields?.filter((field) => field.label === 'output'),
+            label('the first row keeps one output'),
+          ).toEqual([{ label: 'output', value: 'first' }]);
+          expect(
+            noticeOf(units[1])?.fields,
+            label('the second print carries its output'),
+          ).toContainEqual({ label: 'output', value: 'second' });
+        },
+      },
+    ];
+    for (const { name, frames, verify } of cases) {
+      verify(fold(frames), (message) => `${name}: ${message}`);
+    }
   });
 
   it('draws a development-intent fact as one low-key line', () => {
