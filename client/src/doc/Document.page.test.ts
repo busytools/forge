@@ -2480,10 +2480,9 @@ describe('the hand-off answers', () => {
         const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
           (command) => 'submit_review' in command,
         );
-        expect(
-          submits,
-          'the held promise belonged to a real submit_review dispatch',
-        ).toHaveLength(1);
+        expect(submits, 'the held promise belonged to a real submit_review dispatch').toHaveLength(
+          1,
+        );
         expect(
           document.querySelector('.hf-ask .hf-line'),
           "the new deck draws none of the old filing's refusal",
@@ -2501,6 +2500,102 @@ describe('the hand-off answers', () => {
       }
     },
   );
+
+  /** **A moved filing's review-ready nudge belongs to the seat the press
+   *  started on.** The submit crosses after the route hands the viewer
+   *  another seat and ask; the nudge that leaves for the filed review still
+   *  addresses the pressed seat, not the one on screen now. */
+  it('sends the moved review nudge to the pressed seat', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, recording the seat every dispatch rides.
+    const calls: { command: unknown; seat: unknown }[] = [];
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      calls.push({ command, seat });
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r1', number: 1, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.slot = SLOT2;
+    props.handoff = 'h-2';
+    pushAsk('h-2');
+    flushSync();
+
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'prompt_under' in command,
+        ),
+      ).toBe(true);
+    });
+    flushSync();
+
+    const submitted = calls.find(
+      (call) =>
+        typeof call.command === 'object' &&
+        call.command !== null &&
+        'submit_review' in call.command,
+    );
+    const submit = submitted?.command as { submit_review?: { origin?: unknown } } | undefined;
+    expect(submit?.submit_review?.origin, 'the submit rides the seat it was pressed on').toEqual(
+      SLOT,
+    );
+
+    const nudged = calls.find(
+      (call) =>
+        typeof call.command === 'object' && call.command !== null && 'prompt_under' in call.command,
+    );
+    const nudge = nudged?.command as { prompt_under?: { key?: unknown } } | undefined;
+    expect(
+      nudge?.prompt_under?.key,
+      'the nudge addresses the pressed seat, not the new one',
+    ).toEqual(SLOT);
+    expect(nudge?.prompt_under?.key, 'and never the seat now on screen').not.toEqual(SLOT2);
+    expect(nudged?.seat, 'the dispatch seat is the pressed seat too').toEqual(SLOT);
+    expect(nudged?.seat, 'and not the seat now on screen').not.toEqual(SLOT2);
+  });
 
   /** **A Done press that crosses a park keeps its leave from the new ask.**
    *  With nothing to file the Done press still yields once before joining
