@@ -640,6 +640,79 @@ describe('the share take', () => {
   });
 
   /**
+   * **An arm left on a seat that has gone must not adopt another seat's
+   * words** (#3221 review, V3): `place` refuses a carried notice under any
+   * standing arm, so the other seat's re-hand reaches nothing even though
+   * its stored generation would match the reload path. The shared layer is
+   * what holds here, not a page guard.
+   */
+  it("refuses another seat's carried landing while an arm stands on the old seat", async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    mountSheet(fakeConnection().connection, true, { seats: [SLOT, other] });
+
+    await startTake();
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    await finishTake();
+
+    // The reader moves to another seat; the old seat's arm still stands.
+    pick('busymail');
+    localStorage.setItem(
+      `forge.dictate.take.${[other.org, other.project, other.label].join('\u0000')}`,
+      ':7',
+    );
+    push(
+      record({
+        kind: 'landed',
+        text: 'their words',
+        truncated: false,
+        generation: 7,
+        carried: true,
+        surface: 'share',
+      }),
+    );
+    flushSync();
+    expect(box().value, "another seat's carried words were adopted").toBe('');
+  });
+
+  /**
+   * **The picked seat's stale take cannot carry another seat's words**
+   * (#3221 review, final): the arm stands on the old seat, the picked seat's
+   * record draws a take carrying the same generation, and its carried notice
+   * matches it - the exception in `place` is the arm's seat's alone, so the
+   * box stays empty.
+   */
+  it("refuses another seat's stale take carrying its words", async () => {
+    const other: SessionSlot = { org: 'Busytools', project: 'busymail', label: 'growth' };
+    mountSheet(fakeConnection().connection, true, { seats: [SLOT, other] });
+
+    await startTake();
+    push(record(null, { phase: 'recording', generation: 7 }));
+    flushSync();
+    await finishTake();
+
+    pick('busymail');
+    push(
+      record(
+        {
+          kind: 'landed',
+          text: 'their words',
+          truncated: false,
+          generation: 7,
+          carried: true,
+          surface: 'share',
+        },
+        { phase: 'recording', generation: 7 },
+      ),
+    );
+    flushSync();
+    expect(
+      box().value,
+      "a stale take on the picked seat let another seat's words into the box",
+    ).toBe('');
+  });
+
+  /**
    * **The card is not the whole row.** A take started on the share page is
    * finished by the same mic that started it, drawn beside the unchanged
    * card - the composer's rule, and the defect issue #2968 names.
