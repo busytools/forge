@@ -638,7 +638,10 @@ mod tests {
             let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>).call(input.clone()).await;
             assert!(out.is_error, "a blank reason is refused for {input}: {:?}", out.blocks);
             let text = crate::test_support::block_text(&out.blocks[0]);
-            assert!(text.contains("`reason`"), "{text}");
+            assert_eq!(
+                text, "documents__hand_off needs `reason`: what the person should do",
+                "{text}",
+            );
         }
         assert!(mock.calls.lock().is_empty(), "and nothing read");
     }
