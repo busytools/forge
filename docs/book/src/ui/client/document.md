@@ -15,33 +15,37 @@ resolved absolute path as the trailing segments: **the document IS the
 address**, so a hand-off and a deep link spell one. `reviewable` and the
 parked call's id ride the ask's Open into the route rather than the address
 itself - an address read back from the URL carries neither, and a
-deep-linked viewer has no parked call to release. Neither changes what the
-page draws: the read answers whether the DOCUMENT is reviewable, so a cold
-open draws the same body a hand-off's Open does, and the parked call is the
-only thing the hand-off adds. **The viewer is a full-window shell** shared
-with the browser and the terminal: the hand-off bar at the top, the document
-canvas filling the window between, and a bottom slot carrying the parked
-ask's deck, the finish line after an answer, or a deep link's one done row.
-The bar names the file and returns to chat; the canvas is the document.
+deep-linked viewer has no parked call to release. The route's `reviewable`
+is the session's request flag, recorded on the pending ask: `true` is the
+agent asking for comments, adds `, where the session asked for comments` to
+the dock card's description, and is refused on a PDF (below). The READ
+answers `reviewable` for the document by kind, so a cold open draws the same
+body a hand-off's Open does whoever opened it; the request flag gates no
+comment chrome. The parked call is the only thing the hand-off adds. **The
+viewer is a full-window shell** shared with the browser and the terminal:
+the hand-off bar at the top, the document canvas filling the window between,
+and a bottom slot carrying the parked ask's deck, the finish line after an
+answer, or a deep link's one done row. The bar names the file and returns to
+chat; the canvas is the document.
 
 A readable markdown, text, HTML or SVG document draws as its rendered
 targets and can carry comments, whoever opened it. HTML and SVG documents
 draw sanitized in a shadow host and are reviewable like Markdown; an HTML
 document never goes through the Markdown renderer. The read's `reviewable`
-flag follows the hand-off's commentable set rather than the chrome the
+flag follows the hand-off's commentable set by kind, not the chrome the
 viewer draws: it is true for markdown, text, HTML, SVG and a commentable
 code extension - an extension in `crates/forge-env/src/documents.rs`'s
 `TEXT_EXTENSIONS` list: `rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`,
 `jsx`, `svelte`, `py`, `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`,
 `zsh`, `css`, `xml`, `sql`, `kt`, `kts`, `ini` (the list also carries `md`,
-`markdown` and `txt`). The viewer draws comment targets and comment chrome
-only for markdown, text, HTML and SVG: any other kind, a commentable code
-extension included, draws read-only as the unrendered line - `This is a
-.rs document; the viewer draws HTML, SVG, markdown, PDFs and text.` (the
-path's own extension in place of `.rs`), or `This document has no extension,
-and the viewer draws HTML, SVG, markdown, PDFs and text.` when the path
-carries no extension. A PDF opens read-only, with no comment affordance
-anywhere.
+`markdown` and `txt`), and false for a PDF or any other kind. The viewer
+draws comment targets and comment chrome only for markdown, text, HTML and
+SVG: any other kind, a commentable code extension included, draws read-only
+as the unrendered line - `This is a .rs document; the viewer draws HTML,
+SVG, markdown, PDFs and text.` (the path's own extension in place of `.rs`),
+or `This document has no extension, and the viewer draws HTML, SVG,
+markdown, PDFs and text.` when the path carries no extension. A PDF opens
+read-only, with no comment affordance anywhere.
 
 ## What it draws
 
