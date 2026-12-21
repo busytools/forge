@@ -1314,11 +1314,13 @@
    *  refusal, or the deck's own take's line. */
   const deckStatusLine = $derived<HandoffLine | null>(
     deckLine ??
-      (finishState.kind === 'refused'
-        ? { tone: 'bad', text: finishState.why }
-        : takeIn === 'feedback'
-          ? handoffLine(blockLine)
-          : null),
+      (pendingAnswer === 'not_now'
+        ? { tone: 'muted', text: 'sending...' }
+        : finishState.kind === 'refused'
+          ? { tone: 'bad', text: finishState.why }
+          : takeIn === 'feedback'
+            ? handoffLine(blockLine)
+            : null),
   );
 
   /** A new parked ask starts with an empty note and no carried line. */

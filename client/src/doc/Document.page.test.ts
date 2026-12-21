@@ -2060,6 +2060,34 @@ describe('the hand-off answers', () => {
       vi.useRealTimers();
     }
   });
+
+  /** **Not now says it is working.** The press holds the buttons for the
+   *  write and the beat, and the deck's status line names what is happening. */
+  it('draws a working line while Not now is sent', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      const line = document.querySelector('.hf-ask .hf-line');
+      expect(line?.textContent ?? '', 'the deck says the press is working').toContain(
+        'sending...',
+      );
+      expect(line?.classList.contains('muted'), 'in the quiet working tone').toBe(true);
+      expect(buttonByText('Not now').disabled, 'and the press is held').toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute), 'the notice walks off after its beat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**
