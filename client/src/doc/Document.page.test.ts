@@ -2024,6 +2024,42 @@ describe('the hand-off answers', () => {
     expect(buttonByText('Approve').disabled, 'approve is live again').toBe(false);
     expect(buttonByText('send feedback').disabled, 'and so is the other answer').toBe(false);
   });
+
+  /** **A Not now refused after the ask has gone still says so.** The deck
+   *  leaves with the ask, so the refusal draws in the persistent bottom slot
+   *  and the page stays where the reader pressed. */
+  it('draws the Not now refusal after the ask leaves and stays', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+
+      expect(document.querySelector('.doc-bottom .doc-said')?.textContent).toContain(
+        'no longer waiting',
+      );
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the refusal does not walk off the page').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 /**
