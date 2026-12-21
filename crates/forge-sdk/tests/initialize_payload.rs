@@ -78,6 +78,19 @@ async fn exclude_dynamic_sections_via_preset_is_included() {
 }
 
 #[tokio::test]
+async fn exclude_dynamic_sections_via_preset_none_is_omitted() {
+    use forge_sdk::SystemPromptKind;
+    let req = capture_init(|b| {
+        b.system_prompt(SystemPromptKind::Preset { append: None, exclude_dynamic_sections: None })
+    })
+    .await;
+    assert!(
+        req.get("excludeDynamicSections").is_none(),
+        "a Preset left on None must omit excludeDynamicSections, got {req:?}"
+    );
+}
+
+#[tokio::test]
 async fn initialize_body_field_order_matches_python_insertion_order() {
     // Pins the wire-byte invariant: with `serde_json/preserve_order`
     // enabled in the workspace, our `init_body` Map (which inserts
