@@ -2410,6 +2410,93 @@ describe('the hand-off answers', () => {
     }
   });
 
+  /** **A moved filing's refusal answer never draws over the new deck.** The
+   *  review submit can resolve with a refusal sentence or with no review at
+   *  all after another ask parked; the new ask's deck stands with neither
+   *  line and the old press answers nothing. */
+  it.each([
+    ['a refusal sentence', 'the store refused the review'],
+    ['null', null],
+    ['undefined', undefined],
+  ])(
+    'draws no old filing refusal over a new ask when the submit resolves %s',
+    async (_label, body) => {
+      const page = fakeDoc({
+        kind: 'landed',
+        document_kind: 'markdown',
+        bytes: enc('# hi\nline two\nline three'),
+        reviewable: true,
+        content_hash: '42',
+      });
+      const props = boxed({
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+      });
+      app = mount(Document, { target: document.body, props });
+      flushSync();
+      pushAsk('h-1');
+
+      // Hold ask A's review submit, so it resolves after ask B parks.
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let heldDone: Promise<unknown> = Promise.resolve();
+      const send = page.connection.dispatch.bind(page.connection);
+      page.connection.dispatch = (command, seat) => {
+        if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+          heldDone = held.then(() => send(command, seat));
+          return heldDone;
+        }
+        return send(command, seat);
+      };
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        blockTarget('line two').click();
+        flushSync();
+        const box = document.querySelector('textarea');
+        if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+        box.value = 'a note to file';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+        buttonByText('comment').click();
+        flushSync();
+
+        page.submitAnswer = { body };
+        buttonByText('Approve').click();
+        flushSync();
+
+        props.handoff = 'h-2';
+        pushAsk('h-2', 'a second look at the plan');
+        flushSync();
+
+        release();
+        await heldDone;
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+
+        expect(
+          document.querySelector('.hf-ask .hf-line'),
+          "the new deck draws none of the old filing's refusal",
+        ).toBeNull();
+        expect(document.body.textContent, 'the old refusal is nowhere on the page').not.toContain(
+          typeof body === 'string' ? body : 'the review could not be filed',
+        );
+        expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+        const answered = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'answer_document_hand_off' in command,
+        );
+        expect(answered, 'the old press answers nothing').toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   /** **A Done press that crosses a park keeps its leave from the new ask.**
    *  With nothing to file the Done press still yields once before joining
    *  its beat; an ask parking in that gap keeps its deck and draws no old
