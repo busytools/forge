@@ -1211,6 +1211,33 @@ mod tests {
         );
     }
 
+    /// A workspace review write announces `ReviewsChanged` with the scope it
+    /// landed on, so a subscriber re-reads the rows that moved.
+    #[test]
+    fn a_review_write_announces_reviews_changed_for_its_scope() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.install_db_for_test(
+            crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+        );
+
+        assert!(
+            ws.upsert_review_thread("forge", "feat", sweep_thread("a")),
+            "the review write lands on the open store",
+        );
+        let mut changed = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            if let SessionUpdate::ReviewsChanged { project, branch } = &*frame.update {
+                changed.push((project.clone(), branch.clone()));
+            }
+        }
+        assert_eq!(
+            changed,
+            vec![("forge".to_owned(), "feat".to_owned())],
+            "the write announces its own project and branch once",
+        );
+    }
+
     fn sweep_git(dir: &std::path::Path, args: &[&str]) {
         let out =
             std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git");

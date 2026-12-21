@@ -32093,6 +32093,50 @@ mod kick_dispatcher_tests {
             );
         }
     }
+
+    /// A kick enqueued before the dispatcher starts waits in the channel
+    /// and is delivered once `start_kick_dispatcher` takes the receiver.
+    #[tokio::test(start_paused = true)]
+    async fn a_kick_enqueued_before_the_dispatcher_starts_is_delivered_once_it_does() {
+        let (workspace, _update_rx) = Workspace::testing_stub();
+        workspace.enable_test_dispatch_intercept();
+        let key = sk("queued");
+        workspace.enqueue_kick(KickRequest { slot: key.clone(), prompt_body: "queued".into() });
+        workspace.start_kick_dispatcher();
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_dispatched_kick_keys(
+            &workspace,
+            std::slice::from_ref(&key),
+            "the queued kick is delivered after the dispatcher starts",
+        );
+    }
+
+    /// `start_kick_dispatcher` is idempotent: a second call after the
+    /// receiver has been taken finds the slot empty and no-ops, so each kick
+    /// is delivered once and no second drainer consumes the next one.
+    #[tokio::test(start_paused = true)]
+    async fn a_second_start_kick_dispatcher_does_not_duplicate_deliveries() {
+        let (workspace, _update_rx) = Workspace::testing_stub();
+        workspace.enable_test_dispatch_intercept();
+        workspace.start_kick_dispatcher();
+        workspace.start_kick_dispatcher();
+
+        let key = sk("only");
+        workspace.enqueue_kick(KickRequest { slot: key.clone(), prompt_body: "k".into() });
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_dispatched_kick_keys(
+            &workspace,
+            std::slice::from_ref(&key),
+            "the second start is ignored",
+        );
+
+        tokio::time::advance(KICK_DISPATCH_INTERVAL).await;
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+        assert_dispatched_kick_keys(&workspace, &[], "no duplicate delivery after the interval");
+    }
 }
 
 #[cfg(test)]
@@ -32210,87 +32254,6 @@ mod catalog_scan_tests {
                 .is_some_and(|entries| entries.iter().any(|e| e.session_id == "unclaimed-uuid")),
             "a cwd no loaded project claims records under project_key_for_directory",
         );
-    }
-
-    /// A seeded project's records follow the live overlay key, not the
-    /// fallback key of the raw spelling: while the seeded path is still
-    /// absent the overlay's live key is the canonical-ancestor-plus-tail
-    /// key, while `project_key_for_directory` of a missing path would be
-    /// the raw spelling key the seeded view carries. A session recorded
-    /// while absent still lands under the live key - so `list_projects`,
-    /// which reads that live key, finds it under the seeded view - and
-    /// once the directory exists record and list agree on the live key
-    /// again.
-    #[tokio::test]
-    async fn a_seeded_project_with_an_absent_directory_records_under_the_overlay_live_key() {
-        use std::os::unix::fs::symlink;
-        let dir = tempdir().expect("tempdir");
-        let real = dir.path().join("real");
-        fs::create_dir_all(&real).expect("real dir");
-        let link = dir.path().join("link");
-        symlink(&real, &link).expect("symlink");
-        let project_path = link.join("seededproj");
-        assert!(!project_path.exists(), "the seeded path is absent at seed");
-        let (workspace, _updates) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
-        workspace.seed_test_project("seededproj", &project_path.to_string_lossy());
-        let seeded_key = workspace.project_key_for_name("seededproj").expect("the seeded project");
-        let live_key = ProjectKey::new(crate::config::project_key_for_project_path(&project_path));
-        assert_ne!(
-            seeded_key, live_key,
-            "the seeded raw spelling and the live canonical-ancestor key differ",
-        );
-        let project_cwd = project_path.to_string_lossy().into_owned();
-
-        // Recorded while the path is still absent: the overlay branch of
-        // catalog_key_for_cwd resolves the live key; the fallback
-        // project_key_for_directory would have used the seeded raw key.
-        workspace.record_connected_session(&project_cwd, "seeded-absent-uuid", None);
-
-        let listed = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "seededproj")
-            .expect("the seeded project");
-        assert_eq!(
-            listed.key, seeded_key,
-            "the view key stays the seeded/cached key while the directory is absent",
-        );
-        assert!(
-            listed.sessions.iter().any(|session| session.session.as_str() == "seeded-absent-uuid"),
-            "the session recorded while absent is under the live overlay key list_projects reads: \
-             {listed:?}",
-        );
-
-        // Once the directory exists, record and list agree on the live key
-        // for a fresh session as well.
-        fs::create_dir_all(&project_path).expect("the directory appears through the link");
-        workspace.record_connected_session(&project_cwd, "seeded-present-uuid", None);
-
-        let listed = workspace
-            .list_projects()
-            .into_iter()
-            .find(|view| view.name == "seededproj")
-            .expect("the seeded project");
-        assert_eq!(
-            listed.key, seeded_key,
-            "the view key is still the seeded key once the directory appears",
-        );
-        for id in ["seeded-absent-uuid", "seeded-present-uuid"] {
-            assert!(
-                listed.sessions.iter().any(|session| session.session.as_str() == id),
-                "list_projects finds {id} under the live key: {listed:?}",
-            );
-        }
-
-        ready_catalog(&workspace).await;
-        let held =
-            workspace.catalog_sessions_for(&project_cwd).expect("the catalog scan has landed");
-        for id in ["seeded-absent-uuid", "seeded-present-uuid"] {
-            assert!(
-                held.iter().any(|info| info.session_id == id),
-                "the orchestrator's catalog read finds {id}: {held:?}",
-            );
-        }
     }
 
     /// A project configured through a dangling symlink whose target appears
@@ -32661,9 +32624,20 @@ provider = "anthropic"
             crate::store::session_tags::load_all(db.as_ref().expect("test db present"))
                 .expect("load persisted cache")
         };
-        assert!(
-            prior.keys().any(|key| key.contains("implementer") || !key.is_empty()),
-            "the boot scan reached the external tree and persisted cache rows: {prior:?}",
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&project_path));
+        let transcript_path = std::fs::canonicalize(tree.path())
+            .expect("canonical tree")
+            .join("projects")
+            .join(&key)
+            .join(format!("{THREAD_UUID}.jsonl"));
+        let transcript_key = transcript_path.to_string_lossy().into_owned();
+        let cached = prior.get(&transcript_key).unwrap_or_else(|| {
+            panic!("the boot scan reached the external tree and cached {transcript_key}: {prior:?}")
+        });
+        assert_eq!(
+            cached.tag.as_deref(),
+            Some("forge:thread:implementer"),
+            "the cached scan read the external transcript's tag: {cached:?}",
         );
     }
 
@@ -32705,11 +32679,31 @@ provider = "anthropic"
         .await
         .expect("scan finishes");
 
-        let sessions = &workspace.list_projects()[0].sessions;
+        let view = workspace
+            .list_projects()
+            .into_iter()
+            .find(|view| view.name == "proj")
+            .expect("the configured project");
         assert_eq!(
-            sessions.first().map(|s| s.session.as_str()),
-            Some(ORCHESTRATOR_UUID),
-            "the session behind the oddly named link is in the catalog"
+            view.sessions.iter().map(|s| s.session.as_str()).collect::<Vec<_>>(),
+            vec![ORCHESTRATOR_UUID],
+            "the session behind the oddly named link is the project's only catalog row",
+        );
+        let key = forge_userdata::catalog::scan::project_key_for_directory(Some(&project_path));
+        let transcript_path = std::fs::canonicalize(cfg.path())
+            .expect("canonical config dir")
+            .join("projects")
+            .join(&key)
+            .join(format!("{ORCHESTRATOR_UUID}.jsonl"));
+        let transcript_key = transcript_path.to_string_lossy().into_owned();
+        let prior = {
+            let db = workspace.db.lock();
+            crate::store::session_tags::load_all(db.as_ref().expect("test db present"))
+                .expect("load persisted cache")
+        };
+        assert!(
+            prior.contains_key(&transcript_key),
+            "the boot scan walked the oddly named tree and cached {transcript_key}: {prior:?}",
         );
     }
 

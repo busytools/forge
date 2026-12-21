@@ -4658,6 +4658,49 @@ mod tests {
         assert_eq!(row["waiting"]["kind"], "user", "the wait's state stays: {row}");
         assert_eq!(row["waiting"]["verification"], true, "including the look gate: {row}");
         assert!(row["waiting"].get("detail").is_none(), "the wait's words are prose too: {row}");
+
+        // The compact evidence word carries all three states: a failed check
+        // (hand-edited store only) and a claim not yet checked each render
+        // their own word, not the verified one above.
+        let mut failed = row_with("t-evidence-failed", TaskStatus::Pending);
+        failed.task.evidence = Some(forge_primitives::tasks::Evidence {
+            commit: Some("abc123".to_owned()),
+            repo: None,
+            path: None,
+            orchestrator_verified: None,
+            excerpt: None,
+            verified_at: None,
+            verified_repo: None,
+            problem: Some("the check refused the claim".to_owned()),
+        });
+        let mut unchecked = row_with("t-evidence-unchecked", TaskStatus::Pending);
+        unchecked.task.evidence = Some(forge_primitives::tasks::Evidence {
+            commit: Some("abc123".to_owned()),
+            repo: None,
+            path: None,
+            orchestrator_verified: None,
+            excerpt: None,
+            verified_at: None,
+            verified_repo: None,
+            problem: None,
+        });
+        let facade = Arc::new(MockTasksFacade::default());
+        facade.rows.lock().extend([failed, unchecked]);
+        let out =
+            List { facade, slot: orchestrator_slot() }.call(input(serde_json::json!({}))).await;
+        assert!(!out.is_error, "list succeeds: {out:?}");
+        let json = listed_json(&out);
+        let rows = json.as_array().expect("the rows");
+        for (id, word) in [("t-evidence-failed", "failed"), ("t-evidence-unchecked", "unchecked")] {
+            let row = rows
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap_or_else(|| panic!("the row {id} is in the list: {json}"));
+            assert_eq!(
+                row["evidence"], word,
+                "the compact row carries the {word} evidence state: {row}",
+            );
+        }
     }
 
     /// `detail: true` is the whole record, and its promised values are
