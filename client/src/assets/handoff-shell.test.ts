@@ -138,4 +138,14 @@ describe('the shared hand-off shell', () => {
       /(?:^|[;{])\s*color:\s*var\(--bg\)\s*;/,
     );
   });
+
+  it('lets the ask reason wrap inside its flex row', () => {
+    const rule = baseRule('.hf-reason > span:not(.tag)');
+    expect(rule.body, 'the reason text cannot shrink below its content').toMatch(
+      /(?:^|[;{])\s*min-width:\s*0\s*;/,
+    );
+    expect(rule.body, 'the reason text overflows the row instead of wrapping').toMatch(
+      /(?:^|[;{])\s*overflow-wrap:\s*anywhere\s*;/,
+    );
+  });
 });

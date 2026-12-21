@@ -1829,6 +1829,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   color: var(--text); line-height: 1.5; }
 .hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
   text-transform: uppercase; letter-spacing: .05em; flex: none; }
+.hf-reason > span:not(.tag) { min-width: 0; overflow-wrap: anywhere; }
 .hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
   border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
