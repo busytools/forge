@@ -15,6 +15,7 @@
   import {
     abandonOnDestroy,
     Dictation,
+    OPEN_DRAWN_MS,
     openCapture,
     takeCounts,
     takePhase,
@@ -228,6 +229,23 @@
   // **A surface that goes abandons its own take**: the layer unmounts when
   // the terminal lowers, and a recording take it owned would strand.
   abandonOnDestroy(() => dictate);
+
+  /** Whether the microphone's open has outlasted {@link OPEN_DRAWN_MS}, the
+   *  composer's own delay: an open that lands inside it is the press itself,
+   *  so a quick press flashes nothing and the deck draws the wait after it. */
+  let openingShown = $state(false);
+  $effect(() => {
+    if (!dictate.opening) {
+      openingShown = false;
+      return;
+    }
+    const at = setTimeout(() => {
+      openingShown = true;
+    }, OPEN_DRAWN_MS);
+    return () => {
+      clearTimeout(at);
+    };
+  });
 
   const rowPhase = $derived(takePhase(dictate, composer.take, seat));
   const rowWire = $derived(takeCounts(dictate, seat));
@@ -580,6 +598,7 @@
       phase={deckPhase}
       wire={rowWire}
       silent={rowSilent}
+      opening={openingShown}
       line={deckLine}
       placeholder="an optional note for the agent"
       holdable={true}
@@ -597,7 +616,7 @@
       ondismiss={() => {
         dictateLine = null;
       }}
-      answers={!handOff.current.sending && deckPhase === null}
+      answers={!handOff.current.sending && deckPhase === null && !openingShown}
       primaryLabel="Done"
       onprimary={(text: string) => handOff.current?.respond('done', text)}
       onfeedback={(text: string) => {

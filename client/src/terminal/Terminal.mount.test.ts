@@ -27,7 +27,10 @@ vi.mock('./link', () => ({
 }));
 
 import Harness from '../composer/Harness.svelte';
+import { OPEN_DRAWN_MS } from '../composer/dictate.svelte';
 import { record, SLOT, terminalHandOffAsk, wire, type Wire } from '../composer/testing';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
 import { subjectKey, type Subject } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -251,6 +254,8 @@ afterEach(() => {
   terminalRecord.terminal = null;
   handOff.current = null;
   document.body.innerHTML = '';
+  vi.useRealTimers();
+  setPlatform(null);
   vi.unstubAllGlobals();
 });
 
@@ -351,6 +356,40 @@ describe('the raised terminal bar and deck', () => {
     expect(shared.sent, 'the press stops the take the seat shows').toEqual([
       { command: { dictate_stop: { key: SLOT, submit: true } } },
     ]);
+  });
+
+  /**
+   * **The press is drawn as working once the open outlasts the delay.** The
+   * microphone's open is slow on a permission prompt, and the deck draws the
+   * wait in its line with the answers held back while it runs.
+   */
+  it('draws the microphone-opening state and holds the answers while it opens', () => {
+    setPlatform(
+      fakePlatform({
+        openMic: () => new Promise<never>(() => {}),
+      }),
+    );
+    openParked(true);
+    vi.useFakeTimers();
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.click();
+    flushSync();
+
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line'),
+      'nothing flashes before the delay',
+    ).toBeNull();
+    expect(buttonNamed('Done'), 'a quick open keeps the answers').not.toBeNull();
+
+    vi.advanceTimersByTime(OPEN_DRAWN_MS + 1);
+    flushSync();
+
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+      'the deck says the microphone is opening',
+    ).toContain('opening the microphone...');
+    expect(buttonNamed('Done'), 'and holds the answers back while it opens').toBeNull();
   });
 
   it('answers Done through the responder and closes the surface', async () => {
