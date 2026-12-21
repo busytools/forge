@@ -273,7 +273,8 @@
     notesField?.focus();
   });
 
-  /** The deck starts blank for each ask: notes, arm and take go with it. */
+  /** The deck starts blank for each ask: notes, arm, take and dictation state
+   *  go with it, so a failed take or open panel does not carry over. */
   let askId: string | null = null;
   $effect(() => {
     const id = handOff.current?.id ?? null;
@@ -282,6 +283,9 @@
     notes = '';
     landing.drop();
     takeIn = null;
+    dictateLine = null;
+    pressedNotes = false;
+    dictate.panel = false;
   });
 
   /** The deck's note field, handed over on mount and given back on teardown;

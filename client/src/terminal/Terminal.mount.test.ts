@@ -392,6 +392,56 @@ describe('the raised terminal bar and deck', () => {
     expect(buttonNamed('Done'), 'and holds the answers back while it opens').toBeNull();
   });
 
+  /**
+   * **A new ask starts with a clean deck.** The failed take line and an open
+   * dictation panel belong to the ask they were made on, not the next one.
+   */
+  it('clears the failed take line and open dictation panel between asks', async () => {
+    setPlatform(
+      fakePlatform({
+        openMic: () => Promise.reject(new DOMException('refused', 'NotAllowedError')),
+      }),
+    );
+    handOff.current = {
+      id: 'ask-a',
+      reason: REASON,
+      terminal: 1,
+      line: null,
+      sending: false,
+      respond: () => {},
+    };
+    open(true, seat, standaloneConnection(), true);
+    vi.useFakeTimers();
+
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.click();
+    for (let turn = 0; turn < 4; turn += 1) await Promise.resolve();
+    flushSync();
+    expect(
+      document.querySelector('.tn .hf-ask .hf-line')?.textContent,
+      'precondition: the failed take left its line',
+    ).toContain('the microphone was refused');
+
+    mic?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    vi.advanceTimersByTime(450);
+    flushSync();
+    expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+
+    handOff.current = {
+      id: 'ask-b',
+      reason: REASON,
+      terminal: 1,
+      line: null,
+      sending: false,
+      respond: () => {},
+    };
+    flushSync();
+
+    expect(document.querySelector('.tn .hf-ask .hf-line'), 'the line cleared').toBeNull();
+    expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+  });
+
   it('answers Done through the responder and closes the surface', async () => {
     const shared = openParked();
     const done = buttonNamed('Done');
