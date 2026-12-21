@@ -1096,7 +1096,7 @@ mod tests {
             !map.has_just_cleared_cap_window(&k),
             "armed without a usage snapshot must not fire the override",
         );
-        assert!(!map.scheduler_should_probe(&k), "backoff holds while bailed; no override probe",);
+        assert!(!map.scheduler_should_probe(&k), "backoff holds while bailed; no override probe");
 
         // The next successful probe re-arms the hook and fires once;
         // the scheduler's disarm consumes it for good.
