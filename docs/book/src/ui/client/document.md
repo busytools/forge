@@ -82,22 +82,25 @@ anywhere.
 ## The rules
 
 **The hand-off is an ask, and the answer is the reader's decision, not the
-open.** The raise lands as the dock's card; **Not now** answers the parked
-call - the agent is told the reader declined and moves on - while **Open
-document** is the client's own route and answers nothing. Opening the viewer
-raises the docked deck in the viewer's bottom slot, so the answer sits with
-the document. The call releases on one of two explicit outcomes: **approve**
-or **send feedback**. Neither is a bare done: **a reader who chooses neither
-leaves the call parked**, and nothing a press on the body does releases it.
-Both carry the one feedback box's words, which reach the agent verbatim with
-the answer, and the review the finish filed; an empty press on send feedback
-draws the requirement and sends nothing rather than disabling the button.
-**Not now** carries the box's words too: a non-empty note goes as a prompt
-under the decline before the call is answered, and a refused send draws
-`Not sent - the connection is down.` in the deck's own line and leaves the
-viewer and the ask up. A detached client leaves the call parked, and the ask
-is re-readable when a client returns; the same holds for a hand-off raised
-with no client attached at all. Only the waiter's own drop abandons it.
+open.** The raise lands as the dock's card; **Open document** is the client's
+own route and answers nothing. Opening the viewer raises the docked deck in
+the viewer's bottom slot, so the answer sits with the document. The call
+releases on one of three endings: **approve**, **send feedback** or **Not
+now**. **Not now** answers the parked call with the reader's decline - the
+agent is told the document is not being read and moves on - and words in the
+box go as a prompt under the decline before the call is answered. Neither
+**approve** nor **send feedback** is a bare done: **a reader who presses
+neither leaves the call parked**, and nothing a press on the body releases
+it. Both carry the one feedback box's words, which reach the agent verbatim
+with the answer, and the review the finish filed; approval is the one signal
+the agent may proceed on, and send feedback sends the document back to be
+revised and handed off again. An empty press on send feedback draws the
+requirement and sends nothing rather than disabling the button. A refused
+send draws `Not sent - the connection is down.` in the deck's own line and
+leaves the viewer and the ask up. A detached client leaves the call parked,
+and the ask is re-readable when a client returns; the same holds for a
+hand-off raised with no client attached at all. Only the waiter's own drop
+answers it with `Abandoned`.
 
 **The loop is the shipped text's.** The tool description and the session
 conduct block both state it: feedback means revise the document and hand it
