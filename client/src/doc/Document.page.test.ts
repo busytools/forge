@@ -100,6 +100,7 @@ vi.mock('../composer/mic', () => ({
 }));
 
 import { currentRoute } from '../routes';
+import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
 import { addDraft, clearDrafts, docScope, draftsFor } from './comments';
 import { TRUNCATED } from '../composer/view';
@@ -4676,6 +4677,33 @@ describe('the HTML and SVG document viewer', () => {
 
     pushAsk('h-other');
     expect(document.querySelector('.hf-ask'), 'an ask for another id draws no deck').toBeNull();
+  });
+
+  it('draws the microphone-opening line after the open outlasts the delay', async () => {
+    const pending = new Promise<never>(() => {});
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'a quick press flashes nothing',
+    ).not.toContain('opening the microphone');
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    flushSync();
+    expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+      'opening the microphone...',
+    );
+    expect(
+      document.querySelector('.hf-ask .hf-line .hf-ring'),
+      'the ring says the open is working',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .hf-acts-row'),
+      'answers stand down while the microphone opens',
+    ).toBeNull();
   });
 
   it('hides the reason row when the pending ask carries no reason', () => {

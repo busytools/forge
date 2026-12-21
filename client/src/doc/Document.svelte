@@ -40,6 +40,7 @@
   import {
     bindPushToTalk,
     Dictation,
+    OPEN_DRAWN_MS,
     openCapture,
     takeCounts,
     takePhase,
@@ -932,6 +933,23 @@
     onRefused: (line) => {
       dictateLine = line;
     },
+  });
+
+  /** Whether the open has outlasted `OPEN_DRAWN_MS` - the composer's own
+   *  `openingShown`: false for the first 180ms and never true for an open
+   *  that lands inside it, so a quick press flashes nothing. */
+  let openingShown = $state(false);
+  $effect(() => {
+    if (!dictate.opening) {
+      openingShown = false;
+      return;
+    }
+    const at = setTimeout(() => {
+      openingShown = true;
+    }, OPEN_DRAWN_MS);
+    return () => {
+      clearTimeout(at);
+    };
   });
 
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
@@ -3035,6 +3053,8 @@
       phase={takeIn === 'feedback' ? rowPhase : null}
       wire={rowWire}
       silent={rowSilent}
+      opening={openingShown}
+      answers={!openingShown}
       line={deckStatusLine}
       hint={handoffHint}
       hintWarn={feedbackHint && feedbackText.trim() === ''}
