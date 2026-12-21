@@ -171,8 +171,9 @@ while a followed person window or another tab keeps the description and the
 actions; when the browser takeover lowers, words a take landed in its note
 field go to the chat's draft and the card names them instead, since the
 composer is behind it, while words typed in the field stay in it and the card
-names none. Every card's primary verb answers from the dock without
-opening (the document's reads **Approve**). Once the browser takeover is up, the composer's
+names none. Each card's answer verb - **Done** on browser and terminal,
+**Approve** on the document - answers from the dock without opening. Once
+the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
 (back to chat, the kind mark, the title, the page label as its subtitle, and
 the controls) and the docked `HandoffAsk` deck at the bottom while the ask is
