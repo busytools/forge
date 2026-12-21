@@ -5059,4 +5059,58 @@ describe('the HTML and SVG document viewer', () => {
       );
     });
   });
+
+  it('re-measures the composer spacer when the composer grows', async () => {
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    try {
+      mountHtml(SAMPLE_HTML);
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+      if (door === null) throw new Error('no margin marker');
+      door.click();
+      flushSync();
+
+      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      if (compose === null) throw new Error('no composer');
+      const watched = observers.find((record) => record.target === compose);
+      expect(watched, 'the open composer is observed').toBeDefined();
+      const pad = shadowRoot().querySelector<HTMLElement>('.doc-forge-pad');
+      expect(pad, 'the composer has a spacer').not.toBeNull();
+
+      Object.defineProperty(compose, 'offsetHeight', { configurable: true, value: 180 });
+      watched?.callback(
+        [{ contentRect: { width: 300, height: 180 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      await vi.waitFor(() => {
+        expect(pad?.getAttribute('style'), 'the spacer follows the grown composer').toContain(
+          'height: 192px',
+        );
+      });
+
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+      flushSync();
+      expect(watched?.disconnected, 'closing the composer stops observing it').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

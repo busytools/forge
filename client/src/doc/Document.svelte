@@ -248,6 +248,9 @@
   let noteTops = $state.raw<Map<string, number>>(new SvelteMap());
   /** The composer's overlay top relative to the HTML main column. */
   let composerTop = $state(0);
+  /** The open HTML overlay composer, measured with the spacer and observed
+   *  as its height changes. */
+  let composerEl = $state<HTMLElement | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
   let trackEl = $state<HTMLElement | null>(null);
   /** The card wrapper nodes by key, and the last measured heights, so a
@@ -655,11 +658,25 @@
     void htmlCards;
     void composing;
     void composingHtml;
+    void composerEl;
     void layoutWide;
     void trackOpen;
     void panelOpen;
     void edit.draftId;
     measureAll();
+  });
+
+  /** The overlay composer grows with its own contents - a take's line, the
+   *  dictation panel, a hand-resized textarea - and the spacer that reserves
+   *  its room must follow that height, not only the open itself. */
+  $effect(() => {
+    const target = composerEl;
+    if (target === null || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      queueMeasure();
+    });
+    observer.observe(target);
+    return () => observer.disconnect();
   });
 
   /** Resize re-measures the overlay and the wide blocks, once a frame at
@@ -1599,8 +1616,7 @@
         heights.set(card.key, cardHeights.get(card.key) ?? 0);
       }
     }
-    const composeEl = document.querySelector<HTMLElement>('.doc-html-compose');
-    const composeHeight = composeEl?.offsetHeight ?? 0;
+    const composeHeight = composerEl?.offsetHeight ?? 0;
     const at = composingHtml;
     const want = new SvelteMap<Element, number>();
     if (htmlShadow !== null) {
@@ -2617,7 +2633,11 @@
                 {/if}
                 <div class="doc-html-host" bind:this={htmlHost}></div>
                 {#if composing !== null && composingHtml !== null}
-                  <div class="doc-html-compose" style:top={`${composerTop}px`}>
+                  <div
+                    class="doc-html-compose"
+                    bind:this={composerEl}
+                    style:top={`${composerTop}px`}
+                  >
                     {@render docComposer(writeHtmlComment, `comment on ${composingHtml.label}`)}
                   </div>
                 {/if}
