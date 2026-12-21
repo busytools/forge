@@ -3087,6 +3087,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn duplicate_rows_report_row_order_and_live_pairs() {
+        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
+        let cases = [
+            (
+                "pending first",
+                vec![
+                    status_row("forge", McpServerConnectionStatus::Pending, 0),
+                    status_row("forge", McpServerConnectionStatus::Connected, 2),
+                ],
+                "forge: 2 duplicate rows (pending; connected (tools=2))",
+                "row order must not decide whether a duplicate is reported",
+            ),
+            (
+                "two connected rows",
+                vec![
+                    status_row("forge", McpServerConnectionStatus::Connected, 2),
+                    status_row("forge", McpServerConnectionStatus::Connected, 1),
+                ],
+                "forge: 2 duplicate rows (connected (tools=2); connected (tools=1))",
+                "two live copies disagree about the surface they serve",
+            ),
+        ];
+        for (label, mcp_servers, expected, message) in cases {
+            let status = McpStatusResponse { mcp_servers };
+            assert_eq!(
+                super::surface_problems(&status, &["forge".to_owned()]),
+                vec![expected.to_owned()],
+                "{label}: {message}"
+            );
+        }
+    }
+
     /// A failed copy among duplicates keeps its own sentence, as the
     /// single-row path does.
     #[test]
