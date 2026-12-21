@@ -412,9 +412,50 @@ describe("the takeover bar's page label", () => {
   });
 });
 
+interface SheetRule {
+  selectors: string[];
+  body: string;
+  media: string | null;
+}
+
+/** Every rule in the sheet, with its enclosing at-rule, comments stripped. */
+function sheetRules(): SheetRule[] {
+  const code = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
+  const found: SheetRule[] = [];
+  const stack: string[] = [];
+  let start = 0;
+  for (let at = 0; at < code.length; at += 1) {
+    const ch = code[at];
+    if (ch === '{') {
+      const head = code.slice(start, at).trim().replace(/\s+/g, ' ');
+      if (head.startsWith('@')) {
+        stack.push(head);
+        start = at + 1;
+        continue;
+      }
+      const close = code.indexOf('}', at);
+      if (close === -1) break;
+      found.push({
+        selectors: head.split(',').map((one) => one.trim()),
+        body: code.slice(at + 1, close),
+        media: stack.at(-1) ?? null,
+      });
+      at = close;
+      start = close + 1;
+    } else if (ch === '}') {
+      stack.pop();
+      start = at + 1;
+    }
+  }
+  return found;
+}
+
+const SHEET_RULES = sheetRules();
+
 /**
  * The first rule in the sheet whose selector list names `selector`, as its
- * selector list and its body - or `null` when no rule names it.
+ * selector list and its body - or `null` when no rule names it, optionally
+ * inside an at-rule whose head names `media`.
  *
  * **First, because one selector can appear in more than one rule** -
  * `.takeline .tc` is in the line rule and again in its min-height rule - and a
@@ -425,13 +466,13 @@ describe("the takeover bar's page label", () => {
  * re-wrapped by any hand that touches it, and a pin on the text would go red
  * on the formatting rather than on the property.
  */
-function ruleWith(selector: string): { selectors: string[]; body: string } | null {
-  // Comments strip first: a rule's header otherwise carries the paragraph
-  // above it, and the selector it names would never match.
-  const sheet = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const match of sheet.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    const selectors = (match[1] ?? '').split(',').map((one) => one.trim());
-    if (selectors.includes(selector)) return { selectors, body: match[2] ?? '' };
+function ruleWith(
+  selector: string,
+  media: string | null = null,
+): { selectors: string[]; body: string } | null {
+  for (const rule of SHEET_RULES) {
+    if (media !== null && (rule.media === null || !rule.media.includes(media))) continue;
+    if (rule.selectors.includes(selector)) return { selectors: rule.selectors, body: rule.body };
   }
   return null;
 }
@@ -463,15 +504,18 @@ describe("the takeover bar's note controls", () => {
       new RegExp(`\\.mic, \\.voice, \\.send, \\.stop \\{ min-height: 44px; min-width: 44px; \\}`),
     );
     // **The shared deck's buttons and field keep the finger floor too.**
-    expect(SHEET, 'the shared button loses its finger floor').toMatch(
-      new RegExp(
-        `@media \\(pointer: coarse\\) \\{\\n(?: {2}[^\\n]*\\n)*? {2}\\.hf-btn \\{ min-height: 44px; min-width: 44px;`,
-      ),
+    const coarseButton = ruleWith('.hf-btn', 'pointer: coarse');
+    expect(coarseButton, 'the shared button is in no coarse rule').not.toBeNull();
+    expect(coarseButton?.body, 'the shared button loses its finger height').toMatch(
+      /\bmin-height:\s*44px\b/,
     );
-    expect(SHEET, 'the shared field loses its finger floor').toMatch(
-      new RegExp(
-        `@media \\(pointer: coarse\\) \\{\\n(?: {2}[^\\n]*\\n)*? {2}\\.hf-field \\{ min-height: 44px; \\}`,
-      ),
+    expect(coarseButton?.body, 'the shared button loses its finger width').toMatch(
+      /\bmin-width:\s*44px\b/,
+    );
+    const coarseField = ruleWith('.hf-field', 'pointer: coarse');
+    expect(coarseField, 'the shared field is in no coarse rule').not.toBeNull();
+    expect(coarseField?.body, 'the shared field loses its finger floor').toMatch(
+      /\bmin-height:\s*44px\b/,
     );
   });
 
