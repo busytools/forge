@@ -115,12 +115,12 @@
   {#if reason !== null && reason.trim() !== ''}
     <div class="hf-reason"><span class="tag">ask</span><span>{reason}</span></div>
   {/if}
-  {#if opening}
+  {#if line !== null}
+    <div class="hf-line {line.tone}">{line.text}</div>
+  {:else if opening}
     <div class="hf-line muted">
       <span class="hf-ring" aria-hidden="true"></span>opening the microphone...
     </div>
-  {:else if line !== null}
-    <div class="hf-line {line.tone}">{line.text}</div>
   {/if}
   <div class="hf-row">
     {#if phase !== null}

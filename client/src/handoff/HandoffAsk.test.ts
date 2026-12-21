@@ -99,6 +99,19 @@ describe('the shared hand-off ask deck', () => {
     expect(line?.classList.contains('bad'), 'and carries its tone').toBe(true);
   });
 
+  it('keeps the status line visible while the microphone opens', () => {
+    const body = drawn({
+      opening: true,
+      line: { tone: 'bad', text: 'the microphone did not open' },
+    });
+    const shown = body.querySelector('.hf-line');
+    expect(shown?.textContent, 'a line arriving during the opening stays visible').toContain(
+      'the microphone did not open',
+    );
+    expect(shown?.classList.contains('bad'), 'and carries its tone').toBe(true);
+    expect(body.querySelector('.hf-ring'), 'the opening row yields to the line').toBeNull();
+  });
+
   it('calls onenter on Enter in a one-row note field, and not in a taller one', () => {
     const onenter = vi.fn();
     const body = drawn({ onenter });
