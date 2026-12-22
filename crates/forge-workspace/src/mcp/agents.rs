@@ -2316,19 +2316,16 @@ mod tests {
         }
     }
 
+    /// A send reaches a thread in another project (the reach the merge adds:
+    /// it replaced two orchestrators and a prose relay) and that project's
+    /// own orchestrator.
     #[tokio::test]
-    async fn a_send_reaches_a_thread_in_another_project() {
-        // The reach the merge adds: today this takes two orchestrators and a
-        // prose relay.
+    async fn a_send_at_a_projects_own_agent_reaches_that_projects_orchestrator() {
         let host = host();
         let output = call_send(&host, target("other", "proj", Some("w1")), "hi").await;
         assert!(!output.is_error, "cross-project send must land: {:?}", output.blocks);
         assert_eq!(host.threads.deliver_to_project_calls.lock().len(), 1);
-    }
 
-    #[tokio::test]
-    async fn a_send_at_a_projects_own_agent_reaches_that_projects_orchestrator() {
-        let host = host();
         let output = call_send(&host, target("other", "proj", None), "hi").await;
         assert!(!output.is_error, "send to another project's agent must land: {:?}", output.blocks);
         let calls = host.peers.deliver_calls.lock();

@@ -141,18 +141,58 @@ describe("starting a project's orchestrator from its own page", () => {
   /**
    * The rail's click is a link to the seat, and a seat nothing is running
    * behind used to draw "not running" and start nothing. The same click in
-   * the view this client replaced spawned the project; so does landing here.
+   * the view this client replaced spawned the project; so does landing here -
+   * and the roster naming it asleep or logged out, or its session died, is
+   * the same wake.
    */
-  it('asks the core to start an orchestrator nothing is running behind', () => {
-    const { sent } = open(false);
-
-    expect(sent, 'one ask, for the project the seat names').toEqual([
-      {
-        command: {
-          spawn_project: { project_name: 'proj', launch_settings: {} },
-        },
+  it('asks the core to start an orchestrator nothing is running behind', async () => {
+    const wake = {
+      command: {
+        spawn_project: { project_name: 'proj', launch_settings: {} },
       },
-    ]);
+    };
+    const cases: {
+      name: string;
+      wire: () => HomeWire;
+      exact: boolean;
+      message: string;
+    }[] = [
+      {
+        name: 'asks the core to start an orchestrator nothing is running behind',
+        wire: () => home(false),
+        exact: true,
+        message: 'one ask, for the project the seat names',
+      },
+      {
+        name: 'asks the core to start an orchestrator the roster names asleep',
+        wire: () => homeAs('Sleeping'),
+        exact: true,
+        message: 'a sleeping orchestrator was opened and nothing asked',
+      },
+      {
+        name: 'asks the core to start an orchestrator the roster names logged out',
+        wire: () => homeAs('LoggedOut'),
+        exact: false,
+        message: 'a logged-out orchestrator was opened and nothing asked',
+      },
+      {
+        name: 'asks the core to start an orchestrator whose session died',
+        wire: () => homeAs('Failed', true),
+        exact: true,
+        message: 'an orchestrator that died is a seat to start again',
+      },
+    ];
+    for (const c of cases) {
+      const { sent } = openWith(c.wire());
+      if (c.exact) {
+        expect(sent, `${c.name}: ${c.message}`).toEqual([wake]);
+      } else {
+        expect(sent, `${c.name}: ${c.message}`).toHaveLength(1);
+      }
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+    }
   });
 
   it('asks for nothing when the seat is already up', () => {
@@ -191,47 +231,6 @@ describe("starting a project's orchestrator from its own page", () => {
     expect(sent, 'one ask for the whole approach, not one per frame').toHaveLength(1);
     const drawn = document.body.textContent ?? '';
     expect(drawn, 'and the seat stops drawing as one nothing runs').not.toContain('not running');
-  });
-
-  /**
-   * A named orchestrator the roster has landed asleep is the same wake (#1704's rule:
-   * opening the page starts it), and the page's own words promise the spawn -
-   * so the ask goes rather than the words standing over nothing.
-   */
-  it('asks the core to start an orchestrator the roster names asleep', () => {
-    const { sent } = openWith(homeAs('Sleeping'));
-
-    expect(sent, 'a sleeping orchestrator was opened and nothing asked').toEqual([
-      {
-        command: {
-          spawn_project: { project_name: 'proj', launch_settings: {} },
-        },
-      },
-    ]);
-  });
-
-  it('asks the core to start an orchestrator the roster names logged out', () => {
-    const { sent } = openWith(homeAs('LoggedOut'));
-
-    expect(sent, 'a logged-out orchestrator was opened and nothing asked').toHaveLength(1);
-  });
-
-  /**
-   * An orchestrator whose session DIED is the third wake: the failure on its row is
-   * a crash the reader has not been shown, and the page is where it comes
-   * back - and the respawn is not silent, since the row carried the failure
-   * and the recovery announces itself.
-   */
-  it('asks the core to start an orchestrator whose session died', () => {
-    const { sent } = openWith(homeAs('Failed', true));
-
-    expect(sent, 'an orchestrator that died is a seat to start again').toEqual([
-      {
-        command: {
-          spawn_project: { project_name: 'proj', launch_settings: {} },
-        },
-      },
-    ]);
   });
 
   /**

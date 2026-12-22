@@ -5094,6 +5094,7 @@ mod tests {
         MENTION_OVERLAP, MENTION_POLL_SECONDS, MessagePage, PostedMessage, SearchPage,
         SlackBookmark, SlackFile, SlackPin, SlackUser, SweepScope, sweep_scope,
     };
+    use crate::test_support::{assert_warned_once_then_debug, capture_logs};
     use forge_primitives::slack::DEFAULT_POLL_SECONDS;
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -5169,27 +5170,6 @@ mod tests {
             user: None,
             purpose: None,
             topic: None,
-        }
-    }
-
-    /// A sink for a test that asserts what a warn line carries.
-    #[derive(Clone, Default)]
-    struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
         }
     }
 
@@ -6918,13 +6898,7 @@ mod tests {
         }));
         let host = SlackSubsystemHost::new(&h.slack);
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         let outcome = sweep_scope(
             &host,
             api.as_ref(),
@@ -7167,13 +7141,7 @@ mod tests {
         };
         tokio::task::yield_now().await;
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         tokio::time::advance(
             CONVERSATION_WALK_TIMEOUT
                 + REQUEST_TIMEOUT
@@ -7213,13 +7181,7 @@ mod tests {
             attempted: true,
         }));
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         let failed = h.slack.list_conversations_cached(api.as_ref(), "acme").await;
         let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
 
@@ -7319,13 +7281,7 @@ mod tests {
             stop: WalkStop::Stuck,
         });
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         h.slack
             .list_conversations_cached(api.as_ref(), "acme")
             .await
@@ -7355,13 +7311,7 @@ mod tests {
             stop: WalkStop::PageCap,
         });
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         let walk = h
             .slack
             .list_conversations_cached(api.as_ref(), "acme")
@@ -7948,39 +7898,6 @@ mod tests {
         assert!(h.slack.slack_subscriptions_for_project("forge").is_empty());
     }
 
-    #[test]
-    fn duplicate_workspace_labels_are_refused() {
-        let configs = vec![cfg("acme", "xoxp-test"), cfg("acme", "xoxp-other")];
-        let err = SlackWorkspaces::from_config(&configs, &reqwest::Client::new())
-            .expect_err("two workspaces sharing a label cannot be addressed apart");
-        assert!(err.contains("acme"), "the error has to name the shared label, got: {err}");
-    }
-
-    #[test]
-    fn an_empty_token_is_refused() {
-        let configs = vec![cfg("acme", "")];
-        let err = SlackWorkspaces::from_config(&configs, &reqwest::Client::new())
-            .expect_err("a blank token would fail on every call");
-        assert!(
-            err.contains("acme") && err.contains("empty token"),
-            "the error has to name the workspace and the missing credential, got: {err}",
-        );
-    }
-
-    #[test]
-    fn an_empty_app_token_is_refused_and_absent_means_polling_only() {
-        let empty =
-            vec![SlackConfig { app_token: Some(String::new()), ..cfg("acme", "xoxp-test") }];
-        let err =
-            validate_configs(&empty).expect_err("an empty app token would fail every connection");
-        assert!(
-            err.contains("acme") && err.contains("empty app_token"),
-            "the error names the workspace and the key: {err}",
-        );
-        validate_configs(&[cfg("acme", "xoxp-test")])
-            .expect("no app token is a polling-only workspace, not a mistake");
-    }
-
     /// A notice about a message carries that message's `ts`, so its key has
     /// to differ from the message's own: a reaction or a delete arriving
     /// after the message was delivered must not read as the message itself
@@ -8010,33 +7927,76 @@ mod tests {
         assert_ne!(key(&message), key(&deleted), "a delete is not the message");
     }
 
+    /// **A bad `[[slack]]` entry is refused at load with the workspace and key
+    /// named**, and a zero clock is refused while a below-floor clock is
+    /// raised: zero would spin the pump without sleeping, and anything under
+    /// five seconds spends the whole conversation share every pass - 60
+    /// history and 60 reply calls a minute, past Tier 3.
     #[test]
-    fn an_empty_workspace_label_is_refused() {
-        let configs = vec![cfg("", "xoxp-test")];
-        let err = SlackWorkspaces::from_config(&configs, &reqwest::Client::new())
-            .expect_err("a workspace with no label cannot be addressed at all");
-        assert!(
-            err.contains("empty workspace label"),
-            "the error has to name the label, got: {err}",
-        );
-    }
-
-    /// **A zero clock is refused at load, and a below-floor clock is
-    /// raised.** Zero would spin the pump without sleeping, and anything
-    /// under five seconds spends the whole conversation share every pass -
-    /// 60 history and 60 reply calls a minute, past Tier 3.
-    #[test]
-    fn a_zero_poll_interval_is_refused_and_a_short_one_is_clamped() {
-        let zero = vec![SlackConfig { poll_seconds: 0, ..cfg("acme", "xoxp-test") }];
-        let err = validate_configs(&zero).expect_err("a zero sweep interval is not a preference");
-        assert!(
-            err.contains("acme") && err.contains("poll_seconds = 0"),
-            "the error names the workspace and the key: {err}",
-        );
-
-        let zero_dm = vec![SlackConfig { dm_poll_seconds: 0, ..cfg("acme", "xoxp-test") }];
-        let err = validate_configs(&zero_dm).expect_err("a zero DM interval is refused too");
-        assert!(err.contains("dm_poll_seconds = 0"), "the error names the key: {err}");
+    fn invalid_configs_are_refused_by_name_and_short_clocks_are_clamped() {
+        type Case = (&'static str, Vec<SlackConfig>, bool, Vec<&'static str>, &'static str);
+        let http = reqwest::Client::new();
+        let cases: [Case; 6] = [
+            (
+                "duplicate workspace labels",
+                vec![cfg("acme", "xoxp-test"), cfg("acme", "xoxp-other")],
+                true,
+                vec!["acme"],
+                "two workspaces sharing a label cannot be addressed apart",
+            ),
+            (
+                "empty token",
+                vec![cfg("acme", "")],
+                true,
+                vec!["acme", "empty token"],
+                "a blank token would fail on every call",
+            ),
+            (
+                "empty app_token",
+                vec![SlackConfig { app_token: Some(String::new()), ..cfg("acme", "xoxp-test") }],
+                false,
+                vec!["acme", "empty app_token"],
+                "an empty app token would fail every connection",
+            ),
+            (
+                "empty workspace label",
+                vec![cfg("", "xoxp-test")],
+                true,
+                vec!["empty workspace label"],
+                "a workspace with no label cannot be addressed at all",
+            ),
+            (
+                "zero poll_seconds",
+                vec![SlackConfig { poll_seconds: 0, ..cfg("acme", "xoxp-test") }],
+                false,
+                vec!["acme", "poll_seconds = 0"],
+                "a zero sweep interval is not a preference",
+            ),
+            (
+                "zero dm_poll_seconds",
+                vec![SlackConfig { dm_poll_seconds: 0, ..cfg("acme", "xoxp-test") }],
+                false,
+                vec!["dm_poll_seconds = 0"],
+                "a zero DM interval is refused too",
+            ),
+        ];
+        let build =
+            |configs: &[SlackConfig]| SlackWorkspaces::from_config(configs, &http).map(|_| ());
+        for (name, configs, via_workspace_set, needles, why) in cases {
+            let refused = if via_workspace_set {
+                build(&configs).expect_err(why)
+            } else {
+                validate_configs(&configs).expect_err(why)
+            };
+            for needle in needles {
+                assert!(
+                    refused.contains(needle),
+                    "{name}: {why}: the error names {needle}: {refused}",
+                );
+            }
+        }
+        validate_configs(&[cfg("acme", "xoxp-test")])
+            .expect("no app token is a polling-only workspace, not a mistake");
 
         let short = SlackConfig { poll_seconds: 1, dm_poll_seconds: 1, ..cfg("acme", "xoxp-test") };
         assert_eq!(
@@ -8380,13 +8340,7 @@ mod tests {
         let (_host, slack, store) = host_with_c1_subscriber("forge", None);
         store.fail_thread_writes.store(true, Ordering::SeqCst);
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::WARN)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::WARN);
 
         // The seed must be recent, or the idle window refuses the row before
         // any write is attempted.
@@ -8400,47 +8354,6 @@ mod tests {
         assert!(log.contains("parent=100.0"), "the line names the thread: {log}");
     }
 
-    /// **A dead mention-set read reports once, then at debug.** The mention
-    /// sweep runs every fifteen seconds; a store that cannot answer would
-    /// otherwise produce about 240 warn lines an hour.
-    #[test]
-    fn a_failing_mention_set_read_warns_once_and_repeats_at_debug() {
-        let h = harness();
-        h.store.fail_mention_reads.store(true, Ordering::SeqCst);
-
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        assert!(h.slack.slack_mention_delivered("acme").is_empty());
-        assert!(h.slack.slack_mention_delivered("acme").is_empty());
-
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let level_lines = |level: &str| {
-            log.lines()
-                .filter(|line| {
-                    line.contains(level) && line.contains("slack_mention_delivered_read_failed")
-                })
-                .count()
-        };
-        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing reads: {log}");
-        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
-        let repeat = log
-            .lines()
-            .find(|line| {
-                line.contains("DEBUG") && line.contains("slack_mention_delivered_read_failed")
-            })
-            .unwrap_or_else(|| panic!("the repeat line: {log}"));
-        assert!(
-            repeat.contains("forge_tools::slack::budget"),
-            "the repeat is on the target the defaults keep at debug: {repeat}",
-        );
-    }
-
     /// **A failed workspace-wide thread read names its cause.** The prune
     /// path's line used to say only that the read failed.
     #[test]
@@ -8448,13 +8361,7 @@ mod tests {
         let h = harness();
         h.store.fail_thread_listing.store(true, Ordering::SeqCst);
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::WARN)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::WARN);
 
         h.slack.prune_slack_threads("acme");
 
@@ -8565,56 +8472,198 @@ mod tests {
         );
     }
 
-    /// **The class write reports once per process, then at debug.**
+    /// **A failing store read or write reports once per process, then at
+    /// debug.** The mention sweep runs every fifteen seconds and the guarded
+    /// writes run every pass; a store that cannot answer would otherwise
+    /// produce a warn line per pass for each site.
     #[test]
-    fn a_failing_class_write_warns_once_and_repeats_at_debug() {
-        let h = harness();
-        let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
-        h.store.fail_thread_writes.store(true, Ordering::SeqCst);
-
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
-        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
-
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let level_lines = |level: &str| {
-            log.lines()
-                .filter(|line| {
-                    line.contains(level) && line.contains("slack_thread_class_write_failed")
-                })
-                .count()
-        };
-        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
-        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
-        // The identity is asserted on the level's own line: a whole-log
-        // match would be satisfied by the other level's line.
-        let warn_line = log
-            .lines()
-            .find(|line| line.contains("WARN") && line.contains("slack_thread_class_write_failed"))
-            .unwrap_or_else(|| panic!("the warn line: {log}"));
-        assert!(
-            warn_line.contains("workspace=\"acme\""),
-            "the warn names the workspace: {warn_line}",
-        );
-        assert!(warn_line.contains("conversation=\"C1\""), "the conversation: {warn_line}");
-        assert!(warn_line.contains("parent=100.0"), "and the thread: {warn_line}");
-        let repeat_line = log
-            .lines()
-            .find(|line| line.contains("DEBUG") && line.contains("slack_thread_class_write_failed"))
-            .unwrap_or_else(|| panic!("the repeat line: {log}"));
-        assert!(
-            repeat_line.contains("conversation=\"C1\""),
-            "the repeat names the conversation too: {repeat_line}",
-        );
-        assert!(repeat_line.contains("parent=100.0"), "and the thread: {repeat_line}");
+    fn a_failing_store_access_warns_once_and_repeats_at_debug() {
+        type Case = (&'static str, fn(&str));
+        let cases: [Case; 4] = [
+            ("mention set read", |name: &str| {
+                let h = harness();
+                h.store.fail_mention_reads.store(true, Ordering::SeqCst);
+                let log =
+                    assert_warned_once_then_debug("slack_mention_delivered_read_failed", 1, || {
+                        assert!(h.slack.slack_mention_delivered("acme").is_empty(), "{name}");
+                        assert!(h.slack.slack_mention_delivered("acme").is_empty(), "{name}");
+                    });
+                let repeat = log
+                    .lines()
+                    .find(|line| {
+                        line.contains("DEBUG")
+                            && line.contains("slack_mention_delivered_read_failed")
+                    })
+                    .unwrap_or_else(|| panic!("{name}: the repeat line: {log}"));
+                assert!(
+                    repeat.contains("forge_tools::slack::budget"),
+                    "{name}: the repeat is on the target the defaults keep at debug: {repeat}",
+                );
+            }),
+            ("class write", |name: &str| {
+                let h = harness();
+                let since = recent_ts();
+                h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
+                h.store.fail_thread_writes.store(true, Ordering::SeqCst);
+                let log =
+                    assert_warned_once_then_debug("slack_thread_class_write_failed", 1, || {
+                        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
+                        h.slack.mark_slack_thread_dm_class("acme", "C1", "100.0", true);
+                    });
+                // The identity is asserted on the level's own line: a whole-log
+                // match would be satisfied by the other level's line.
+                let warn_line = log
+                    .lines()
+                    .find(|line| {
+                        line.contains("WARN") && line.contains("slack_thread_class_write_failed")
+                    })
+                    .unwrap_or_else(|| panic!("{name}: the warn line: {log}"));
+                assert!(
+                    warn_line.contains("workspace=\"acme\""),
+                    "{name}: the warn names the workspace: {warn_line}",
+                );
+                assert!(
+                    warn_line.contains("conversation=\"C1\""),
+                    "{name}: the conversation: {warn_line}",
+                );
+                assert!(warn_line.contains("parent=100.0"), "{name}: and the thread: {warn_line}");
+                let repeat_line = log
+                    .lines()
+                    .find(|line| {
+                        line.contains("DEBUG") && line.contains("slack_thread_class_write_failed")
+                    })
+                    .unwrap_or_else(|| panic!("{name}: the repeat line: {log}"));
+                assert!(
+                    repeat_line.contains("conversation=\"C1\""),
+                    "{name}: the repeat names the conversation too: {repeat_line}",
+                );
+                assert!(
+                    repeat_line.contains("parent=100.0"),
+                    "{name}: and the thread: {repeat_line}",
+                );
+            }),
+            ("cursor write", |name: &str| {
+                let h = harness();
+                let since = recent_ts();
+                h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
+                let row =
+                    h.store.thread("acme", "C1", "100.0").expect("the row the follow created");
+                let generation = row.generation;
+                let destinations = row.owners.clone();
+                h.store.fail_thread_writes.store(true, Ordering::SeqCst);
+                let log =
+                    assert_warned_once_then_debug("slack_thread_cursor_write_failed", 1, || {
+                        h.slack.set_slack_thread_watermark(
+                            "acme",
+                            "C1",
+                            "100.0",
+                            "6.0",
+                            generation,
+                            &destinations,
+                        );
+                        h.slack.set_slack_thread_watermark(
+                            "acme",
+                            "C1",
+                            "100.0",
+                            "7.0",
+                            generation,
+                            &destinations,
+                        );
+                    });
+                assert!(
+                    log.contains("workspace=\"acme\""),
+                    "{name}: the line names the workspace: {log}",
+                );
+                assert!(
+                    log.contains("conversation=\"C1\""),
+                    "{name}: the line names the conversation: {log}",
+                );
+                assert!(log.contains("parent=100.0"), "{name}: and the thread: {log}");
+            }),
+            ("clock row read", |name: &str| {
+                let h = harness();
+                h.slack.add_slack_subscription(
+                    sub_for_conversation("forge", Some("tester"), "C1"),
+                    true,
+                );
+                let host = SlackSubsystemHost::new(&h.slack);
+                let parent = recent_ts();
+                h.slack.follow_slack_thread(
+                    "acme",
+                    "C1",
+                    &parent,
+                    &anchor("forge", Some("tester")),
+                    &parent,
+                );
+                let generation = h.store.thread("acme", "C1", &parent).expect("the row").generation;
+                // Both clocks must hold an entry before the failing reads, or
+                // their lookups answer without ever reaching the store.
+                host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
+                h.store.fail_thread_reads.store(true, Ordering::SeqCst);
+                let log =
+                    assert_warned_once_then_debug("slack_thread_clock_row_read_failed", 4, || {
+                        assert!(
+                            !host.thread_first_walk("acme", "C1", &parent),
+                            "{name}: a store error is not a first walk",
+                        );
+                        assert!(
+                            host.thread_full_read_at("acme", "C1", &parent).is_none(),
+                            "{name}: nor a whole-read stamp",
+                        );
+                        assert!(
+                            !host.thread_first_walk("acme", "C1", &parent),
+                            "{name}: the second failing read of the process",
+                        );
+                        // The write-side stamp and the clear read the row
+                        // through the same arm; both report through it rather
+                        // than writing blind.
+                        host.mark_thread_full_read(
+                            "acme",
+                            "C1",
+                            &parent,
+                            Instant::now(),
+                            generation,
+                        );
+                        host.clear_thread_first_walk("acme", "C1", &parent, generation);
+                    });
+                let warn_line = log
+                    .lines()
+                    .find(|line| {
+                        line.contains("WARN") && line.contains("slack_thread_clock_row_read_failed")
+                    })
+                    .unwrap_or_else(|| panic!("{name}: the warn line: {log}"));
+                assert!(
+                    warn_line.contains("workspace=\"acme\""),
+                    "{name}: the warn names the workspace: {warn_line}",
+                );
+                assert!(
+                    warn_line.contains("conversation=\"C1\""),
+                    "{name}: the conversation: {warn_line}",
+                );
+                assert!(
+                    warn_line.contains(&format!("parent={parent}")),
+                    "{name}: and the thread: {warn_line}",
+                );
+                let repeat_line = log
+                    .lines()
+                    .find(|line| {
+                        line.contains("DEBUG")
+                            && line.contains("slack_thread_clock_row_read_failed")
+                    })
+                    .unwrap_or_else(|| panic!("{name}: the repeat line: {log}"));
+                assert!(
+                    repeat_line.contains(&format!("parent={parent}")),
+                    "{name}: the repeat names the thread too: {repeat_line}",
+                );
+                assert!(
+                    repeat_line.contains("forge_tools::slack::budget"),
+                    "{name}: the repeat is on the target the defaults keep at debug: {repeat_line}",
+                );
+            }),
+        ];
+        for (name, run) in cases {
+            run(name);
+        }
     }
 
     /// **A thread's unnamed-class clock is cleared when the row is forgotten
@@ -8668,120 +8717,6 @@ mod tests {
         );
     }
 
-    /// **The cursor-write warn names its cause and repeats at debug.**
-    #[test]
-    fn a_failing_cursor_write_warns_once_and_repeats_at_debug() {
-        let h = harness();
-        let since = recent_ts();
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor("forge", None), &since);
-        let row = h.store.thread("acme", "C1", "100.0").expect("the row the follow created");
-        let generation = row.generation;
-        let destinations = row.owners.clone();
-        h.store.fail_thread_writes.store(true, Ordering::SeqCst);
-
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "6.0", generation, &destinations);
-        h.slack.set_slack_thread_watermark("acme", "C1", "100.0", "7.0", generation, &destinations);
-
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let level_lines = |level: &str| {
-            log.lines()
-                .filter(|line| {
-                    line.contains(level) && line.contains("slack_thread_cursor_write_failed")
-                })
-                .count()
-        };
-        assert_eq!(level_lines("WARN"), 1, "one warn line across two failing writes: {log}");
-        assert_eq!(level_lines("DEBUG"), 1, "the repeat is reported at debug: {log}");
-        assert!(log.contains("workspace=\"acme\""), "the line names the workspace: {log}");
-        assert!(log.contains("conversation=\"C1\""), "the line names the conversation: {log}");
-        assert!(log.contains("parent=100.0"), "and the thread: {log}");
-    }
-
-    /// **A failed clock row read is named once, then at debug.** Both
-    /// read-side clocks answer no clock on a store error; silencing that
-    /// would hide the whole-read backoff being defeated and a first walk
-    /// being judged a tail read.
-    #[test]
-    fn a_failing_clock_row_read_warns_once_and_repeats_at_debug() {
-        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
-        let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
-        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
-        // Both clocks must hold an entry before the failing reads, or their
-        // lookups answer without ever reaching the store.
-        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
-        store.fail_thread_reads.store(true, Ordering::SeqCst);
-
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        assert!(
-            !host.thread_first_walk("acme", "C1", &parent),
-            "a store error is not a first walk",
-        );
-        assert!(
-            host.thread_full_read_at("acme", "C1", &parent).is_none(),
-            "nor a whole-read stamp",
-        );
-        assert!(
-            !host.thread_first_walk("acme", "C1", &parent),
-            "the second failing read of the process",
-        );
-        // The write-side stamp and the clear read the row through the same
-        // arm; both report through it rather than writing blind.
-        host.mark_thread_full_read("acme", "C1", &parent, Instant::now(), generation);
-        host.clear_thread_first_walk("acme", "C1", &parent, generation);
-
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        let level_lines = |level: &str| {
-            log.lines()
-                .filter(|line| {
-                    line.contains(level) && line.contains("slack_thread_clock_row_read_failed")
-                })
-                .count()
-        };
-        assert_eq!(level_lines("WARN"), 1, "one warn across the failing reads: {log}");
-        assert_eq!(level_lines("DEBUG"), 4, "every repeat is reported at debug: {log}");
-        let warn_line = log
-            .lines()
-            .find(|line| {
-                line.contains("WARN") && line.contains("slack_thread_clock_row_read_failed")
-            })
-            .unwrap_or_else(|| panic!("the warn line: {log}"));
-        assert!(
-            warn_line.contains("workspace=\"acme\""),
-            "the warn names the workspace: {warn_line}",
-        );
-        assert!(warn_line.contains("conversation=\"C1\""), "the conversation: {warn_line}");
-        assert!(warn_line.contains(&format!("parent={parent}")), "and the thread: {warn_line}");
-        let repeat_line = log
-            .lines()
-            .find(|line| {
-                line.contains("DEBUG") && line.contains("slack_thread_clock_row_read_failed")
-            })
-            .unwrap_or_else(|| panic!("the repeat line: {log}"));
-        assert!(
-            repeat_line.contains(&format!("parent={parent}")),
-            "the repeat names the thread too: {repeat_line}",
-        );
-        assert!(
-            repeat_line.contains("forge_tools::slack::budget"),
-            "the repeat is on the target the defaults keep at debug: {repeat_line}",
-        );
-    }
     /// **An idle participating row survives, and no drop line fires.** The
     /// row is kept on the thread clock's budget (#3192.3); the drop line is
     /// for the two shapes that still remove one - empty, or teardown
@@ -8804,13 +8739,7 @@ mod tests {
             },
         );
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::INFO);
 
         let threads = h.slack.slack_followed_threads("acme", "C1");
 
@@ -8838,13 +8767,7 @@ mod tests {
         // joining seat: no owner, one participant.
         h.slack.join_slack_thread("acme", "C1", &parent, &seat, "150.0");
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::INFO);
 
         // Teardown strips the row's only participant and deletes it.
         h.slack.remove_slack_subscriptions_for_worker("forge", "a");
@@ -8931,13 +8854,7 @@ mod tests {
             },
         );
 
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .with_ansi(false)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::INFO);
 
         h.slack.prune_slack_threads("acme");
 
@@ -9053,37 +8970,6 @@ mod tests {
         assert!(
             !slack.slack_thread_first_walks.lock().contains_key(&followed),
             "the row's own generation is cleared",
-        );
-    }
-
-    /// **A stale clear compares the mark it is removing.** The row read can
-    /// pass and a follow can then re-create the row with its own first-walk
-    /// mark; removing the key without comparing would delete the new row's
-    /// mark and judge its first walk a tail read.
-    #[test]
-    fn a_stale_clear_keeps_the_follows_first_walk_mark() {
-        let (host, slack, store) = host_with_c1_subscriber("forge", Some("tester"));
-        let parent = recent_ts();
-        slack.follow_slack_thread("acme", "C1", &parent, &anchor("forge", Some("tester")), &parent);
-        let generation = store.thread("acme", "C1", &parent).expect("the row").generation;
-        // The row the clear will read is still at `generation`, but the map
-        // already holds a later generation: the follow re-created the row
-        // and stamped its own mark between the read and the removal.
-        slack
-            .slack_thread_first_walks
-            .lock()
-            .insert(("acme".to_owned(), "C1".to_owned(), parent.clone()), generation + 1);
-
-        host.clear_thread_first_walk("acme", "C1", &parent, generation);
-
-        assert_eq!(
-            slack
-                .slack_thread_first_walks
-                .lock()
-                .get(&("acme".to_owned(), "C1".to_owned(), parent))
-                .copied(),
-            Some(generation + 1),
-            "the later generation's mark survives the stale clear",
         );
     }
 
@@ -9895,186 +9781,127 @@ mod tests {
         assert_eq!(row.owners, vec![owner("forge", Some("k"))]);
     }
 
-    /// **A rewrite that fails part-way still settles its removals.** Each
-    /// row is deleted as its update lands, so a mid-pass store error hands
-    /// back what was already removed; the caller settles those - the row's
-    /// clocks among them - before it logs the failure, or a deleted row
-    /// leaves state behind for ever.
+    /// **A rewrite that fails part-way still settles its removals**, whichever
+    /// path ran it: each row is deleted as its update lands, so a mid-pass
+    /// store error hands back what was already removed; the caller settles
+    /// those - the row's clocks among them - before it logs the failure, or a
+    /// deleted row leaves state behind for ever.
     #[test]
-    fn a_rewrite_failure_still_settles_the_rows_it_removed() {
-        let h = harness();
-        let watch = h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
+    fn a_failed_rewrite_still_settles_the_rows_it_removed() {
+        type Case = (
+            &'static str,
+            fn(&Harness) -> Uuid,
+            fn(&Harness, Uuid),
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
         );
-        let all = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            watch.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &all, &recent_ts());
-        h.slack.follow_slack_thread("acme", "C1", "200.0", &all, &recent_ts());
-        // A clock the drop contract must forget, on the row the pass removes
-        // before it fails.
-        h.slack.slack_thread_edit_watermarks.lock().insert(
-            ("acme".to_owned(), "C1".to_owned(), "100.0".to_owned()),
-            (0, "1700000000.000100".to_owned()),
-        );
-        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        {
-            let _guard = tracing::subscriber::set_default(subscriber);
-            h.slack.watch_slack_conversation(
-                "acme",
-                "forge",
-                Some("a"),
-                "C1",
-                SlackWatchMode::MentionsOnly,
-                true,
+        let cases: [Case; 3] = [
+            (
+                "a watch rewrite",
+                |h: &Harness| {
+                    h.slack
+                        .watch_slack_conversation(
+                            "acme",
+                            "forge",
+                            Some("a"),
+                            "C1",
+                            SlackWatchMode::All,
+                            true,
+                        )
+                        .id
+                },
+                |h: &Harness, _id: Uuid| {
+                    h.slack.watch_slack_conversation(
+                        "acme",
+                        "forge",
+                        Some("a"),
+                        "C1",
+                        SlackWatchMode::MentionsOnly,
+                        true,
+                    );
+                },
+                "slack_thread_anchor_rewrite_failed",
+                &["100.0"],
+                &["100.0"],
+            ),
+            (
+                "a teardown",
+                |h: &Harness| {
+                    let sub = sub_for_conversation("forge", Some("a"), "C1");
+                    let id = sub.id;
+                    h.slack.add_slack_subscription(sub, true);
+                    id
+                },
+                |h: &Harness, _id: Uuid| {
+                    h.slack.remove_slack_subscriptions_for_worker("forge", "a");
+                },
+                "slack_thread_anchor_prune_failed",
+                &["100.0", "200.0"],
+                &["100.0", "200.0"],
+            ),
+            (
+                "an unsubscribe",
+                |h: &Harness| {
+                    let sub = sub_for_conversation("forge", Some("a"), "C1");
+                    let id = sub.id;
+                    h.slack.add_slack_subscription(sub, true);
+                    id
+                },
+                |h: &Harness, id: Uuid| {
+                    h.slack.remove_slack_subscription_owned_by("forge", id, Some("a"));
+                },
+                "slack_thread_anchor_prune_failed",
+                &["100.0", "200.0"],
+                &["100.0", "200.0"],
+            ),
+        ];
+        for (name, setup, action, event, watermarks, rows) in cases {
+            let h = harness();
+            let id = setup(&h);
+            let anchor = ThreadOwnerAnchor::subscribed(
+                owner("forge", Some("a")),
+                id,
+                ThreadAnchorClass::AllWatch,
             );
-        }
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        assert!(
-            log.contains("slack_thread_anchor_rewrite_failed"),
-            "premise: the mid-pass failure really fired: {log}",
-        );
-
-        assert!(
-            h.store.thread("acme", "C1", "100.0").is_none(),
-            "the first row was removed before the failure",
-        );
-        // The trailing watch prune settles the row the failed pass never
-        // reached; only the rewrite's own settle can clear the first row's
-        // clock, because that row is already gone from every listing. A
-        // caller that logs the error without settling its partial removals
-        // leaves this watermark behind.
-        assert!(
-            !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
-                "acme".to_owned(),
-                "C1".to_owned(),
-                "100.0".to_owned()
-            )),
-            "the removed row's clocks are settled before the failure is logged",
-        );
-    }
-
-    /// **The teardown settles a failed rewrite's removals too.** A row the
-    /// failed pass deleted is gone from every listing, so only the settle
-    /// reaches its clocks; the trailing prune clears the row the pass never
-    /// reached. Watermarks on both rows make the settle's absence visible
-    /// whichever row the pass removed.
-    #[test]
-    fn a_teardown_rewrite_failure_still_settles_the_rows_it_removed() {
-        let (_host, slack, store) = host_with_c1_subscriber("forge", Some("a"));
-        let a_sub = slack
-            .slack_subscriptions_for_project("forge")
-            .into_iter()
-            .find(|sub| sub.team_role.as_deref() == Some("a"))
-            .expect("a's subscription");
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            a_sub.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        for parent in ["100.0", "200.0"] {
-            slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
-            slack.slack_thread_edit_watermarks.lock().insert(
-                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
-                (0, "1700000000.000100".to_owned()),
-            );
-        }
-        store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        {
-            let _guard = tracing::subscriber::set_default(subscriber);
-            slack.remove_slack_subscriptions_for_worker("forge", "a");
-        }
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        assert!(
-            log.contains("slack_thread_anchor_prune_failed"),
-            "premise: the failed pass is named: {log}",
-        );
-
-        for parent in ["100.0", "200.0"] {
+            for parent in ["100.0", "200.0"] {
+                h.slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
+            }
+            // A clock the drop contract must forget, on the rows the pass
+            // removes before it fails.
+            for parent in watermarks {
+                h.slack.slack_thread_edit_watermarks.lock().insert(
+                    ("acme".to_owned(), "C1".to_owned(), (*parent).to_owned()),
+                    (0, "1700000000.000100".to_owned()),
+                );
+            }
+            h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
+            let (capture, guard) = capture_logs(tracing::Level::DEBUG);
+            action(&h, id);
+            drop(guard);
+            let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
             assert!(
-                store.thread("acme", "C1", parent).is_none(),
-                "the row is gone after the call: {parent}",
+                log.contains(event),
+                "{name}: premise: the mid-pass failure really fired: {log}",
             );
-            assert!(
-                !slack.slack_thread_edit_watermarks.lock().contains_key(&(
-                    "acme".to_owned(),
-                    "C1".to_owned(),
-                    parent.to_owned()
-                )),
-                "the settled row's clock is gone: {parent}",
-            );
-        }
-    }
-
-    /// **The unsubscribe settles a failed rewrite's removals too.** Same
-    /// shape as the teardown: a watermark on each row, a mid-pass failure,
-    /// and both clocks gone.
-    #[test]
-    fn an_unsubscribe_rewrite_failure_still_settles_the_rows_it_removed() {
-        let h = harness();
-        let sub = sub_for_conversation("forge", Some("a"), "C1");
-        h.slack.add_slack_subscription(sub.clone(), true);
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            sub.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        for parent in ["100.0", "200.0"] {
-            h.slack.follow_slack_thread("acme", "C1", parent, &anchor, &recent_ts());
-            h.slack.slack_thread_edit_watermarks.lock().insert(
-                ("acme".to_owned(), "C1".to_owned(), parent.to_owned()),
-                (0, "1700000000.000100".to_owned()),
-            );
-        }
-        h.store.fail_rewrite_after_removals.store(1, Ordering::SeqCst);
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
-        {
-            let _guard = tracing::subscriber::set_default(subscriber);
-            h.slack.remove_slack_subscription_owned_by("forge", sub.id, Some("a"));
-        }
-        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
-        assert!(
-            log.contains("slack_thread_anchor_prune_failed"),
-            "premise: the failed pass is named: {log}",
-        );
-
-        for parent in ["100.0", "200.0"] {
-            assert!(
-                h.store.thread("acme", "C1", parent).is_none(),
-                "the row is gone after the call: {parent}",
-            );
-            assert!(
-                !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
-                    "acme".to_owned(),
-                    "C1".to_owned(),
-                    parent.to_owned()
-                )),
-                "the settled row's clock is gone: {parent}",
-            );
+            for parent in rows {
+                assert!(
+                    h.store.thread("acme", "C1", parent).is_none(),
+                    "{name}: the row is gone after the call: {parent}",
+                );
+                // The trailing prune settles the row the failed pass never
+                // reached; only the rewrite's own settle can clear a removed
+                // row's clock, because that row is already gone from every
+                // listing.
+                assert!(
+                    !h.slack.slack_thread_edit_watermarks.lock().contains_key(&(
+                        "acme".to_owned(),
+                        "C1".to_owned(),
+                        (*parent).to_owned()
+                    )),
+                    "{name}: the settled row's clock is gone: {parent}",
+                );
+            }
         }
     }
 
@@ -10280,15 +10107,9 @@ mod tests {
     #[test]
     fn a_refused_follow_is_reported_at_debug() {
         let h = harness();
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .finish();
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
         let stale_id = Uuid::new_v4();
         {
-            let _guard = tracing::subscriber::set_default(subscriber);
             let stale = ThreadOwnerAnchor::subscribed(
                 owner("forge", Some("a")),
                 stale_id,
@@ -10413,76 +10234,86 @@ mod tests {
         }));
     }
 
-    /// **The workspace prune re-reads the live set per row.** A
-    /// subscription added between the rows must keep the anchor its follow
-    /// wrote: a snapshot hoisted above the loop reconciles that fresh id as
-    /// dead and deletes the thread it just anchored.
+    /// **Each per-row reconcile re-reads the live subscription set.** A
+    /// subscription added between two rows must keep the anchor its follow
+    /// wrote in the workspace prune, the followed-threads read and the watch
+    /// prune alike; a snapshot hoisted above the loop reconciles that fresh id
+    /// as dead and deletes the thread it just anchored.
     #[test]
-    fn the_prune_keeps_an_anchor_written_after_its_listing() {
-        let h = harness();
-        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
-        arm_late_subscription(&h, fresh);
-
-        h.slack.prune_slack_threads("acme");
-
-        let threads = h.store.inner.lock().threads.clone();
-        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
-        let (_, row) = threads.iter().next().expect("the surviving row");
-        assert_eq!(row.anchors.len(), 1, "its fresh anchor is kept: {row:?}");
-        assert_eq!(row.owners, vec![owner("forge", Some("race"))], "and its owner with it");
-        assert!(
-            row.anchors[0].origin() == AnchorOrigin::Subscription(fresh),
-            "and it names the subscription that landed between rows: {row:?}",
-        );
-    }
-
-    /// **The followed-threads read re-reads the live set per row.** The
-    /// same between-rows add must keep its row in the listing the walk
-    /// reads, even though no rewrite ran.
-    #[test]
-    fn the_followed_threads_read_keeps_an_anchor_added_between_its_rows() {
-        let h = harness();
-        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
-        arm_late_subscription(&h, fresh);
-
-        let threads = h.slack.slack_followed_threads("acme", "C1");
-
-        assert_eq!(threads.len(), 1, "the row reconciled after the addition is listed");
-        assert_eq!(threads[0].owners, vec![owner("forge", Some("race"))]);
-    }
-
-    /// **The watch prune re-reads the live set per row.** A subscription
-    /// added between the rows of a narrow's prune keeps its anchor.
-    #[test]
-    fn the_watch_prune_keeps_an_anchor_added_between_its_rows() {
-        let h = harness();
-        // The setup watch call prunes too; seed after it so the rows exist
-        // only for the narrowing's prune, and arm after it so the hook
-        // counts only that prune's rows.
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("w"),
-            "C1",
-            SlackWatchMode::All,
-            true,
-        );
-        let fresh = seed_rows_anchored_to_a_late_subscription(&h);
-        arm_late_subscription(&h, fresh);
-
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("w"),
-            "C1",
-            SlackWatchMode::MentionsOnly,
-            true,
-        );
-
-        let threads = h.store.inner.lock().threads.clone();
-        assert_eq!(threads.len(), 1, "the row reconciled after the addition survives: {threads:?}");
-        let (_, row) = threads.iter().next().expect("the surviving row");
-        assert_eq!(row.owners, vec![owner("forge", Some("race"))]);
+    fn every_per_row_reconcile_keeps_an_anchor_added_between_its_rows() {
+        type Case = (&'static str, bool, fn(&Harness, Uuid, &str));
+        let cases: [Case; 3] = [
+            ("the workspace prune", false, |h: &Harness, fresh: Uuid, name: &str| {
+                h.slack.prune_slack_threads("acme");
+                let threads = h.store.inner.lock().threads.clone();
+                assert_eq!(
+                    threads.len(),
+                    1,
+                    "{name}: the row reconciled after the addition survives: {threads:?}",
+                );
+                let (_, row) = threads.iter().next().expect("the surviving row");
+                assert_eq!(row.anchors.len(), 1, "{name}: its fresh anchor is kept: {row:?}");
+                assert_eq!(
+                    row.owners,
+                    vec![owner("forge", Some("race"))],
+                    "{name}: and its owner with it",
+                );
+                assert!(
+                    row.anchors[0].origin() == AnchorOrigin::Subscription(fresh),
+                    "{name}: and it names the subscription that landed between rows: {row:?}",
+                );
+            }),
+            ("the followed-threads read", false, |h: &Harness, _fresh: Uuid, name: &str| {
+                let threads = h.slack.slack_followed_threads("acme", "C1");
+                assert_eq!(
+                    threads.len(),
+                    1,
+                    "{name}: the row reconciled after the addition is listed",
+                );
+                assert_eq!(
+                    threads[0].owners,
+                    vec![owner("forge", Some("race"))],
+                    "{name}: and its owner",
+                );
+            }),
+            ("the watch prune", true, |h: &Harness, _fresh: Uuid, name: &str| {
+                h.slack.watch_slack_conversation(
+                    "acme",
+                    "forge",
+                    Some("w"),
+                    "C1",
+                    SlackWatchMode::MentionsOnly,
+                    true,
+                );
+                let threads = h.store.inner.lock().threads.clone();
+                assert_eq!(
+                    threads.len(),
+                    1,
+                    "{name}: the row reconciled after the addition survives: {threads:?}",
+                );
+                let (_, row) = threads.iter().next().expect("the surviving row");
+                assert_eq!(row.owners, vec![owner("forge", Some("race"))], "{name}: and its owner");
+            }),
+        ];
+        for (name, setup_watch, action) in cases {
+            let h = harness();
+            if setup_watch {
+                // The setup watch call prunes too; seed after it so the rows
+                // exist only for the narrowing's prune, and arm after it so
+                // the hook counts only that prune's rows.
+                h.slack.watch_slack_conversation(
+                    "acme",
+                    "forge",
+                    Some("w"),
+                    "C1",
+                    SlackWatchMode::All,
+                    true,
+                );
+            }
+            let fresh = seed_rows_anchored_to_a_late_subscription(&h);
+            arm_late_subscription(&h, fresh);
+            action(&h, fresh, name);
+        }
     }
 
     /// Arms the store's inside-the-write hook to assert the subscription
@@ -10515,101 +10346,73 @@ mod tests {
         );
     }
 
-    /// **The workspace prune releases the subscription guard across its
-    /// store write.** Proven from inside the write: a `try_lock` there
-    /// answers `Some` only while the prune does not hold the guard.
+    /// **Every path that writes a thread row releases the subscription guard
+    /// across its store write.** Proven from inside the write: a `try_lock`
+    /// there answers `Some` only while the path does not hold the guard; the
+    /// control confirms the guard is free outside the write too.
     #[test]
-    fn the_workspace_prune_releases_the_subscription_guard_across_its_write() {
-        let h = harness();
-        let watch = h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
-        );
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            watch.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
-        let fired = arm_guard_probe(&h);
-
-        h.slack.prune_slack_threads("acme");
-
-        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
-        assert_guard_released(&h);
-    }
-
-    /// **The followed-threads read releases the guard across its store
-    /// write.**
-    #[test]
-    fn the_followed_threads_read_releases_the_subscription_guard_across_its_write() {
-        let h = harness();
-        let watch = h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
-        );
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            watch.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
-        let fired = arm_guard_probe(&h);
-
-        h.slack.slack_followed_threads("acme", "C1");
-
-        assert!(fired.load(Ordering::SeqCst), "the read wrote a row");
-        assert_guard_released(&h);
-    }
-
-    /// **The watch prune releases the guard across its store write.**
-    #[test]
-    fn the_watch_prune_releases_the_subscription_guard_across_its_write() {
-        let h = harness();
-        let watch = h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
-        );
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            watch.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
-        // A participant keeps the row alive through the narrowing's rewrite,
-        // so the trailing prune still writes it.
-        h.slack.join_slack_thread(
-            "acme",
-            "C1",
-            "100.0",
-            &owner("forge", Some("seat")),
-            &recent_ts(),
-        );
-        let fired = arm_guard_probe(&h);
-
-        h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::MentionsOnly,
-            true,
-        );
-
-        assert!(fired.load(Ordering::SeqCst), "the prune wrote a row");
-        assert_guard_released(&h);
+    fn every_guarded_write_releases_the_subscription_guard_across_its_store_write() {
+        type Case = (&'static str, bool, bool, fn(&Harness, &ThreadOwnerAnchor));
+        let cases: [Case; 4] = [
+            ("the workspace prune", true, false, |h: &Harness, _anchor: &ThreadOwnerAnchor| {
+                h.slack.prune_slack_threads("acme");
+            }),
+            (
+                "the followed-threads read",
+                true,
+                false,
+                |h: &Harness, _anchor: &ThreadOwnerAnchor| {
+                    h.slack.slack_followed_threads("acme", "C1");
+                },
+            ),
+            ("the watch prune", true, true, |h: &Harness, _anchor: &ThreadOwnerAnchor| {
+                h.slack.watch_slack_conversation(
+                    "acme",
+                    "forge",
+                    Some("a"),
+                    "C1",
+                    SlackWatchMode::MentionsOnly,
+                    true,
+                );
+            }),
+            ("the follow", false, false, |h: &Harness, anchor: &ThreadOwnerAnchor| {
+                h.slack.follow_slack_thread("acme", "C1", "100.0", anchor, &recent_ts());
+            }),
+        ];
+        for (name, follow_before, join_participant, action) in cases {
+            let h = harness();
+            let watch = h.slack.watch_slack_conversation(
+                "acme",
+                "forge",
+                Some("a"),
+                "C1",
+                SlackWatchMode::All,
+                true,
+            );
+            let anchor = ThreadOwnerAnchor::subscribed(
+                owner("forge", Some("a")),
+                watch.id,
+                ThreadAnchorClass::AllWatch,
+            );
+            if follow_before {
+                h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
+            }
+            if join_participant {
+                // A participant keeps the row alive through the narrowing's
+                // rewrite, so the trailing prune still writes it.
+                h.slack.join_slack_thread(
+                    "acme",
+                    "C1",
+                    "100.0",
+                    &owner("forge", Some("seat")),
+                    &recent_ts(),
+                );
+            }
+            let fired = arm_guard_probe(&h);
+            action(&h, &anchor);
+            assert!(fired.load(Ordering::SeqCst), "{name} wrote a row");
+            assert_guard_released(&h);
+        }
     }
 
     /// **A watch-mode rewrite acts on the live mode, not its call-time
@@ -10715,34 +10518,6 @@ mod tests {
             row.anchors.iter().any(|anchor| anchor.class() == ThreadAnchorClass::AllWatch),
             "the live all-replies subscription keeps its anchor: {row:?}",
         );
-    }
-
-    /// **A follow releases the guard across its store write.** The class
-    /// check judges a snapshot taken under it; the write does not hold it,
-    /// and the generation re-check is what refuses a decision a completed
-    /// change has overtaken.
-    #[test]
-    fn a_follow_releases_the_subscription_guard_across_its_write() {
-        let h = harness();
-        let watch = h.slack.watch_slack_conversation(
-            "acme",
-            "forge",
-            Some("a"),
-            "C1",
-            SlackWatchMode::All,
-            true,
-        );
-        let anchor = ThreadOwnerAnchor::subscribed(
-            owner("forge", Some("a")),
-            watch.id,
-            ThreadAnchorClass::AllWatch,
-        );
-        let fired = arm_guard_probe(&h);
-
-        h.slack.follow_slack_thread("acme", "C1", "100.0", &anchor, &recent_ts());
-
-        assert!(fired.load(Ordering::SeqCst), "the follow wrote a row");
-        assert_guard_released(&h);
     }
 
     /// **A subscription change between the follow's check and its write

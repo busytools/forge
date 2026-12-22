@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_AXES } from '../session/wire';
 import type { Command, ServerMessage } from '../protocol';
 import type { ConnectionStatus } from '../socket';
+import type { SessionSlot } from '../wire/types';
 import { encodeFrame } from './capture.svelte';
 import {
   DRAIN_MS,
@@ -108,19 +109,37 @@ function wiring(connection: ReturnType<typeof fakeConnection>) {
 
 const SEAT = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
+type TakeHooks = {
+  onStarted?: (seat: SessionSlot, generation: number) => void;
+  onDropped?: () => void;
+};
+
+/**
+ * One take over the fakes, wired the way the composer wires one: the shared
+ * seat and surface, with whatever a case varies passed in.
+ */
+function startTake(
+  connection: ReturnType<typeof fakeConnection>,
+  hooks: TakeHooks = {},
+  mic: ReturnType<typeof fakeMic> = fakeMic(),
+) {
+  const w = wiring(connection);
+  const take = new LocalTake(mic, connection, DEFAULT_AXES, {
+    seat: SEAT,
+    surface: 'composer',
+    onLine: w.wiring.onLine,
+    onEnded: w.wiring.onEnded,
+    ...hooks,
+  });
+  return { take, mic, w };
+}
+
 describe('a take on a socket that is up', () => {
   it('starts with the take command, streams, and submits with its stop', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection();
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic, w } = startTake(connection);
 
       expect(connection.sent[0]).toEqual({
         dictate_stream: { key: SEAT, options: DEFAULT_AXES, surface: 'composer' },
@@ -152,13 +171,8 @@ describe('a take on a socket that is up', () => {
    */
   it('hands the started generation to the surface for its own seat only', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
     const started: { seat: unknown; generation: number }[] = [];
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: () => {},
-      onEnded: () => {},
+    startTake(connection, {
       onStarted: (seat, generation) => started.push({ seat, generation }),
     });
 
@@ -187,13 +201,8 @@ describe('a take on a socket that is up', () => {
   /// drop the landing arm it would otherwise leave standing (#3221 review).
   it('tells the surface when the socket leaves under a live take', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
     let dropped = 0;
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: () => {},
-      onEnded: () => {},
+    const { mic, w } = startTake(connection, {
       onDropped: () => {
         dropped += 1;
       },
@@ -202,6 +211,7 @@ describe('a take on a socket that is up', () => {
     connection.move('connecting');
     expect(dropped, 'the take was killed with the socket and nothing said so').toBe(1);
     expect(mic.stopped, 'and the microphone was let go').toBe(true);
+    expect(w.ended(), 'the server drops the take on the close, so this side releases').toBe(1);
   });
 
   /**
@@ -217,14 +227,7 @@ describe('a take on a socket that is up', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection();
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic, w } = startTake(connection);
       mic.onFrame?.(encodeFrame([0.5]));
 
       take.stop(true);
@@ -255,14 +258,7 @@ describe('a take on a socket that is up', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection();
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic } = startTake(connection);
 
       take.stop(true);
       expect(mic.asked, 'not while the drain is still running').toBe(0);
@@ -293,13 +289,7 @@ describe('a take on a socket that is up', () => {
       new Promise<void>((resolve) => {
         gate.release = resolve;
       });
-    const w = wiring(connection);
-    const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { take, w } = startTake(connection, {}, mic);
     mic.onFrame?.(encodeFrame([0.5]));
 
     take.stop(true);
@@ -325,14 +315,7 @@ describe('a take on a socket that is up', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection();
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic, w } = startTake(connection);
 
       take.stop(true);
       take.stop(false);
@@ -352,14 +335,7 @@ describe('a take on a socket that is up', () => {
 
   it('counts its wire live, rather than freezing at the first read', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { take, mic } = startTake(connection);
 
     const first = encodeFrame([0.5]);
     mic.onFrame?.(first);
@@ -374,13 +350,7 @@ describe('a take on a socket that is up', () => {
     const connection = fakeConnection();
     const mic = fakeMic();
     mic.tail = encodeFrame([0.5]);
-    const w = wiring(connection);
-    const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { take } = startTake(connection, {}, mic);
 
     mic.onFrame?.(encodeFrame([0.5]));
     take.stop(false);
@@ -390,14 +360,7 @@ describe('a take on a socket that is up', () => {
 
   it('lets go of the microphone when the server says the take ended', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic, w } = startTake(connection);
 
     connection.push({
       kind: 'update',
@@ -409,14 +372,7 @@ describe('a take on a socket that is up', () => {
 
   it("keeps recording when another surface's refused start answers a take that never ran", () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic, w } = startTake(connection);
 
     // A second start refused while this take is live: the refusal answers a
     // start that never ran, and it names the surface that asked. Releasing
@@ -439,14 +395,7 @@ describe('a take on a socket that is up', () => {
 
   it('lets go when its own refused start answers a take that never ran', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic, w } = startTake(connection);
 
     // The refusal names this take's own surface, so it is this take's end:
     // nothing else will ever end a start the server refused.
@@ -466,68 +415,35 @@ describe('a take on a socket that is up', () => {
   });
 
   it('lets go when a refusal names a null surface, as Option::None sends it', () => {
-    const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
-
     // Rust's `Option<String>` serialises `None` as `null`, not as an absent
     // field; a refusal with either is this take's.
-    connection.push({
-      kind: 'update',
-      update: {
-        dictate_ended: {
-          key: SEAT,
-          outcome: { refused: { message: 'this client is already dictating' } },
-          generation: 0,
-          surface: null,
-        },
-      },
-    });
-    expect(mic.stopped, "a null surface is this take's").toBe(true);
-    expect(w.ended()).toBe(1);
-  });
-
-  it('lets go when a refusal names no surface, as an older server sends it', () => {
-    const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
-
-    connection.push({
-      kind: 'update',
-      update: {
-        dictate_ended: {
-          key: SEAT,
-          outcome: { refused: { message: 'this client is already dictating' } },
-          generation: 0,
-        },
-      },
-    });
-    expect(mic.stopped, "a refusal with no surface is this take's").toBe(true);
-    expect(w.ended()).toBe(1);
+    const cases: { message: string; surface: null | undefined }[] = [
+      { message: "a null surface is this take's", surface: null },
+      { message: "a refusal with no surface is this take's", surface: undefined },
+    ];
+    for (const { message, surface } of cases) {
+      const connection = fakeConnection();
+      const { mic, w } = startTake(connection);
+      const refusal = {
+        key: SEAT,
+        outcome: { refused: { message: 'this client is already dictating' } },
+        generation: 0,
+      };
+      connection.push({
+        kind: 'update',
+        update:
+          surface === undefined
+            ? { dictate_ended: refusal }
+            : { dictate_ended: { ...refusal, surface } },
+      });
+      expect(mic.stopped, message).toBe(true);
+      expect(w.ended()).toBe(1);
+    }
   });
 
   it('lets go when a landed take ends', () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic, w } = startTake(connection);
 
     // A landed outcome is not a refusal, so the surface it names does not
     // scope it: the seat's take is over and the capture is let go of.
@@ -548,14 +464,7 @@ describe('a take on a socket that is up', () => {
 
   it("ignores another seat's ending", () => {
     const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic, w } = startTake(connection);
 
     connection.push({
       kind: 'update',
@@ -571,44 +480,16 @@ describe('a take on a socket that is up', () => {
     expect(w.ended()).toBe(0);
   });
 
-  it('lets go of the microphone when the socket drops mid-take', () => {
-    const connection = fakeConnection();
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
-
-    connection.move('connecting');
-    expect(mic.stopped, 'the server drops the take on the close, so this side releases').toBe(true);
-    expect(w.ended()).toBe(1);
-  });
-
   it('carries the input the stream resolved to, when the source reports one', () => {
     const connection = fakeConnection();
-    const w = wiring(connection);
-    const heard = {
-      seat: SEAT,
-      surface: 'composer' as const,
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    };
-
-    const named = new LocalTake(
-      { ...fakeMic(), resolved: { id: 'mic-2', label: 'Shure SM7B' } },
-      connection,
-      DEFAULT_AXES,
-      heard,
-    );
+    const namedMic = { ...fakeMic(), resolved: { id: 'mic-2', label: 'Shure SM7B' } };
+    const { take: named } = startTake(connection, {}, namedMic);
     expect(named.resolved, 'the panel learns the default from this').toEqual({
       id: 'mic-2',
       label: 'Shure SM7B',
     });
 
-    const bare = new LocalTake(fakeMic(), connection, DEFAULT_AXES, heard);
+    const { take: bare } = startTake(connection);
     expect(bare.resolved, 'a source that reports none leaves it unknown').toBeNull();
   });
 });
@@ -616,14 +497,7 @@ describe('a take on a socket that is up', () => {
 describe('a take whose socket is down', () => {
   it('holds its frames and starts when the socket returns', () => {
     const connection = fakeConnection(false);
-    const mic = fakeMic();
-    const w = wiring(connection);
-    new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { mic } = startTake(connection);
 
     expect(connection.sent, 'nothing is dispatched into a closed socket').toHaveLength(0);
     mic.onFrame?.(encodeFrame([0.5]));
@@ -644,14 +518,7 @@ describe('a take whose socket is down', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection(false);
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic, w } = startTake(connection);
 
       mic.onFrame?.(encodeFrame([0.5]));
       mic.tail = encodeFrame([0.25]);
@@ -672,14 +539,7 @@ describe('a take whose socket is down', () => {
     vi.useFakeTimers();
     try {
       const connection = fakeConnection(false);
-      const mic = fakeMic();
-      const w = wiring(connection);
-      const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-        seat: SEAT,
-        surface: 'composer',
-        onLine: w.wiring.onLine,
-        onEnded: w.wiring.onEnded,
-      });
+      const { take, mic, w } = startTake(connection);
 
       take.stop(true);
       vi.advanceTimersByTime(RELEASE_WAIT_MS + 10);
@@ -702,14 +562,7 @@ describe('a take whose socket is down', () => {
    */
   it("lets go of the microphone at the gesture, not at the wait's end", () => {
     const connection = fakeConnection(false);
-    const mic = fakeMic();
-    const w = wiring(connection);
-    const take = new LocalTake(mic, connection, DEFAULT_AXES, {
-      seat: SEAT,
-      surface: 'composer',
-      onLine: w.wiring.onLine,
-      onEnded: w.wiring.onEnded,
-    });
+    const { take, mic } = startTake(connection);
 
     take.stop(true);
     expect(mic.stopped, 'the release must end the recording there and then').toBe(true);

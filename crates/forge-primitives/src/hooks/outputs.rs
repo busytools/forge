@@ -148,17 +148,11 @@ mod tests_hooks_specific_output {
         let v = serde_json::to_value(&out).expect("serialise");
         assert_eq!(v["hookEventName"], "PreToolUse");
         assert_eq!(v["updatedInput"], json!({"command": "echo safe"}));
-    }
 
-    #[test]
-    fn pre_tool_use_hook_specific_output_omits_unset_updated_input() {
         let v = serde_json::to_value(PreToolUseHookSpecificOutput::default()).expect("serialise");
         assert_eq!(v["hookEventName"], "PreToolUse");
         assert!(v.get("updatedInput").is_none(), "None-valued fields must not serialise");
-    }
 
-    #[test]
-    fn user_prompt_submit_hook_specific_output_round_trips() {
         let out = UserPromptSubmitHookSpecificOutput {
             additional_context: Some("context to inject".into()),
             ..Default::default()

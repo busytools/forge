@@ -134,38 +134,17 @@ mod hook_kind_extension_tests {
 
     #[test]
     fn worktree_create_round_trips() {
-        assert_eq!(HookKind::from_wire("WorktreeCreate"), HookKind::WorktreeCreate);
-        assert_eq!(HookKind::WorktreeCreate.as_str(), "WorktreeCreate");
-    }
-
-    #[test]
-    fn worktree_remove_round_trips() {
-        assert_eq!(HookKind::from_wire("WorktreeRemove"), HookKind::WorktreeRemove);
-        assert_eq!(HookKind::WorktreeRemove.as_str(), "WorktreeRemove");
-    }
-
-    #[test]
-    fn cwd_changed_round_trips() {
-        assert_eq!(HookKind::from_wire("CwdChanged"), HookKind::CwdChanged);
-        assert_eq!(HookKind::CwdChanged.as_str(), "CwdChanged");
-    }
-
-    #[test]
-    fn file_changed_round_trips() {
-        assert_eq!(HookKind::from_wire("FileChanged"), HookKind::FileChanged);
-        assert_eq!(HookKind::FileChanged.as_str(), "FileChanged");
-    }
-
-    #[test]
-    fn session_start_round_trips() {
-        assert_eq!(HookKind::from_wire("SessionStart"), HookKind::SessionStart);
-        assert_eq!(HookKind::SessionStart.as_str(), "SessionStart");
-    }
-
-    #[test]
-    fn session_end_round_trips() {
-        assert_eq!(HookKind::from_wire("SessionEnd"), HookKind::SessionEnd);
-        assert_eq!(HookKind::SessionEnd.as_str(), "SessionEnd");
+        for (wire, kind) in [
+            ("WorktreeCreate", HookKind::WorktreeCreate),
+            ("WorktreeRemove", HookKind::WorktreeRemove),
+            ("CwdChanged", HookKind::CwdChanged),
+            ("FileChanged", HookKind::FileChanged),
+            ("SessionStart", HookKind::SessionStart),
+            ("SessionEnd", HookKind::SessionEnd),
+        ] {
+            assert_eq!(HookKind::from_wire(wire), kind, "{wire} parses");
+            assert_eq!(kind.as_str(), wire, "{wire} renders");
+        }
     }
 
     #[test]

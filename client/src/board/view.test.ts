@@ -628,57 +628,6 @@ describe("one project's board", () => {
   });
 
   /**
-   * **A look leads with its approve sentence**, naming the artifact it points
-   * at - never the row's detail, which on a finished cut can be a ledger.
-   */
-  it('leads a look with the approve sentence and its artifact', () => {
-    const look = task('look', 'the row subject', 'waiting', {
-      detail: 'the whole ledger',
-      verify: 'user',
-      links: [
-        {
-          kind: 'pr',
-          label: 'PR #3475',
-          target: 'https://github.com/busytools/forge/pull/3475',
-        },
-      ],
-      waiting_on: {
-        kind: 'user',
-        detail: null,
-        on: [],
-        verification: true,
-      },
-    });
-    expect(lookAsk(look)).toBe('Approve PR #3475 or say what to change');
-    expect(waitAskWords(look), 'the look never words with the row detail').toBe(
-      'Approve PR #3475 or say what to change',
-    );
-    expect(waitAsk(look)).toBe('Approve PR #3475 or say what to change');
-  });
-
-  /**
-   * **A user ask leads with its request question**, trimmed, before the
-   * wait's detail and the row's detail.
-   */
-  it('leads a user ask with the request question', () => {
-    const ask = task('ask', 'the row subject', 'waiting', {
-      detail: 'row detail',
-      waiting_on: {
-        kind: 'user',
-        detail: 'why it needs you',
-        on: [],
-        verification: false,
-      },
-      request: {
-        kind: 'decision',
-        question: '  Open them?  ',
-        options: ['Open them', 'Not now'],
-      },
-    });
-    expect(waitAsk(ask)).toBe('Open them?');
-  });
-
-  /**
    * **An answered question is not the ask of a newer wait.** A decision ask
    * whose row was answered still carries its old `request`; once the row
    * waits on a dependency or a questionless orchestrator hand-over, the
@@ -772,51 +721,11 @@ describe("one project's board", () => {
   });
 
   /**
-   * **The ask words fall through in order**: a blank request question to the
-   * wait's detail, a blank wait detail to the row's detail, then the trimmed
-   * subject for a wait on the user, and nothing at all to the state's
-   * sentence.
-   */
-  it('falls through request question, wait detail, task detail, subject, then the state sentence', () => {
-    const wait = (detail: string | null) => ({
-      kind: 'user' as const,
-      detail,
-      on: [],
-      verification: false,
-    });
-    const blankQuestion = task('q1', 'subject', 'waiting', {
-      detail: 'row detail',
-      waiting_on: wait('  wait detail  '),
-      request: { kind: 'decision', question: '   ', options: [] },
-    });
-    expect(waitAsk(blankQuestion), 'a blank request question falls to the wait detail').toBe(
-      'wait detail',
-    );
-    const blankWaitDetail = task('q2', 'subject', 'waiting', {
-      detail: '  row detail  ',
-      waiting_on: wait('   '),
-    });
-    expect(waitAsk(blankWaitDetail)).toBe('row detail');
-    const subjectOnly = task('q3', '  the parser  ', 'waiting', {
-      detail: '   ',
-      waiting_on: wait('   '),
-    });
-    expect(waitAsk(subjectOnly), 'a subject-only user wait falls to the subject').toBe(
-      'the parser',
-    );
-    const blankAll = task('q4', '   ', 'waiting', {
-      detail: '   ',
-      waiting_on: wait(null),
-    });
-    expect(waitAsk(blankAll), 'nothing stated falls to the state sentence').toBe(
-      'A decision is waiting on you.',
-    );
-  });
-
-  /**
    * **The shared fixture table**: the client's ask words match the server's
    * `attention_words` example rows verbatim, so the ask mark and the board
-   * strip cannot drift.
+   * strip cannot drift. The client's fallthrough rows carry the trimmed wait
+   * detail, row detail and subject cases too, and every look row checks its
+   * approve sentence through `lookAsk` and `waitAskWords`.
    */
   it("the ask words follow the server's example table", () => {
     const look = (
@@ -1086,9 +995,42 @@ describe("one project's board", () => {
         ask('subject-only-nel', '\u0085the parser\u0085', null, null, null),
         '\u0085the parser\u0085',
       ],
+      [
+        'a blank request question falls to the wait detail',
+        ask('q1', 'subject', 'row detail', '  wait detail  ', {
+          kind: 'decision',
+          question: '   ',
+          options: [],
+        }),
+        'wait detail',
+      ],
+      [
+        'a blank wait detail falls to the trimmed row detail',
+        ask('q2', 'subject', '  row detail  ', '   ', null),
+        'row detail',
+      ],
+      [
+        'a subject-only user wait falls to the subject',
+        ask('q3', '  the parser  ', '   ', '   ', null),
+        'the parser',
+      ],
+      [
+        'nothing stated falls to the state sentence',
+        ask('q4', '   ', '   ', null, null),
+        'A decision is waiting on you.',
+      ],
     ];
     for (const [name, row, expected] of cases) {
       expect(waitAsk(row), name).toBe(expected);
+      if (row.verify === 'user') {
+        expect(
+          lookAsk(row),
+          `${name}: leads a look with the approve sentence and its artifact`,
+        ).toBe(expected);
+        expect(waitAskWords(row), `${name}: the look never words with the row detail`).toBe(
+          expected,
+        );
+      }
     }
   });
 

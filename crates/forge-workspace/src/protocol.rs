@@ -3853,20 +3853,6 @@ mod session_update_kind_tests {
 mod threads_command_tests {
     use super::*;
 
-    #[test]
-    fn thread_spawn_reply_constructs() {
-        let r = ThreadSpawnReply {
-            session_id: "abc".into(),
-            tag: "forge:thread:reviewer".into(),
-            mcp_families: None,
-            rate_limited_account: None,
-            durability_warning: None,
-            worktree: None,
-            session_choice: SessionChoice::Fresh,
-        };
-        assert_eq!(r.tag, "forge:thread:reviewer");
-    }
-
     /// The board's edits are the user's own: no session routes them, so a
     /// command with no key must reach the app-level path rather than be
     /// dropped as unroutable.

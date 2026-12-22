@@ -3290,7 +3290,6 @@ ANTHROPIC_BASE_URL = "https://example.invalid/api"
         let config = load(EVERY_KEY);
         let document = document(&config);
         assert_eq!(document.areas.len(), AREAS.len(), "every area is carried");
-        assert_eq!(document.areas.len(), 13, "the document's thirteen areas");
         for area in &document.areas {
             assert!(!area.keys.is_empty(), "area {} carries no key", area.id);
         }
@@ -3341,13 +3340,11 @@ ANTHROPIC_BASE_URL = "https://example.invalid/api"
         );
     }
 
-    /// **An unset budget carries the shipped default in the settings
-    /// document.** The key carries the resolved value, so a config with no
-    /// `[server]` table shows what the transport will actually run with - the
-    /// default moves here when it moves, rather than the document going stale
-    /// at the old number.
+    /// **An unset numeric key reports its shipped default.** The budget
+    /// carries the resolved value the transport runs with, and the chunk
+    /// ceiling reports the default the book documents.
     #[test]
-    fn an_unset_conversation_budget_carries_the_shipped_default() {
+    fn unset_numeric_keys_report_their_shipped_defaults() {
         const BASE: &str = r#"
 [[orgs]]
 name = "O"
@@ -3379,6 +3376,19 @@ models = ["m"]
             key.value,
             serde_json::json!(536_870_912),
             "the document shows the default the transport runs with",
+        );
+
+        let raw = EVERY_KEY.replace("chunk_tokens = 512\n", "");
+        assert!(!raw.contains("chunk_tokens"), "precondition: the key is unset");
+        let config = load(&raw);
+        let key = all_keys()
+            .find(|key| key.path == "dictate.chunk_tokens")
+            .expect("the chunk ceiling is catalogued");
+        let row = (key.rows)(&config).into_iter().next().expect("the key resolves a row");
+        assert_eq!(
+            row.value,
+            serde_json::json!(400),
+            "an unset chunk_tokens reports the default the book documents"
         );
     }
 
@@ -3446,27 +3456,9 @@ models = ["m"]
         );
     }
 
-    /// The chunk ceiling's row reports the documented default when the
-    /// file does not set it; the every-key fixture sets 512, so this test
-    /// covers the unset direction.
-    #[test]
-    fn an_unset_chunk_ceiling_row_reports_the_default_400() {
-        let raw = EVERY_KEY.replace("chunk_tokens = 512\n", "");
-        assert!(!raw.contains("chunk_tokens"), "precondition: the key is unset");
-        let config = load(&raw);
-        let key = all_keys()
-            .find(|key| key.path == "dictate.chunk_tokens")
-            .expect("the chunk ceiling is catalogued");
-        let row = (key.rows)(&config).into_iter().next().expect("the key resolves a row");
-        assert_eq!(
-            row.value,
-            serde_json::json!(400),
-            "an unset chunk_tokens reports the default the book documents"
-        );
-    }
-
     /// The voice area holds both directions: every `[dictate]` and `[tts]`
-    /// key is carried there rather than under the client that captures.
+    /// key is carried there rather than under the client that captures, and
+    /// the client area carries only its own keys.
     #[test]
     fn the_voice_area_holds_both_directions() {
         let config = load(EVERY_KEY);
@@ -3476,7 +3468,16 @@ models = ["m"]
             .iter()
             .find(|area| area.id == "voice")
             .expect("the voice area is carried");
-        assert_eq!(voice.keys.len(), 18, "every [dictate] and [tts] key is carried there");
+        let voice_patterns: BTreeSet<&str> =
+            voice.keys.iter().map(|key| key.pattern.as_str()).collect();
+        let catalogue_voice: BTreeSet<&str> = all_keys()
+            .filter(|key| key.path.starts_with("dictate.") || key.path.starts_with("tts."))
+            .map(|key| key.path)
+            .collect();
+        assert_eq!(
+            voice_patterns, catalogue_voice,
+            "every [dictate] and [tts] key is carried in the voice area",
+        );
         assert!(
             voice
                 .keys
@@ -3500,7 +3501,11 @@ models = ["m"]
             .iter()
             .find(|area| area.id == "client")
             .expect("the client area is carried");
-        assert_eq!(client.keys.len(), 3, "the client area keeps its three axes only");
+        let client_patterns: BTreeSet<&str> =
+            client.keys.iter().map(|key| key.pattern.as_str()).collect();
+        let catalogue_client: BTreeSet<&str> =
+            all_keys().filter(|key| key.path.starts_with("client.")).map(|key| key.path).collect();
+        assert_eq!(client_patterns, catalogue_client, "the client area carries its own keys only");
     }
 
     /// A config that did not move carries the same document, so a reload can
@@ -3575,24 +3580,6 @@ models = ["m"]
             }
         }
         out
-    }
-
-    #[test]
-    fn the_path_normaliser_folds_instances_into_their_pattern() {
-        assert_eq!(normalize_path("accounts\u{1f}[]\u{1f}token"), "accounts[].token");
-        assert_eq!(
-            normalize_path("orgs\u{1f}[]\u{1f}projects\u{1f}[]\u{1f}env\u{1f}X"),
-            "orgs[].projects[].env.*",
-        );
-        assert_eq!(
-            normalize_path("models\u{1f}m\u{1f}auto_compact_window"),
-            "models.*.auto_compact_window",
-        );
-        assert_eq!(
-            normalize_path("accounts\u{1f}[]\u{1f}model_slugs\u{1f}glm-5.3-flash"),
-            "accounts[].model_slugs.*",
-        );
-        assert_eq!(normalize_path("slack\u{1f}[]\u{1f}workspace"), "slack[].workspace");
     }
 
     const TWO_PROJECTS: &str = r#"

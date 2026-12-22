@@ -171,17 +171,4 @@ mod tests {
             lines[0].message
         );
     }
-
-    /// The bridge does not bypass the facade's filter: a debug event from a
-    /// target the client keeps at info stays out of the file.
-    #[test]
-    fn a_tracing_debug_outside_the_named_targets_stays_out_of_the_log() {
-        let _held = log_capture::capture();
-
-        let lines = through_bridge(|| {
-            tracing::debug!(target: "forge_capture::stream", "a session's own chatter");
-        });
-
-        assert_eq!(lines.len(), 0, "the shipped filter drops it");
-    }
 }

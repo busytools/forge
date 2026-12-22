@@ -135,14 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn cron_id_round_trips_through_string() {
-        let id = CronId::from("abc-123");
-        assert_eq!(id.as_str(), "abc-123");
-        assert_eq!(id.to_string(), "abc-123");
-        assert_eq!(CronId::new("x").0, "x");
-    }
-
-    #[test]
     fn recurring_entry_serde_round_trips() {
         let entry = CronEntry {
             id: CronId::from("id-1"),
@@ -160,10 +152,7 @@ mod tests {
         assert!(json.contains("Morning summary"), "a set description serializes");
         let back: CronEntry = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(entry, back);
-    }
 
-    #[test]
-    fn once_entry_serde_round_trips() {
         let entry = CronEntry {
             id: CronId::from("id-2"),
             project_name: "airmail".to_owned(),

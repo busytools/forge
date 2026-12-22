@@ -12,9 +12,6 @@ use forge_tools::documents::{DocumentTools, facade::MockDocumentFacade};
 const FORBIDDEN_STORAGE_PATHS: &[&str] =
     &["~/.claude", ".claude/projects", "projects/<", "memory/documents"];
 
-/// The forge SDK worker's source, read for its prompt-template literals only.
-const FORGE_SDK_WORKER_SOURCE: &str = include_str!("../../forge-agent/src/forge_sdk_worker.rs");
-
 /// Every occurrence of a forbidden storage-path spelling in `text`.
 fn storage_path_spellings(text: &str) -> Vec<(&'static str, usize)> {
     let mut hits = Vec::new();
@@ -26,34 +23,6 @@ fn storage_path_spellings(text: &str) -> Vec<(&'static str, usize)> {
         }
     }
     hits
-}
-
-/// A `const NAME: &str` string literal, sliced from its declaration to the
-/// closing `";`. The whole file is not scanned: base code comments
-/// legitimately name the worktree path layout.
-fn const_string_literal<'a>(source: &'a str, name: &str) -> &'a str {
-    let declaration = format!("const {name}");
-    let start = source
-        .find(&declaration)
-        .unwrap_or_else(|| panic!("the {name} const is in forge_sdk_worker.rs"));
-    let rest = &source[start..];
-    let assign = rest.find("= \"").unwrap_or_else(|| panic!("{name} carries a literal")) + 3;
-    let body = &rest[assign..];
-    let mut escaped = false;
-    for (index, ch) in body.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' && body.as_bytes().get(index + 1) == Some(&b';') {
-            return &body[..index];
-        }
-    }
-    panic!("the {name} literal closes on ;");
 }
 
 #[tokio::test]
@@ -145,22 +114,13 @@ async fn shipped_text_never_spells_the_storage_path() {
         browser_hand_off.description.to_owned(),
     ));
 
-    let conduct =
-        const_string_literal(FORGE_SDK_WORKER_SOURCE, "FORGE_SESSION_CONDUCT_SYSTEM_PROMPT");
+    let conduct = forge_agent::session_conduct_prompt_for_testing();
     assert!(
         conduct.contains("A work cut - one feature, one issue, one fix - lands whole"),
-        "the conduct literal slice is the real block: {} chars",
+        "the conduct accessor returns the real block: {} chars",
         conduct.len(),
     );
     sources.push(("FORGE_SESSION_CONDUCT_SYSTEM_PROMPT".to_owned(), conduct.to_owned()));
-
-    let documents_template =
-        const_string_literal(FORGE_SDK_WORKER_SOURCE, "DOCUMENTS_DIRECTORY_PROMPT");
-    assert!(
-        documents_template.contains("{root}"),
-        "the documents directory template keeps its placeholder: {documents_template}",
-    );
-    sources.push(("DOCUMENTS_DIRECTORY_PROMPT".to_owned(), documents_template.to_owned()));
 
     let mut offenders = Vec::new();
     for (label, body) in &sources {
@@ -180,7 +140,7 @@ async fn shipped_text_never_spells_the_storage_path() {
 /// literal config path; only the launch-time stamp supplies the directory.
 #[test]
 fn the_documents_directory_template_carries_no_literal_config_path() {
-    let template = const_string_literal(FORGE_SDK_WORKER_SOURCE, "DOCUMENTS_DIRECTORY_PROMPT");
+    let template = forge_agent::documents_directory_prompt_for_testing();
     assert!(template.contains("{root}"), "the template keeps the placeholder: {template}");
     assert!(
         storage_path_spellings(template).is_empty(),

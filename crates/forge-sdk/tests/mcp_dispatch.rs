@@ -69,6 +69,7 @@ fn has_tool_prefix_matches_registered_names_only() {
 #[tokio::test]
 async fn dispatch_initialize() {
     let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
+
     let resp = server
         .dispatch(&req(1, "initialize", json!({"protocolVersion": "2024-11-05"})))
         .await
@@ -76,6 +77,58 @@ async fn dispatch_initialize() {
     let raw = serde_json::to_value(&resp).unwrap();
     assert_eq!(raw["id"], 1);
     assert_eq!(raw["result"]["serverInfo"]["name"], "probe");
+
+    let resp = server
+        .dispatch(&req(2, "tools/list", serde_json::Value::Null))
+        .await
+        .expect("tools/list produces a response");
+    let raw = serde_json::to_value(&resp).unwrap();
+    assert_eq!(raw["id"], 2);
+    assert_eq!(raw["result"]["tools"][0]["name"], "echo");
+
+    let resp = server
+        .dispatch(&req(3, "tools/call", json!({"name": "echo", "arguments": {"text": "hi"}})))
+        .await
+        .expect("tools/call produces a response");
+    let raw = serde_json::to_value(&resp).unwrap();
+    assert_eq!(raw["id"], 3);
+    assert_eq!(raw["result"]["content"][0]["text"], "hi");
+
+    let resp = server
+        .dispatch(&req(9, "ping", serde_json::Value::Null))
+        .await
+        .expect("ping produces a response");
+    let raw = serde_json::to_value(&resp).unwrap();
+    assert_eq!(raw["id"], 9);
+    assert_eq!(raw["result"], json!({}), "spec requires an empty result object");
+    assert!(raw["error"].is_null());
+
+    let resp = server
+        .dispatch(&req(4, "does/not/exist", serde_json::Value::Null))
+        .await
+        .expect("unknown method still returns an error response");
+    let raw = serde_json::to_value(&resp).unwrap();
+    assert_eq!(raw["error"]["code"], -32601);
+
+    // An id-bearing notification used to return `None`, which
+    // `control_dispatch` turns into an id-less `{"jsonrpc":"2.0","result":{}}` -
+    // a response the client cannot correlate to anything it sent. -32601 matches
+    // the CLI's own SDK, which routes a stray id into `_onrequest` and misses the
+    // handler lookup because the method is registered as a notification.
+    let resp = server
+        .dispatch(&req(7, "notifications/initialized", serde_json::Value::Null))
+        .await
+        .expect("an id-bearing request always gets a response");
+    let raw = serde_json::to_value(&resp).unwrap();
+    assert_eq!(raw["id"], 7, "the client's id must come back");
+    assert_eq!(raw["error"]["code"], -32601);
+
+    let notif: JsonRpcRequest = serde_json::from_value(json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+    }))
+    .unwrap();
+    assert!(server.dispatch(&notif).await.is_none());
 }
 
 async fn negotiated(requested: serde_json::Value) -> String {
@@ -120,18 +173,6 @@ async fn initialize_answers_latest_when_it_cannot_agree() {
 }
 
 #[tokio::test]
-async fn dispatch_tools_list() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let resp = server
-        .dispatch(&req(2, "tools/list", serde_json::Value::Null))
-        .await
-        .expect("tools/list produces a response");
-    let raw = serde_json::to_value(&resp).unwrap();
-    assert_eq!(raw["id"], 2);
-    assert_eq!(raw["result"]["tools"][0]["name"], "echo");
-}
-
-#[tokio::test]
 async fn tools_list_order_is_deterministic() {
     // Registration order is deliberately neither sorted nor reverse-sorted.
     let mut b = McpServerBuilder::new("probe", "0.0.1");
@@ -150,68 +191,4 @@ async fn tools_list_order_is_deterministic() {
     let mut sorted = listed.clone();
     sorted.sort();
     assert_eq!(listed, sorted, "tools/list must emit a stable, sorted order");
-}
-
-#[tokio::test]
-async fn dispatch_ping_returns_empty_result() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let resp = server
-        .dispatch(&req(9, "ping", serde_json::Value::Null))
-        .await
-        .expect("ping produces a response");
-    let raw = serde_json::to_value(&resp).unwrap();
-    assert_eq!(raw["id"], 9);
-    assert_eq!(raw["result"], json!({}), "spec requires an empty result object");
-    assert!(raw["error"].is_null());
-}
-
-#[tokio::test]
-async fn dispatch_tools_call() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let resp = server
-        .dispatch(&req(3, "tools/call", json!({"name": "echo", "arguments": {"text": "hi"}})))
-        .await
-        .expect("tools/call produces a response");
-    let raw = serde_json::to_value(&resp).unwrap();
-    assert_eq!(raw["id"], 3);
-    assert_eq!(raw["result"]["content"][0]["text"], "hi");
-}
-
-#[tokio::test]
-async fn dispatch_notifications_return_none() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let notif: JsonRpcRequest = serde_json::from_value(json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized",
-    }))
-    .unwrap();
-    assert!(server.dispatch(&notif).await.is_none());
-}
-
-/// An id-bearing notification used to return `None`, which
-/// `control_dispatch` turns into an id-less `{"jsonrpc":"2.0","result":{}}` -
-/// a response the client cannot correlate to anything it sent. -32601 matches
-/// the CLI's own SDK, which routes a stray id into `_onrequest` and misses the
-/// handler lookup because the method is registered as a notification.
-#[tokio::test]
-async fn id_bearing_notification_gets_a_correlatable_error() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let resp = server
-        .dispatch(&req(7, "notifications/initialized", serde_json::Value::Null))
-        .await
-        .expect("an id-bearing request always gets a response");
-    let raw = serde_json::to_value(&resp).unwrap();
-    assert_eq!(raw["id"], 7, "the client's id must come back");
-    assert_eq!(raw["error"]["code"], -32601);
-}
-
-#[tokio::test]
-async fn dispatch_unknown_method_returns_error() {
-    let server = McpServerBuilder::new("probe", "0.0.1").tool(EchoTool).build();
-    let resp = server
-        .dispatch(&req(4, "does/not/exist", serde_json::Value::Null))
-        .await
-        .expect("unknown method still returns an error response");
-    let raw = serde_json::to_value(&resp).unwrap();
-    assert_eq!(raw["error"]["code"], -32601);
 }

@@ -1046,40 +1046,69 @@ describe('the home over a connection', () => {
 
     forge.arrive(life('queued', 'p1'));
     forge.arrive(life('queued', 'p1'));
-    expect(forge.refreshed, 'a duplicate uuid asked for a read').toEqual([]);
     forge.arrive(life('queued', 'p2'));
     await settle();
     const agents = seen.at(-1)?.wire?.agents ?? [];
     expect(agents[0]?.lifecycle, 'two queued prompts did not draw the row running').toBe('Running');
 
+    // A snapshot answer lands while both prompts are still counted. The seat
+    // it vouches for is running, so the answer keeps the uuids this page has
+    // seen rather than re-basing them away. The snapshot carries a changed
+    // drawn field, so its answer draws rather than matching the wire already
+    // on screen.
+    const running = {
+      ...idleHome(),
+      agents: [{ ...IDLE_AGENT, lifecycle: 'Running', has_background_work: true }],
+    };
+    answer(forge, running, 2);
+    await settle();
+    const redrawn = seen.at(-1)?.wire?.agents[0];
+    expect(redrawn?.has_background_work, 'the snapshot answer did not draw').toBe(true);
+    expect(redrawn?.lifecycle, 'the snapshot did not draw the running seat').toBe('Running');
+    expect(redrawn?.last_activity, 'precondition: no terminal has stamped the row').toBeNull();
+
     forge.arrive(life('completed', 'p1'));
     await settle();
-    expect(forge.refreshed, 'the second prompt went uncounted after a snapshot').toEqual([]);
+    const afterOne = seen.at(-1)?.wire?.agents[0];
+    expect(afterOne?.lifecycle, 'the row went idle while a second prompt was queued').toBe(
+      'Running',
+    );
+    // The terminal folded against the retained set and stamped the row; an
+    // answer that re-based the set away would leave this null.
     expect(
-      seen.at(-1)?.wire?.agents[0]?.lifecycle,
-      'the row went idle while a second prompt was queued',
-    ).toBe('Running');
+      afterOne?.last_activity,
+      'the snapshot clobbered the second queued prompt, so the terminal folded nothing',
+    ).not.toBeNull();
 
     forge.arrive(life('started', 'p2'));
     await settle();
-    expect(forge.refreshed, 'the last prompt leaving asked for a whole home read').toEqual([]);
     forge.arrive(life('completed', 'p2'));
     await settle();
-    expect(forge.refreshed, 'a terminal for an uncounted prompt asked for a read').toEqual([]);
     expect(seen.at(-1)?.wire?.agents[0]?.lifecycle).toBe('Running');
 
-    // A reconnect forgets every set: a terminal for a prompt the page never
-    // counted folds nothing, and no read is asked for it either.
+    // A reconnect forgets every set. Two prompts are queued before the drop; a
+    // terminal for one after it folds nothing and leaves the row unstamped,
+    // whereas a retained set would still hold the other prompt and stamp it.
     forge.arrive(life('queued', 'p3'));
+    forge.arrive(life('queued', 'p4'));
     await settle();
     forge.setStatus('connecting');
     forge.setStatus('open');
     const rebased = { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] };
-    answer(forge, rebased, 2);
+    answer(forge, rebased, 3);
     await settle();
+    expect(forge.refreshed, 'the reconnect asked for no read').toEqual([]);
+    const reconnected = seen.at(-1)?.wire?.agents[0];
+    expect(
+      reconnected?.last_activity,
+      'precondition: the reconnected seat is unstamped',
+    ).toBeNull();
     forge.arrive(life('completed', 'p3'));
     await settle();
-    expect(forge.refreshed, 'a terminal for a pre-reconnect prompt asked for a read').toEqual([]);
+    expect(
+      seen.at(-1)?.wire?.agents[0]?.last_activity,
+      'a reconnect kept the queued prompts, so the terminal folded against them',
+    ).toBeNull();
     stop();
   });
 
@@ -1095,16 +1124,39 @@ describe('the home over a connection', () => {
 
     // A newer record says the seat is running; the uuids this page saw stay.
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 2);
+    const beforeFold = seen.at(-1)?.wire?.agents[0];
+    expect(beforeFold?.last_activity, 'precondition: no terminal has stamped the row').toBeNull();
     forge.arrive(life('completed', 'p1'));
     await settle();
-    const afterOne = seen.at(-1)?.wire?.agents[0]?.lifecycle;
-    expect(afterOne, 'one terminal emptied a set that still held another prompt').toBe('Running');
+    const afterOne = seen.at(-1)?.wire?.agents[0];
+    expect(afterOne?.lifecycle, 'one terminal emptied a set that still held another prompt').toBe(
+      'Running',
+    );
+    // The terminal folded against the retained set and stamped the row; an
+    // answer that re-based the set away would leave this null.
+    expect(
+      afterOne?.last_activity,
+      'the record replacement clobbered the second queued prompt, so the terminal folded nothing',
+    ).not.toBeNull();
 
+    // Queue a second prompt before the drop so a retained set would still
+    // hold one after a terminal folds and stamp the row.
+    forge.arrive(life('queued', 'p3'));
     forge.setStatus('connecting');
     answer(forge, { ...idleHome(), agents: [{ ...IDLE_AGENT, lifecycle: 'Running' }] }, 3);
+    await settle();
+    expect(forge.refreshed, 'the reconnect asked for no read').toEqual([]);
+    const reconnected = seen.at(-1)?.wire?.agents[0];
+    expect(
+      reconnected?.last_activity,
+      'precondition: the reconnected seat is unstamped',
+    ).toBeNull();
     forge.arrive(life('completed', 'p2'));
     await settle();
-    expect(forge.refreshed, 'a fold asked for a read').toEqual([]);
+    expect(
+      seen.at(-1)?.wire?.agents[0]?.last_activity,
+      'a reconnect kept the queued prompts, so the terminal folded against them',
+    ).toBeNull();
     stop();
   });
 
@@ -1237,31 +1289,63 @@ describe('the home over a connection', () => {
     stop();
   });
 
-  it('draws an old-shape project without last_activity as failed', () => {
-    const forge = fakeConnection();
-    const seen: HomeRead[] = [];
-    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-    const base = idleHome();
-    const old = {
-      ...base,
-      projects: base.projects.map((row) => ({
-        ...row,
-        project: {
-          key: row.project.key,
-          name: row.project.name,
-          org: row.project.org,
-          accounts: row.project.accounts,
-          fallback_accounts: row.project.fallback_accounts,
-          has_model: row.project.has_model,
-          sessions: [],
-        },
+  it('draws a project whose last_activity is missing or unreadable as failed', () => {
+    const cases: {
+      name: string;
+      wireMessage: string;
+      at?: unknown;
+      omit?: boolean;
+    }[] = [
+      {
+        name: 'draws an old-shape project without last_activity as failed',
+        wireMessage: 'an old-shape snapshot drew a wire',
+        omit: true,
+      },
+      ...[-1, 1.5].map((secs_since_epoch) => ({
+        name: 'draws a project whose last_activity is not a readable wire time as failed',
+        wireMessage: 'a malformed snapshot drew a wire',
+        at: { secs_since_epoch, nanos_since_epoch: 0 },
       })),
-    };
-    answer(forge, old);
-    const failure = seen.at(-1)?.failed ?? '';
-    expect(failure).toContain('projects[].project.last_activity');
-    expect(seen.at(-1)?.wire, 'an old-shape snapshot drew a wire').toBeNull();
-    stop();
+      ...[{ secs_since_epoch: 1 }, { secs_since_epoch: '1', nanos_since_epoch: 0 }, 'x', 5].map(
+        (at) => ({
+          name: 'draws a project whose last_activity is the wrong type as failed',
+          wireMessage: 'a malformed snapshot drew a wire',
+          at,
+        }),
+      ),
+    ];
+    for (const c of cases) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = idleHome();
+      answer(forge, {
+        ...base,
+        projects: base.projects.map((row) => ({
+          ...row,
+          project:
+            c.omit === true
+              ? {
+                  key: row.project.key,
+                  name: row.project.name,
+                  org: row.project.org,
+                  accounts: row.project.accounts,
+                  fallback_accounts: row.project.fallback_accounts,
+                  has_model: row.project.has_model,
+                  sessions: [],
+                }
+              : { ...row.project, last_activity: c.at },
+        })),
+      });
+      const failure = seen.at(-1)?.failed ?? '';
+      const accepted =
+        c.omit === true
+          ? 'the old-shape project was accepted'
+          : `last_activity ${JSON.stringify(c.at)} was accepted`;
+      expect(failure, `${c.name}: ${accepted}`).toContain('projects[].project.last_activity');
+      expect(seen.at(-1)?.wire, `${c.name}: ${c.wireMessage}`).toBeNull();
+      stop();
+    }
   });
 
   it('draws a project entry whose project is null or not an object as failed', () => {
@@ -1278,60 +1362,6 @@ describe('the home over a connection', () => {
       const failure = seen.at(-1)?.failed ?? '';
       expect(failure, `project ${JSON.stringify(project)} was accepted`).toContain(
         'projects[].project was missing or not an object',
-      );
-      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
-      stop();
-    }
-  });
-
-  it('draws a project whose last_activity is not a readable wire time as failed', () => {
-    const bad = [
-      { secs_since_epoch: -1, nanos_since_epoch: 0 },
-      { secs_since_epoch: 1.5, nanos_since_epoch: 0 },
-    ];
-    for (const at of bad) {
-      const forge = fakeConnection();
-      const seen: HomeRead[] = [];
-      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-      const base = idleHome();
-      answer(forge, {
-        ...base,
-        projects: base.projects.map((row) => ({
-          ...row,
-          project: { ...row.project, last_activity: at },
-        })),
-      });
-      const failure = seen.at(-1)?.failed ?? '';
-      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
-        'projects[].project.last_activity',
-      );
-      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
-      stop();
-    }
-  });
-
-  it('draws a project whose last_activity is the wrong type as failed', () => {
-    const bad: unknown[] = [
-      { secs_since_epoch: 1 },
-      { secs_since_epoch: '1', nanos_since_epoch: 0 },
-      'x',
-      5,
-    ];
-    for (const at of bad) {
-      const forge = fakeConnection();
-      const seen: HomeRead[] = [];
-      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
-      const base = idleHome();
-      answer(forge, {
-        ...base,
-        projects: base.projects.map((row) => ({
-          ...row,
-          project: { ...row.project, last_activity: at },
-        })),
-      });
-      const failure = seen.at(-1)?.failed ?? '';
-      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
-        'projects[].project.last_activity',
       );
       expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
       stop();

@@ -195,6 +195,22 @@ function measured(limit: number, widths: Record<string, number>, more: number): 
   flushSync();
 }
 
+/** The row over the given chip states, measured and its +N panel opened. */
+function openPanel(
+  state: () => void,
+  limit: number,
+  widths: Record<string, number>,
+): HTMLButtonElement {
+  state();
+  draw(null);
+  measured(limit, widths, 30);
+  const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
+  if (more === null) throw new Error('the row drew no +N');
+  more.click();
+  flushSync();
+  return more;
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(AT));
@@ -218,6 +234,14 @@ afterEach(async () => {
 });
 
 describe('the live row', () => {
+  /** The chips the +N panel hides, and the widths that put them behind it. */
+  const hiddenChips = (): void => {
+    reviewWaiting(true);
+    boardTask();
+    tree();
+  };
+  const hiddenWidths = { terminal: 60, git: 90, review: 200, tasks: 50 };
+
   it('draws the turn of a running record, every figure the wire carried', () => {
     draw(running());
 
@@ -434,18 +458,17 @@ describe('the live row', () => {
   });
 
   it('opens the rest of the row in a panel, in their own order, and gives the row back', () => {
-    subagent('a');
-    processFailed();
-    tree();
-    reviewWaiting(false);
-    boardTask();
-    draw(null);
-    measured(300, { subagents: 70, processes: 80, git: 90, review: 60, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
+    const more = openPanel(
+      () => {
+        subagent('a');
+        processFailed();
+        tree();
+        reviewWaiting(false);
+        boardTask();
+      },
+      300,
+      { subagents: 70, processes: 80, git: 90, review: 60, tasks: 50 },
+    );
 
     const listed = [...document.querySelectorAll<HTMLElement>('[data-panel-chip]')].map(
       (el) => el.dataset.panelChip ?? '',
@@ -458,18 +481,17 @@ describe('the live row', () => {
   });
 
   it('keeps the panel open when a modal dialog owns Escape', () => {
-    subagent('a');
-    processFailed();
-    tree();
-    reviewWaiting(false);
-    boardTask();
-    draw(null);
-    measured(300, { subagents: 70, processes: 80, git: 90, review: 60, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
+    const more = openPanel(
+      () => {
+        subagent('a');
+        processFailed();
+        tree();
+        reviewWaiting(false);
+        boardTask();
+      },
+      300,
+      { subagents: 70, processes: 80, git: 90, review: 60, tasks: 50 },
+    );
     expect(
       document.querySelector('[data-panel-chip]'),
       'precondition: the panel opened',
@@ -496,17 +518,8 @@ describe('the live row', () => {
     // the panel is torn down before the browser dispatches the click on the
     // link inside it (the maintainer, 2026-11-11: "open review" did nothing from a chip
     // behind `+N`).
-    reviewWaiting(true);
-    boardTask();
-    tree();
-    draw(null);
+    openPanel(hiddenChips, 250, hiddenWidths);
     expect(drawn()).toEqual(['browser', 'terminal', 'git', 'review', 'tasks']);
-    measured(250, { terminal: 60, git: 90, review: 200, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
     expect(
       document.querySelector('[data-panel-chip="review"]'),
       'precondition: review is behind the +N',
@@ -544,16 +557,7 @@ describe('the live row', () => {
     // **The wiring is per segment**: each panel's action hands over its own
     // segment as the anchor. A second segment is the witness that one
     // `use:portal={segEl}` cannot be dropped without a test noticing.
-    reviewWaiting(true);
-    boardTask();
-    tree();
-    draw(null);
-    measured(250, { terminal: 60, git: 90, review: 200, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
+    openPanel(hiddenChips, 250, hiddenWidths);
 
     const toggle = document.querySelector<HTMLButtonElement>('[data-panel-chip="tasks"] button');
     if (toggle === null) throw new Error('the tasks chip drew no button');
@@ -585,16 +589,7 @@ describe('the live row', () => {
     // The other half of the anchor check: a panel opened from a chip still on
     // the row hangs off an anchor outside the `+N` panel, so that pointer is
     // away - the case the fix must leave unchanged.
-    reviewWaiting(true);
-    boardTask();
-    tree();
-    draw(null);
-    measured(250, { terminal: 60, git: 90, review: 200, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
+    openPanel(hiddenChips, 250, hiddenWidths);
 
     const gitToggle = document.querySelector<HTMLButtonElement>(
       '.live-row [data-chip="git"] button',
@@ -614,16 +609,7 @@ describe('the live row', () => {
   });
 
   it('still closes the +N panel on a pointer that lands outside it', () => {
-    reviewWaiting(true);
-    boardTask();
-    tree();
-    draw(null);
-    measured(250, { terminal: 60, git: 90, review: 200, tasks: 50 }, 30);
-
-    const more = document.querySelector<HTMLButtonElement>('.live-row .live-more');
-    if (more === null) throw new Error('the row drew no +N');
-    more.click();
-    flushSync();
+    openPanel(hiddenChips, 250, hiddenWidths);
     expect(document.querySelector('[data-panel-chip="review"]')).not.toBeNull();
 
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));

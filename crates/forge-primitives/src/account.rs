@@ -179,17 +179,14 @@ mod tests {
                 format!("\"{token}\""),
                 "the toml spelling of {variant:?} is what a user writes",
             );
+            let parsed: Provider = serde_json::from_str(&serialized)
+                .unwrap_or_else(|error| panic!("{variant:?} parses from {token}: {error}"));
+            assert_eq!(parsed, variant, "{variant:?} parses back from {token}");
             assert!(
                 Provider::ACCEPTED.contains(token),
                 "ACCEPTED must name {token}, or the load error lists the wrong set",
             );
         }
-    }
-
-    #[test]
-    fn zai_parses_from_its_toml_token() {
-        let parsed: Provider = serde_json::from_str("\"zai\"").expect("zai parses");
-        assert_eq!(parsed, Provider::Zai);
     }
 
     #[test]

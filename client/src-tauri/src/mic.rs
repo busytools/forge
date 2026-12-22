@@ -1672,52 +1672,13 @@ mod tests {
             );
         }
 
-        /// **A press line names the session it serves.** Rule 20 wants the
-        /// session on a line describing one session's own work: the press
-        /// line names the session it serves, and `none` when it serves none.
-        #[test]
-        fn a_press_line_names_the_session_it_serves() {
-            let _kept = crate::log_capture::capture();
-            let rig = Rig::new();
-            let seat = SessionSlot::orchestrator("Busytools", "forge");
-            rig.mic
-                .start_inner(Some("seat-press".to_owned()), "page", "take-1", Some(&seat), None)
-                .expect("a press with no hold opens the device");
-            let line = crate::log_capture::records()
-                .into_iter()
-                .find(|line| {
-                    line.message.contains("client_mic_press")
-                        && line.message.contains("requested Some(\"seat-press\")")
-                })
-                .expect("the press logs a line");
-            assert!(
-                line.message.contains("session Busytools/forge/orchestrator"),
-                "the press line names the session it serves: {}",
-                line.message,
-            );
-            let bare = Rig::new();
-            bare.mic
-                .start_inner(Some("seat-none".to_owned()), "page", "take-2", None, None)
-                .expect("a press with no seat still opens the device");
-            let line = crate::log_capture::records()
-                .into_iter()
-                .find(|line| {
-                    line.message.contains("client_mic_press")
-                        && line.message.contains("requested Some(\"seat-none\")")
-                })
-                .expect("the bare press logs a line");
-            assert!(
-                line.message.contains("session none"),
-                "a press with no seat says so: {}",
-                line.message,
-            );
-        }
-
-        /// **The start command forwards the seat to the press line.** The
+        /// **Every press line names the session it serves.** Rule 20 wants
+        /// the session on a line describing one session's own work: the
         /// command's body hands the pick, page, take and seat to the bounded
-        /// start and answers the panel's device shape; dropping the seat
-        /// there would keep every mic test green while the line named
-        /// `none`.
+        /// start and answers the panel's device shape, and dropping the seat
+        /// there would keep every mic test green while the line named `none`.
+        /// The direct press and the bounded start name the session too, and
+        /// `none` when they serve none.
         #[test]
         fn the_start_command_forwards_the_seat_to_the_press_line() {
             let _kept = crate::log_capture::capture();
@@ -1781,6 +1742,65 @@ mod tests {
             assert!(
                 line.message.contains("session none"),
                 "a start with no seat says so: {}",
+                line.message,
+            );
+
+            let rig = Rig::new();
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            rig.mic
+                .start_inner(Some("seat-press".to_owned()), "page", "take-1", Some(&seat), None)
+                .expect("a press with no hold opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-press\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the press line names the session it serves: {}",
+                line.message,
+            );
+            let bare = Rig::new();
+            bare.mic
+                .start_inner(Some("seat-none".to_owned()), "page", "take-2", None, None)
+                .expect("a press with no seat still opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"seat-none\")")
+                })
+                .expect("the bare press logs a line");
+            assert!(
+                line.message.contains("session none"),
+                "a press with no seat says so: {}",
+                line.message,
+            );
+
+            let Rig { mic, .. } = Rig::new();
+            let bounded = Arc::new(mic);
+            let seat = SessionSlot::orchestrator("Busytools", "forge");
+            runtime
+                .block_on(bounded.start_within(
+                    Some("bounded-seat".to_owned()),
+                    "page",
+                    "take-1",
+                    Some(seat),
+                    std::time::Duration::from_secs(10),
+                ))
+                .expect("a press with no hold opens the device");
+            let line = crate::log_capture::records()
+                .into_iter()
+                .find(|line| {
+                    line.message.contains("client_mic_press")
+                        && line.message.contains("requested Some(\"bounded-seat\")")
+                })
+                .expect("the press logs a line");
+            assert!(
+                line.message.contains("session Busytools/forge/orchestrator"),
+                "the bounded press line names the session it serves: {}",
                 line.message,
             );
         }
@@ -2355,14 +2375,6 @@ mod tests {
             assert_eq!(answered.id, "one", "and the take's own input is what a hold answers");
         }
 
-        #[test]
-        fn a_second_take_on_a_live_capture_is_refused() {
-            let rig = Rig::new();
-            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
-            let refused = rig.mic.start(Some("one".to_owned()), "page", "take-2");
-            assert_eq!(refused.err().as_deref(), Some("the microphone is already recording"));
-        }
-
         /// The state a reload leaves: a take still recording, and the page
         /// that held its stop gone.
         fn reload(rig: &Rig, device: Option<String>) {
@@ -2412,42 +2424,43 @@ mod tests {
                 .block_on(rig.mic.drain(take));
         }
 
-        #[test]
-        fn a_drain_in_flight_when_the_next_take_begins_leaves_it_alone() {
-            let rig = Rig::new();
-            reload(&rig, Some("one".to_owned()));
-
-            // page-a's drain is invoked while it still records, and page-b's
-            // press lands inside the window: the live collision, drain first.
-            tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .build()
-                .expect("a runtime")
-                .block_on(async {
-                    let drain = rig.mic.drain("take-a");
-                    let begin = async {
-                        rig.mic
-                            .hold(Some("one".to_owned()), "page-b")
-                            .expect("holds")
-                            .expect("held");
-                        rig.mic
-                            .start(Some("one".to_owned()), "page-b", "take-b")
-                            .expect("page-b records");
-                    };
-                    tokio::join!(drain, begin);
-                });
-
-            assert_eq!(
-                rig.mic.start(Some("one".to_owned()), "page-b", "take-b-2").err().as_deref(),
-                Some("the microphone is already recording"),
-                "the stale drain must not end the take the reloaded page began",
-            );
-        }
-
-        /// The issue's own sequence (#2279): one page, two takes, and a
-        /// drain still in flight from the first.
+        /// The issue's own sequence (#2279) and a reload's: one page, a
+        /// reload's discarded page, and a drain still in flight from the take
+        /// that ended must not end the take that followed it.
         #[test]
         fn a_drain_waking_after_the_same_pages_re_press_leaves_the_new_take_alone() {
+            // A reload's discarded page: page-a's drain is invoked while it
+            // still records, and page-b's press lands inside the window.
+            {
+                let rig = Rig::new();
+                reload(&rig, Some("one".to_owned()));
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .expect("a runtime")
+                    .block_on(async {
+                        let drain = rig.mic.drain("take-a");
+                        let begin = async {
+                            rig.mic
+                                .hold(Some("one".to_owned()), "page-b")
+                                .expect("holds")
+                                .expect("held");
+                            rig.mic
+                                .start(Some("one".to_owned()), "page-b", "take-b")
+                                .expect("page-b records");
+                        };
+                        tokio::join!(drain, begin);
+                    });
+
+                assert_eq!(
+                    rig.mic.start(Some("one".to_owned()), "page-b", "take-b-2").err().as_deref(),
+                    Some("the microphone is already recording"),
+                    "the stale drain must not end the take the reloaded page began",
+                );
+            }
+
+            // The issue's own sequence (#2279): one page, two takes, and a
+            // drain still in flight from the first.
             let rig = Rig::new();
             rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
             rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
@@ -2477,60 +2490,62 @@ mod tests {
             );
         }
 
-        /// The stop's half of the same window: it is fire-and-forget on the
-        /// page's side, so one for the take that ended can land after the
-        /// re-press began.
-        #[test]
-        fn a_stop_for_the_take_that_ended_leaves_the_new_take_alone() {
-            let rig = Rig::new();
-            rig.mic.hold(Some("one".to_owned()), "page").expect("opens").expect("held");
-            rig.mic.start(Some("one".to_owned()), "page", "take-1").expect("starts");
-            rig.mic.stop("take-1");
-            rig.mic.start(Some("one".to_owned()), "page", "take-2").expect("the re-press records");
-
-            rig.mic.stop("take-1");
-
-            assert_eq!(
-                rig.mic.start(Some("one".to_owned()), "page", "take-3").err().as_deref(),
-                Some("the microphone is already recording"),
-                "the late stop must not end the take the re-press began",
-            );
-        }
-
-        /// One page, and a first take whose token happens to equal the page's
-        /// own id: the guards must read the take field, not the page, however
-        /// the two strings line up.
+        /// A stop for a take that has ended never reaches the take that
+        /// followed it - on the same page, across a reload, and when the take
+        /// token happens to equal the page's own id - because the guards read
+        /// the take field, not the page.
         #[test]
         fn a_guard_reads_the_take_field_even_when_the_token_equals_the_page() {
-            let rig = Rig::new();
-            rig.mic.hold(Some("one".to_owned()), "same").expect("opens").expect("held");
-            rig.mic.start(Some("one".to_owned()), "same", "same").expect("starts");
-            rig.mic.stop("same");
-            rig.mic.start(Some("one".to_owned()), "same", "next").expect("the re-press records");
-
-            rig.mic.stop("same");
-
-            assert_eq!(
-                rig.mic.start(Some("one".to_owned()), "same", "third").err().as_deref(),
-                Some("the microphone is already recording"),
-                "a stop naming the page-id take must not end the take that followed it",
-            );
-        }
-
-        #[test]
-        fn a_stop_from_the_reloaded_page_leaves_the_new_take_alone() {
-            let rig = Rig::new();
-            reload(&rig, Some("one".to_owned()));
-            rig.mic.hold(Some("one".to_owned()), "page-b").expect("holds").expect("held");
-            rig.mic.start(Some("one".to_owned()), "page-b", "take-b").expect("page-b records");
-
-            rig.mic.stop("take-a");
-
-            assert_eq!(
-                rig.mic.start(Some("one".to_owned()), "page-b", "take-b-2").err().as_deref(),
-                Some("the microphone is already recording"),
-                "the stale stop must not end the take the reloaded page began",
-            );
+            let cases = [
+                (
+                    "same page",
+                    false,
+                    "page",
+                    "take-1",
+                    "take-2",
+                    "take-3",
+                    "the late stop must not end the take the re-press began",
+                ),
+                (
+                    "token equals page",
+                    false,
+                    "same",
+                    "same",
+                    "next",
+                    "third",
+                    "a stop naming the page-id take must not end the take that followed it",
+                ),
+                (
+                    "reloaded page",
+                    true,
+                    "page-b",
+                    "take-a",
+                    "take-b",
+                    "take-b-2",
+                    "the stale stop must not end the take the reloaded page began",
+                ),
+            ];
+            for (case, reloaded, page, first, second, third, message) in cases {
+                let rig = Rig::new();
+                if reloaded {
+                    reload(&rig, Some("one".to_owned()));
+                    rig.mic.hold(Some("one".to_owned()), page).expect("holds").expect("held");
+                    rig.mic.start(Some("one".to_owned()), page, second).expect("page-b records");
+                } else {
+                    rig.mic.hold(Some("one".to_owned()), page).expect("opens").expect("held");
+                    rig.mic.start(Some("one".to_owned()), page, first).expect("starts");
+                    rig.mic.stop(first);
+                    rig.mic
+                        .start(Some("one".to_owned()), page, second)
+                        .expect("the re-press records");
+                }
+                rig.mic.stop(first);
+                assert_eq!(
+                    rig.mic.start(Some("one".to_owned()), page, third).err().as_deref(),
+                    Some("the microphone is already recording"),
+                    "{case}: {message}",
+                );
+            }
         }
 
         #[test]
@@ -3057,37 +3072,6 @@ mod tests {
                 started.expect("an open that answers is the take").id,
                 "one",
                 "the bounded open hands a take that came up its own device back"
-            );
-        }
-
-        /// **A bounded take's press line names the session it serves.** The
-        /// production path opens the take through `start_within`, so the
-        /// session rides that path into the press line too.
-        #[test]
-        fn a_bounded_press_line_names_the_session_it_serves() {
-            let _kept = crate::log_capture::capture();
-            let rig = Open::new();
-            let seat = SessionSlot::orchestrator("Busytools", "forge");
-            runtime()
-                .block_on(rig.mic.start_within(
-                    Some("seat-press".to_owned()),
-                    "page",
-                    "take-1",
-                    Some(seat),
-                    SETTLE,
-                ))
-                .expect("a press with no hold opens the device");
-            let line = crate::log_capture::records()
-                .into_iter()
-                .find(|line| {
-                    line.message.contains("client_mic_press")
-                        && line.message.contains("requested Some(\"seat-press\")")
-                })
-                .expect("the press logs a line");
-            assert!(
-                line.message.contains("session Busytools/forge/orchestrator"),
-                "the bounded press line names the session it serves: {}",
-                line.message,
             );
         }
 

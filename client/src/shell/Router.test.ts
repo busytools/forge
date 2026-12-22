@@ -2,63 +2,12 @@ import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
-import { PROTOCOL_VERSION } from '../protocol';
-import type { Connection } from '../socket';
+import type { HomeRead } from '../home/live';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import Router from './Router.svelte';
+import { untouched } from './testing/router-mount';
 
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
-
-/**
- * A connection the server render never reaches.
- *
- * The session page subscribes in an effect, and `render` from `svelte/server`
- * runs no effects - so this is here to satisfy the prop. Every method throws
- * rather than answering quietly, so a render that did start reaching it fails
- * loudly instead of drawing a page built on a connection that is not there.
- */
-function untouched(): Connection {
-  const refuse = (): never => {
-    throw new Error('the server render reached the connection');
-  };
-  return {
-    subscribe: refuse,
-    unsubscribe: refuse,
-    holds: refuse,
-    refresh: refuse,
-    showing: refuse,
-    claimVaultEnrolment: refuse,
-    relist: refuse,
-    declare: refuse,
-    release: refuse,
-    dispatch: refuse,
-    more: refuse,
-    commitDiff: refuse,
-    fileContent: refuse,
-    readDocument: refuse,
-    seatRange: refuse,
-    frame: refuse,
-    sendChunk: refuse,
-    watchCallOutput: refuse,
-    browserInput: refuse,
-    browserFileAnswer: refuse,
-    onBrowserFrame: refuse,
-    onMessage: refuse,
-    onStatus: refuse,
-    onAsk: refuse,
-    store: refuse,
-    settings: refuse,
-    skew: refuse,
-    // The rail's footer reads the protocol pair as it RENDERS, so this one
-    // answers: refusing it would be refusing the page, not the connection.
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: refuse,
-    lastHeard: () => null,
-    onHeard: () => () => {},
-    probe: refuse,
-    close: refuse,
-  };
-}
 
 /**
  * A session address, drawn.
@@ -112,107 +61,51 @@ describe('the router at a document address', () => {
 
 describe('the router at the home address', () => {
   /**
-   * **A failed read is not a reason to drop what the stream held.** The held
-   * patches are the stream's own record of frames this client could not
-   * place; inside the `wire` branch they were hidden exactly when the read
-   * had failed and the reader most needed to know they were kept.
+   * **Held patches draw whenever a home has an answer or a failure, and never
+   * before its first answer.** The held-updates line's draw condition has
+   * three arms - a failed read, an answered wire and a refusal - and all
+   * three keep the stream's own record of frames this client could not place.
+   * A patch held while the home's first read is in flight is not a failure:
+   * the answer on its way carries it, so the loading state draws the read
+   * wait and no unread-update line.
    */
-  it('says a failed read and the patches it held, together', () => {
-    const body = render(Router, {
-      props: {
-        route: { name: 'home' },
-        settings: DEFAULT_SETTINGS,
-        address: '127.0.0.1:8790',
-        home: {
-          wire: null,
-          refused: null,
-          failed: 'a bad frame',
-          report: null,
-          heldPatches: [{}],
-        },
-        failure: null,
-        connected: true,
-        connection: untouched(),
-        notice: null,
-        onconnect: () => {},
+  it('says the patches a home read held, and not a pre-answer hold', () => {
+    const cases: {
+      name: string;
+      home: HomeRead;
+      shown: { text: string; message: string }[];
+      hidden: { text: string; message: string }[];
+    }[] = [
+      {
+        name: 'says a failed read and the patches it held, together',
+        home: { wire: null, refused: null, failed: 'a bad frame', report: null, heldPatches: [{}] },
+        shown: [
+          { text: 'a bad frame', message: 'the failed read is not drawn' },
+          { text: '1 server update', message: 'the held patch was dropped with the failed read' },
+        ],
+        hidden: [],
       },
-    }).body;
-
-    expect(body, 'the failed read is not drawn').toContain('a bad frame');
-    expect(body, 'the held patch was dropped with the failed read').toContain('1 server update');
-  });
-
-  /**
-   * **A patch held while the home's first read is in flight is not a
-   * failure.** The answer on its way carries it, so the loading state draws
-   * the read wait and no unread-update line.
-   */
-  it('does not draw a pre-answer hold as an unread update', () => {
-    const body = render(Router, {
-      props: {
-        route: { name: 'home' },
-        settings: DEFAULT_SETTINGS,
-        address: '127.0.0.1:8790',
-        home: {
-          wire: null,
-          refused: null,
-          failed: null,
-          report: null,
-          heldPatches: [{}],
-        },
-        failure: null,
-        connected: true,
-        connection: untouched(),
-        notice: null,
-        onconnect: () => {},
+      {
+        name: 'does not draw a pre-answer hold as an unread update',
+        home: { wire: null, refused: null, failed: null, report: null, heldPatches: [{}] },
+        shown: [],
+        hidden: [
+          {
+            text: 'could not be read and',
+            message: 'a pre-answer hold was drawn as an unread update',
+          },
+        ],
       },
-    }).body;
-
-    expect(body, 'a pre-answer hold was drawn as an unread update').not.toContain(
-      'could not be read and',
-    );
-  });
-
-  /**
-   * **An answered home with a patch it could not place is still said.** The
-   * held-updates line's draw condition has another arm: a record has landed,
-   * so the held patch is not a pre-answer one and the line draws.
-   */
-  it('draws a held patch over an answered home', () => {
-    const body = render(Router, {
-      props: {
-        route: { name: 'home' },
-        settings: DEFAULT_SETTINGS,
-        address: '127.0.0.1:8790',
-        home: {
-          wire: homeWire,
-          refused: null,
-          failed: null,
-          report: null,
-          heldPatches: [{}],
-        },
-        failure: null,
-        connected: true,
-        connection: untouched(),
-        notice: null,
-        onconnect: () => {},
+      {
+        name: 'draws a held patch over an answered home',
+        home: { wire: homeWire, refused: null, failed: null, report: null, heldPatches: [{}] },
+        shown: [
+          { text: '1 server update', message: 'the held patch over an answered home was dropped' },
+        ],
+        hidden: [],
       },
-    }).body;
-
-    expect(body, 'the held patch over an answered home was dropped').toContain('1 server update');
-  });
-
-  /**
-   * **A refused home still says the patches it kept.** The draw condition's
-   * third arm: the read was turned down, so a held patch is not a pre-answer
-   * one and the rule-25 line draws with the refusal.
-   */
-  it('draws a held patch over a refused home', () => {
-    const body = render(Router, {
-      props: {
-        route: { name: 'home' },
-        settings: DEFAULT_SETTINGS,
-        address: '127.0.0.1:8790',
+      {
+        name: 'draws a held patch over a refused home',
         home: {
           wire: null,
           refused: 'not this client',
@@ -220,15 +113,34 @@ describe('the router at the home address', () => {
           report: null,
           heldPatches: [{}],
         },
-        failure: null,
-        connected: true,
-        connection: untouched(),
-        notice: null,
-        onconnect: () => {},
+        shown: [
+          { text: '1 server update', message: 'the held patch over a refused home was dropped' },
+        ],
+        hidden: [],
       },
-    }).body;
+    ];
+    for (const c of cases) {
+      const body = render(Router, {
+        props: {
+          route: { name: 'home' },
+          settings: DEFAULT_SETTINGS,
+          address: '127.0.0.1:8790',
+          home: c.home,
+          failure: null,
+          connected: true,
+          connection: untouched(),
+          notice: null,
+          onconnect: () => {},
+        },
+      }).body;
 
-    expect(body, 'the held patch over a refused home was dropped').toContain('1 server update');
+      for (const check of c.shown) {
+        expect(body, `${c.name}: ${check.message}`).toContain(check.text);
+      }
+      for (const check of c.hidden) {
+        expect(body, `${c.name}: ${check.message}`).not.toContain(check.text);
+      }
+    }
   });
 });
 

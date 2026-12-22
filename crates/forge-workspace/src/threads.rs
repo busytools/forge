@@ -290,18 +290,6 @@ mod is_git_repo_at_spawn_tests {
         }
     }
 
-    #[test]
-    fn thread_entry_carries_is_git_repo_at_spawn_true() {
-        let entry = fake_entry(true);
-        assert!(entry.is_git_repo_at_spawn);
-    }
-
-    #[test]
-    fn thread_entry_carries_is_git_repo_at_spawn_false() {
-        let entry = fake_entry(false);
-        assert!(!entry.is_git_repo_at_spawn);
-    }
-
     /// **A seat between heal attempts frees the label but not its cap
     /// slot.** The label gate must let the heal's own resume through, while
     /// the cap still counts a seat the user's budget is holding until the

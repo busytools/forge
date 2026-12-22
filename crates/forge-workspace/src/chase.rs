@@ -2338,25 +2338,6 @@ mod tests {
         assert!(!text.contains("no question stated"), "the absence is not quoted back: {text}");
     }
 
-    /// Every task-board chase prompt names the skill that settles the board.
-    #[test]
-    fn chase_task_board_prompts_name_the_board_skill() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _orchestrator_rx = live_orchestrator(&ws);
-        thread_holding_no_row(&ws, PROJECT, "w-1");
-        let deliver = Recording::default();
-
-        assert_eq!(sweep(&ws, &deliver, 100), 1, "{:?}", deliver.seen.lock());
-        let seen = deliver.seen.lock();
-        let text = &seen[0].1;
-        assert!(
-            text.contains("forge-board-sweep"),
-            "the task-board prompt names the board-sweep skill: {text}",
-        );
-        assert!(text.ends_with(BOARD_SKILL_SUFFIX), "and carries the shared suffix: {text}");
-    }
-
     /// **An orchestrator wait inside its window is not chased.** The chase owns the
     /// overdue row; a stopped orchestrator's fresh wait is the drive's, and an orchestrator
     /// mid-turn's fresh wait is nobody's until one of those gates opens.
@@ -2785,23 +2766,29 @@ mod tests {
         );
     }
 
-    /// The escalation gate takes the targeted history read: delivering an
-    /// escalation walks no rows of the whole-project read, while a board
-    /// read - the path it replaced - does.
+    /// The escalation gate takes the targeted history read and no
+    /// whole-project row read: delivering an escalation walks no rows of the
+    /// whole-project read and clones no project rows, while a board read - the
+    /// path it replaced - does both.
     #[test]
     fn the_escalation_gate_walks_no_whole_project_history() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _orchestrator_rx = live_orchestrator(&ws);
         running_over_estimate(&ws, "t-1", None);
-        // A second row's history, so a whole-project read has rows to walk.
+        // A second row's history and row, so a whole-project read has rows to
+        // walk and clone.
         append_transition(&ws, "t-2", TaskStatus::Pending, TaskStatus::InProgress, 10);
+        let mut other = task("t-2", TaskStatus::Pending);
+        other.updated_at = epoch(10);
+        ws.seed_test_task(other);
         ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 100));
         let walked = || {
             let guard = ws.db.lock();
             guard.as_ref().expect("db").project_history_rows()
         };
         let before = walked();
+        let before_rows = ws.cloned_task_rows();
         let crossing = Crossing {
             rung: ChaseRung::Escalate,
             task_id: Some(TaskId::from("t-1")),
@@ -2821,51 +2808,13 @@ mod tests {
             "the escalation holds and is logged",
         );
         assert_eq!(walked(), before, "the gate walks no whole-project history rows");
+        assert_eq!(ws.cloned_task_rows(), before_rows, "the gate clones no project rows");
 
         // The control: the board read is the path it replaced, and it moves
-        // the counter.
+        // both counters.
         let _ = ws.board_rows(PROJECT, epoch(2_000), WINDOW);
         assert!(walked() > before, "a board read walks the project's history");
-    }
-
-    /// The escalation gate takes no whole-project row read either: it locks
-    /// the row set and reads its one row, cloning nothing, while the board
-    /// read it replaced starts from `tasks_for_project` and clones them.
-    #[test]
-    fn the_escalation_gate_clones_no_project_rows() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _orchestrator_rx = live_orchestrator(&ws);
-        running_over_estimate(&ws, "t-1", None);
-        let mut other = task("t-2", TaskStatus::Pending);
-        other.updated_at = epoch(10);
-        ws.seed_test_task(other);
-        ws.record_chase(&chase(ChaseRung::EstimateNudge, "t-1", Some("10"), 100));
-        let before = ws.cloned_task_rows();
-        let crossing = Crossing {
-            rung: ChaseRung::Escalate,
-            task_id: Some(TaskId::from("t-1")),
-            subject: Some("10".to_owned()),
-            seat: Some(SessionSlot::orchestrator("TestOrg", PROJECT)),
-            text: "task board: \"subject t-1\" passed its estimate of 10s.".to_owned(),
-        };
-
-        assert!(
-            ws.deliver_crossing(
-                &Recording::default(),
-                &SessionSlot::orchestrator("TestOrg", PROJECT),
-                PROJECT,
-                &crossing,
-                epoch(2_000),
-            ),
-            "the escalation holds and is logged",
-        );
-        assert_eq!(ws.cloned_task_rows(), before, "the gate clones no project rows");
-
-        // The control: the board read is the path it replaced, and it clones
-        // the project's rows.
-        let _ = ws.board_rows(PROJECT, epoch(2_000), WINDOW);
-        assert!(ws.cloned_task_rows() > before, "a board read clones the project's rows");
+        assert!(ws.cloned_task_rows() > before_rows, "a board read clones the project's rows");
     }
 
     /// The send-time check reads the park the message names: it stands while

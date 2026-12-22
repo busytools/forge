@@ -172,13 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn next_fire_after_recurring_dispatches_to_parser() {
-        let kind = CronKind::Recurring("30 3 * * *".to_owned());
-        let next = next_fire_after_in_tz(&kind, at_utc(2024, 1, 1, 0, 0), &Utc).expect("has next");
-        assert_eq!(next, at_utc(2024, 1, 1, 3, 30));
-    }
-
-    #[test]
     fn next_fire_after_recurring_invalid_expr_is_none() {
         let kind = CronKind::Recurring("not a cron".to_owned());
         assert_eq!(next_fire_after_in_tz(&kind, at_utc(2024, 1, 1, 0, 0), &Utc), None);

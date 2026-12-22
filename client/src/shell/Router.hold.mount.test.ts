@@ -58,6 +58,7 @@ import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { deviceFor, rememberDevice } from '../composer/dictation';
 import { boxKey } from '../composer/box.svelte';
 import Router from './Router.svelte';
+import { offeredHome, refusingConnection } from './testing/router-mount';
 
 installResizeObserver();
 
@@ -131,11 +132,8 @@ function landedStore(what: Subject): Store {
  * is not about refuses loudly rather than passing quietly.
  */
 function connection(): Connection {
-  const refuse = (): never => {
-    throw new Error('this mount reached a part of the connection it should not have');
-  };
   const quiet = (): (() => void) => () => {};
-  return {
+  return refusingConnection('this mount reached a part of the connection it should not have', {
     subscribe: (what: Subject) => emptyStore(what),
     unsubscribe: () => {},
     holds: () => true,
@@ -148,8 +146,8 @@ function connection(): Connection {
     // is coming, so nothing waits on one.
     dispatch: () => null,
     more: () => false,
-    frame: refuse,
     onMessage: quiet,
+    onAsk: quiet,
     onStatus: (fn: (status: ConnectionStatus) => void) => {
       fn('open');
       return () => {};
@@ -159,28 +157,10 @@ function connection(): Connection {
     skew: () => null,
     serverProtocol: () => PROTOCOL_VERSION,
     status: () => 'open' as const,
-    close: refuse,
-  } as unknown as Connection;
+  });
 }
 
-/** The home wire with every dictation model ready, which is what offers the mic. */
-function offered(): typeof homeWire {
-  return {
-    ...homeWire,
-    dictate: {
-      ...homeWire.dictate,
-      snapshot: {
-        ...homeWire.dictate.snapshot,
-        models: homeWire.dictate.snapshot.models.map((model) => ({
-          ...model,
-          state: 'ready' as const,
-        })),
-      },
-    },
-  };
-}
-
-function draw(route: Route, wire = offered()): void {
+function draw(route: Route, wire = offeredHome()): void {
   app = mount(Router, {
     target: document.body,
     props: {
@@ -258,7 +238,7 @@ describe('the microphone hold at the router', () => {
   });
 
   it('holds nothing while dictation is not offered', () => {
-    const wire = offered();
+    const wire = offeredHome();
     const pending = {
       ...wire,
       dictate: {
@@ -309,7 +289,7 @@ describe('the microphone hold at the router', () => {
     // The switch is speech out only, so a dictation engine that is not ready
     // must not hide it: the mic is how the user speaks, and this control only
     // hears.
-    const wire = offered();
+    const wire = offeredHome();
     const noDictation = {
       ...wire,
       voice: { enabled: true },

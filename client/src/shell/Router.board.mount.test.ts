@@ -11,6 +11,7 @@ import type { BoardWire } from '../wire/board';
 import type { Task } from '../wire/home';
 import { DEFAULT_SETTINGS } from '../wire/types';
 import Router from './Router.svelte';
+import { refusingConnection } from './testing/router-mount';
 
 /**
  * The board's edits reach the socket.
@@ -43,40 +44,33 @@ function recording(
   stores: Stores;
   deliver: (message: ServerMessage) => void;
 } {
-  const refuse = (): never => {
-    throw new Error('this render reached a part of the connection it should not have');
-  };
   const stores = new Stores();
   const listeners = new Set<(message: ServerMessage) => void>();
   const opened = stores.open(BOARD);
   if (board !== null) opened.set(board);
-  const connection = {
-    subscribe: (what: Subject) => stores.open(what),
-    unsubscribe: (what: Subject) => stores.close(what),
-    refresh: () => true,
-    showing: () => {},
-    relist: () => {},
-    release: () => {},
-    dispatch: (command: Record<string, unknown>) => {
-      sent.push(command);
-      return null;
+  const connection = refusingConnection(
+    'this render reached a part of the connection it should not have',
+    {
+      subscribe: (what: Subject) => stores.open(what),
+      unsubscribe: (what: Subject) => stores.close(what),
+      refresh: () => true,
+      showing: () => {},
+      relist: () => {},
+      release: () => {},
+      dispatch: (command: Record<string, unknown>) => {
+        sent.push(command);
+        return null;
+      },
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      onStatus: () => () => {},
+      serverProtocol: () => PROTOCOL_VERSION,
     },
-    more: refuse,
-    frame: refuse,
-    onMessage: (fn: (message: ServerMessage) => void) => {
-      listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
-    },
-    onStatus: () => () => {},
-    store: refuse,
-    settings: refuse,
-    skew: refuse,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: refuse,
-    close: refuse,
-  } as unknown as Connection;
+  );
   return {
     connection,
     stores,

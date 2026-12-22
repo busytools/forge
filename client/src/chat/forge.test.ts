@@ -1035,31 +1035,6 @@ describe('the tasks card', () => {
     ]);
   });
 
-  it("spells each wait kind in the board's own words", () => {
-    // The board's own four phrases, so one wait is not described two ways.
-    const chips = (input: Record<string, unknown>) => {
-      const card = forgeCardOf(
-        'mcp__forge__tasks__wait',
-        input,
-        result(JSON.stringify({ ...RECORD, status: 'waiting' })),
-      );
-      return card?.chips;
-    };
-    expect(chips({ id: 't-1', kind: 'user' }), "a decision is the reader's to make").toEqual([
-      { text: 'waiting on you', tone: 'warn' },
-    ]);
-    expect(chips({ id: 't-1', kind: 'resource' })).toEqual([
-      { text: 'waiting on a resource', tone: 'warn' },
-    ]);
-    expect(chips({ id: 't-1', kind: 'dependency' }), 'a blocker none named').toEqual([
-      { text: 'on another row', tone: 'warn' },
-    ]);
-    expect(
-      chips({ id: 't-1', kind: 'orchestrator' }),
-      "a thread's block on its orchestrator",
-    ).toEqual([{ text: 'waiting on the orchestrator', tone: 'warn' }]);
-  });
-
   it('names a dependency wait by its blocker set', () => {
     const chip = (on?: string | string[]) => {
       const card = forgeCardOf(

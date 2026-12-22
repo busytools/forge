@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Hook from './Hook.svelte';
+import { opensOnToggle } from './testing/disclosure';
 import type { HookRun } from './units';
 
 /**
@@ -23,24 +23,19 @@ const run: HookRun = {
 
 describe('the hook row, mounted', () => {
   it("draws its body onto the reader's open, and holds nothing while closed", () => {
-    const app = mount(Hook, { target: document.body, props: { run } });
-    try {
-      flushSync();
-      // The summary's own tail joins the body, so the absence to read is the
-      // body's markup, not its words.
-      expect(document.querySelector('.term'), 'closed, no body under the summary').toBeNull();
-
-      const row = document.querySelector('details');
-      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
-      row.open = true;
-      row.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(document.querySelector('.term')?.textContent ?? '', 'the body draws').toContain(
-        'capture-line-1',
-      );
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    opensOnToggle(
+      Hook,
+      { run },
+      () => {
+        // The summary's own tail joins the body, so the absence to read is the
+        // body's markup, not its words.
+        expect(document.querySelector('.term'), 'closed, no body under the summary').toBeNull();
+      },
+      () => {
+        expect(document.querySelector('.term')?.textContent ?? '', 'the body draws').toContain(
+          'capture-line-1',
+        );
+      },
+    );
   });
 });

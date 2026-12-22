@@ -654,179 +654,118 @@ mod tests {
         }
     }
 
-    /// The board contract is where a session first learns that
-    /// `kind: user` routes to the person, so the test for parking there
-    /// rides the same line: without it the contract teaches the route and
-    /// leaves out when taking it is right.
+    /// The board contract in the always-on block: the parking rule and the
+    /// wait kinds, the at-convenience channel, the person's own acts, the
+    /// look sequence, the authoring-thread carve-out, the board's shape and
+    /// its epic archive, the minted user gate, the unassigned-row claim and
+    /// the blocker-set dependency shape. The block opens by naming the
+    /// board, so no sentence hangs on an antecedent a trim dropped.
     #[test]
     fn the_task_instructions_carry_the_attention_rule() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
-                "a hold they asked for, something ambiguous after the decision model, peers and \
-                 your own review, or a review they should give when they return"
-            ),
-            "the parking test rides the kind: user clause, channels and bar together",
-        );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS
-                .contains("user (a question for the user, minted only by the orchestrator"),
-            "the user wait is the orchestrator's to mint: {TASK_BOARD_INSTRUCTIONS}",
-        );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
-                "An orchestrator who can continue but wants the person's review raises the same wait - \
-                 prose is not a surface"
-            ),
-            "the at-convenience channel rides the same rule: {TASK_BOARD_INSTRUCTIONS}",
-        );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
-                "orchestrator (a thread's block, or a hand-over wait held \
-                 to the cut's merge or close)"
-            ),
-            "the wait-kind list names every kind, the hand-over wait included: \
-             {TASK_BOARD_INSTRUCTIONS}",
-        );
-        for clause in [
-            "the orchestrator puts every ask on the person (manual steps too) on a board row",
-            "re-surface with `tasks__raise`, never report-line prose",
-            "when a deadline default (escalate or reask) ran or an ack was forgotten, ask \
-             directly with `AskUserQuestion`",
-            "record `tasks__answer` an ask, `tasks__approve` a look; send-back: \
-             `tasks__update` detail+in_progress, `agents__send_message` the owner",
-            "**Urgency**: mint `tasks__wait` first for every ask; a needed-now ask goes \
-             directly (record `tasks__answer`); others wait - blocked, not annotated",
-        ] {
-            assert!(
-                TASK_BOARD_INSTRUCTIONS.contains(clause),
-                "the board contract drops '{clause}': {TASK_BOARD_INSTRUCTIONS}",
-            );
-        }
-    }
-
-    /// The look's sequence is in the always-on block (#3260 review): a
-    /// session that reads only the session-start instructions learns that
-    /// a verify=user row reaches the look by completing it (the gate
-    /// parks it) or by a move into waiting (which mints the same park),
-    /// and that tasks__approve records the quote.
-    #[test]
-    fn the_task_instructions_name_the_look_sequence() {
-        for clause in [
-            "A verify=user row's completion waits on the user's look",
-            "completing it parks it; a move into waiting mints the same park",
-            "record the quoted look with tasks__approve",
-        ] {
-            assert!(
-                TASK_BOARD_INSTRUCTIONS.contains(clause),
-                "the instructions do not name the look sequence ({clause}): \
-                 {TASK_BOARD_INSTRUCTIONS}",
-            );
-        }
-    }
-
-    /// The person's own acts stay the person's: a session that read only
-    /// this block would otherwise reach for an ack or a snooze it has no
-    /// verb for, and a teaching's policy note would be a thing nobody knew
-    /// the board kept.
-    #[test]
-    fn the_task_instructions_keep_acknowledge_and_snooze_the_persons() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS
-                .contains("Acknowledge and snooze are the person's acts: no tool writes them"),
-            "the ack and snooze rule is not in the always-on block: {TASK_BOARD_INSTRUCTIONS}",
-        );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS
-                .contains("a user ask's `ask` is decision, clarification, exception or teaching"),
-            "the four ask kinds are not named: {TASK_BOARD_INSTRUCTIONS}",
-        );
-    }
-
-    /// A finding of a cut under review goes to its authoring thread, not
-    /// the board: the instructions every session reads are where the
-    /// filing habit was taught, so they carry the carve-out too.
-    #[test]
-    fn the_task_instructions_send_a_cuts_finding_to_its_author() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
-                "except a defect in the cut's own scope (its thread fixes it); \
-                 other defects file as issues"
-            ),
-            "the filing clause carries the authoring-thread carve-out: {TASK_BOARD_INSTRUCTIONS}",
-        );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("nothing else is deferred"),
-            "the deferral ban still covers everything outside the cut",
-        );
-    }
-
-    /// The board's shape is stated before any tool call (#2377): the
-    /// board is for running work, so a landed row with no children and no
-    /// epic above it is deleted in the same pass - the discipline the
-    /// instructions owe a session that reads no description. The claim is
-    /// the discipline rather than a filter: the drawn board keeps its
-    /// terminal lanes, so "shows only running rows" would be false of the
-    /// surface a caller is about to read. The epic carve-out rides here
-    /// too, since the instructions are all some sessions read.
-    #[test]
-    fn the_task_instructions_name_the_board_shape() {
         assert!(
             TASK_BOARD_INSTRUCTIONS.starts_with("The board is for running work:"),
             "the instructions open by naming the board, so no sentence hangs on an antecedent \
              the trim dropped: {TASK_BOARD_INSTRUCTIONS}",
         );
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
+        let clauses = [
+            (
+                "a hold they asked for, something ambiguous after the decision model, peers and \
+                 your own review, or a review they should give when they return",
+                "the parking test rides the kind: user clause, channels and bar together",
+            ),
+            (
+                "user (a question for the user, minted only by the orchestrator",
+                "the user wait is the orchestrator's to mint",
+            ),
+            (
+                "An orchestrator who can continue but wants the person's review raises the same \
+                 wait - prose is not a surface",
+                "the at-convenience channel rides the same rule",
+            ),
+            (
+                "orchestrator (a thread's block, or a hand-over wait held \
+                 to the cut's merge or close)",
+                "the wait-kind list names every kind, the hand-over wait included",
+            ),
+            (
+                "the orchestrator puts every ask on the person (manual steps too) on a board row",
+                "the board rows carry every ask",
+            ),
+            (
+                "re-surface with `tasks__raise`, never report-line prose",
+                "re-surfacing is a tool call, not report-line prose",
+            ),
+            (
+                "when a deadline default (escalate or reask) ran or an ack was forgotten, ask \
+                 directly with `AskUserQuestion`",
+                "a ran deadline default or a forgotten ack asks directly",
+            ),
+            (
+                "record `tasks__answer` an ask, `tasks__approve` a look; send-back: \
+                 `tasks__update` detail+in_progress, `agents__send_message` the owner",
+                "the answer and send-back verbs are named",
+            ),
+            (
+                "**Urgency**: mint `tasks__wait` first for every ask; a needed-now ask goes \
+                 directly (record `tasks__answer`); others wait - blocked, not annotated",
+                "the urgency rule names the order of minting",
+            ),
+            (
+                "A verify=user row's completion waits on the user's look",
+                "the look sequence: the completion waits on the look",
+            ),
+            (
+                "completing it parks it; a move into waiting mints the same park",
+                "the look sequence: completing or moving into waiting parks",
+            ),
+            (
+                "record the quoted look with tasks__approve",
+                "the look sequence: tasks__approve records the quote",
+            ),
+            (
+                "Acknowledge and snooze are the person's acts: no tool writes them",
+                "the ack and snooze rule is in the always-on block",
+            ),
+            (
+                "a user ask's `ask` is decision, clarification, exception or teaching",
+                "the four ask kinds are named",
+            ),
+            (
+                "except a defect in the cut's own scope (its thread fixes it); \
+                 other defects file as issues",
+                "the filing clause carries the authoring-thread carve-out",
+            ),
+            ("nothing else is deferred", "the deferral ban covers everything outside the cut"),
+            (
                 "The board is for running work: a landed row with no children and no epic above it \
                  is deleted, never left completed; a landed child of an epic - open or already \
                  terminal - is completed and left terminal so the epic can read `to close` (a \
-                 verify=user child waits)"
+                 verify=user child waits)",
+                "the instructions name the board's shape",
             ),
-            "the instructions name the board's shape: {TASK_BOARD_INSTRUCTIONS}",
-        );
-        // The archive case rides the shape too (#2377): a later edit
-        // dropping "completing the ROOT row ... archives the tree" would
-        // leave the carve-out pointing at a close signal nothing acts on.
-        assert!(
-            TASK_BOARD_INSTRUCTIONS
-                .contains("completing the ROOT row of an epic closes it and archives the tree"),
-            "the instructions state the archive that closes an epic: {TASK_BOARD_INSTRUCTIONS}",
-        );
-    }
-
-    /// The user gate is minted on the row and never inherited from its
-    /// epic (#2423): the always-on block states it, so no session reads
-    /// an epic's gate as its children's and parks a completed child on a
-    /// look nobody owes.
-    #[test]
-    fn the_task_instructions_state_the_minted_gate() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains(
-                "minted on the row, never inherited from an epic (whose gate is its own)"
+            (
+                "completing the ROOT row of an epic closes it and archives the tree",
+                "the instructions state the archive that closes an epic",
             ),
-            "the instructions state where the gate lives: {TASK_BOARD_INSTRUCTIONS}",
-        );
-    }
-
-    /// The claim is scoped to unassigned rows (#2416): an orchestrator assigns a
-    /// thread's row at creation, and a thread reading only this block
-    /// would otherwise claim another row than the one it was given.
-    #[test]
-    fn the_task_instructions_claim_only_an_unassigned_row() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("Claim an unassigned row; one in progress per thread"),
-            "the instructions scope the claim: {TASK_BOARD_INSTRUCTIONS}",
-        );
-    }
-
-    /// A dependency wait names a blocker set whose ids go in `on`: the
-    /// always-on block states the plural shape the schema requires.
-    #[test]
-    fn the_task_instructions_state_multi_blocker_dependency_waits() {
-        assert!(
-            TASK_BOARD_INSTRUCTIONS.contains("dependency (other tasks - ids in `on`)"),
-            "the instructions state the blocker-set shape: {TASK_BOARD_INSTRUCTIONS}",
-        );
+            (
+                "minted on the row, never inherited from an epic (whose gate is its own)",
+                "the instructions state where the user gate lives",
+            ),
+            (
+                "Claim an unassigned row; one in progress per thread",
+                "the instructions scope the claim to unassigned rows",
+            ),
+            (
+                "dependency (other tasks - ids in `on`)",
+                "the instructions state the blocker-set shape",
+            ),
+        ];
+        for (clause, reason) in clauses {
+            assert!(
+                TASK_BOARD_INSTRUCTIONS.contains(clause),
+                "the board contract drops `{clause}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
+            );
+        }
     }
 
     struct SilentSink;
@@ -1081,17 +1020,17 @@ mod tests {
         }
     }
 
-    /// **The seven small families' advertised surface is byte-identical
-    /// across their move out of this crate.** Five of them moved into
-    /// `forge-tools`, `forge-browser`, `forge-terminal` and
-    /// `forge-system-one`; `review` and `voice` stay in the workspace, so
-    /// the pin also proves they did not move. The catalogue - the name, the
-    /// description and the input schema a model reads - is the observable
-    /// surface of a tool family, so a move that rewords a description or
-    /// reshapes a schema changes what every session is told even though no
-    /// call behaves differently. The golden was captured from the base
-    /// tree; regenerate it only for a deliberate surface change, with
-    /// `BLESS_SMALL_FAMILIES=1`.
+    /// **The seven small families' advertised contract - names and input
+    /// schemas - is byte-identical across their move out of this crate.**
+    /// Five of them moved into `forge-tools`, `forge-browser`,
+    /// `forge-terminal` and `forge-system-one`; `review` and `voice` stay in
+    /// the workspace, so the pin also proves they did not move. A move that
+    /// reshapes a tool's name or input schema changes what every session is
+    /// told even though no call behaves differently, so the golden holds
+    /// exactly that structured contract. Tool prose is guarded by the
+    /// per-family token tests, not the golden: a rule-preserving description
+    /// reword leaves this pin green. Regenerate the golden only for a
+    /// deliberate name or schema change, with `BLESS_SMALL_FAMILIES=1`.
     #[tokio::test]
     async fn the_small_families_advertise_the_pinned_catalogue() {
         fn is_small_family(name: &str) -> bool {
@@ -1122,6 +1061,12 @@ mod tests {
                 .iter()
                 .filter(|entry| entry["name"].as_str().is_some_and(is_small_family))
                 .cloned()
+                .map(|mut entry| {
+                    if let Some(object) = entry.as_object_mut() {
+                        let _ = object.remove("description");
+                    }
+                    entry
+                })
                 .collect();
             tools.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
             surface.insert(format!("{kind:?}").to_lowercase(), serde_json::Value::Array(tools));
@@ -1149,41 +1094,28 @@ mod tests {
         assert_eq!(
             rendered,
             golden.trim_end(),
-            "the small families' advertised surface changed; if that is intended, regenerate with \
-             BLESS_SMALL_FAMILIES=1",
+            "the small families' advertised names or input schemas changed; if that is intended, \
+             regenerate with BLESS_SMALL_FAMILIES=1",
         );
     }
 
-    /// The orchestrator's attestation door is orchestrator-only (#2423/B): a thread is not
-    /// offered the verb at all, and an orchestrator is.
+    /// The orchestrator-only task verbs (`tasks__approve` attestation and
+    /// `tasks__raise` re-raise doors, #2423/B): a thread is not offered them
+    /// at all, and an orchestrator is.
     #[test]
     fn tasks_approve_registers_for_an_orchestrator_only() {
         let orchestrator = registered_names(SessionKind::Orchestrator);
         let thread = registered_names(SessionKind::Thread);
-        assert!(
-            orchestrator.contains(&"tasks__approve".to_owned()),
-            "an orchestrator misses the door: {orchestrator:?}"
-        );
-        assert!(
-            !thread.contains(&"tasks__approve".to_owned()),
-            "a thread is offered the orchestrator's door: {thread:?}",
-        );
-    }
-
-    /// The orchestrator's re-raise door is orchestrator-only: a thread is not
-    /// offered the verb at all, and an orchestrator is.
-    #[test]
-    fn tasks_raise_registers_for_an_orchestrator_only() {
-        let orchestrator = registered_names(SessionKind::Orchestrator);
-        let thread = registered_names(SessionKind::Thread);
-        assert!(
-            orchestrator.contains(&"tasks__raise".to_owned()),
-            "an orchestrator misses the door: {orchestrator:?}"
-        );
-        assert!(
-            !thread.contains(&"tasks__raise".to_owned()),
-            "a thread is offered the orchestrator's door: {thread:?}",
-        );
+        for verb in ["tasks__approve", "tasks__raise"] {
+            assert!(
+                orchestrator.contains(&verb.to_owned()),
+                "an orchestrator misses {verb}: {orchestrator:?}",
+            );
+            assert!(
+                !thread.contains(&verb.to_owned()),
+                "a thread is offered the orchestrator's {verb}: {thread:?}",
+            );
+        }
     }
 
     /// The injection gate: without a configured `[systemone]` the decision
@@ -1475,7 +1407,8 @@ mod tests {
 
     /// The config gate reaches the EFFECTIVE set - what the build injects
     /// and what the prompt composer sees - so a selected-but-disabled
-    /// systemone reads as withheld on both.
+    /// systemone, `[tts]` off and an absent `[vault]` each read as withheld
+    /// on both, and a disabled systemone still produces its withheld line.
     #[test]
     fn the_config_gate_reaches_the_effective_set() {
         let selected = vec!["systemone".to_owned(), "tasks".to_owned()];
@@ -1488,65 +1421,61 @@ mod tests {
             [McpFamily::Review, McpFamily::Tasks].into_iter().collect(),
             "a disabled [systemone] cannot be part of the effective set",
         );
+        for (systemone, tts, vault, family, marker, why) in [
+            (
+                false,
+                true,
+                true,
+                McpFamily::Systemone,
+                "systemone__",
+                "systemone is the only family this gate removes",
+            ),
+            (
+                true,
+                false,
+                true,
+                McpFamily::Voice,
+                "voice__",
+                "voice is the only family this gate removes",
+            ),
+            (
+                true,
+                true,
+                false,
+                McpFamily::Vault,
+                "vault__",
+                "vault is the only family this gate removes",
+            ),
+        ] {
+            let effective = effective_mcp_families(None, systemone, tts, vault);
+            assert!(!effective.contains(&family), "{why}: {effective:?}");
+            assert_eq!(effective.len(), McpFamily::ALL.len() - 1, "{why}");
+            assert!(
+                withheld_family_lines(&effective).iter().any(|line| line.contains(marker)),
+                "the prompt says the family is absent: {marker}",
+            );
+        }
 
-        let all_without_config = effective_mcp_families(None, false, true, true);
-        assert!(!all_without_config.contains(&McpFamily::Systemone));
-        assert_eq!(
-            all_without_config.len(),
-            McpFamily::ALL.len() - 1,
-            "systemone is the only family this gate removes",
-        );
-    }
-
-    /// `[tts]` off removes the voice family from the effective set too, so
-    /// the prompt's withheld line and the tools agree.
-    #[test]
-    fn a_disabled_tts_removes_voice_from_the_effective_set() {
-        let all_without_voice = effective_mcp_families(None, true, false, true);
-        assert!(!all_without_voice.contains(&McpFamily::Voice));
-        assert_eq!(
-            all_without_voice.len(),
-            McpFamily::ALL.len() - 1,
-            "voice is the only family this gate removes",
-        );
-        assert!(
-            withheld_family_lines(&all_without_voice).iter().any(|line| line.contains("voice__")),
-            "the prompt says the family is absent",
-        );
-    }
-
-    /// `[vault]` absent removes the vault family from the effective set too,
-    /// so the tools and the thread's prompt agree on the double gate.
-    #[test]
-    fn an_absent_vault_removes_it_from_the_effective_set() {
-        let all_without_vault = effective_mcp_families(None, true, true, false);
-        assert!(!all_without_vault.contains(&McpFamily::Vault));
-        assert_eq!(
-            all_without_vault.len(),
-            McpFamily::ALL.len() - 1,
-            "vault is the only family this gate removes",
-        );
-        assert!(
-            withheld_family_lines(&all_without_vault).iter().any(|line| line.contains("vault__")),
-            "the prompt says the family is absent",
-        );
-    }
-
-    /// The config gate reaches the COMPOSER too: a selected-but-disabled
-    /// systemone produces its withheld line, which is what the spawn
-    /// description promises a thread it was not given.
-    #[test]
-    fn a_disabled_systemone_still_produces_its_withheld_line() {
-        let selected = vec!["systemone".to_owned()];
         let line = "This session has no `systemone__*` decision tools. When a decision is material and not obvious, route it to your orchestrator instead of guessing.";
+        let selected_systemone = vec!["systemone".to_owned()];
         assert!(
-            !withheld_family_lines(&effective_mcp_families(Some(&selected), true, true, true))
-                .contains(&line),
+            !withheld_family_lines(&effective_mcp_families(
+                Some(&selected_systemone),
+                true,
+                true,
+                true,
+            ))
+            .contains(&line),
             "with the section on, the family is present and gets no line",
         );
         assert!(
-            withheld_family_lines(&effective_mcp_families(Some(&selected), false, true, true))
-                .contains(&line),
+            withheld_family_lines(&effective_mcp_families(
+                Some(&selected_systemone),
+                false,
+                true,
+                true,
+            ))
+            .contains(&line),
             "[systemone] off is withheld for the thread's prompt as well as its tools",
         );
     }

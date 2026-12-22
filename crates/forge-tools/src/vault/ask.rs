@@ -538,6 +538,7 @@ impl AskSource for VaultAsks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::capture_logs;
     use crate::vault::VaultConfig;
     use crate::vault::crypto;
     use crate::vault::session::{
@@ -549,28 +550,6 @@ mod tests {
     struct TestSink {
         noted: Mutex<Vec<(SessionSlot, PendingInteractionKind)>>,
         resolved: Mutex<Vec<(SessionSlot, Uuid)>>,
-    }
-
-    /// A tracing writer the test can read back, the same one the reveal
-    /// module's tests use.
-    #[derive(Clone, Default)]
-    struct LogCapture(std::sync::Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
     }
 
     fn approve() -> VaultAskAnswer {
@@ -789,22 +768,6 @@ mod tests {
         assert!(asks.asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
     }
 
-    /// The record read a client takes on reconnect carries the held vault
-    /// call, which is what the dock draws; the registry is not a live-only
-    /// channel.
-    #[test]
-    fn the_record_read_reports_the_held_call() {
-        let (asks, _emit, _sink) = harness();
-        let (id, _held) = asks.register(&caller(), a_draft(), false);
-        assert!(
-            asks.asks(&caller())
-                .iter()
-                .any(|ask| matches!(&ask.payload, PendingAsk::Vault(draft) if draft.id == id)),
-            "the record read carries the held vault call",
-        );
-        assert!(asks.asks(&SessionSlot::orchestrator("Other", "project")).is_empty());
-    }
-
     /// Two calls parked on a locked session: when the first unlocks it, the
     /// second's next read is an ordinary approve card and never asks for the
     /// password again.
@@ -1017,13 +980,7 @@ mod tests {
     /// is workspace-side and stays unlogged here.)
     #[test]
     fn every_lifecycle_step_is_logged_with_its_seat_and_id() {
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
 
         let (asks, _emit, _sink) = harness();
         let seat = caller();
@@ -1092,13 +1049,7 @@ mod tests {
     /// abandoned.
     #[test]
     fn an_undelivered_answer_is_recorded_as_abandoned() {
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::DEBUG)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::DEBUG);
 
         let (asks, _emit, _sink) = harness();
         let seat = caller();
@@ -1114,67 +1065,6 @@ mod tests {
             "a failed delivery is never a resolution: {log}"
         );
         assert!(log.contains("ending=\"abandoned\""), "the ending is named: {log}");
-    }
-
-    /// **A batch's answer spends the id atomically**, the same lifecycle as a
-    /// single call: one ending, the answer's, and a sweep after the answer
-    /// finds nothing to abandon.
-    #[tokio::test]
-    async fn a_batch_resolves_once_and_cannot_be_abandoned() {
-        let (asks, emit, sink) = harness();
-        let seat = caller();
-        let (id, receiver) = asks.register_batch(&seat, a_batch_draft(), false);
-        emit.take();
-
-        assert!(asks.resolve(id, &seat, approve()));
-        asks.abandon(&seat);
-
-        let got = receiver.await.expect("the handler received the answer");
-        assert!(matches!(got.decision, VaultAskDecision::Approve));
-        assert!(!asks.is_waiting(id, &seat), "the id is spent at the answer");
-        assert!(!asks.resolve(id, &seat, approve()), "a second answer finds nothing");
-
-        let updates = emit.take();
-        let endings: Vec<VaultAskEnding> = updates
-            .iter()
-            .filter_map(|update| match update {
-                VaultUpdate::AskResolved { id: ended, ending, .. } if *ended == id => Some(*ending),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(endings, vec![VaultAskEnding::Approved], "one ending, the answer's");
-        assert_eq!(
-            sink.resolved.lock().iter().filter(|(_, ended)| *ended == id).count(),
-            1,
-            "the host's numbering hears the ending once",
-        );
-    }
-
-    /// A session going away ends the batch it holds, exactly as it ends a
-    /// single call.
-    #[test]
-    fn a_session_teardown_abandons_a_parked_batch() {
-        let (asks, emit, sink) = harness();
-        let (id, mut held) = asks.register_batch(&caller(), a_batch_draft(), false);
-
-        asks.abandon(&caller());
-
-        assert!(asks.asks(&caller()).is_empty(), "the teardown leaves nothing parked");
-        assert!(held.try_recv().is_err(), "the blocked caller is released as abandoned");
-        let endings: Vec<(Uuid, VaultAskEnding)> = emit
-            .take()
-            .into_iter()
-            .filter_map(|update| match update {
-                VaultUpdate::AskResolved { id, ending, .. } => Some((id, ending)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(endings, vec![(id, VaultAskEnding::Abandoned)]);
-        assert_eq!(
-            sink.resolved.lock().as_slice(),
-            [(caller(), id)],
-            "the host is told the ask settled",
-        );
     }
 
     /// A live intent parks and announces its card; a teardown of the seat

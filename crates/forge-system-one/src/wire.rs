@@ -326,24 +326,19 @@ mod tests {
     }
 
     #[test]
-    fn noul_in_range_validates() {
-        assert_eq!(validate_answer(&noul_question(), &Answer::Noul { noul: 0.83 }), Ok(()));
-    }
-
-    #[test]
-    fn noul_out_of_range_is_refused() {
-        assert_eq!(
-            validate_answer(&noul_question(), &Answer::Noul { noul: 1.5 }),
-            Err("noul 1.5 outside 0..=1".to_owned())
-        );
-    }
-
-    #[test]
-    fn noul_nan_is_refused() {
-        assert_eq!(
-            validate_answer(&noul_question(), &Answer::Noul { noul: f64::NAN }),
-            Err("noul NaN outside 0..=1".to_owned())
-        );
+    fn noul_validates_its_range() {
+        let cases = [
+            (0.83, Ok(())),
+            (1.5, Err("noul 1.5 outside 0..=1".to_owned())),
+            (f64::NAN, Err("noul NaN outside 0..=1".to_owned())),
+        ];
+        for (noul, expected) in cases {
+            assert_eq!(
+                validate_answer(&noul_question(), &Answer::Noul { noul }),
+                expected,
+                "noul {noul}",
+            );
+        }
     }
 
     #[test]

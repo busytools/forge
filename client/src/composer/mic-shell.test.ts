@@ -219,9 +219,8 @@ describe('the hold', () => {
       shell.invoked,
       'the hold is the shell opening the device and keeping it, before any take',
     ).toMatchObject([{ command: 'client_mic_hold', args: { device: 'coreaudio:one' } }]);
-  });
 
-  it('holds the system default when the pick is cleared', async () => {
+    shell.invoked.length = 0;
     await holdShellMic(null, false);
     expect(
       shell.invoked[0]?.args,

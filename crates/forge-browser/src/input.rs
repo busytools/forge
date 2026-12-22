@@ -549,22 +549,50 @@ mod tests {
     /// document heard nothing while a focused field typed fine (#2991). A
     /// keyDown with `text` both types the character and fires the keydown a
     /// typed key owes.
+    ///
+    /// **Punctuation and pasted single characters take the same path**: `+`
+    /// takes Shift+= on a US keyboard, so a guarded field that reads
+    /// `keyCode` gets Equal and its virtual key; a one-character paste carries
+    /// its case on the text, not the key table; and a `Key` event carries no
+    /// text, so it fires the key and inserts nothing.
     #[test]
     fn a_typed_character_is_a_press_and_release() {
-        let route = route(&BrowserInputEvent::Text { text: "1".to_owned() }, 1);
-        let Route::PageSeq(method, params) = route else {
-            panic!("a typed character is a pair of key events: {route:?}");
+        for (text, code, key_code) in [("1", "Digit1", 49), ("+", "Equal", 187), ("a", "KeyA", 65)]
+        {
+            let route = route(&BrowserInputEvent::Text { text: text.to_owned() }, 1);
+            let Route::PageSeq(method, params) = route else {
+                panic!("{text:?} is a pair of key events: {route:?}");
+            };
+            assert_eq!(method, "Input.dispatchKeyEvent", "{text:?}");
+            assert_eq!(params.len(), 2, "{text:?}: a press and its release");
+            assert_eq!(params[0]["type"], "keyDown", "{text:?}");
+            assert_eq!(params[0]["key"], text, "{text:?}: case rides the text, not the key table");
+            assert_eq!(
+                params[0]["text"], text,
+                "{text:?}: the press carries the character the person typed",
+            );
+            assert_eq!(params[0]["code"], code, "{text:?}");
+            assert_eq!(params[0]["windowsVirtualKeyCode"], key_code, "{text:?}");
+            assert_eq!(params[1]["type"], "keyUp", "{text:?}");
+            assert_eq!(params[1]["key"], text, "{text:?}: the release carries the same key");
+            assert!(params[1].get("text").is_none(), "{text:?}: the release inserts nothing");
+        }
+
+        let key = route(
+            &BrowserInputEvent::Key {
+                down: true,
+                key: "+".to_owned(),
+                code: "Equal".to_owned(),
+                windows_vk: 187,
+                modifiers: InputModifiers::default(),
+            },
+            1,
+        );
+        let Route::Page(method, params) = key else {
+            panic!("a key is one page command: {key:?}");
         };
         assert_eq!(method, "Input.dispatchKeyEvent");
-        assert_eq!(params.len(), 2, "a press and its release");
-        assert_eq!(params[0]["type"], "keyDown");
-        assert_eq!(params[0]["key"], "1");
-        assert_eq!(params[0]["text"], "1", "the press carries the character the person typed");
-        assert_eq!(params[0]["code"], "Digit1");
-        assert_eq!(params[0]["windowsVirtualKeyCode"], 49);
-        assert_eq!(params[1]["type"], "keyUp");
-        assert_eq!(params[1]["key"], "1");
-        assert!(params[1].get("text").is_none(), "the release inserts nothing");
+        assert!(params.get("text").is_none(), "a Key event inserts nothing");
     }
 
     /// **Text that is not one printable ASCII character is an insertion.**
@@ -582,72 +610,6 @@ mod tests {
             assert_eq!(method, "Input.insertText");
             assert_eq!(params["text"], text);
         }
-    }
-
-    /// **Punctuation carries the physical key it sits on.** A guarded field
-    /// reads `keyCode` and drops the DOM's control value 0, so `+` takes
-    /// Shift+= on a US keyboard: Equal's code and virtual key, and its own
-    /// text.
-    #[test]
-    fn punctuation_carries_its_physical_key() {
-        let route = route(&BrowserInputEvent::Text { text: "+".to_owned() }, 1);
-        let Route::PageSeq(method, params) = route else {
-            panic!("punctuation is a pair of key events: {route:?}");
-        };
-        assert_eq!(method, "Input.dispatchKeyEvent");
-        assert_eq!(params[0]["key"], "+");
-        assert_eq!(params[0]["text"], "+");
-        assert_eq!(params[0]["code"], "Equal");
-        assert_eq!(params[0]["windowsVirtualKeyCode"], 187);
-    }
-
-    /// **A one-character ASCII paste is a keystroke on this wire.** The text
-    /// event carries no provenance, so the server cannot tell a paste from a
-    /// typed character; the split is the character, not where it came from.
-    #[test]
-    fn a_one_character_paste_takes_the_same_path_as_a_keystroke() {
-        let pasted = route(&BrowserInputEvent::Text { text: "a".to_owned() }, 1);
-        let Route::PageSeq(method, params) = pasted else {
-            panic!("a one-character paste is a pair of key events: {pasted:?}");
-        };
-        assert_eq!(method, "Input.dispatchKeyEvent");
-        assert_eq!(params[0]["key"], "a", "case rides the text, not the key table");
-        assert_eq!(params[0]["text"], "a", "the press carries the case the person typed");
-        assert_eq!(params[0]["code"], "KeyA");
-        assert_eq!(params[0]["windowsVirtualKeyCode"], 65);
-        assert_eq!(params[1]["key"], "a", "the release carries the same key");
-    }
-
-    /// **The two variants that can carry a character reach the page
-    /// differently.** `Text` for a single printable ASCII character goes as a
-    /// keyDown carrying its text, so it types and fires keydown; `Key` carries
-    /// no text, so it fires the key and inserts nothing. A sender must not
-    /// switch a printable character to `Key` or it stops typing.
-    #[test]
-    fn a_text_character_types_and_a_key_event_does_not() {
-        let text = route(&BrowserInputEvent::Text { text: "+".to_owned() }, 1);
-        let Route::PageSeq(method, params) = text else {
-            panic!("a typed character is a pair of key events: {text:?}");
-        };
-        assert_eq!(method, "Input.dispatchKeyEvent");
-        assert_eq!(params[0]["text"], "+", "the press carries text, so it types");
-        assert_eq!(params[0]["windowsVirtualKeyCode"], 187);
-
-        let key = route(
-            &BrowserInputEvent::Key {
-                down: true,
-                key: "+".to_owned(),
-                code: "Equal".to_owned(),
-                windows_vk: 187,
-                modifiers: InputModifiers::default(),
-            },
-            1,
-        );
-        let Route::Page(method, params) = key else {
-            panic!("a key is one page command: {key:?}");
-        };
-        assert_eq!(method, "Input.dispatchKeyEvent");
-        assert!(params.get("text").is_none(), "a Key event inserts nothing");
     }
 
     /// **A character names its key where the standard layout has one.** A

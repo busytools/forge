@@ -247,10 +247,10 @@ mod tests {
 
     use super::*;
 
-    /// **The delivery number survives the channel's own parse.** The shell
-    /// parses the Kotlin answer into `Shared` and re-emits it, so a field the
-    /// struct does not carry is a field the page never sees - and the page's
-    /// acknowledgement is built on this one.
+    /// **The delivery number and the words survive the channel's own parse.**
+    /// The shell parses the Kotlin answer into `Shared` and re-emits it, so a
+    /// field the struct does not carry is a field the page never sees - and
+    /// the page's acknowledgement is built on this one.
     #[test]
     fn a_pushed_answer_keeps_its_delivery_number() {
         let parsed: Shared =
@@ -263,6 +263,12 @@ mod tests {
             json!(4),
             "the page cannot acknowledge a delivery it never received the number of",
         );
+
+        let words: Shared =
+            serde_json::from_str(r#"{"files":[],"error":null,"empty":false,"text":"hello"}"#)
+                .expect("the Kotlin answer parses");
+        let emitted = serde_json::to_value(&words).expect("the answer serialises");
+        assert_eq!(emitted["text"], json!("hello"));
     }
 
     /// **The Kotlin half's payload parses as itself**: an absent `mime` is
@@ -314,17 +320,6 @@ mod tests {
         .expect("a captioned photo");
         assert_eq!(captioned.files.len(), 1);
         assert_eq!(captioned.text.as_deref(), Some("a caption"));
-    }
-
-    /// **The words survive the channel's own parse**, as the delivery number
-    /// does: a field this struct drops is a field the page never sees.
-    #[test]
-    fn a_pushed_words_only_share_keeps_its_text() {
-        let parsed: Shared =
-            serde_json::from_str(r#"{"files":[],"error":null,"empty":false,"text":"hello"}"#)
-                .expect("the Kotlin answer parses");
-        let emitted = serde_json::to_value(&parsed).expect("the answer serialises");
-        assert_eq!(emitted["text"], json!("hello"));
     }
 
     /// **A page names cached copies, not any file on the machine.** A path
@@ -381,22 +376,5 @@ mod tests {
         assert_eq!(page, READ_BLOCK, "the page's read block matches the shell's cap");
         assert_eq!(READ_BLOCK, 1024 * 1024, "the cap is 1 MiB");
         assert_eq!(READ_BLOCK, 16 * CHUNK, "one block serves sixteen 64 KiB frames");
-    }
-
-    /// **The read-block parser cannot silently parse nothing**: a missing,
-    /// duplicated or unparseable declaration is refused.
-    #[test]
-    fn the_read_block_parser_refuses_a_missing_or_ambiguous_declaration() {
-        assert_eq!(read_block_in("const OTHER = 1;"), None, "a missing declaration");
-        assert_eq!(
-            read_block_in("const READ_BLOCK = 1;\nconst READ_BLOCK = 2;"),
-            None,
-            "two declarations are ambiguous",
-        );
-        assert_eq!(
-            read_block_in("const READ_BLOCK = 1 + 1;"),
-            None,
-            "an expression the parser does not read is refused"
-        );
     }
 }

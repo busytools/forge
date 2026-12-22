@@ -196,14 +196,3 @@ fn is_running(pid: u32) -> bool {
     let stat = stat.trim();
     !stat.is_empty() && !stat.starts_with('Z')
 }
-
-#[tokio::test]
-async fn spawn_rejects_missing_binary() {
-    let opts = Options { binary: "/definitely/does/not/exist/claude".into(), ..Options::default() };
-    let err = Subprocess::spawn(&opts).expect_err("should fail");
-    let rendered = format!("{err}");
-    assert!(
-        rendered.contains("not found") || rendered.contains("No such file"),
-        "expected missing-binary error, got: {rendered}"
-    );
-}

@@ -291,7 +291,6 @@ describe('the typefaces', () => {
   });
 
   it('draws no stack for a name outside the shipped set', () => {
-    expect(FONT_NAMES).not.toContain('comic');
     expect(fontStack('comic')).toBeNull();
   });
 

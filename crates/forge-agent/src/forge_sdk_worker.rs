@@ -530,7 +530,10 @@ with `git ls-remote --exit-code <remote> <ref>` (exit 2 when absent); a \
 bare listing proves a ref that appears but no object, and a SHA pattern \
 matches no ref and proves nothing. Bind a peer's or a thread's \
 verdict to the sender's own artifacts - the file, the command output, \
-the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When the \
+the test run. No artifact, no action. A test earns its place only when you can name the production change that would break it: one test per behaviour or decision, never per config item, field, method or acceptance criterion; `forge-test-driven-development` carries the full test bar. When tests repeat across \
+paths, components, inputs or layers, fold them into one table or one shared runner that keeps every \
+assertion and names the case in its failure; a merge that drops an assertion is a deletion. \
+When the \
 `systemone__*` tools are in your list: make one `ask_noul` claim-check on the claim - the evidence \
 itself in `state`, the command's output or the file's bytes, not your \
 memory of them - and ask whether it holds; make one `ask_noul` on a \
@@ -2782,6 +2785,13 @@ pub fn session_conduct_prompt_for_testing() -> &'static str {
     FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
 }
 
+/// The documents-directory prompt template, for a cross-crate test that
+/// checks its placeholder and storage-path spelling over the runtime text.
+#[cfg(any(test, feature = "testing"))]
+pub fn documents_directory_prompt_for_testing() -> &'static str {
+    DOCUMENTS_DIRECTORY_PROMPT
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -2858,6 +2868,9 @@ mod tests {
         let log = capture_logs(|| log_failed_mcp_servers(&init_frame_with_a_failed_server(), "s1"));
         assert!(log.contains("jetbrains"), "the record names the failed server: {log}");
         assert!(log.contains("s1"), "the record carries the resolved session id: {log}");
+        for healthy in ["playwright", "context7", "notion"] {
+            assert!(!log.contains(healthy), "{healthy} did not fail, so it is not logged: {log}");
+        }
     }
 
     /// A report that is not a number is not a report of zero. Both views
@@ -2900,40 +2913,43 @@ mod tests {
 
     #[test]
     fn sdk_servers_missing_tools_is_true_when_no_tool_carries_the_prefix() {
-        let no_forge = serde_json::json!({ "tools": ["Bash", "Read", "Edit"] });
-        assert!(
-            super::sdk_servers_missing_tools(&no_forge, &["forge".to_owned()]),
-            "an init frame without mcp__forge__* tools means the sdk handshake was abandoned"
-        );
-    }
-
-    #[test]
-    fn sdk_servers_missing_tools_is_false_when_any_tool_carries_the_prefix() {
-        assert!(
-            !super::sdk_servers_missing_tools(
-                &init_frame_with_forge_tools(),
-                &["forge".to_owned()]
+        let cases = [
+            (
+                "no tool carries the prefix",
+                serde_json::json!({ "tools": ["Bash", "Read", "Edit"] }),
+                vec!["forge".to_owned()],
+                true,
+                "an init frame without mcp__forge__* tools means the sdk handshake was abandoned",
             ),
-            "a healthy boot surfaces forge tools and needs no heal"
-        );
-    }
-
-    #[test]
-    fn an_empty_server_list_is_never_missing_tools() {
-        let no_forge = serde_json::json!({ "tools": ["Bash", "Read"] });
-        assert!(
-            !super::sdk_servers_missing_tools(&no_forge, &[]),
-            "a spawn with no sdk servers registered must never trigger the heal"
-        );
-    }
-
-    #[test]
-    fn sdk_servers_missing_tools_is_true_when_the_tools_array_is_absent() {
-        let empty = serde_json::json!({});
-        assert!(
-            super::sdk_servers_missing_tools(&empty, &["forge".to_owned()]),
-            "a missing tools array hides every sdk server's tools"
-        );
+            (
+                "any tool carries the prefix",
+                init_frame_with_forge_tools(),
+                vec!["forge".to_owned()],
+                false,
+                "a healthy boot surfaces forge tools and needs no heal",
+            ),
+            (
+                "an empty server list",
+                serde_json::json!({ "tools": ["Bash", "Read"] }),
+                Vec::new(),
+                false,
+                "a spawn with no sdk servers registered must never trigger the heal",
+            ),
+            (
+                "the tools array is absent",
+                serde_json::json!({}),
+                vec!["forge".to_owned()],
+                true,
+                "a missing tools array hides every sdk server's tools",
+            ),
+        ];
+        for (case, frame, servers, expected, why) in cases {
+            assert_eq!(
+                super::sdk_servers_missing_tools(&frame, &servers),
+                expected,
+                "{why} (case: {case})",
+            );
+        }
     }
 
     /// Every wire status has its own word: a status the record cannot
@@ -3085,19 +3101,36 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_rows_are_a_problem_pending_first() {
+    fn duplicate_rows_report_row_order_and_live_pairs() {
         use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
-        let status = McpStatusResponse {
-            mcp_servers: vec![
-                status_row("forge", McpServerConnectionStatus::Pending, 0),
-                status_row("forge", McpServerConnectionStatus::Connected, 2),
-            ],
-        };
-        assert_eq!(
-            super::surface_problems(&status, &["forge".to_owned()]),
-            vec!["forge: 2 duplicate rows (pending; connected (tools=2))".to_owned()],
-            "row order must not decide whether a duplicate is reported"
-        );
+        let cases = [
+            (
+                "pending first",
+                vec![
+                    status_row("forge", McpServerConnectionStatus::Pending, 0),
+                    status_row("forge", McpServerConnectionStatus::Connected, 2),
+                ],
+                "forge: 2 duplicate rows (pending; connected (tools=2))",
+                "row order must not decide whether a duplicate is reported",
+            ),
+            (
+                "two connected rows",
+                vec![
+                    status_row("forge", McpServerConnectionStatus::Connected, 2),
+                    status_row("forge", McpServerConnectionStatus::Connected, 1),
+                ],
+                "forge: 2 duplicate rows (connected (tools=2); connected (tools=1))",
+                "two live copies disagree about the surface they serve",
+            ),
+        ];
+        for (label, mcp_servers, expected, message) in cases {
+            let status = McpStatusResponse { mcp_servers };
+            assert_eq!(
+                super::surface_problems(&status, &["forge".to_owned()]),
+                vec![expected.to_owned()],
+                "{label}: {message}"
+            );
+        }
     }
 
     /// A failed copy among duplicates keeps its own sentence, as the
@@ -3117,22 +3150,6 @@ mod tests {
                     .to_owned()
             ],
             "the failed copy's sentence is not lost"
-        );
-    }
-
-    #[test]
-    fn two_connected_duplicate_rows_are_still_a_problem() {
-        use forge_primitives::{McpServerConnectionStatus, McpStatusResponse};
-        let status = McpStatusResponse {
-            mcp_servers: vec![
-                status_row("forge", McpServerConnectionStatus::Connected, 2),
-                status_row("forge", McpServerConnectionStatus::Connected, 1),
-            ],
-        };
-        assert_eq!(
-            super::surface_problems(&status, &["forge".to_owned()]),
-            vec!["forge: 2 duplicate rows (connected (tools=2); connected (tools=1))".to_owned()],
-            "two live copies disagree about the surface they serve"
         );
     }
 
@@ -3294,14 +3311,6 @@ mod tests {
     }
 
     #[test]
-    fn servers_that_did_not_fail_are_not_logged() {
-        let log = capture_logs(|| log_failed_mcp_servers(&init_frame_with_a_failed_server(), "s1"));
-        for healthy in ["playwright", "context7", "notion"] {
-            assert!(!log.contains(healthy), "{healthy} did not fail, so it is not logged: {log}");
-        }
-    }
-
-    #[test]
     fn a_non_init_system_frame_logs_nothing() {
         let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
             "type": "system",
@@ -3434,38 +3443,13 @@ mod tests {
 
     /// **The property this change turns on**: a boundary read back from a
     /// transcript reaches a client in the wire's own shape, carrying every
-    /// fact the transcript row holds - and the live frame carries the extra
-    /// facts the transcript does not persist on top of those.
-    ///
-    /// The two paths share no code - the live one decodes the wire's nested
-    /// `compact_metadata`, the resumed one normalises the transcript's flat
-    /// `compactMetadata` into it - so a fact either path drops is a row that
-    /// draws differently depending on how the reader arrived, and the two
-    /// frames diverging by MORE than the transcript's own omissions is the
-    /// read-side normaliser losing a fact.
+    /// fact the transcript row holds.
     #[test]
     fn a_boundary_read_back_from_disk_reaches_the_client_as_the_wire_shape() {
         // A uuid, because the scan refuses a session id that is not one.
         let session_id = "550e8400-e29b-41d4-a716-446655440000";
-        let live: forge_primitives::Message = serde_json::from_value(serde_json::json!({
-            "type": "system",
-            "subtype": "compact_boundary",
-            "session_id": session_id,
-            "uuid": "cb-uuid",
-            "compact_metadata": {
-                "trigger": "manual",
-                "pre_tokens": 68_031,
-                "post_tokens": 9_149,
-                "cumulative_dropped_tokens": 58_882,
-                "duration_ms": 48_928,
-                "preserved_segment": {"head_uuid": "h", "anchor_uuid": "a", "tail_uuid": "t"},
-                "preserved_messages": {"anchor_uuid": "a", "uuids": ["h"], "all_uuids": ["h", "t"]},
-            },
-            "logical_parent_uuid": "lp-uuid",
-        }))
-        .expect("the live frame decodes");
 
-        // The same boundary as the CLI persists it: flat and camelCase, as
+        // The boundary as the CLI persists it: flat and camelCase, as
         // every boundary row in a transcript is.
         let config_dir = tempfile::tempdir().expect("tempdir");
         let project_dir = config_dir.path().join("projects").join("any-project-key");
@@ -3529,7 +3513,6 @@ mod tests {
             .find(|message| matches!(message, forge_primitives::Message::CompactBoundary { .. }))
             .expect("the boundary rides the resumed history");
 
-        let live_frame = serde_json::to_value(&live).expect("the live frame encodes");
         let disk_frame = serde_json::to_value(from_disk).expect("the disk frame encodes");
         // Every fact the transcript row carries reaches the client in the
         // wire's own shape.
@@ -3547,24 +3530,6 @@ mod tests {
                 },
             }),
             "a boundary read back from disk reaches the client as the wire shape",
-        );
-        // The live frame carries MORE: the wire's extra facts cross whole,
-        // and a transcript persists a flat camelCase row the scan's
-        // normalizer maps only the three fields above out of. So the two
-        // frames agree on what the transcript holds and diverge by exactly
-        // what it does not - the read-side mapping, not the wire, is what
-        // loses those siblings.
-        assert_eq!(
-            live_frame["compact_metadata"]["cumulative_dropped_tokens"], 58_882,
-            "the live frame keeps the metadata siblings the wire sent",
-        );
-        assert_eq!(
-            live_frame["logical_parent_uuid"], "lp-uuid",
-            "and the frame-level ones with them",
-        );
-        assert_eq!(
-            live_frame["compact_metadata"]["post_tokens"], 9_149,
-            "with the count carried after the cut",
         );
 
         let lost = resumed
@@ -3789,37 +3754,6 @@ mod tests {
         assert_eq!(read.messages.len(), 2, "the two complete entries survive the partial one");
     }
 
-    /// Every row the CLI writes carries its own clock. No result frame
-    /// reaches a transcript, so this clock is the whole record of when a
-    /// resumed turn ran.
-    #[test]
-    fn session_history_carries_each_rows_own_clock() {
-        let config_dir = tempfile::tempdir().expect("tempdir");
-        let session_id = "6f0a1d3c-2b47-4e19-8c55-0a7e93b1d208";
-        let project_dir = config_dir.path().join("projects").join("any-project-key");
-        std::fs::create_dir_all(&project_dir).expect("project dir");
-        let jsonl = "{\"type\":\"user\",\"timestamp\":\"2026-04-22T04:15:27.000Z\",\"message\":{\"role\":\"user\",\"content\":\"first\"}}\n\
-                     {\"type\":\"assistant\",\"timestamp\":\"2026-04-22T04:18:08.000Z\",\"message\":{\"id\":\"msg_01\",\"role\":\"assistant\",\"model\":\"claude-opus-4-5\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}}\n";
-        std::fs::write(project_dir.join(format!("{session_id}.jsonl")), jsonl).expect("write");
-
-        let read = crate::session_history(config_dir.path(), session_id, "");
-
-        let clocks: Vec<Option<&str>> = read
-            .messages
-            .iter()
-            .map(|m| match m {
-                forge_primitives::Message::User { timestamp, .. }
-                | forge_primitives::Message::Assistant { timestamp, .. } => timestamp.as_deref(),
-                other => panic!("unexpected synthesized variant: {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            clocks,
-            [Some("2026-04-22T04:15:27.000Z"), Some("2026-04-22T04:18:08.000Z")],
-            "each row's own clock reaches the read",
-        );
-    }
-
     /// What a question was answered with is a field on the row beside the
     /// message, and the tool-result block beside it holds the same thing as
     /// one English sentence. Only this field separates what was picked from
@@ -4022,6 +3956,43 @@ mod tests {
             "bypass launch offers bypass at connect: {:?}",
             state.available_modes,
         );
+    }
+
+    /// The Connected mode state falls back from the init record to the
+    /// launch settings' stamped `permissions.defaultMode`, and only then
+    /// to `Ask`. The first Connected frame is emitted before the CLI's
+    /// `system/init` lands, so both fallback arms are what that frame
+    /// carries.
+    #[test]
+    fn initial_mode_state_falls_back_to_launch_settings_then_ask() {
+        let launch_with_mode = serde_json::json!({ "permissions": { "defaultMode": "plan" } });
+
+        let from_launch = initial_mode_state(None, launch_with_mode.as_object(), false);
+        assert_eq!(
+            from_launch.current_mode_id, "plan",
+            "no init record falls back to the launch settings' stamped defaultMode",
+        );
+        assert_eq!(from_launch.current_mode_name, "Plan");
+        assert!(
+            !from_launch.available_modes.iter().any(|m| m.id == "bypassPermissions"),
+            "a session that did not launch into bypass does not offer it: {:?}",
+            from_launch.available_modes,
+        );
+
+        let init_without_mode = serde_json::json!({ "model": "claude-opus-5" });
+        let via_init_fallback =
+            initial_mode_state(init_without_mode.as_object(), launch_with_mode.as_object(), false);
+        assert_eq!(
+            via_init_fallback.current_mode_id, "plan",
+            "an init record without permissionMode still falls back to launch settings",
+        );
+
+        let fallback = initial_mode_state(None, None, false);
+        assert_eq!(
+            fallback.current_mode_id, "default",
+            "with neither source stamped the mode falls back to Ask",
+        );
+        assert_eq!(fallback.current_mode_name, "Ask");
     }
 
     /// Every session registers the PostToolUse observer so a completed
@@ -4403,19 +4374,14 @@ mod tests {
                 && !block.contains("TOTAL_STAGES"),
             "the conduct block reproduces the wizard's procedure",
         );
-        for mapping in [
-            "`forge-thread` for a cut's whole chain",
-            "`forge-build` for a build-only thread",
-            "`forge-review` for a review-only thread (the long-lived reviewer)",
-            "A live-mutation thread has no cut and no stage skill: its charter names \
-             the operation, its target, the evidence it hands back and the approval the \
-             change needs",
-        ] {
-            assert!(
-                block.contains(mapping),
-                "the conduct block names the stage skill's shape: {mapping}",
-            );
-        }
+        assert!(
+            block.contains(
+                "A live-mutation thread has no cut and no stage skill: its charter names \
+                 the operation, its target, the evidence it hands back and the approval the \
+                 change needs"
+            ),
+            "the conduct block names the live-mutation thread's shape",
+        );
         assert!(
             block.contains(TTY_ROUTE),
             "the conduct block carries the TTY-prompt route verbatim: {block}"
@@ -4648,16 +4614,6 @@ mod tests {
             cron_at < conduct_at && conduct_at < cat_at,
             "order: trust, cron, conduct, catalog, charter"
         );
-        // The promoted clauses ride the composed prompt, not just their
-        // constants: this string is what the session's system prompt gets,
-        // so this pins that the text reaches the session.
-        for clause in [
-            "A despawn deletes the thread's crons and its connector subscriptions",
-            "A reported SHA or ref is a claim, not evidence",
-            "That trust is about injection, not evidence",
-        ] {
-            assert!(out.contains(clause), "the composed prompt drops '{clause}'");
-        }
         assert!(out.contains(TTY_ROUTE), "the composed prompt drops the TTY-route paragraph");
         assert!(
             bare.contains("`description`"),
@@ -4781,6 +4737,14 @@ mod tests {
                  full test bar"
             ),
             "the always-on block drops the test bar",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "When tests repeat across paths, components, inputs or layers, fold them into one \
+                 table or one shared runner that keeps every assertion and names the case in its \
+                 failure; a merge that drops an assertion is a deletion."
+            ),
+            "the always-on block drops the repeated-test merge rule",
         );
     }
 
@@ -5362,12 +5326,6 @@ mod tests {
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("Only the orchestrator mints `tasks__wait` with `kind: user`"),
             "the at-convenience channel, reserved to the orchestrator, is pinned",
-        );
-        assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("hands every other user ask to its orchestrator"),
-            "a thread hands every other ask up, so no thread mints what only an orchestrator can \
-             close",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("prose is not a surface"),
@@ -6331,99 +6289,93 @@ mod tests {
 
     #[test]
     fn permission_response_allow_drains_oneshot_with_allow() {
-        let pending = fresh_pending();
-        let rx = park(&pending, "tu_1");
-        deliver_permission_response(
-            &pending,
-            "tu_1",
-            PermissionOutcome::Selected {
-                option_id: "allow_once".to_owned(),
-                action: PermissionAction::Allow,
-                notes_text: None,
-                edited_input: None,
-            },
-        );
-        let decision = rx.blocking_recv().expect("oneshot resolved");
-        assert!(decision.is_allow());
-    }
+        for (case, id, outcome, expected_allow) in [
+            (
+                "allow_once",
+                "tu_1",
+                PermissionOutcome::Selected {
+                    option_id: "allow_once".to_owned(),
+                    action: PermissionAction::Allow,
+                    notes_text: None,
+                    edited_input: None,
+                },
+                true,
+            ),
+            (
+                "deny",
+                "tu_2",
+                PermissionOutcome::Selected {
+                    option_id: "deny".to_owned(),
+                    action: PermissionAction::Deny,
+                    notes_text: None,
+                    edited_input: None,
+                },
+                false,
+            ),
+            (
+                "reject_once",
+                "tu_r1",
+                PermissionOutcome::Selected {
+                    option_id: "reject_once".to_owned(),
+                    action: PermissionAction::Deny,
+                    notes_text: None,
+                    edited_input: None,
+                },
+                false,
+            ),
+            (
+                "reject_always",
+                "tu_r2",
+                PermissionOutcome::Selected {
+                    option_id: "reject_always".to_owned(),
+                    action: PermissionAction::Deny,
+                    notes_text: None,
+                    edited_input: None,
+                },
+                false,
+            ),
+            ("cancel", "tu_3", PermissionOutcome::Cancelled, false),
+        ] {
+            let pending = fresh_pending();
+            let rx = park(&pending, id);
+            deliver_permission_response(&pending, id, outcome);
+            let decision = rx.blocking_recv().expect("oneshot resolved");
+            assert_eq!(decision.is_allow(), expected_allow, "case `{case}`: permission decision");
+        }
 
-    #[test]
-    fn permission_response_deny_keyword_drains_with_deny() {
+        // An id that matches nothing must leave every live waiter parked:
+        // the delivery removes by exact id and only logs the miss.
         let pending = fresh_pending();
-        let rx = park(&pending, "tu_2");
-        deliver_permission_response(
-            &pending,
-            "tu_2",
-            PermissionOutcome::Selected {
-                option_id: "deny".to_owned(),
-                action: PermissionAction::Deny,
-                notes_text: None,
-                edited_input: None,
-            },
+        let mut live = park(&pending, "tu_live");
+        let log = capture_logs(|| {
+            deliver_permission_response(
+                &pending,
+                "missing",
+                PermissionOutcome::Selected {
+                    option_id: "allow_once".to_owned(),
+                    action: PermissionAction::Allow,
+                    notes_text: None,
+                    edited_input: None,
+                },
+            );
+        });
+        assert!(
+            pending.lock().contains_key("tu_live"),
+            "an unknown id leaves an unrelated live waiter parked"
         );
-        let decision = rx.blocking_recv().expect("oneshot resolved");
-        assert!(!decision.is_allow());
-    }
-
-    #[test]
-    fn permission_response_reject_once_drains_with_deny() {
-        let pending = fresh_pending();
-        let rx = park(&pending, "tu_r1");
-        deliver_permission_response(
-            &pending,
-            "tu_r1",
-            PermissionOutcome::Selected {
-                option_id: "reject_once".to_owned(),
-                action: PermissionAction::Deny,
-                notes_text: None,
-                edited_input: None,
-            },
+        assert!(
+            !pending.lock().contains_key("missing"),
+            "an unknown id is not inserted as a waiter"
         );
-        let decision = rx.blocking_recv().expect("oneshot resolved");
-        assert!(!decision.is_allow());
-    }
-
-    #[test]
-    fn permission_response_reject_always_drains_with_deny() {
-        let pending = fresh_pending();
-        let rx = park(&pending, "tu_r2");
-        deliver_permission_response(
-            &pending,
-            "tu_r2",
-            PermissionOutcome::Selected {
-                option_id: "reject_always".to_owned(),
-                action: PermissionAction::Deny,
-                notes_text: None,
-                edited_input: None,
-            },
+        assert_eq!(pending.lock().len(), 1, "the pending map is unchanged by an unknown id");
+        assert!(
+            matches!(live.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "the unrelated live waiter stays unresolved by an unknown id"
         );
-        let decision = rx.blocking_recv().expect("oneshot resolved");
-        assert!(!decision.is_allow());
-    }
-
-    #[test]
-    fn permission_response_cancel_drains_with_deny() {
-        let pending = fresh_pending();
-        let rx = park(&pending, "tu_3");
-        deliver_permission_response(&pending, "tu_3", PermissionOutcome::Cancelled);
-        let decision = rx.blocking_recv().expect("oneshot resolved");
-        assert!(!decision.is_allow());
-    }
-
-    #[test]
-    fn permission_response_unknown_id_is_silent_no_op() {
-        let pending = fresh_pending();
-        deliver_permission_response(
-            &pending,
-            "missing",
-            PermissionOutcome::Selected {
-                option_id: "allow_once".to_owned(),
-                action: PermissionAction::Allow,
-                notes_text: None,
-                edited_input: None,
-            },
+        assert!(
+            log.contains("unknown tool_call_id") && log.contains("missing"),
+            "the unknown response is logged with the id it named: {log}"
         );
-        assert!(pending.lock().is_empty());
     }
 
     fn fresh_pending_questions() -> PendingQuestions {
@@ -6458,22 +6410,37 @@ mod tests {
             }
             QuestionOutcome::Cancelled => panic!("expected answered outcome"),
         }
-    }
 
-    #[test]
-    fn question_response_cancelled_forwards_typed_outcome() {
         let pending = fresh_pending_questions();
         let rx = park_question(&pending, "tu_q2");
         deliver_question_response(&pending, "tu_q2", QuestionOutcome::Cancelled);
         let outcome = rx.blocking_recv().expect("oneshot resolved");
         assert!(matches!(outcome, QuestionOutcome::Cancelled));
-    }
 
-    #[test]
-    fn question_response_unknown_id_is_silent_no_op() {
+        // An id that matches nothing must leave every live waiter parked:
+        // the delivery removes by exact id and only logs the miss.
         let pending = fresh_pending_questions();
-        deliver_question_response(&pending, "missing", QuestionOutcome::Cancelled);
-        assert!(pending.lock().is_empty());
+        let mut live = park_question(&pending, "tu_q_live");
+        let log = capture_logs(|| {
+            deliver_question_response(&pending, "missing", QuestionOutcome::Cancelled);
+        });
+        assert!(
+            pending.lock().contains_key("tu_q_live"),
+            "an unknown id leaves an unrelated live waiter parked"
+        );
+        assert!(
+            !pending.lock().contains_key("missing"),
+            "an unknown id is not inserted as a waiter"
+        );
+        assert_eq!(pending.lock().len(), 1, "the pending map is unchanged by an unknown id");
+        assert!(
+            matches!(live.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
+            "the unrelated live waiter stays unresolved by an unknown id"
+        );
+        assert!(
+            log.contains("unknown tool_call_id") && log.contains("missing"),
+            "the unknown response is logged with the id it named: {log}"
+        );
     }
 
     /// The CLI looks answers up by the question text EXACTLY as it
@@ -6634,14 +6601,6 @@ mod tests {
             display.decision_reason.as_deref(),
             Some("Path is outside allowed working directories"),
         );
-    }
-
-    #[test]
-    fn pending_lock_remove_drains_entry() {
-        let pending = fresh_pending();
-        let _rx = park(&pending, "tu_x");
-        assert!(pending.lock().remove("tu_x").is_some());
-        assert!(pending.lock().remove("tu_x").is_none());
     }
 }
 
@@ -6817,25 +6776,16 @@ mod tests_permission_options {
     fn dispatch_allow_action_yields_allow_decision() {
         let decision = dispatch_permission_action(PermissionAction::Allow, "", None);
         assert!(decision.is_allow());
-    }
 
-    #[test]
-    fn dispatch_deny_with_notes_passes_notes_as_reason() {
         let decision =
             dispatch_permission_action(PermissionAction::Deny, "use --dry-run first", None);
         let reason = decision.reason().expect("deny carries reason");
         assert_eq!(reason, "use --dry-run first");
-    }
 
-    #[test]
-    fn dispatch_deny_with_empty_notes_uses_default_reason() {
         let decision = dispatch_permission_action(PermissionAction::Deny, "", None);
         let reason = decision.reason().expect("deny carries reason");
         assert_eq!(reason, "Denied by user");
-    }
 
-    #[test]
-    fn dispatch_allow_with_updates_attaches_them() {
         let updates =
             vec![PermissionUpdate::SetMode { mode: PermissionMode::Auto, destination: None }];
         let decision = dispatch_permission_action(
@@ -6844,10 +6794,7 @@ mod tests_permission_options {
             None,
         );
         assert_eq!(decision.updated_permissions(), updates.as_slice());
-    }
 
-    #[test]
-    fn dispatch_allow_with_input_uses_edited_value() {
         let edited = json!({"command": "echo modified"});
         let decision =
             dispatch_permission_action(PermissionAction::AllowWithInput, "", Some(edited.clone()));

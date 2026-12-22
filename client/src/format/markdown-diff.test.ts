@@ -95,11 +95,6 @@ describe('a markdown change across block markers', () => {
   });
 
   /**
-   * **A whole-fence replacement is a close and an open**, not a del closing
-   * marker paired with the add opening marker: the new language must act as
-   * a new block, and no literal marker may land inside the old one.
-   */
-  /**
    * **A marker whose text alone changed is ONE marker.** A fence's info
    * string change is an adjacent removed/added pair with no body between
    * them; drawing both toggles the block twice and the new opener lands as
@@ -139,6 +134,11 @@ describe('a markdown change across block markers', () => {
     expect(drawn.textContent ?? '', 'no old marker either').not.toContain('```');
   });
 
+  /**
+   * **A whole-fence replacement is a close and an open**, not a del closing
+   * marker paired with the add opening marker: the new language must act as
+   * a new block, and no literal marker may land inside the old one.
+   */
   it('draws a rust fence replaced by a python fence as two blocks', () => {
     const drawn = html([
       { kind: 'del', text: '```rust' },

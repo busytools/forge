@@ -235,18 +235,13 @@ mod tests {
 
     #[test]
     fn a_chosen_voice_is_the_one_the_render_uses() {
-        let mut stub = Stub::new(SAMPLE_RATE, vec![0.0; 8]);
-        let request = SpeakRequest { text: "hello".to_owned(), voice: Some("bf_emma".to_owned()) };
-        chunk_for(&mut stub, &installed(), &request).expect("the render lands");
-        assert_eq!(stub.spoken, vec!["bf_emma".to_owned()]);
-    }
-
-    #[test]
-    fn no_chosen_voice_renders_in_the_default() {
-        let mut stub = Stub::new(SAMPLE_RATE, vec![0.0; 8]);
-        let request = SpeakRequest { text: "hello".to_owned(), voice: None };
-        chunk_for(&mut stub, &installed(), &request).expect("the render lands");
-        assert_eq!(stub.spoken, vec![DEFAULT_VOICE.to_owned()]);
+        for (voice, expected) in [(Some("bf_emma"), "bf_emma"), (None, DEFAULT_VOICE)] {
+            let mut stub = Stub::new(SAMPLE_RATE, vec![0.0; 8]);
+            let request =
+                SpeakRequest { text: "hello".to_owned(), voice: voice.map(str::to_owned) };
+            chunk_for(&mut stub, &installed(), &request).expect("the render lands");
+            assert_eq!(stub.spoken, vec![expected.to_owned()], "voice {voice:?}");
+        }
     }
 
     #[test]
@@ -254,12 +249,13 @@ mod tests {
         let error = select_voice(Some("zf_nobody"), &installed()).expect_err("refused");
         assert_eq!(error, Error::VoiceMissing("zf_nobody".to_owned()));
         assert!(error.to_string().contains("zf_nobody"), "got: {error}");
-    }
 
-    #[test]
-    fn a_default_voice_that_is_not_installed_is_refused_rather_than_replaced() {
         let error = select_voice(None, &["bf_emma".to_owned()]).expect_err("refused");
-        assert_eq!(error, Error::VoiceMissing(DEFAULT_VOICE.to_owned()));
+        assert_eq!(
+            error,
+            Error::VoiceMissing(DEFAULT_VOICE.to_owned()),
+            "a default voice that is not installed is refused rather than replaced",
+        );
     }
 
     /// The model's own rate never reaches the wire: a 16 kHz render arrives

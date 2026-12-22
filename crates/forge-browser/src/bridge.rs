@@ -355,7 +355,9 @@ mod tests {
         assert!(!navigable("not a url"));
     }
 
-    /// The payload bound is the abuse bound, not a prompt's.
+    /// The payload bound is the abuse bound, not a prompt's, and is pinned
+    /// here because the host's enforcement compiles only for macOS: this is
+    /// the bound's only Linux-built user and keeps the constant live there.
     #[test]
     fn the_payload_bound_is_a_megabyte() {
         assert_eq!(MAX_MESSAGE_BYTES, 1024 * 1024);

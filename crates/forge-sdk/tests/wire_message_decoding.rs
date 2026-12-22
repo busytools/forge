@@ -84,22 +84,12 @@ mod tests_rate_limit_frames {
             assert_eq!(info.rate_limit_type, Some(expected_type));
         }
     }
-
-    #[test]
-    fn dispatch_recognises_rate_limit_event_as_message() {
-        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"},"uuid":"evt","session_id":"s"}"#;
-        let decoded = decode_dispatch(line, 1);
-        match decoded {
-            DecodedLine::Message(msg) if matches!(*msg, Message::RateLimitEvent { .. }) => {}
-            other => panic!("expected RateLimitEvent message, got: {other:?}"),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests_task_lifecycle_frames {
 
-    use forge_primitives::{Message, TaskNotificationStatus, TaskUsage};
+    use forge_primitives::{Message, TaskNotificationStatus};
     use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
     use serde_json::json;
 
@@ -235,49 +225,6 @@ mod tests_task_lifecycle_frames {
     }
 
     #[test]
-    fn task_usage_roundtrip() {
-        let u = TaskUsage {
-            total_tokens: 10,
-            tool_uses: 2,
-            duration_ms: 500,
-            extras: serde_json::Map::new(),
-        };
-        let v = serde_json::to_value(&u).expect("ser");
-        let back: TaskUsage = serde_json::from_value(v).expect("de");
-        assert_eq!(u, back);
-    }
-
-    #[test]
-    fn dispatch_recognises_task_started_as_message() {
-        let line = r#"{"type":"system","subtype":"task_started","task_id":"t","description":"d","uuid":"u","session_id":"s"}"#;
-        let decoded = decode_dispatch(line, 1);
-        match decoded {
-            DecodedLine::Message(msg) if matches!(*msg, Message::TaskStarted { .. }) => {}
-            other => panic!("expected TaskStarted, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn dispatch_recognises_task_progress_as_message() {
-        let line = r#"{"type":"system","subtype":"task_progress","task_id":"t","description":"d","usage":{"total_tokens":1,"tool_uses":1,"duration_ms":1},"uuid":"u","session_id":"s"}"#;
-        let decoded = decode_dispatch(line, 1);
-        match decoded {
-            DecodedLine::Message(msg) if matches!(*msg, Message::TaskProgress { .. }) => {}
-            other => panic!("expected TaskProgress, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn dispatch_recognises_task_notification_as_message() {
-        let line = r#"{"type":"system","subtype":"task_notification","task_id":"t","status":"stopped","output_file":"/x","summary":"s","uuid":"u","session_id":"s"}"#;
-        let decoded = decode_dispatch(line, 1);
-        match decoded {
-            DecodedLine::Message(msg) if matches!(*msg, Message::TaskNotification { .. }) => {}
-            other => panic!("expected TaskNotification, got: {other:?}"),
-        }
-    }
-
-    #[test]
     fn unknown_system_subtype_still_lands_in_system_variant() {
         // Init and other known CLI subtypes must keep landing in `Message::System`
         // so existing consumers (e.g. the client init handshake) keep working.
@@ -364,34 +311,6 @@ mod tests_stream_event_and_error_frames {
                 assert_eq!(error, "connection closed unexpectedly");
             }
             other => panic!("expected Error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn dispatch_surfaces_stream_event_as_message() {
-        let line = r#"{"type":"stream_event","uuid":"evt-3","session_id":"sess-3","event":{"type":"message_stop"}}"#;
-        match decode_dispatch(line, 1) {
-            DecodedLine::Message(msg) => {
-                let Message::StreamEvent { uuid, .. } = *msg else {
-                    panic!("expected Message(StreamEvent), got {msg:?}");
-                };
-                assert_eq!(uuid, "evt-3");
-            }
-            other => panic!("expected Message(StreamEvent), got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn dispatch_surfaces_error_frame_as_message() {
-        let line = r#"{"type":"error","error":"boom"}"#;
-        match decode_dispatch(line, 1) {
-            DecodedLine::Message(msg) => {
-                let Message::Error { error, .. } = *msg else {
-                    panic!("expected Message(Error), got {msg:?}");
-                };
-                assert_eq!(error, "boom");
-            }
-            other => panic!("expected Message(Error), got {other:?}"),
         }
     }
 

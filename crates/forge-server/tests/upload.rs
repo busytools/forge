@@ -193,43 +193,41 @@ async fn a_reconnected_client_resumes_the_upload() {
     assert_eq!(std::fs::read(&path).expect("the file landed"), b"abcdef");
 }
 
-/// A resume for an id the server never minted is refused in words, which is
-/// what tells a client to begin again.
-#[tokio::test]
-async fn a_resume_for_an_unknown_upload_is_refused() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let url = serve_in(dir.path()).await;
-    let mut socket = dial(&url).await;
-    let body = command(
-        &mut socket,
-        1,
-        json!({ "file_upload_resume": { "key": serde_json::from_str::<Value>(SEAT).unwrap(), "upload_id": 7 } }),
-    )
-    .await;
-    let why = body.as_str().expect("a refusal is the core's own words");
-    assert!(why.contains("unknown or expired"), "{why}");
-}
-
-/// A share past the cap is refused before anything is written.
+/// A share past the cap is refused before anything is written, and a resume
+/// for an id the server never minted is refused in words - which is what
+/// tells a client to begin again.
 #[tokio::test]
 async fn an_over_cap_share_is_refused() {
-    let dir = tempfile::tempdir().expect("a temp dir");
-    let url = serve_in(dir.path()).await;
-    let mut socket = dial(&url).await;
-    let body = command(
-        &mut socket,
-        1,
-        json!({
-            "file_upload_begin": {
-                "key": serde_json::from_str::<Value>(SEAT).unwrap(),
-                "files": [{ "name": "big.bin", "size": 200 * 1024 * 1024 + 1 }],
-            }
-        }),
-    )
-    .await;
-    let why = body.as_str().expect("a refusal");
-    assert!(why.contains("at most"), "{why}");
-    assert!(!inbox(dir.path()).exists(), "nothing was created");
+    let cases = [
+        (
+            "over-cap share",
+            json!({
+                "file_upload_begin": {
+                    "key": serde_json::from_str::<Value>(SEAT).unwrap(),
+                    "files": [{ "name": "big.bin", "size": 200 * 1024 * 1024 + 1 }],
+                }
+            }),
+            "at most",
+            true,
+        ),
+        (
+            "unknown upload resume",
+            json!({ "file_upload_resume": { "key": serde_json::from_str::<Value>(SEAT).unwrap(), "upload_id": 7 } }),
+            "unknown or expired",
+            false,
+        ),
+    ];
+    for (case, asked, why_expected, nothing_created) in cases {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let url = serve_in(dir.path()).await;
+        let mut socket = dial(&url).await;
+        let body = command(&mut socket, 1, asked).await;
+        let why = body.as_str().expect("a refusal is the core's own words");
+        assert!(why.contains(why_expected), "{case}: {why}");
+        if nothing_created {
+            assert!(!inbox(dir.path()).exists(), "{case}: nothing was created");
+        }
+    }
 }
 
 /// **Two files cross one upload, each at its own index**, and the end answers

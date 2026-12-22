@@ -31,21 +31,47 @@ describe('the covering rail takes a history step', () => {
     expect(railOnTop(null)).toBeNull();
   });
 
-  it('lands on the rail by showing it', () => {
-    expect(chosenAfterPop({ forgeRail: 'left' }, null, null)).toEqual({ left: true });
-  });
-
-  it('keeps a closed rail closed as a press walks past its entry', () => {
-    expect(chosenAfterPop({ forgeRail: 'left' }, 'left', 'left')).toEqual({ left: false });
-  });
-
-  it('closes it when the pop leaves the entry it opened', () => {
-    expect(chosenAfterPop({}, 'left', null)).toEqual({ left: false });
-  });
-
-  it('says nothing for a pop that landed on someone else entirely', () => {
+  it('says what a pop leaves the rail showing', () => {
+    const cases: {
+      name: string;
+      entry: Record<string, unknown>;
+      prev: 'left' | null;
+      next: 'left' | null;
+      expected: { left: boolean } | null;
+    }[] = [
+      {
+        name: 'lands on the rail by showing it',
+        entry: { forgeRail: 'left' },
+        prev: null,
+        next: null,
+        expected: { left: true },
+      },
+      {
+        name: 'keeps a closed rail closed as a press walks past its entry',
+        entry: { forgeRail: 'left' },
+        prev: 'left',
+        next: 'left',
+        expected: { left: false },
+      },
+      {
+        name: 'closes it when the pop leaves the entry it opened',
+        entry: {},
+        prev: 'left',
+        next: null,
+        expected: { left: false },
+      },
+      {
+        name: 'says nothing for a pop that landed on someone else entirely',
+        entry: {},
+        prev: null,
+        next: null,
+        expected: null,
+      },
+    ];
+    for (const c of cases) {
+      expect(chosenAfterPop(c.entry, c.prev, c.next), c.name).toEqual(c.expected);
+    }
     // A route entry with no rail of ours left: the rail is already away.
-    expect(chosenAfterPop({}, null, null)).toBeNull();
-    expect(chosenAfterPop({ other: true }, null, null)).toBeNull();
+    expect(chosenAfterPop({ other: true }, null, null), 'a foreign entry').toBeNull();
   });
 });

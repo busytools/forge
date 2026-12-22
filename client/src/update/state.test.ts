@@ -83,7 +83,8 @@ describe('watchUpdate', () => {
 
   /**
    * "No update" and "could not check" must not draw identically: a check
-   * that failed carries the shell's own words to the header.
+   * that failed carries the shell's own words to the header, whether the
+   * rejection is an Error or a bare string.
    */
   it("draws a check that could not run, in the shell's words", async () => {
     native(true);
@@ -95,10 +96,7 @@ describe('watchUpdate', () => {
       stage: 'check-failed',
       detail: 'No command check found for plugin FileNamePlugin',
     });
-  });
 
-  it('carries a non-string rejection the same way', async () => {
-    native(true);
     mockCheck.mockRejectedValue(new Error('offline'));
 
     await watchUpdate();
@@ -121,15 +119,6 @@ describe('watchUpdate', () => {
   });
 
   it('names no release when the published one is not newer', async () => {
-    native(false);
-    mockCheck.mockResolvedValue(null);
-
-    await watchUpdate();
-
-    expect(get(updateState)).toEqual({ stage: 'web', latest: null });
-  });
-
-  it('names no release when nothing served a manifest', async () => {
     native(false);
     mockCheck.mockResolvedValue(null);
 
@@ -178,9 +167,7 @@ describe('install', () => {
       version: '1.0.116',
       detail: 'the download failed',
     });
-  });
 
-  it('carries a non-Error rejection the same way', async () => {
     updateState.set({ stage: 'available', version: '1.0.116' });
     mockInstall.mockRejectedValue('the signature did not match');
 

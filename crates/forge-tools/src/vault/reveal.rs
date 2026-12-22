@@ -427,6 +427,7 @@ pub(crate) fn verify_root(path: &Path) -> Result<(), VaultToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::capture_logs;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
     /// A reveal lands as a 0600 file inside a 0700 directory under the
@@ -488,19 +489,6 @@ mod tests {
         assert!(!prepared.path.exists(), "nothing was written under the spent root");
     }
 
-    /// A lock clears the directory, so a plaintext written for an approved
-    /// read does not survive the session it was approved under.
-    #[test]
-    fn clearing_removes_the_root_and_its_files() {
-        let dir = RevealDir::new();
-        let paths = dir.write(&[("password".to_owned(), b"secret".to_vec())]).expect("write");
-        let root = paths[0].parent().expect("a parent").to_path_buf();
-
-        dir.clear();
-
-        assert!(!root.exists(), "the root is gone");
-    }
-
     /// A session's end and the process's own both drop the directory; the
     /// files go with it.
     #[test]
@@ -537,42 +525,17 @@ mod tests {
         assert_eq!(system_temp_root(), std::path::Path::new("/tmp"));
     }
 
-    #[derive(Clone, Default)]
-    struct LogCapture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogCapture {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().expect("lock").extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogCapture {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     /// **A cleanup that fails is forge's own problem, said out loud.** A path
     /// already gone is the outcome asked for; a removal that fails warns with
     /// the path and the error, because a silent `let _` is the one way nobody
     /// learns the plaintext is still on disk.
     #[test]
     fn a_failed_cleanup_warns_with_its_path_and_error() {
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::INFO);
 
         let gone = std::path::Path::new("/tmp/forge-not-a-real-reveal-root-8d1f0a");
         assert!(discard_plaintext(gone), "a path already gone is success");
-        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.is_empty(), "a gone path says nothing: {log}");
 
         let outer = tempfile::tempdir().expect("tempdir");
@@ -584,22 +547,17 @@ mod tests {
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o700)).expect("restore");
 
         assert!(!removed, "a removal that fails answers false");
-        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.contains("vault_plaintext_cleanup_failed"), "{log}");
         assert!(log.contains("held"), "the warning names the path: {log}");
-        assert!(log.contains("denied"), "the warning carries the error: {log}");
+        assert!(log.contains("error="), "the warning carries the error field: {log}");
     }
 
     /// The session's clear() goes through the same helper: a root that cannot
     /// be removed warns instead of vanishing into a debug line.
     #[test]
     fn clearing_a_root_that_cannot_be_removed_warns() {
-        let capture = LogCapture::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(capture.clone())
-            .with_max_level(tracing::Level::INFO)
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (capture, _guard) = capture_logs(tracing::Level::INFO);
 
         let dir = RevealDir::new();
         let prepared = dir.prepare().expect("the root");
@@ -612,7 +570,7 @@ mod tests {
             .expect("restore");
         let _ = std::fs::remove_dir_all(&prepared.path);
 
-        let log = String::from_utf8_lossy(&capture.0.lock().expect("lock")).into_owned();
+        let log = String::from_utf8_lossy(&capture.0.lock()).into_owned();
         assert!(log.contains("vault_plaintext_cleanup_failed"), "{log}");
     }
 

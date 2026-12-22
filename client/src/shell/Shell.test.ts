@@ -146,6 +146,13 @@ vi.mock('@tauri-apps/api/event', async (importOriginal) => {
 });
 
 /**
+ * The captured notification handler, read through a function so the loop's
+ * reset of the field cannot narrow this read to null.
+ */
+const currentNotificationHandler = (): null | ((event: { payload: unknown }) => void) =>
+  notificationHandler.current;
+
+/**
  * A socket and a server that a test in this realm can use, required through
  * node rather than imported.
  *
@@ -198,6 +205,24 @@ async function openAt(path: string, address: string | null): Promise<void> {
   if (address !== null) rememberAddress(address);
   app = mount(Shell, { target: document.body, props: {} });
   await settle();
+}
+
+/**
+ * The page believes it has a shell.
+ *
+ * The stub carries the two calls the event API makes on the internals, and
+ * the teardown is what takes them away, because the shell's own unmount
+ * unlistens on them.
+ */
+function stubTauriShell(): void {
+  Object.defineProperty(window, '__TAURI_INTERNALS__', {
+    value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
+    configurable: true,
+  });
+  Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
+    value: { unregisterListener: () => undefined },
+    configurable: true,
+  });
 }
 
 /** The text of a socket frame, which every frame these tests send is. */
@@ -457,6 +482,22 @@ async function landed(path: string): Promise<void> {
   await until(() => location.pathname === path);
 }
 
+/**
+ * Wait for the launch's home read to reach the PAGE.
+ *
+ * `homeReads()` flips on the server when the subscribe arrives, one network
+ * hop before the snapshot lands in the page and its effects run. A case that
+ * pushes its next read immediately can otherwise coalesce the two into one
+ * flush (the launch read seeds the new ask, so it is never announced), and a
+ * case that moves the page's clock first stamps the snapshot one hop later at
+ * the moved time (so the silence line never ages). The drawn project row is
+ * only there once the page has taken the read.
+ */
+async function homeDrawn(forge: { homeReads(): number }): Promise<void> {
+  await until(() => forge.homeReads() >= 1, 'the launch to take');
+  await until(() => drawn().includes('proj'), 'the launch home read to draw');
+}
+
 /** The font stack the page is drawing with, which is what a greeting put there. */
 function appliedFont(): string {
   return document.documentElement.style.getPropertyValue('--ui');
@@ -521,18 +562,7 @@ describe('the shell at launch', () => {
     invokeMock.mockImplementation((command) =>
       Promise.resolve(command === 'client_tap_seat' ? seat : null),
     );
-    // The page believes it has a shell; the launch intent is the shell's own.
-    // The stubs carry the two calls the event API makes on the internals, and
-    // the teardown (below) is what takes them away, because the shell's own
-    // unmount unlistens on them.
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
-      configurable: true,
-    });
-    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
-      value: { unregisterListener: () => undefined },
-      configurable: true,
-    });
+    stubTauriShell();
     // Nothing is remembered, so the launch itself would land on the door: the
     // seat is the whole reason this launch opens anywhere else.
     await openAt('/', null);
@@ -545,76 +575,101 @@ describe('the shell at launch', () => {
   });
 
   /**
-   * **A notified click that arrives while the launch is booting outranks the
-   * launch's own target**: the click is newer than the launch's guess, and the
-   * boot landing must not replace the seat it opened.
+   * **A launch with no notification tap lands on the route the boot chose.**
+   * The launch from the root is addressed at the door, so the boot landing is
+   * what moves the page to the home a remembered forge answered on. The shell
+   * is asked for a tap and answers none; `launched.route` is still applied,
+   * and the page draws the home rather than staying on the door.
    */
-  it('keeps a notification route that arrived while the launch was booting', async () => {
-    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
-    invokeMock.mockImplementation((command) =>
-      Promise.resolve(command === 'client_tap_seat' ? { ...seat, board: true } : null),
-    );
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
-      configurable: true,
-    });
-    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
-      value: { unregisterListener: () => undefined },
-      configurable: true,
-    });
-    const forge = await stubForge({ mark: null, theme: null, font: null }, 'held');
+  it('lands on the boot route when no notification tap launched it', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
-    const opening = openAt('/', forge.address);
-    await until(() => forge.live() >= 1, 'the launch to dial');
-    const clicked: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'clicked' };
-    const handler = notificationHandler.current;
-    if (handler === null) throw new Error('the notification listener was not registered');
-    handler({ payload: { ...clicked, board: false } });
-    forge.greet();
-    await opening;
-    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
-    expect(location.pathname, 'the click route was replaced by the launch').toBe(
-      `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
-    );
-    expect(get(currentRoute), 'the click route was replaced by the launch').toEqual({
-      name: 'session',
-      slot: clicked,
-    });
+    stubTauriShell();
+    const pushed = vi.spyOn(history, 'pushState');
+    try {
+      await openAt('/', forge.address);
+      await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+
+      expect(invokeMock, 'the launch never asked for a notification tap').toHaveBeenCalledWith(
+        'client_tap_seat',
+      );
+      expect(get(currentRoute), 'the launch stayed on the door instead of the home').toEqual({
+        name: 'home',
+      });
+      expect(pushed, 'the boot landing pushed a route it was already at').not.toHaveBeenCalled();
+      expect(
+        document.querySelector('#address'),
+        'the door drew over a launch that landed',
+      ).toBeNull();
+    } finally {
+      pushed.mockRestore();
+    }
   });
 
   /**
+   * **A notified click that arrives while the launch is booting outranks the
+   * launch's own target**: the click is newer than the launch's guess, and the
+   * boot landing must not replace the seat it opened.
+   *
    * **The same holds when the launch boots to a route of its own.** A launch
    * from the root lands on the home, and `currentRoute.set` there would replace
    * a clicked seat in the store while the URL stayed on the seat - the page
    * would draw the home under a seat address.
    */
-  it('keeps a notification route when the launch boots to the home', async () => {
+  it('keeps a notification route across the boot landing', async () => {
+    const seat: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'w1' };
     const clicked: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'clicked' };
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
-      configurable: true,
-    });
-    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
-      value: { unregisterListener: () => undefined },
-      configurable: true,
-    });
-    const forge = await stubForge({ mark: null, theme: null, font: null }, 'held');
-    forges.push(forge);
-    const opening = openAt('/', forge.address);
-    await until(() => forge.live() >= 1, 'the launch to dial');
-    const handler = notificationHandler.current;
-    if (handler === null) throw new Error('the notification listener was not registered');
-    handler({ payload: { ...clicked, board: false } });
-    forge.greet();
-    await opening;
-    await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
-    expect(location.pathname, 'the boot landing moved off the clicked seat').toBe(
-      `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
-    );
-    expect(get(currentRoute), 'the boot landing replaced the clicked route').toEqual({
-      name: 'session',
-      slot: clicked,
-    });
+    const cases: {
+      name: string;
+      launched: unknown;
+      pathMessage: string;
+      routeMessage: string;
+    }[] = [
+      {
+        name: 'keeps a notification route that arrived while the launch was booting',
+        launched: { ...seat, board: true },
+        pathMessage: 'the click route was replaced by the launch',
+        routeMessage: 'the click route was replaced by the launch',
+      },
+      {
+        name: 'keeps a notification route when the launch boots to the home',
+        launched: null,
+        pathMessage: 'the boot landing moved off the clicked seat',
+        routeMessage: 'the boot landing replaced the clicked route',
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      localStorage.clear();
+      pendingShare.set(null);
+      settingsFrame.set({ status: 'waiting' });
+      history.replaceState(null, '', '/');
+      notificationHandler.current = null;
+      invokeMock.mockReset();
+      invokeMock.mockImplementation((command) =>
+        Promise.resolve(command === 'client_tap_seat' ? c.launched : null),
+      );
+      stubTauriShell();
+      const forge = await stubForge({ mark: null, theme: null, font: null }, 'held');
+      forges.push(forge);
+      const opening = openAt('/', forge.address);
+      await until(() => forge.live() >= 1, 'the launch to dial');
+      const handler = currentNotificationHandler();
+      if (handler === null) throw new Error('the notification listener was not registered');
+      handler({ payload: { ...clicked, board: false } });
+      forge.greet();
+      await opening;
+      await until(() => forge.homeReads() >= 1, 'the launch to take the connection');
+      expect(location.pathname, `${c.name}: ${c.pathMessage}`).toBe(
+        `/session/${clicked.org}/${clicked.project}/${clicked.label}`,
+      );
+      expect(get(currentRoute), `${c.name}: ${c.routeMessage}`).toEqual({
+        name: 'session',
+        slot: clicked,
+      });
+    }
   });
 
   /**
@@ -719,14 +774,7 @@ describe('the shell at launch', () => {
    * listener is the swallow the latch exists to prevent.
    */
   it('does not announce readiness when the listener could not be registered', async () => {
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
-      configurable: true,
-    });
-    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
-      value: { unregisterListener: () => undefined },
-      configurable: true,
-    });
+    stubTauriShell();
     listenFailure.current = true;
     try {
       await openAt('/', null);
@@ -780,14 +828,7 @@ describe('the shell at launch', () => {
    * promise is still pending.
    */
   it('registers the share listener before it asks for the launch share', async () => {
-    Object.defineProperty(window, '__TAURI_INTERNALS__', {
-      value: { transformCallback: () => 1, invoke: () => Promise.resolve(null) },
-      configurable: true,
-    });
-    Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', {
-      value: { unregisterListener: () => undefined },
-      configurable: true,
-    });
+    stubTauriShell();
     let release: () => void = () => {};
     listenHold.current = {
       promise: new Promise<void>((resolve) => {
@@ -925,7 +966,7 @@ describe('the shell at launch', () => {
       const forge = await stubForge({ mark: null, theme: null, font: null });
       forges.push(forge);
       await openAt('/session/TestOrg/proj/orchestrator', forge.address);
-      await until(() => forge.homeReads() >= 1, 'the launch to take');
+      await homeDrawn(forge);
 
       const shown: string[] = [];
       class Note {
@@ -1287,30 +1328,71 @@ describe('a shell that is torn down', () => {
 describe('a forge that is not the protocol this client speaks', () => {
   /**
    * A version difference is never silent and never a gate: which build is
-   * behind, and what to run, are on screen above the live page.
+   * behind, and what to run, are on screen above the live page. A forge far
+   * from this client's own connects like any other; the notice carries both
+   * halves and the command, rather than a number.
    */
-  it('runs against a forge a version behind and names it', async () => {
-    const forge = await stubForge(
-      { mark: null, theme: null, font: null },
-      'now',
-      PROTOCOL_VERSION - 1,
-    );
-    forges.push(forge);
-    await openAt('/', forge.address);
-    await until(
-      () => drawn().includes(`socket v${PROTOCOL_VERSION}`),
-      'the home to draw behind the notice',
-    );
+  it('runs against a forge that speaks another protocol and names the halves', async () => {
+    const cases: {
+      name: string;
+      version: number;
+      waitFor: string;
+      waitWhy: string;
+      lands?: string;
+      shows: { text: string; message: string }[];
+    }[] = [
+      {
+        name: 'runs against a forge a version behind and names it',
+        version: PROTOCOL_VERSION - 1,
+        waitFor: `socket v${PROTOCOL_VERSION}`,
+        waitWhy: 'the home to draw behind the notice',
+        lands: 'a forge a version behind did not land on the home',
+        shows: [
+          { text: `protocol ${PROTOCOL_VERSION - 1}`, message: 'the skew named no protocol' },
+          { text: 'just install', message: 'the skew named no way out' },
+          // The home rendered BEHIND the notice: this is the header only that
+          // page draws.
+          {
+            text: `socket v${PROTOCOL_VERSION}`,
+            message: 'the home was not drawn behind the notice',
+          },
+        ],
+      },
+      {
+        name: 'carries a forge below any former floor, with the halves and the command shown',
+        version: 3,
+        waitFor: 'protocol 3',
+        waitWhy: 'the notice to name the far version',
+        shows: [
+          { text: 'protocol 3', message: 'the notice did not name the far version' },
+          { text: `protocol ${PROTOCOL_VERSION}`, message: 'the notice did not name this client' },
+          { text: 'just install', message: 'the skew named no way out' },
+        ],
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      localStorage.clear();
+      pendingShare.set(null);
+      settingsFrame.set({ status: 'waiting' });
+      notificationHandler.current = null;
+      history.replaceState(null, '', '/');
+      const forge = await stubForge({ mark: null, theme: null, font: null }, 'now', c.version);
+      forges.push(forge);
+      await openAt('/', forge.address);
+      await until(() => drawn().includes(c.waitFor), c.waitWhy);
 
-    expect(location.pathname, 'a forge a version behind did not land on the home').toBe('/');
-    const said = drawn();
-    expect(said, 'the skew named no protocol').toContain(`protocol ${PROTOCOL_VERSION - 1}`);
-    expect(said, 'the skew named no way out').toContain('just install');
-    // The home rendered BEHIND the notice: this is the header only that
-    // page draws.
-    expect(said, 'the home was not drawn behind the notice').toContain(
-      `socket v${PROTOCOL_VERSION}`,
-    );
+      const lands = c.lands;
+      if (lands !== undefined) {
+        expect(location.pathname, `${c.name}: ${lands}`).toBe('/');
+      }
+      const said = drawn();
+      for (const check of c.shows) {
+        expect(said, `${c.name}: ${check.message}`).toContain(check.text);
+      }
+    }
   });
 
   /**
@@ -1408,22 +1490,6 @@ describe('a forge that is not the protocol this client speaks', () => {
       `protocol ${PROTOCOL_VERSION + 1}`,
     );
     expect(said.split('just client-release').length - 1, 'the notice was drawn twice').toBe(1);
-  });
-
-  /**
-   * A forge far from this client's own connects like any other; the notice
-   * carries both halves and the command, rather than a number.
-   */
-  it('carries a forge below any former floor, with the halves and the command shown', async () => {
-    const forge = await stubForge({ mark: null, theme: null, font: null }, 'now', 3);
-    forges.push(forge);
-    await openAt('/', forge.address);
-    await until(() => drawn().includes('protocol 3'), 'the notice to name the far version');
-
-    const said = drawn();
-    expect(said).toContain('protocol 3');
-    expect(said).toContain(`protocol ${PROTOCOL_VERSION}`);
-    expect(said).toContain('just install');
   });
 });
 
@@ -1793,7 +1859,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     quietPast();
     await ticked('No word from', true);
@@ -1829,7 +1895,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     forge.unreadableSettings();
     await until(
@@ -1857,7 +1923,7 @@ describe('a link that is open but has gone quiet', () => {
     const forge = await stubForge({ mark: null, theme: null, font: null });
     forges.push(forge);
     await openAt('/', forge.address);
-    await until(() => forge.homeReads() >= 1, 'the launch to take');
+    await homeDrawn(forge);
 
     quietPast();
     await ticked('No word from', true);

@@ -122,32 +122,21 @@ mod tests {
 
     #[test]
     fn missing_base_url_is_refused_when_enabled() {
-        let section = SystemOneSection {
-            enabled: None,
-            base_url: None,
-            api_key: None,
-            model: Some("jev-latest".to_owned()),
-            timeout_ms: None,
-        };
-        assert_eq!(
-            section.into_config(),
-            Err("`base_url` is required when `[systemone]` is enabled".to_owned())
-        );
-    }
-
-    #[test]
-    fn whitespace_base_url_is_treated_as_missing() {
-        let section = SystemOneSection {
-            enabled: None,
-            base_url: Some("  ".to_owned()),
-            api_key: None,
-            model: Some("jev-latest".to_owned()),
-            timeout_ms: None,
-        };
-        assert_eq!(
-            section.into_config(),
-            Err("`base_url` is required when `[systemone]` is enabled".to_owned())
-        );
+        for base_url in [None, Some("  ".to_owned())] {
+            let label = format!("{base_url:?}");
+            let section = SystemOneSection {
+                enabled: None,
+                base_url,
+                api_key: None,
+                model: Some("jev-latest".to_owned()),
+                timeout_ms: None,
+            };
+            assert_eq!(
+                section.into_config(),
+                Err("`base_url` is required when `[systemone]` is enabled".to_owned()),
+                "{label}",
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,6 @@
 [
   {
     "name": "browser_challenge_state",
-    "description": "Report each CAPTCHA challenge iframe in the top-level document: its vendor, presence, visibility (its own and its ancestors' computed display, opacity and filter included), whether it is on screen, whether a click at its centre would reach it, and its rect. `live` is true only when the frame is present, visible, on screen and hit-testable, and `challengePresent` says whether any challenge iframe was found at all.\n\nThis probe reads the top-level document, not inside it: a challenge in an iframe, frame, object or embed document, or in a shadow root, is not classified, and a closed shadow root cannot be seen at all. `unseen` names every region it did not read (each unmatched iframe, every frame, object and embed, every open shadow root) and `complete` is false whenever that list is non-empty, so an empty challenge list beside unseen entries is not 'no CAPTCHA here'. Presence is not liveness: Google's EXPIRED overlay is a reCAPTCHA iframe parked off screen and hidden, and it is still present with a real rect. When a challenge is present but none is live, reload the page and probe again; if it stays hidden, hand off to the person rather than clicking blind.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -11,7 +10,6 @@
   },
   {
     "name": "browser_click",
-    "description": "Perform click on a web page",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -64,7 +62,6 @@
   },
   {
     "name": "browser_click_and_capture",
-    "description": "Click an element and return the network responses the click triggered - url, status and body - so a click whose meaning is its request does not need two calls and a poll in between.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -90,7 +87,6 @@
   },
   {
     "name": "browser_close",
-    "description": "Close the calling session's current tab",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -100,7 +96,6 @@
   },
   {
     "name": "browser_console_messages",
-    "description": "Returns all console messages",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -133,7 +128,6 @@
   },
   {
     "name": "browser_drag",
-    "description": "Perform drag and drop between two elements",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -164,7 +158,6 @@
   },
   {
     "name": "browser_drop",
-    "description": "Drop files or MIME-typed data onto an element, as if dragged from outside the page. At least one of \"paths\" or \"data\" must be provided.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -203,7 +196,6 @@
   },
   {
     "name": "browser_emulate_media",
-    "description": "Emulate CSS media features for the page, for example switch between the light and dark color scheme. Omitted parameters are left unchanged; null clears an override.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -289,7 +281,6 @@
   },
   {
     "name": "browser_end_host",
-    "description": "End the browser host this session's profile resolves to and let the next call start a fresh one. Use it when page calls keep failing on a host that browser_tabs can still list. A popup is not a reason to end the host: a scoped driver detaches it at once and never drives it, and ending the host closes the person's window. The profile is the org's, or a project's override, so every session using it loses its tabs, including sessions in other projects; the profile's data is kept. Any orchestrator whose project resolves to that profile can call it - a thread asks its orchestrator instead.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -299,7 +290,6 @@
   },
   {
     "name": "browser_evaluate",
-    "description": "Evaluate JavaScript expression on page or element",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -329,7 +319,6 @@
   },
   {
     "name": "browser_file_upload",
-    "description": "Upload one or multiple files",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -347,7 +336,6 @@
   },
   {
     "name": "browser_fill_form",
-    "description": "Fill multiple form fields",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -404,7 +392,6 @@
   },
   {
     "name": "browser_find",
-    "description": "Search the accessibility snapshot of the current page for text or a regular expression. Returns matching snapshot nodes with a few lines of surrounding context (like search snippets), each shown under its path from the root of the tree, which is cheaper than capturing the whole snapshot when you only need to locate an element and its ref.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -427,7 +414,6 @@
   },
   {
     "name": "browser_form_state",
-    "description": "Read a form's state: every field's current value, whether it is marked invalid, and the text of the control itself - which is where a committed value lives for a picker that keeps it outside its input.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -446,7 +432,6 @@
   },
   {
     "name": "browser_hand_off",
-    "description": "Ask the person at the client to act in the browser - solve a CAPTCHA, sign in, confirm something only they can - and wait for their word. Before any hand-off or ask that needs a login or a credential, search the vault for the service when this session carries the vault family, type a login's value into the page with `vault__fill`, and have `vault__get` write what you need to a private temp file; sign in with the stored item, and hand off only when the vault has no entry or the step genuinely needs the person - a push approval, a device confirmation, a CAPTCHA. **A visual artifact - an interactive HTML mockup or a PNG - is raised here**: navigate to it first, then hand off the tab it landed on; a document - Markdown, HTML (static), SVG, PDF, plain text - goes through `documents__hand_off`, never this tool. The prompt sits with no timeout, like any other ask; it returns once they are done, send you a message about the page, or decline. The raise shows the page this session has been driving, exactly as it stands, and their answer does not close it: prepare the page first, and the person acts on the very page you prepared.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -469,7 +454,6 @@
   },
   {
     "name": "browser_handle_dialog",
-    "description": "Handle a dialog. A dialog in the calling session's own tab is held until it is answered, and every call that would drive that tab is refused until then; this is the way to answer or dismiss it. A dialog in a person window is not reachable from here.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -491,7 +475,6 @@
   },
   {
     "name": "browser_hover",
-    "description": "Hover over element on page",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -513,7 +496,6 @@
   },
   {
     "name": "browser_navigate",
-    "description": "Navigate to a URL",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -531,7 +513,6 @@
   },
   {
     "name": "browser_navigate_back",
-    "description": "Go back to the previous page in the history",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -541,7 +522,6 @@
   },
   {
     "name": "browser_network_request",
-    "description": "Returns full details (headers and body) of a single network request, or a single part if `part` is set. Use the number from browser_network_requests.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -575,7 +555,6 @@
   },
   {
     "name": "browser_network_requests",
-    "description": "Returns a numbered list of network requests since loading the page. Use browser_network_request with the number to get full details.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -602,7 +581,6 @@
   },
   {
     "name": "browser_press_key",
-    "description": "Press a key on the keyboard",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -620,7 +598,6 @@
   },
   {
     "name": "browser_record_start",
-    "description": "Record the page's viewport into a silent 1280x720 MP4 at 30 frames a second, laying the page out at that size for the take. The file stays on the machine the browser runs on. Call browser_record_stop to finish it; the recording stops itself at 180 seconds.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -630,7 +607,6 @@
   },
   {
     "name": "browser_record_stop",
-    "description": "Stop the running recording, answer the file it wrote with its length and size, and put the controller's own view back.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -640,7 +616,6 @@
   },
   {
     "name": "browser_resize",
-    "description": "Resize the browser window",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -663,7 +638,6 @@
   },
   {
     "name": "browser_run_code_unsafe",
-    "description": "Run a Playwright code snippet. Unsafe: executes arbitrary JavaScript in the Playwright server process and is RCE-equivalent.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -682,7 +656,6 @@
   },
   {
     "name": "browser_select_option",
-    "description": "Select an option in a dropdown",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -712,7 +685,6 @@
   },
   {
     "name": "browser_snapshot",
-    "description": "Capture accessibility snapshot of the current page, this is better than screenshot. A ref belongs to the snapshot that minted it, and only to an element that was visible and pointer-interactive at that moment. A page that keeps replacing its elements retires refs before the next call, so drive it with a unique role/name selector such as role=button[name=\"Save\"], scoped when names repeat, which resolves at call time; once the page has settled, take a full-page snapshot with no target and its refs hold. A target-scoped snapshot answers with that subtree alone, so refs outside it do not resolve until a full-page snapshot.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -739,7 +711,6 @@
   },
   {
     "name": "browser_tabs",
-    "description": "List, create, close, or select a browser tab. A session has one tab at a time: its first page call opens it, `new` is refused while it exists, and `close` releases it with the session's driver.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -771,7 +742,6 @@
   },
   {
     "name": "browser_take_screenshot",
-    "description": "Take a screenshot of the current page. You can't perform actions based on the screenshot, use browser_snapshot for actions.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -819,7 +789,6 @@
   },
   {
     "name": "browser_type",
-    "description": "Type text into editable element",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -854,7 +823,6 @@
   },
   {
     "name": "browser_wait_for",
-    "description": "Wait for text to appear or disappear or a specified time to pass",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -881,7 +849,6 @@
   },
   {
     "name": "documents__hand_off",
-    "description": "Hand the reader a document from this session's working tree, the project's documents directory, or one of the project's document roots, opened in their own viewer. This tool is for documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; an interactive page - an HTML mockup you drive, a live app or a form - or a PNG goes to the browser instead: navigate to it and hand off that tab with `browser_hand_off`, never this tool. Use it when a document is the thing the reader should see - a plan, a report, a spec - rather than part of the conversation; a document the reader is meant to review goes here with `reviewable: true`, never as a path or link in chat. `path` is relative to the working directory or the project's documents directory, or absolute under one of the project's `document_roots` or the project's documents directory. Pass `reason`: what the person should do with it, in your own words; it is what they read while deciding. An HTML document written for a reader uses the shipped `d-*` design vocabulary from the forge-document template (a TLDR band, callouts, steps, stat tiles, tables and figures): the viewer styles those classes from the one theme, so the document looks designed with no author CSS. An HTML or SVG document for review should be one self-contained file (inline CSS and SVG, `data:` URIs only) with `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, figure, table, SVG group or SVG `<text>` a reader may comment on; keep the keys stable across revisions. Whether the page draws comment targets is the viewer's rule, not this flag: Markdown, text, HTML and SVG documents draw comment targets and carry comments, whoever opened them, a deep link included, so the flag does not gate that; a PDF opens read-only; any other kind, such as `.rs` or `.toml`, opens by name only, with no comment targets, and the flag is accepted but no review can be filed on one. Set `reviewable: true` to ask the reader for a review: the flag only records the request on the pending ask, where the reader's card says the session asked for comments, and the review the reader files arrives under the document's own scope. Passing `reviewable: true` for a PDF is refused at the hand-off, before any ask, with \"a PDF opens read-only; it cannot be handed reviewable\". **The reader answers with one of three endings: approve, send feedback, or not now.** Approve lets you proceed; send feedback sends the document back to revise and hand off again, and you keep handing it off until the reader approves; not now means the reader declined and is not reading it. Approval is the one signal to proceed, and approve and send feedback may never be read as each other; the one feedback box reaches you with either approve or send feedback, though approve may leave it empty and send feedback may not. A bare open answers nothing: a reader who opens the document and decides nothing leaves the call parked, and **this call waits for them**. The card is where the reader decides this call, so never pre-ask the same decision in chat first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -907,7 +874,6 @@
   },
   {
     "name": "review__get",
-    "description": "Read one review's overview and its comments. Returns the review's summary plus a comment array; each comment has a comment_id (use it with review__reply / review__resolve), its file, line, and side, its current status, the captured `context` lines of code around the anchored spot, and the thread of turns so far (author 'you' is the reviewer, otherwise a thread reply). Prefer the `context` code snippet over the line number to locate the spot - a comment may be scoped to a commit whose line no longer matches your working tree. For an HTML or SVG document thread the captured `context` is the anchored element's text and `html` carries the author key, label and display path. Pass the review_id from review__list, plus `scope` for a review filed under a document's scope rather than your branch.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -928,7 +894,6 @@
   },
   {
     "name": "review__list",
-    "description": "List the review sets the reviewer submitted on your current branch, newest first - plus any filed against your seat's own file tree (the files page's comments). Each entry has a review_id, its 1-based number, the optional overview summary, when it was created, and a per-state tally of its comments (open / addressed / resolved / outdated). Start here when you get a 'review #N ready' nudge, then call review__get with a review_id to read the individual comments. Pass `scope` to address a review filed elsewhere: one left on a document hand-off is filed under the document's own scope, doc:<resolved path>, which the hand-off answer names.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -942,7 +907,6 @@
   },
   {
     "name": "review__reply",
-    "description": "Reply to one review comment. Appends your message to that comment's thread and flips it from open to addressed so the reviewer sees you acted on it (a comment already resolved stays resolved). Use this to say what you changed, ask a clarifying question, or push back. Pass the comment_id from review__get. Returns the comment's new status alongside the file, line and side it is anchored to. Reply per comment, then use review__resolve for the ones you consider done, or leave them addressed for the reviewer to resolve. For a review filed under a document's scope rather than your branch, pass `scope`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -968,7 +932,6 @@
   },
   {
     "name": "review__resolve",
-    "description": "Mark one review comment resolved - you consider it done. Prefer replying first (review__reply) to say what you changed, then resolve; or leave a comment addressed and let the reviewer resolve it themselves. Pass the comment_id from review__get. Returns the comment's new status alongside the file, line and side it is anchored to. For a review filed under a document's scope rather than your branch, pass `scope`.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -989,7 +952,6 @@
   },
   {
     "name": "settings__get",
-    "description": "Read one configuration key's effective value. `key` is a concrete catalogue path as settings__index lists it, with the instance filled in where the table repeats (`server.port`, `accounts.<display_name>.token`, `orgs.<org>.projects.<project>.model`). A project's orchestrator and threads read their own project's keys and the global keys freely; another project's key is refused by name, naming the owning project and how to request it - ask that project's orchestrator through the peer channel (`agents__send_message` to that org and project, label \"orchestrator\"), or, for a session that has no peer channel, report the need to your reader. Nothing reads another project's settings silently. forge's configuration is read and edited through these settings tools, not by opening or editing a file: a direct filesystem read or edit of the config is the wrong door even when it works. The answer carries `set` beside `value`: `set` says whether the config file itself names the key, while `value` is the key's effective value, so an unset key can still answer a built-in - an unset `engine` answers the engine its scope runs, and `settings__index` states the same `unset` for it. The value is the loaded config's: only a write adopts a file changed on disk, so this read may lag an out-of-band edit until one does.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1006,7 +968,6 @@
   },
   {
     "name": "settings__index",
-    "description": "Read forge's configuration shape: every catalogue key with its type, whether this config sets it, and when an edit takes effect (`live`, `next session`, `restart`). No values cross, so this is the shape of the file without its contents. A key with instances lists the ones this config declares; the `accounts[]` instances are the declared accounts, and a new account is created through settings__set by writing its required keys in one batch. settings__get takes one of those concrete paths (for example `accounts.<display_name>.token`). forge's configuration is read and edited through these settings tools, not by opening or editing a file: a direct filesystem read or edit of the config is the wrong door even when it works, because it skips the catalogue's validation and the reader's approval. Any session may call this. It describes the config this server has loaded: only a write adopts a file changed on disk, so a read may lag an out-of-band edit until one does.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -1015,7 +976,6 @@
   },
   {
     "name": "settings__set",
-    "description": "Change one or more configuration keys. `edits` is a list of `{\"key\", \"value\"}` objects, each key a concrete catalogue path as settings__index lists it and each value in the key's own type. One call is one validated save, so a section whose keys are mutually required - the vault's `url` and `email`, say - is created by sending both in the same call. A new account is created the same way, in one batch: send `accounts.<name>.display_name` with the value exactly equal to `<name>`, plus `accounts.<name>.provider`, `accounts.<name>.token` and `accounts.<name>.models` in that one call (`base_url` too for `codex`, `openrouter` and `zai`, which require it); an `anthropic` account may carry a `base_url` to reach an Anthropic-compatible endpoint, and the gateway forwards that account's child traffic there. A new account's name may not extend another account's: `accounts.Stargate.env.*` beside a declared `Stargate` is refused, because those paths also read as `Stargate`'s own env keys. Optional per-account keys - `accounts.<name>.model_slugs.<model>`, `accounts.<name>.model_aliases.<model>` and `accounts.<name>.env.<KEY>` - ride the same write. Adding `<name>` to `orgs.<org>.accounts` (or `fallback_accounts`) in that write makes the account usable; the list is replaced whole, so resend the org's current names with the new one appended. Creation and its org attach are one save and one approval. The approval card shows the account token masked, and approving still writes the value you sent. The whole batch is validated by the catalogue and the loader first - an unknown key, a wrong type, a save that changes nothing, or a result the loader would refuse is refused naming what failed before anything is asked - and then ALWAYS held for the reader's approval: the write parks in the dock with every key and its current and proposed value, applies through the same validated config writer only when they approve, and this call returns which happened. The card - that dock prompt - is the approval for this call, so never pre-ask the same decision in chat first. There is no unparked write path, for your own project or any other. forge's configuration is read and edited through these settings tools, not by opening or editing a file: a direct filesystem read or edit of the config is the wrong door even when it works.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1067,7 +1027,6 @@
   },
   {
     "name": "settings__unset",
-    "description": "Clear one optional configuration key, returning it to its default. `key` is a concrete catalogue path as settings__index lists it. A required key is refused by name before anything is asked. Like settings__set the edit is ALWAYS held for the reader's approval: it parks in the dock with the key, its current value and the cleared state, applies through the same validated config writer only when they approve, and this call returns which happened. The card - that dock - is the approval for this call, so never pre-ask the same decision in chat first. forge's configuration is read and edited through these settings tools, not by opening or editing a file: a direct filesystem read or edit of the config is the wrong door even when it works.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1084,7 +1043,6 @@
   },
   {
     "name": "systemone__ask_choice",
-    "description": "Ask the System One decision model to choose one option from the set you define, for a state (a string, a JSON object, or an array). Returns the winning option, the probability of every option, and a confidence for the distribution. The model never writes prose. `instructions` and criteria values may be any JSON - the question in one field, referenced data in others, named with backticks. When to reach for it: routing and picking between enumerated alternatives; before interrupting the user with a choice this session could decide itself; or as a second opinion when you are leaning toward one option and want the alternatives weighed. Beyond those moments, reach for a decision when the outcome matters to the user and is not obvious, and skip it when both outcomes would lead you to the same action; a routing call with several plausible owners and no evidence separating them is exactly that case. List every option in `criteria`. A null value is fine when the name stands alone; add a \"when this applies\" clause only where a subtle distinction needs naming, because nulls are the common case and six clauses for a five-way choice cost more than the choice returns (at most 255 options); when nothing may fit the state, include an explicit no-match option, because the model can only choose among the options you list. Reading the answer: `choice` is the highest-probability option; read `probabilities` for the full distribution, and treat a close runner-up as uncertainty rather than a decision; escalate to the user when the margin does not clear what the decision costs. `confidence` is a statistic of the distribution, not a calibrated chance of being right. Boundaries: one question per call; the model sees only `state` and the options you list, nothing else reaches it; probabilities are estimates, not guarantees; the model can favour whichever option is listed first, so when an answer matters, re-ask with the options reordered and check that it holds. When you run that reorder control, say so in your text - the two asks draw as two cards, and the second one reads as a duplicate otherwise.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1123,7 +1081,6 @@
   },
   {
     "name": "systemone__ask_noul",
-    "description": "Ask the System One decision model a single yes/no question about a state (a string, a JSON object, or an array) and get back the probability that the answer is yes, from 0 to 1. The model answers from its predictive distribution and never writes prose. `instructions` and criteria values may be any JSON - the question in one field, referenced data in others, named with backticks. When to reach for it: before interrupting the user with a question this session could decide itself (put the situation in `state` and the ask in `instructions`; when the answer is decisive and the action reversible, act), or as a second opinion when you are leaning one way and want it checked. Beyond those moments, reach for a decision when the outcome matters to the user and is not obvious, and skip it when both outcomes would lead you to the same action. A named pattern - the claim check: before asserting that work is done, reviewed, or verified, put the claim and the evidence behind it (what actually ran, what was read) in `state` and ask whether it holds; a decisive probability is permission to assert, an uncertain one is the cue to caveat or verify first. A decisive answer is permission to proceed where you already could, never authority by itself: it cannot override an explicit rule and does not authorize spending or anything irreversible; for those, ask the user however certain the answer is. Keep text you did not write in its own state field, and treat the answer as one input, not a safety verdict. One question per call; several questions about one state are several parallel calls. Reading the answer: `noul` is the yes-probability; near 0 or 1 is decisive, near 0.5 is genuine uncertainty. The threshold belongs to you, set per question from what being wrong would cost; when the answer is not certain enough, ask the user instead of guessing. Boundaries: these are bounded estimates, not guarantees; the model class is weak at arithmetic, counting, and date comparison, so compute numbers and dates in code and ask it for judgments. The model sees only `state` and this question, nothing else reaches it, so fold every needed definition into `instructions` and `criteria` (what should make it yes, what no), describing both sides as behavior the state shows so near-misses sort the way you mean; when several labels may each apply, ask one noul per label.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1173,7 +1130,6 @@
   },
   {
     "name": "systemone__ask_score",
-    "description": "Ask the System One decision model to place a state (a string, a JSON object, or an array) on an ordered rubric you define. Returns a fractional score (it can land between levels), the probability of each level, a legend mapping level positions to your text, and a confidence. The model never writes prose. `instructions` and criteria values may be any JSON - the question in one field, referenced data in others, named with backticks. When to reach for it: severity, quality, priority, or risk judgments where the levels are meaningful to you, or before interrupting the user with one this session could decide itself. Beyond those moments, score a judgment when it matters to the user and is not obvious, and skip it when the position would not change what you do. Define `criteria` as an ordered list of level descriptions, lowest first (two to ten levels); each level should describe a concrete situation and stand on its own. Reading the answer: `score` is the probability-weighted position (for example 1.79 on a three-level rubric); `probabilities` shows how settled the answer is; `confidence` is a statistic of the distribution, not a calibrated chance of being right; the threshold belongs to you, set from what being wrong would cost; escalate to the user when the position is not settled enough for the stakes. Boundaries: each level description is a judgment anchor, not a unit of measure, so do not read gaps between scores as magnitudes; the model sees only `state` and this rubric, nothing else reaches it, so fold every needed definition into `instructions` and `criteria`; the model class is weak at arithmetic and date comparison, so compute numbers in code. One question per call.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1213,7 +1169,6 @@
   },
   {
     "name": "terminal__close",
-    "description": "Close this seat's terminal and kill its process group. The seat's next terminal__open starts a fresh shell in the seat's cwd. **A closed terminal's scrollback is gone**: read what you need first.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1229,7 +1184,6 @@
   },
   {
     "name": "terminal__hand_off",
-    "description": "Hand this seat's terminal to the person at a client for the one thing only they can do: a password the vault does not hold, a sudo confirmation, a Y/N prompt, a device sign-in. Before any hand-off or ask that needs a login or a credential, search the vault for the service when this session carries the vault family, type a login's value into the page with `vault__fill`, and have `vault__get` write what you need to a private temp file; sign in with the stored item, and hand off only when the vault has no entry or the step genuinely needs the person - a push approval, a device confirmation, a CAPTCHA. The ask draws a card on the seat's strip and parks, with no timeout, until they answer; if the surface is not up, the card's Open terminal button raises it. **You are blind while it is parked**: terminal__read and terminal__write are refused. The ask takes the keyboard from the person if they held it, and the raised surface is a viewer: they take control there to type, and the ending hands the keyboard back to you. Their keystrokes go to the PTY rather than to you, but the shell may echo them, so a read after the hand-off can carry what was typed. `reason` is what they should do. The answer is the ending only - done means carry on; not_now means decide what to do instead; feedback means they sent you a message about it. Verify the outcome by reading the artifact or the terminal, never by assuming. A `sudo`, password or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, never a command pasted into chat for the person to run. The terminal tools are on the forge MCP server: if they are not in your visible tool list, search with your tool-search tool (for example `ToolSearch` or `tool_search`) for `terminal` and use the `mcp__forge__terminal__*` tools it returns (through an execute wrapper such as `tool_exec` when your provider has one). If your tool list offers no way to find the terminal tools or call them, tell the person rather than concluding the terminal is unavailable.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1250,7 +1204,6 @@
   },
   {
     "name": "terminal__open",
-    "description": "Open this seat's terminal (one per seat, created on first use) and answer its screen. The terminal is a real PTY: the shell is the person's own, its cwd and environment are the seat's, and a password prompt, sudo, ssh and a curses program behave as they do in a normal terminal. **Prefer the CLI's own Bash tool for a non-interactive command**: it already returns the exit status and output without a terminal. Use this for the TTY cases - an interactive CLI, a curses program, a password prompt (hand it to the person with terminal__hand_off), or a command the person should be able to watch. `cwd` applies only when the terminal is first created; later opens return the same terminal. `command` is typed into the shell once it is ready (text, then Enter). `cols` and `rows` set the size when both are given. A `sudo`, password or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, never a command pasted into chat for the person to run. The terminal tools are on the forge MCP server: if they are not in your visible tool list, search with your tool-search tool (for example `ToolSearch` or `tool_search`) for `terminal` and use the `mcp__forge__terminal__*` tools it returns (through an execute wrapper such as `tool_exec` when your provider has one). If your tool list offers no way to find the terminal tools or call them, tell the person rather than concluding the terminal is unavailable.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1277,7 +1230,6 @@
   },
   {
     "name": "terminal__read",
-    "description": "Read this seat's terminal as plain text, never raw escapes. The text is the scrollback and the visible screen, bounded by `max_lines` (default 200) and `max_bytes` (default 32 KiB); `truncated` says the bound cut it. `cursor` is the position to pass as `since` on the next read: it answers what appeared after it, and repeats the last line it gave you, because that line can still change while a program writes. Output is never pushed to you: reading is how you see it. Refused while a hand-off is parked.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1307,7 +1259,6 @@
   },
   {
     "name": "terminal__resize",
-    "description": "Resize this seat's terminal, in columns and rows. A client's attach resizes it too; use this when you need a wider screen for a tool. Refused outside 2..=500 columns and 2..=300 rows.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1335,7 +1286,6 @@
   },
   {
     "name": "terminal__run",
-    "description": "Run one command in a fresh terminal and answer its exit and text. This is terminal__open + terminal__wait {until: \"exit\"} + terminal__close with a guaranteed close on every path, so it is the right call when you just need a TTY-backed command's result. `command` is typed into the shell once it is ready. `description` is a short label for the call, drawn as the row's title the way Bash asks for its own; the command stands in for it when it is absent. A non-zero exit is an error with `Exit code N` on its own line and the output under it, and a command killed by signal N reports 128 + N - a timeout at `timeout_ms` is `Exit code 137`. `cwd` defaults to the seat's own; `timeout_ms` defaults to 30000, and a timeout kills the process group. The text is bounded: a clean answer carries `truncated`, and a truncated failure ends with a line saying the bound cut it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1364,7 +1314,6 @@
   },
   {
     "name": "terminal__wait",
-    "description": "Wait on this seat's terminal. `until` is \"exit\" (the running command finished; exact through the shell's OSC 133 marks, with the heuristic falling back to a quiet prompt and `state.source` saying which), \"quiet\" (no output for the quiet window), or an object {pattern: \"text\"} (the screen contains it). `timeout_ms` defaults to 30000; `matched` says whether the condition arrived before it. The answer carries the current screen text and cursor, so you usually do not need a separate read. If the wait times out while another terminal action holds the seat, the answer returns none of the screen text and cursor 0 rather than reading the screen; read again once the action finishes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1409,7 +1358,6 @@
   },
   {
     "name": "terminal__write",
-    "description": "Type into this seat's terminal. `text` is typed as-is; `keys` is one or more named specials pressed in order: enter, tab, escape, up, down, left, right, home, end, page_up, page_down, backspace, ctrl_c, ctrl_d, ctrl_z, ctrl_l. Nothing is a command API: the bytes reach the shell as a person's would. If the person holds the keyboard, this call takes it from them (their client says so). Refused while a hand-off is parked, because the person owns the input then. Make sure the terminal has finished running a command before typing (see terminal__wait) - keystrokes typed while a program is busy go to that program.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1454,7 +1402,6 @@
   },
   {
     "name": "voice__say",
-    "description": "Speak one utterance to the person listening to this seat. While a listener is present, call this with the substance of each user-facing message, phrased for the ear rather than read from the page. Use it for anything they should hear; the text you write in the chat is not spoken. Returns `spoken: queued` when the first audio renders, or `no listener` when no client has voice on for this seat.",
     "inputSchema": {
       "type": "object",
       "properties": {

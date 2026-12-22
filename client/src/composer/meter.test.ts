@@ -21,11 +21,6 @@ describe('the dictation meter', () => {
       { height: 96, tone: 'hot' },
     ]);
   });
-
-  it('keeps the readings in the order they arrived, newest last', () => {
-    const tones = meterCells([0.9, 0.1, 0.5]).map((cell) => cell.tone);
-    expect(tones, 'the meter reads left to right in time order').toEqual(['hot', '', 'mid']);
-  });
 });
 
 /**

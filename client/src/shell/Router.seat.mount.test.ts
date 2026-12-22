@@ -14,10 +14,11 @@ import { afterEach, expect, it } from 'vitest';
 import { homeWire } from '../dev/fixture.data';
 import { PROTOCOL_VERSION, subjectKey, type ServerMessage, type Subject } from '../protocol';
 import { sessionFrom } from '../session/wire';
-import type { Connection, ConnectionStatus } from '../socket';
+import type { ConnectionStatus } from '../socket';
 import { Stores } from '../stores';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import Router from './Router.svelte';
+import { refusingConnection } from './testing/router-mount';
 
 const ORCHESTRATOR: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
@@ -35,48 +36,52 @@ it('draws the patches the seat could not place, and says it is catching up', () 
   const wants = new Set<string>();
   const listeners = new Set<(message: ServerMessage) => void>();
   const quiet = (): (() => void) => () => {};
-  const connection = {
-    subscribe: (what: Subject) => {
-      wants.add(subjectKey(what));
-      return stores.open(what);
+  const connection = refusingConnection(
+    'this seat mount reached a part of the connection it should not have',
+    {
+      subscribe: (what: Subject) => {
+        wants.add(subjectKey(what));
+        return stores.open(what);
+      },
+      unsubscribe: (what: Subject) => {
+        wants.delete(subjectKey(what));
+        return stores.close(what);
+      },
+      holds: (what: Subject) => wants.has(subjectKey(what)),
+      refresh: () => true,
+      relist: () => {},
+      declare: () => {},
+      release: () => {},
+      showing: () => {},
+      dispatch: () => Promise.resolve(null),
+      more: () => false,
+      commitDiff: () => false,
+      fileContent: () => false,
+      readDocument: () => false,
+      seatRange: () => false,
+      frame: () => false,
+      browserInput: () => false,
+      onBrowserFrame: quiet,
+      onAsk: quiet,
+      onMessage: (fn: (message: ServerMessage) => void) => {
+        listeners.add(fn);
+        return () => {
+          listeners.delete(fn);
+        };
+      },
+      onStatus: (fn: (status: ConnectionStatus) => void) => {
+        fn('open');
+        return () => {};
+      },
+      store: (what: Subject) => stores.get(what),
+      settings: () => DEFAULT_SETTINGS,
+      skew: () => null,
+      serverProtocol: () => PROTOCOL_VERSION,
+      status: () => 'open' as const,
+      probe: () => {},
+      close: () => {},
     },
-    unsubscribe: (what: Subject) => {
-      wants.delete(subjectKey(what));
-      return stores.close(what);
-    },
-    holds: (what: Subject) => wants.has(subjectKey(what)),
-    refresh: () => true,
-    relist: () => {},
-    declare: () => {},
-    release: () => {},
-    showing: () => {},
-    dispatch: () => Promise.resolve(null),
-    more: () => false,
-    commitDiff: () => false,
-    fileContent: () => false,
-    readDocument: () => false,
-    seatRange: () => false,
-    frame: () => false,
-    browserInput: () => false,
-    onBrowserFrame: quiet,
-    onMessage: (fn: (message: ServerMessage) => void) => {
-      listeners.add(fn);
-      return () => {
-        listeners.delete(fn);
-      };
-    },
-    onStatus: (fn: (status: ConnectionStatus) => void) => {
-      fn('open');
-      return () => {};
-    },
-    store: (what: Subject) => stores.get(what),
-    settings: () => DEFAULT_SETTINGS,
-    skew: () => null,
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: () => 'open' as const,
-    probe: () => {},
-    close: () => {},
-  } as unknown as Connection;
+  );
 
   app = mount(Router, {
     target: document.body,

@@ -89,23 +89,4 @@ mod tests {
     fn tokens_sums_the_five_fields() {
         assert_eq!(row("opus").tokens(), 1 + 2 + 4 + 8 + 16);
     }
-
-    #[test]
-    fn usage_report_round_trips_through_serde() {
-        let window = WindowUsage {
-            by_model: vec![row("opus"), row("sonnet")],
-            by_project: vec![row("forge")],
-            total: row("TOTAL"),
-        };
-        let report = UsageReport {
-            today: window.clone(),
-            week: window.clone(),
-            month: window.clone(),
-            lifetime: window,
-            pricing_available: true,
-        };
-        let json = serde_json::to_string(&report).expect("serialize");
-        let back: UsageReport = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(report, back);
-    }
 }

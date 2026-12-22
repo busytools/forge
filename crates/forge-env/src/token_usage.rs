@@ -537,37 +537,52 @@ mod tests {
     }
 
     #[test]
-    fn worktree_slug_folds_to_parent_repo() {
-        let root = projects_root_with(&["airmail"]);
-        let slug = "-Users-developer-Projects-airmail--claude-worktrees-abuse-hardening";
-        assert_eq!(label(slug, root.path()), "airmail");
-    }
-
-    #[test]
-    fn sub_crate_slug_folds_to_repo_not_dash_split() {
-        let root = projects_root_with(&["forge"]);
-        let slug = "-Users-developer-Projects-forge-crates-forge-test-harness";
-        assert_eq!(label(slug, root.path()), "forge");
-    }
-
-    #[test]
-    fn dashed_project_name_is_not_split_on_internal_dash() {
-        let root = projects_root_with(&["web-api"]);
-        assert_eq!(label("-Users-developer-Projects-web-api", root.path()), "web-api");
-    }
-
-    #[test]
-    fn tmp_slugs_fold_to_scratch() {
-        let root = projects_root_with(&[]);
-        assert_eq!(label("-private-tmp-forge-refresh-0ed1d9d0", root.path()), "scratch");
-        assert_eq!(label("-tmp-scratchpad", root.path()), "scratch");
-    }
-
-    #[test]
-    fn tmp_worktree_slug_folds_to_scratch_via_parent() {
-        let root = projects_root_with(&[]);
-        let slug = "-private-tmp-claude-501--tmpoBGeeH--claude-worktrees-harness-spawn";
-        assert_eq!(label(slug, root.path()), "scratch");
+    fn project_slugs_fold_to_their_repo_or_scratch() {
+        let root = projects_root_with(&["airmail", "forge", "web-api"]);
+        let cases: [(&str, &str, &str); 8] = [
+            (
+                "a worktree slug folds to its parent repo",
+                "-Users-developer-Projects-airmail--claude-worktrees-abuse-hardening",
+                "airmail",
+            ),
+            (
+                "a sub-crate slug folds to the repo, not a dash split",
+                "-Users-developer-Projects-forge-crates-forge-test-harness",
+                "forge",
+            ),
+            (
+                "a dashed project name is not split on its internal dash",
+                "-Users-developer-Projects-web-api",
+                "web-api",
+            ),
+            (
+                "a /private/tmp slug folds to scratch",
+                "-private-tmp-forge-refresh-0ed1d9d0",
+                "scratch",
+            ),
+            ("a /tmp slug folds to scratch", "-tmp-scratchpad", "scratch"),
+            (
+                "a worktree slug under /private/tmp folds to scratch via its parent",
+                "-private-tmp-claude-501--tmpoBGeeH--claude-worktrees-harness-spawn",
+                "scratch",
+            ),
+            // `~/Projects/.hidden` (dir gone) encodes the `.` as a second
+            // dash; the empty candidate must not match projects_root itself.
+            (
+                "a dotted hidden path does not yield an empty label",
+                "-Users-developer-Projects--hidden",
+                "hidden",
+            ),
+            // `~/Projects/forge/.config` still folds to the repo.
+            (
+                "a dotted config path still folds to the repo",
+                "-Users-developer-Projects-forge--config",
+                "forge",
+            ),
+        ];
+        for (case, slug, expected) in cases {
+            assert_eq!(label(slug, root.path()), expected, "{case}: {slug}");
+        }
     }
 
     #[test]
@@ -584,16 +599,6 @@ mod tests {
             ("forge".to_owned(), true),
             "a present repo still resolves against the filesystem",
         );
-    }
-
-    #[test]
-    fn dotted_path_does_not_yield_an_empty_label() {
-        let root = projects_root_with(&["forge"]);
-        // `~/Projects/.hidden` (dir gone) encodes the `.` as a second
-        // dash; the empty candidate must not match projects_root itself.
-        assert_eq!(label("-Users-developer-Projects--hidden", root.path()), "hidden");
-        // `~/Projects/forge/.config` still folds to the repo.
-        assert_eq!(label("-Users-developer-Projects-forge--config", root.path()), "forge");
     }
 
     fn write_session(td: &TempDir, slug: &str, file: &str, lines: &[&str]) -> PathBuf {

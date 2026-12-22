@@ -1,11 +1,8 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
 import { fenceLanguage, renderCode } from './code';
 import { doorTakesFocus, renderInlineProse, renderProse, renderReport } from './prose';
-
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
+import { SHEET } from './testing/book';
 
 /**
  * Whether any rule the sheet writes for `unit` carries `said`.

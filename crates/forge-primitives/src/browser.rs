@@ -615,7 +615,8 @@ mod tests {
     }
 
     /// The bytes are the part's, not its JSON form: a carrier that base64'd
-    /// them into JSON would pay a third again for a screenshot.
+    /// them into JSON would pay a third again for a screenshot. A text part
+    /// crosses as its text.
     #[test]
     fn an_image_part_crosses_with_its_mime_and_not_its_bytes() {
         let part = BrowserPart::Image { mime_type: "image/png".to_owned(), bytes: vec![1, 2, 3] };
@@ -632,6 +633,10 @@ mod tests {
         };
         assert_eq!(mime_type, "image/png");
         assert!(bytes.is_empty(), "and a decoded JSON part carries no bytes");
+
+        let encoded = serde_json::to_value(BrowserPart::Text { text: "done".to_owned() })
+            .expect("a part encodes");
+        assert_eq!(encoded, serde_json::json!({ "type": "text", "text": "done" }));
     }
 
     /// **An input event crosses as the gesture, not as CDP.** A wire that
@@ -665,12 +670,5 @@ mod tests {
             modifiers: InputModifiers::default(),
         };
         assert_eq!(serde_json::to_value(&key).expect("a key encodes")["kind"], "key");
-    }
-
-    #[test]
-    fn a_text_part_crosses_as_its_text() {
-        let encoded = serde_json::to_value(BrowserPart::Text { text: "done".to_owned() })
-            .expect("a part encodes");
-        assert_eq!(encoded, serde_json::json!({ "type": "text", "text": "done" }));
     }
 }

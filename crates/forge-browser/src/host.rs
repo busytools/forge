@@ -3687,7 +3687,10 @@ mod tests {
     /// **The encoder takes the newest paint, not the one it first saw.** A
     /// burst coalesces to its LAST state: a typed character or a page reload
     /// whose paint landed inside the frame interval used to be dropped, and
-    /// a still page never painted it again.
+    /// a still page never painted it again. **A queued popup is encoded before
+    /// a newer plain repaint**: CEF paints the view without the menu right
+    /// after the popup, so preferring the newest plain paint would lose the
+    /// menu the popup frame carries.
     #[test]
     fn the_encoder_takes_the_newest_paint() {
         use super::{Job, PaintJob, take_for_encode};
@@ -3701,17 +3704,7 @@ mod tests {
         };
         assert_eq!(next.width, 3, "the newest paint is the one encoded");
         assert_eq!(queue.len(), 2, "and only the taken frame leaves the queue");
-    }
 
-    /// **A queued popup is encoded before a newer plain repaint.** CEF paints
-    /// the view without the menu right after the popup, so preferring the
-    /// newest plain paint would lose the menu the popup frame carries.
-    #[test]
-    fn the_encoder_takes_a_queued_popup_first() {
-        use super::{Job, PaintJob, take_for_encode};
-        let job = |width, distinct| {
-            Job::Frame(PaintJob { pixels: Vec::new(), width, height: 1, page: (1, 1), distinct })
-        };
         let mut queue = std::collections::VecDeque::from([job(1, true), job(2, false)]);
         let Some(Job::Frame(next)) = take_for_encode(&mut queue) else {
             panic!("a queued frame is taken");

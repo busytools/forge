@@ -64,6 +64,18 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The chmod-000 tests rely on the kernel refusing reads to an unreadable
+/// file; root bypasses that check, so those tests skip under uid 0.
+fn running_as_root() -> bool {
+    let Ok(output) = Command::new("id").arg("-u").output() else {
+        return false;
+    };
+    let Ok(stdout) = String::from_utf8(output.stdout) else {
+        return false;
+    };
+    stdout.trim() == "0"
+}
+
 /// A stub `gh` that reports signed in and fails one write command. Returns the
 /// PATH to run with.
 fn stub_gh(dir: &Path, failing: &str) -> TestResult<String> {
@@ -167,6 +179,10 @@ fn ask_prompts_when_the_key_is_absent() {
 /// awk status is the only thing between a failed read and an emptied file.
 #[test]
 fn write_env_stops_when_it_cannot_read_the_env_file() {
+    if running_as_root() {
+        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
+        return;
+    }
     let scratch = tempfile::tempdir().expect("tempdir");
     let env_file = scratch.path().join(".env");
     std::fs::write(&env_file, "A=keep\n").expect("write");
@@ -186,37 +202,31 @@ fn write_env_stops_when_it_cannot_read_the_env_file() {
 }
 
 /// **A signed-in gh that fails the write stops the wizard**, naming the
-/// secret: nothing is recorded, so a re-run asks again.
-#[test]
-fn a_failing_gh_stops_the_wizard_with_its_message() {
-    let scratch = tempfile::tempdir().expect("tempdir");
-    let with_stub = stub_gh(scratch.path(), "secret set").expect("stub gh");
-
-    let output =
-        run(scratch.path(), "set_secret MY_SECRET hunter2", &[("PATH", with_stub.as_str())])
-            .expect("run bash");
-    assert!(!output.status.success(), "the failure stops the run: {}", stdout(&output));
-    assert!(
-        stdout(&output).contains("GitHub secret MY_SECRET was not set"),
-        "the secret is named: {}",
-        stdout(&output),
-    );
-}
-
+/// secret or variable: nothing is recorded, so a re-run asks again.
 /// `set_var`'s failure path is its twin's: name the variable and stop.
 #[test]
-fn a_failing_gh_stops_set_var_with_its_message() {
-    let scratch = tempfile::tempdir().expect("tempdir");
-    let with_stub = stub_gh(scratch.path(), "variable set").expect("stub gh");
+fn a_failing_gh_stops_the_wizard_with_its_message() {
+    let cases = [
+        ("set_secret MY_SECRET hunter2", "secret set", "GitHub secret MY_SECRET was not set"),
+        ("set_var MY_VAR hunter2", "variable set", "GitHub variable MY_VAR was not set"),
+    ];
+    for (command, stub_message, expected) in cases {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let with_stub = stub_gh(scratch.path(), stub_message).expect("stub gh");
 
-    let output = run(scratch.path(), "set_var MY_VAR hunter2", &[("PATH", with_stub.as_str())])
-        .expect("run bash");
-    assert!(!output.status.success(), "the failure stops the run: {}", stdout(&output));
-    assert!(
-        stdout(&output).contains("GitHub variable MY_VAR was not set"),
-        "the variable is named: {}",
-        stdout(&output),
-    );
+        let output =
+            run(scratch.path(), command, &[("PATH", with_stub.as_str())]).expect("run bash");
+        assert!(
+            !output.status.success(),
+            "{command}: the failure stops the run: {}",
+            stdout(&output),
+        );
+        assert!(
+            stdout(&output).contains(expected),
+            "{command}: the message names {expected:?}: {}",
+            stdout(&output),
+        );
+    }
 }
 
 /// `confirm` answers no loudly, and the if/else idiom carries on.
@@ -260,40 +270,28 @@ fn confirm_accepts_yes() {
 
 /// **A read failure reaches the person from `ask`.** Inside the command
 /// substitution, `_stop` would only end the subshell and its message would be
-/// captured as the prompt's current value.
+/// captured as the prompt's current value. `ask_secret` guards its read the
+/// same way.
 #[test]
 fn an_unreadable_env_file_stops_ask_with_its_own_message() {
-    let scratch = tempfile::tempdir().expect("tempdir");
-    let env_file = scratch.path().join(".env");
-    std::fs::write(&env_file, "A=1\n").expect("write");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    if running_as_root() {
+        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
+        return;
+    }
+    for command in ["ask FOO \"value:\"", "ask_secret FOO \"value:\""] {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let env_file = scratch.path().join(".env");
+        std::fs::write(&env_file, "A=1\n").expect("write");
+        std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).expect("mode");
 
-    let output = run(scratch.path(), "ask FOO \"value:\"", &[]).expect("run bash");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let output = run(scratch.path(), command, &[]).expect("run bash");
+        std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o644)).expect("mode");
 
-    assert!(!output.status.success(), "ask stops: {}", stdout(&output));
-    assert!(
-        stdout(&output).contains("could not read"),
-        "the wizard's own message is delivered: {}",
-        stdout(&output),
-    );
-}
-
-/// `ask_secret` guards its read the same way `ask` does.
-#[test]
-fn an_unreadable_env_file_stops_ask_secret_with_the_same_message() {
-    let scratch = tempfile::tempdir().expect("tempdir");
-    let env_file = scratch.path().join(".env");
-    std::fs::write(&env_file, "A=1\n").expect("write");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).expect("mode");
-
-    let output = run(scratch.path(), "ask_secret FOO \"value:\"", &[]).expect("run bash");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o644)).expect("mode");
-
-    assert!(!output.status.success(), "ask_secret stops: {}", stdout(&output));
-    assert!(
-        stdout(&output).contains("could not read"),
-        "the wizard's own message is delivered: {}",
-        stdout(&output),
-    );
+        assert!(!output.status.success(), "{command}: ask stops: {}", stdout(&output));
+        assert!(
+            stdout(&output).contains("could not read"),
+            "{command}: the wizard's own message is delivered: {}",
+            stdout(&output),
+        );
+    }
 }

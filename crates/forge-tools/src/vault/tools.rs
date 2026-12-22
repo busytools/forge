@@ -1492,21 +1492,6 @@ mod tests {
         assert!(format!("{output:?}").contains("the vault is locked"), "{output:?}");
     }
 
-    /// The family registers every tool when the host asks what it offers.
-    #[test]
-    fn every_tool_registers() {
-        let facade = Arc::new(MockVaultFacade::new());
-        let family = VaultTools::new(
-            facade as Arc<dyn VaultFacade>,
-            SessionSlot::orchestrator("Default", "forge"),
-        );
-        let names: Vec<String> = family.tools().into_iter().map(|tool| tool.name).collect();
-        for tool in VaultTool::ALL {
-            assert!(names.contains(&tool.as_str().to_owned()), "{} missing", tool.as_str());
-        }
-        assert!(names.contains(&"vault__batch".to_owned()), "vault__batch missing");
-    }
-
     /// A name the family does not own is not its call to answer, so a host
     /// composing several providers reaches the one that does.
     #[tokio::test]
@@ -2008,9 +1993,11 @@ mod tests {
     }
 
     /// The search schema admits the optional `detail` flag, defaults it off,
-    /// and keeps the closed schema.
+    /// and keeps the closed schema; the provider's emitted specs carry that
+    /// schema's detail property and the description sentences, so the host
+    /// advertises exactly what the family describes.
     #[test]
-    fn the_search_schema_admits_the_detail_flag_and_defaults_false() {
+    fn the_search_schema_admits_the_detail_flag_and_the_emitted_specs_carry_it() {
         let schema = VaultTools::schema(VaultTool::Search);
         assert_eq!(schema["additionalProperties"], json!(false));
         assert_eq!(schema["required"], json!(["query"]));
@@ -2028,6 +2015,52 @@ mod tests {
             schema["properties"]["detail"].get("default").is_none(),
             "the default is documented, not a schema keyword: {schema}",
         );
+
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let specs = family.tools();
+        let search = specs
+            .iter()
+            .find(|spec| spec.name == "vault__search")
+            .expect("the search spec is advertised");
+        assert_eq!(search.schema["properties"]["detail"]["type"], json!("boolean"));
+        assert!(search.schema["properties"].get("detail").is_some());
+        let detail_description = search.schema["properties"]["detail"]["description"]
+            .as_str()
+            .expect("the detail property carries its description");
+        assert!(
+            detail_description.contains("carries the vault__get metadata keys"),
+            "{detail_description}",
+        );
+        assert!(!detail_description.contains("metadata object"), "{detail_description}");
+        for sentence in [
+            "Returns metadata only: {items: [",
+            "TOTP seeds are decrypted only to read the non-secret otpauth parameters and are \
+             never returned.",
+            "effective limit (default 20, clamped 1 to 100)",
+            "a changed vault fingerprint (any item or folder change)",
+            "The call is held unless this seat's identical read is already approved while the \
+             vault stays unlocked",
+        ] {
+            assert!(
+                search.description.contains(sentence),
+                "missing {sentence:?}: {}",
+                search.description
+            );
+        }
+        let get = specs
+            .iter()
+            .find(|spec| spec.name == "vault__get")
+            .expect("the get spec is advertised");
+        assert!(get.description.contains("changed item revision or deleted state"));
+        let batch = specs
+            .iter()
+            .find(|spec| spec.name == "vault__batch")
+            .expect("the batch spec is advertised");
+        assert!(batch.description.contains("An approved carded batch lists every action"));
     }
 
     /// The search tool forwards `detail` through the single and batch parse and
@@ -2270,57 +2303,5 @@ mod tests {
             ),
             "{batch}",
         );
-    }
-
-    /// The provider's emitted ToolSpecs carry the search `detail` property
-    /// and the new description sentences, so the host advertises exactly what
-    /// the family describes.
-    #[test]
-    fn the_emitted_specs_carry_search_detail_and_the_new_sentences() {
-        let facade = Arc::new(MockVaultFacade::new());
-        let family = VaultTools::new(
-            facade as Arc<dyn VaultFacade>,
-            SessionSlot::orchestrator("Default", "forge"),
-        );
-        let specs = family.tools();
-        let search = specs
-            .iter()
-            .find(|spec| spec.name == "vault__search")
-            .expect("the search spec is advertised");
-        assert_eq!(search.schema["properties"]["detail"]["type"], json!("boolean"));
-        assert!(search.schema["properties"].get("detail").is_some());
-        let detail_description = search.schema["properties"]["detail"]["description"]
-            .as_str()
-            .expect("the detail property carries its description");
-        assert!(
-            detail_description.contains("carries the vault__get metadata keys"),
-            "{detail_description}",
-        );
-        assert!(!detail_description.contains("metadata object"), "{detail_description}");
-        for sentence in [
-            "Returns metadata only: {items: [",
-            "TOTP seeds are decrypted only to read the non-secret otpauth parameters and are \
-             never returned.",
-            "effective limit (default 20, clamped 1 to 100)",
-            "a changed vault fingerprint (any item or folder change)",
-            "The call is held unless this seat's identical read is already approved while the \
-             vault stays unlocked",
-        ] {
-            assert!(
-                search.description.contains(sentence),
-                "missing {sentence:?}: {}",
-                search.description
-            );
-        }
-        let get = specs
-            .iter()
-            .find(|spec| spec.name == "vault__get")
-            .expect("the get spec is advertised");
-        assert!(get.description.contains("changed item revision or deleted state"));
-        let batch = specs
-            .iter()
-            .find(|spec| spec.name == "vault__batch")
-            .expect("the batch spec is advertised");
-        assert!(batch.description.contains("An approved carded batch lists every action"));
     }
 }

@@ -542,28 +542,15 @@ mod tests {
     }
 
     /// **The vault lock is a command**, so its dispatch arm is pinned:
-    /// `VaultLock` locks the shared session and announces the change every
-    /// view redraws on. No shipped client has a lock press; the enrolment
-    /// rotation's watcher is the only dispatcher.
+    /// `VaultLock` locks the shared session, clears the whole approval cache
+    /// (a cached read after the lock has to park again for the password),
+    /// and announces the change every view redraws on. No shipped client has
+    /// a lock press; the enrolment rotation's watcher is the only dispatcher.
     #[test]
     fn the_lock_command_locks_the_shared_session() {
         let (workspace, _rx) = Workspace::testing_stub();
         let session = unlocked_session();
         *workspace.vault.write() = Some(Arc::clone(&session));
-
-        assert!(!workspace.vault_state().expect("a vault").locked, "the session starts open");
-        workspace.dispatch(Command::VaultLock).expect("the lock routes");
-        assert!(workspace.vault_state().expect("a vault").locked, "the shared session locked");
-        assert!(session.is_locked(), "the session the family reads is the one that locked");
-    }
-
-    /// Any lock clears the whole approval cache: a cached read after the lock
-    /// has to park again for the password.
-    #[test]
-    fn the_lock_command_locks_and_clears_the_shared_vault_cache() {
-        let (workspace, _rx) = Workspace::testing_stub();
-        let session = unlocked_session();
-        workspace.test_install_vault_session(Arc::clone(&session));
         let seat = SessionSlot::orchestrator("Default", "forge");
         let other = SessionSlot::thread("Default", "forge", "reviewer");
         session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
@@ -571,9 +558,10 @@ mod tests {
         assert!(session.test_has_seat_approvals(&seat), "precondition: the seat is cached");
         assert!(session.test_has_seat_approvals(&other), "precondition: the other seat is cached");
 
+        assert!(!workspace.vault_state().expect("a vault").locked, "the session starts open");
         workspace.dispatch(Command::VaultLock).expect("the lock routes");
-
-        assert!(session.is_locked(), "the command locks the shared session");
+        assert!(workspace.vault_state().expect("a vault").locked, "the shared session locked");
+        assert!(session.is_locked(), "the session the family reads is the one that locked");
         assert!(!session.test_has_seat_approvals(&seat), "the lock clears the seat's cache");
         assert!(!session.test_has_seat_approvals(&other), "and every other seat's too");
     }

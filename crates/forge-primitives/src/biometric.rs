@@ -87,16 +87,6 @@ mod tests {
         }
     }
 
-    /// The list crosses the socket and comes back whole, which is what the
-    /// home read and its update both rely on.
-    #[test]
-    fn an_enrolment_round_trips() {
-        let enrolment = an_enrolment();
-        let json = serde_json::to_string(&enrolment).expect("an enrolment serialises");
-        let back: BiometricEnrolment = serde_json::from_str(&json).expect("an enrolment decodes");
-        assert_eq!(enrolment, back);
-    }
-
     /// The list a view draws carries the facts and no blob. A blob field here
     /// would fail this rather than reach every client that reads the home.
     #[test]

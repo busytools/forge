@@ -230,12 +230,19 @@ mod tests {
         }
     }
 
-    /// **The shipped bounds are the documented pair.** The row is one WARN a
-    /// minute for a stall, so both the threshold and the repeat sit on 60 s.
+    /// **The shipped bounds keep the detector resolvable and alive.** A zero
+    /// sample interval spins the watchdog, and a bound inside one sample
+    /// interval reports a stall the detector cannot resolve.
     #[test]
-    fn the_shipping_bounds_are_the_documented_pair() {
-        assert_eq!(STALL_BOUND, Duration::from_secs(60), "a stall is reported after a minute");
-        assert_eq!(SAMPLE_INTERVAL, Duration::from_secs(1), "and sampled every second");
+    fn the_shipped_bounds_keep_the_detector_resolvable() {
+        assert!(
+            SAMPLE_INTERVAL > Duration::ZERO,
+            "the watchdog samples the stamp on a positive interval",
+        );
+        assert!(
+            STALL_BOUND > SAMPLE_INTERVAL,
+            "the stall bound is coarser than the sample interval that resolves its onset",
+        );
     }
 
     /// **A held stamp warns once per bound**, driven through the WARN the

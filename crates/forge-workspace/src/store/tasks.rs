@@ -409,26 +409,19 @@ mod tests {
     fn tasks_are_scoped_by_project() {
         let dir = tempdir().expect("tempdir");
         let db = open_db(dir.path());
-        let forge_task = sample_task("t-1", "forge");
-        let other_task = sample_task("t-2", "other");
-        upsert(&db, &forge_task).expect("write forge's");
-        upsert(&db, &other_task).expect("write the other project's");
+        upsert(&db, &sample_task("t-1", "forge")).expect("write forge's");
+        upsert(&db, &sample_task("t-2", "other")).expect("write the other project's");
+        upsert(&db, &sample_task("t-1", "other")).expect("write the other project's same id");
         let read = list(&db).expect("list");
-        assert_eq!(read.len(), 2, "both projects' tasks are stored");
+        assert_eq!(read.len(), 3, "both projects' tasks are stored");
         assert!(
             read.iter().any(|t| t.project_name == "forge" && t.id == TaskId::from("t-1")),
             "the forge task is stored under its own project",
         );
-    }
-
-    #[test]
-    fn the_same_id_in_two_projects_stores_two_rows() {
-        let dir = tempdir().expect("tempdir");
-        let db = open_db(dir.path());
-        upsert(&db, &sample_task("t-1", "forge")).expect("write forge's");
-        upsert(&db, &sample_task("t-1", "other")).expect("write the other project's");
-        let read = list(&db).expect("list");
-        assert_eq!(read.len(), 2, "one project's row cannot overwrite another's on a shared id");
+        assert!(
+            read.iter().any(|t| t.project_name == "other" && t.id == TaskId::from("t-1")),
+            "one project's row cannot overwrite another's on a shared id",
+        );
     }
 
     /// A delete removes the row it names and nothing else: the project is

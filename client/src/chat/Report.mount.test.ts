@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
 import { describe, expect, it } from 'vitest';
 
 import Report from './Report.svelte';
+import { opensOnToggle } from './testing/disclosure';
 import type { TurnInfo } from './units';
 
 /**
@@ -30,22 +30,17 @@ const FULL: TurnInfo = {
 
 describe('the report row, mounted', () => {
   it("draws its facts onto the reader's open, and holds nothing while closed", () => {
-    const app = mount(Report, { target: document.body, props: { info: FULL } });
-    try {
-      flushSync();
-      expect(document.querySelector('.tibody'), 'closed, no facts grid').toBeNull();
-
-      const row = document.querySelector('details');
-      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
-      row.open = true;
-      row.dispatchEvent(new Event('toggle'));
-      flushSync();
-      expect(document.querySelector('.tibody')?.textContent ?? '', 'the facts draw').toContain(
-        'claude-opus-5',
-      );
-    } finally {
-      void unmount(app);
-      document.body.innerHTML = '';
-    }
+    opensOnToggle(
+      Report,
+      { info: FULL },
+      () => {
+        expect(document.querySelector('.tibody'), 'closed, no facts grid').toBeNull();
+      },
+      () => {
+        expect(document.querySelector('.tibody')?.textContent ?? '', 'the facts draw').toContain(
+          'claude-opus-5',
+        );
+      },
+    );
   });
 });

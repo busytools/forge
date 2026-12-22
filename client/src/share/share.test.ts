@@ -101,6 +101,22 @@ function draw(
   return { connection, dispatched };
 }
 
+/** An upload that never answers, handing the case its progress reporter. */
+function heldUpload(): { upload: UploadFn; report: (progress: ShareProgress) => void } {
+  let report: (progress: ShareProgress) => void = () => {};
+  const upload: UploadFn = (
+    _connection: Connection,
+    _seat: SessionSlot,
+    _files: SharedFile[],
+    _id: number | null,
+    onProgress: (progress: ShareProgress) => void,
+  ) => {
+    report = onProgress;
+    return new Promise<{ paths: string[] }>(() => {});
+  };
+  return { upload, report: (progress: ShareProgress) => report(progress) };
+}
+
 /** The seat picker's trigger, which names the chosen seat. */
 const picker = () => document.querySelector<HTMLButtonElement>('.pick');
 
@@ -159,19 +175,7 @@ describe('the share sheet', () => {
   });
 
   it('draws the resume line and the progress the upload reports', async () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({ upload });
     sendButton()?.click();
     flushSync();
@@ -184,19 +188,7 @@ describe('the share sheet', () => {
   });
 
   it('says when it is starting over', () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({ upload });
     sendButton()?.click();
     flushSync();
@@ -209,19 +201,7 @@ describe('the share sheet', () => {
   /// begin, and a "starting over" line over it would describe an attempt
   /// that never happened.
   it('draws no resume line on a first send', () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({ upload });
     sendButton()?.click();
     flushSync();
@@ -384,19 +364,7 @@ describe('the share progress', () => {
    * file that crossed in three (#3193).
    */
   it('draws each per-chunk report, from the begin onwards', () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({
       files: [
         { path: '/cache/share/1/video.mp4', name: 'video.mp4', size: 152 * 1024, mime: null },
@@ -431,19 +399,7 @@ describe('the share progress', () => {
    * design axis measures the drawn rect).
    */
   it("draws the bar with the sheet's own classes, off the global .bar", () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({ upload });
     sendButton()?.click();
     flushSync();
@@ -464,19 +420,7 @@ describe('the share progress', () => {
    * is the sum over all files and reaches 100.
    */
   it('never drops the percentage at a file boundary and reaches 100', () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({
       files: [
         { path: '/cache/share/1/a.bin', name: 'a.bin', size: 100, mime: null },
@@ -510,19 +454,7 @@ describe('the share progress', () => {
   /// **A resumed upload starts where the server stands**, so the bar reads
   /// the begin's own offsets rather than a constant 0 until the first chunk.
   it('starts the bar at the offsets a resume already holds', () => {
-    let report: (progress: ShareProgress) => void = () => {};
-    const upload = vi.fn(
-      (
-        _connection: Connection,
-        _seat: SessionSlot,
-        _files: unknown,
-        _id: number | null,
-        onProgress: (p: ShareProgress) => void,
-      ) => {
-        report = onProgress;
-        return new Promise<{ paths: string[] }>(() => {});
-      },
-    );
+    const { upload, report } = heldUpload();
     draw({
       files: [
         { path: '/cache/share/1/video.mp4', name: 'video.mp4', size: 152 * 1024, mime: null },

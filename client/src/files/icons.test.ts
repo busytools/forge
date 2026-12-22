@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { fileIcon, folderIcon, folderIconName, rootIcon } from './icons';
+import { fileIcon, folderIcon, folderIconName } from './icons';
 
 /** Whether `url` names `file`; the dev transform appends a `no-inline` query. */
 const is = (url: string | null, file: string): boolean =>
@@ -75,15 +75,6 @@ describe("the files tree's icons", () => {
       folderIconName(undefined, undefined, 'folder', 'folder-open', true),
       'no name at all takes the kind fallback',
     ).toBe('folder-open');
-  });
-
-  it('draws the project row with the theme root folder fallback', () => {
-    // 5.39.0's rootFolderNamesExpanded is empty, so this pins the fallback
-    // the resolver takes; a named root would be looked up first.
-    expect(
-      is(rootIcon('/Users/me/proj/.claude/worktrees/files-fold'), 'folder-root-open'),
-      'the root folder, open',
-    ).toBe(true);
   });
 
   it('fetches a glyph once, however many rows mount it', async () => {

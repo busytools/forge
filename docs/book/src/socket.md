@@ -189,19 +189,24 @@ commands (`plugin_install`, `plugin_update`, `plugin_update_all`,
 `plugin_check_updates`, `marketplace_add`, `marketplace_repair`) and the five
 `Plugins*` updates (`plugins_inventory_refresh_failed`,
 `plugins_cli_action_succeeded`, `plugins_cli_action_failed`,
-`plugins_update_run_progress`, `plugins_update_run_finished`); nothing else
-changes shape. From v61: a `document_read` answer's `document_kind` carries
-the HTML and SVG document kinds (`"html"` and `"svg"`) for the two kinds the
-viewer renders sanitized in a Shadow DOM host, with comments on anchored
-elements, and a review thread's anchor gains an additive `html` object
-(absent on code, tree and Markdown document threads) carrying the author
-key, quote, prefix, suffix, occurrence, label and display path; an HTML or
-SVG read's threads cross with `resolution: null` and the client viewer
-places them against its rendered DOM. From v62: the CLI version view is gone -
-the home snapshot's `cli_version` field and the `cli_version_changed` update,
-with the header's `claude` build pair and the rail footer's CLI version line;
-nothing else changes shape. From v63: the document hand-off ask carries a
-`reason` - the asking session's own words for what the reader should do, on
+`plugins_update_run_progress`, `plugins_update_run_finished`). A board row's
+wait object (`task.waiting_on`, and an archived row's `waiting_on`) and a
+home fleet row's attention item gain an additive optional `raised_at`
+timestamp, recording when the orchestrator last re-raised the wait to the
+person (the wait's own start stays `since`, the attention item's `at`);
+nothing else changes shape.
+From v61: a `document_read` answer's `document_kind` carries the HTML and SVG
+document kinds (`"html"` and `"svg"`) for the two kinds the viewer renders
+sanitized in a Shadow DOM host, with comments on anchored elements, and a
+review thread's anchor gains an additive `html` object (absent on code, tree
+and Markdown document threads) carrying the author key, quote, prefix,
+suffix, occurrence, label and display path; an HTML or SVG read's threads
+cross with `resolution: null` and the client viewer places them against its
+rendered DOM. From v62: the CLI version view is gone - the home snapshot's
+`cli_version` field and the `cli_version_changed` update, with the header's
+`claude` build pair and the rail footer's CLI version line; nothing else
+changes shape. From v63: the document hand-off ask carries a `reason` - the
+asking session's own words for what the reader should do, on
 `document_hand_off_pending` and each pending-ask read - and
 `documents__hand_off` requires it; `dictate_stream`'s `surface` also accepts
 `terminal`, the seat's terminal page; nothing else changes shape.
@@ -1211,18 +1216,23 @@ of is the server's business. `null` means there is nothing above the page it
 came with, and that is where a walk backwards ends.
 
 **`document_read {session, path, reviewable}`** - one document out of a
-seat's own working tree, its project's derived documents directory when
-`<config_dir>` is absolute (`<config_dir>/projects/<project key>/documents`,
-where `<project key>` is the CLI's sanitized project-path directory name -
-the slug `read_call_output` below spells out - not a forge.toml project
-key or a `[[orgs.projects]]` name), or its project's
-configured `document_roots` in `forge.toml`, for the client's viewer. A
-relative `path` resolves against the seat's tree first, then against the
-derived documents directory; a configured root admits an absolute path, and
-also a relative spelling whose tree-joined target lands inside it. An
-absolute path is admitted under the tree, the derived directory or a
-configured root. Nothing outside the tree, the
-derived directory or those roots reads, however the path is spelled: a
+seat's own working tree, the seat's documents root, or its project's
+configured `document_roots` in `forge.toml`, for the client's viewer. The
+seat's documents root is the root remembered from its launch stamp when
+present - the directory its session prompt named, kept for the seat even
+when a dangling symlink target appears mid-session and moves the live
+derived root - and otherwise the project's live derived documents
+directory when `<config_dir>` is absolute
+(`<config_dir>/projects/<project key>/documents`, where `<project key>` is
+the CLI's sanitized project-path directory name - the slug
+`read_call_output` below spells out - not a forge.toml project key or a
+`[[orgs.projects]]` name). A project's launch stamp derives its root from
+the live project key. A relative `path` resolves against the seat's tree
+first, then against the seat's documents root; a configured root admits an
+absolute path, and also a relative spelling whose tree-joined target lands
+inside it. An absolute path is admitted under the tree, the seat's
+documents root or a configured root. Nothing outside the tree, the
+documents root or those roots reads, however the path is spelled: a
 `..` walk, an absolute path elsewhere and a symlink pointing out are each
 refused BY NAME. `reviewable` is what a hand-off asked for - the hand-off's own
 fact rather than the reader's, so it decides nothing about whether the

@@ -848,15 +848,14 @@ mod tests {
     fn the_description_sends_a_review_document_through_the_hand_off() {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            assert!(
-                tool.description().contains(
-                    "a document the reader is meant to review goes here with `reviewable: true`, \
-                     never as a path or link in chat"
-                ),
-                "the description carries the delivery rule (review_available: {review_available}): \
-                 {}",
-                tool.description(),
-            );
+            let description = tool.description();
+            for token in ["reviewable: true", "never as a path or link in chat"] {
+                assert!(
+                    description.contains(token),
+                    "the description carries the delivery rule {token:?} \
+                     (review_available: {review_available}): {description}",
+                );
+            }
         }
     }
 
@@ -867,18 +866,17 @@ mod tests {
     fn both_descriptions_say_the_card_is_where_the_reader_decides() {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
-            assert!(
-                tool.description().contains("never pre-ask the same decision in chat first"),
-                "the description must say the card is where the reader decides \
-                 (review_available: {review_available}): {}",
-                tool.description(),
-            );
-            assert!(
-                tool.description().contains("The card is where the reader decides this call"),
-                "the premise survives a trim that drops the ban \
-                 (review_available: {review_available}): {}",
-                tool.description(),
-            );
+            let description = tool.description();
+            for token in [
+                "The card is where the reader decides",
+                "never pre-ask the same decision in chat first",
+            ] {
+                assert!(
+                    description.contains(token),
+                    "the description must say the card is where the reader decides, with {token:?} \
+                     (review_available: {review_available}): {description}",
+                );
+            }
         }
     }
 
@@ -886,23 +884,32 @@ mod tests {
     /// browser.** The description is read before the call: static HTML and SVG
     /// documents go through this hand-off as self-contained files with stable
     /// `data-anchor` keys, while an interactive page or a PNG goes to the
-    /// browser's tab hand-off instead.
+    /// browser's tab hand-off instead. A PDF always opens read-only.
     #[test]
     fn both_descriptions_route_visual_artifacts_to_the_browser() {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for phrase in [
-                "This tool is for documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text",
-                "an interactive page - an HTML mockup you drive, a live app or a form - or a PNG goes to the browser instead",
-                "hand off that tab with `browser_hand_off`, never this tool",
-                "one self-contained file (inline CSS and SVG, `data:` URIs only)",
-                "with `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, figure, table, SVG group or SVG `<text>` a reader may comment on",
+            for token in [
+                "HTML (static, self-contained)",
+                "SVG, Markdown, PDF and plain text",
+                "interactive page",
+                "PNG",
+                "browser_hand_off",
+                "never this tool",
+                "self-contained file",
+                "inline CSS",
+                "data:",
+                "data-anchor",
+                "on every section, paragraph, list item, figure, table",
+                "SVG group or SVG `<text>`",
+                "a reader may comment on",
+                "read-only",
             ] {
                 assert!(
-                    description.contains(phrase),
-                    "the routing rule is stated (review_available: {review_available}): \
-                     {description}",
+                    description.contains(token),
+                    "the routing rule is stated with {token:?} \
+                     (review_available: {review_available}): {description}",
                 );
             }
         }

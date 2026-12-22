@@ -401,51 +401,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn typesafe_detail_body_is_carried() {
-        let body =
-            r#"{"detail":[{"type":"missing","loc":["body","model"],"msg":"Field required"}]}"#;
-        let (base, _) = spawn_server(422, body, None).await;
-        let client = client_for(&base, Some("k"));
+    async fn error_bodies_are_carried() {
+        type Case = (&'static str, u16, &'static str, fn(&str) -> bool);
+        let cases: [Case; 3] = [
+            (
+                "a typesafe detail body",
+                422,
+                r#"{"detail":[{"type":"missing","loc":["body","model"],"msg":"Field required"}]}"#,
+                |body| body.contains("\"missing\""),
+            ),
+            (
+                "an OpenRouter error envelope",
+                429,
+                r#"{"error":{"code":429,"message":"Rate limit exceeded"}}"#,
+                |body| body.contains("Rate limit exceeded"),
+            ),
+            ("an HTML error body", 504, "<html><body>gateway timeout</body></html>", |body| {
+                body.starts_with("<html>")
+            }),
+        ];
+        for (label, status, response_body, carries) in cases {
+            let (base, _) = spawn_server(status, response_body, None).await;
+            let client = client_for(&base, Some("k"));
 
-        let err = client
-            .ask(&serde_json::json!("x"), &noul_question())
-            .await
-            .expect_err("422 is an error");
+            let err = client
+                .ask(&serde_json::json!("x"), &noul_question())
+                .await
+                .expect_err("an error status is an error");
 
-        let (status, body) = http_error(err);
-        assert_eq!(status, 422);
-        assert!(body.contains("\"missing\""), "{body}");
-    }
-
-    #[tokio::test]
-    async fn openrouter_error_envelope_is_carried() {
-        let body = r#"{"error":{"code":429,"message":"Rate limit exceeded"}}"#;
-        let (base, _) = spawn_server(429, body, None).await;
-        let client = client_for(&base, Some("k"));
-
-        let err = client
-            .ask(&serde_json::json!("x"), &noul_question())
-            .await
-            .expect_err("429 is an error");
-
-        let (status, body) = http_error(err);
-        assert_eq!(status, 429);
-        assert!(body.contains("Rate limit exceeded"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn html_error_body_is_carried() {
-        let (base, _) = spawn_server(504, "<html><body>gateway timeout</body></html>", None).await;
-        let client = client_for(&base, Some("k"));
-
-        let err = client
-            .ask(&serde_json::json!("x"), &noul_question())
-            .await
-            .expect_err("504 is an error");
-
-        let (status, body) = http_error(err);
-        assert_eq!(status, 504);
-        assert!(body.starts_with("<html>"), "{body}");
+            let (seen_status, body) = http_error(err);
+            assert_eq!(seen_status, status, "{label}: status");
+            assert!(carries(&body), "{label}: the error body is carried: {body}");
+        }
     }
 
     #[tokio::test]

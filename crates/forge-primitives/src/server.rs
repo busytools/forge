@@ -178,65 +178,61 @@ impl Default for ServerConfig {
 mod tests {
     use super::*;
 
-    /// The shipped default, and the opt-out: absent means 64 KB, and `0`
-    /// means the records cross whole. **The default is pinned as a literal**,
-    /// because the book documents 64 and comparing it to the constant would
-    /// move with it.
+    /// The shipped defaults, pinned as literals because the book documents
+    /// them, and the opt-out: absent takes the documented default, `0` turns
+    /// the cap off (the turn count or no total budget decides), and a set
+    /// value crosses as written.
     #[test]
     fn the_served_record_cap_defaults_to_64_kb_and_zero_means_whole() {
-        assert_eq!(ServerConfig::default().tool_record_cap_kb, 64, "the documented default");
-        assert_eq!(DEFAULT_TOOL_RECORD_CAP_KB, 64, "and the constant the default is built from");
-        let parsed: ServerConfig =
-            serde_json::from_str(r#"{"tool_record_cap_kb": 0}"#).expect("the key parses");
-        assert_eq!(parsed.tool_record_cap_kb, 0);
-    }
-
-    /// The shipped default, and the opt-out: absent means a 512 KB `more`
-    /// page, and `0` means the turn count alone decides it. Pinned as a
-    /// literal for the same reason as the other caps'.
-    #[test]
-    fn the_more_page_cap_defaults_to_512_kb_and_zero_means_the_count() {
-        assert_eq!(ServerConfig::default().more_page_cap_kb, 512, "the documented default");
-        assert_eq!(DEFAULT_MORE_PAGE_CAP_KB, 512, "and the constant the default is built from");
-        let parsed: ServerConfig =
-            serde_json::from_str(r#"{"more_page_cap_kb": 0}"#).expect("the key parses");
-        assert_eq!(parsed.more_page_cap_kb, 0);
-    }
-
-    /// The shipped default, and the opt-out: absent means a 512 KB first
-    /// page, and `0` means the turn count alone decides it. Pinned as a
-    /// literal for the same reason as the record cap's.
-    #[test]
-    fn the_first_frame_cap_defaults_to_512_kb_and_zero_means_the_count() {
-        assert_eq!(ServerConfig::default().first_frame_cap_kb, 512, "the documented default");
-        assert_eq!(DEFAULT_FIRST_FRAME_CAP_KB, 512, "and the constant the default is built from");
-        let parsed: ServerConfig =
-            serde_json::from_str(r#"{"first_frame_cap_kb": 0}"#).expect("the key parses");
-        assert_eq!(parsed.first_frame_cap_kb, 0);
-    }
-
-    /// The shipped default, the opt-out, and a file's own value: absent means
-    /// 512 MiB, `0` means no total budget, and anything else crosses as
-    /// written. Pinned as a literal for the same reason as the other caps'.
-    #[test]
-    fn the_conversation_memory_budget_defaults_to_512_mib_and_zero_means_unbounded() {
-        assert_eq!(
-            ServerConfig::default().conversation_memory_budget_bytes,
-            536_870_912,
-            "the documented default"
-        );
-        assert_eq!(
-            DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES, 536_870_912,
-            "and the constant the default is built from"
-        );
-        let parsed: ServerConfig =
-            serde_json::from_str(r#"{"conversation_memory_budget_bytes": 0}"#)
-                .expect("the key parses");
-        assert_eq!(parsed.conversation_memory_budget_bytes, 0);
-        let set: ServerConfig =
-            serde_json::from_str(r#"{"conversation_memory_budget_bytes": 268435456}"#)
-                .expect("a set value parses");
-        assert_eq!(set.conversation_memory_budget_bytes, 268_435_456);
+        type Field = fn(&ServerConfig) -> u64;
+        type Case = (&'static str, Field, u64, u64, &'static str, Option<(&'static str, u64)>);
+        let cases: [Case; 4] = [
+            (
+                "tool_record_cap_kb",
+                |config: &ServerConfig| config.tool_record_cap_kb,
+                DEFAULT_TOOL_RECORD_CAP_KB,
+                64,
+                r#"{"tool_record_cap_kb": 0}"#,
+                None,
+            ),
+            (
+                "more_page_cap_kb",
+                |config: &ServerConfig| config.more_page_cap_kb,
+                DEFAULT_MORE_PAGE_CAP_KB,
+                512,
+                r#"{"more_page_cap_kb": 0}"#,
+                None,
+            ),
+            (
+                "first_frame_cap_kb",
+                |config: &ServerConfig| config.first_frame_cap_kb,
+                DEFAULT_FIRST_FRAME_CAP_KB,
+                512,
+                r#"{"first_frame_cap_kb": 0}"#,
+                None,
+            ),
+            (
+                "conversation_memory_budget_bytes",
+                |config: &ServerConfig| config.conversation_memory_budget_bytes,
+                DEFAULT_CONVERSATION_MEMORY_BUDGET_BYTES,
+                536_870_912,
+                r#"{"conversation_memory_budget_bytes": 0}"#,
+                Some((r#"{"conversation_memory_budget_bytes": 268435456}"#, 268_435_456)),
+            ),
+        ];
+        let defaults = ServerConfig::default();
+        for (field, read, constant, documented, zero, set) in cases {
+            assert_eq!(read(&defaults), documented, "{field}: the documented default");
+            assert_eq!(constant, documented, "{field}: the constant the default is built from");
+            let parsed: ServerConfig = serde_json::from_str(zero)
+                .unwrap_or_else(|error| panic!("{field}: the key parses: {error}"));
+            assert_eq!(read(&parsed), 0, "{field}: zero is the opt-out");
+            if let Some((raw, expected)) = set {
+                let set: ServerConfig = serde_json::from_str(raw)
+                    .unwrap_or_else(|error| panic!("{field}: a set value parses: {error}"));
+                assert_eq!(read(&set), expected, "{field}: a set value crosses as written");
+            }
+        }
     }
 
     /// The gate is opt-in: an absent key runs nothing, and a set one carries

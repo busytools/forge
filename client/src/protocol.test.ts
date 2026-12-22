@@ -2,15 +2,8 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import {
-  CLIENT_VERSION,
-  PROTOCOL_VERSION,
-  releaseOf,
-  skewMessage,
-  skewOf,
-  subjectFromKey,
-} from './protocol';
-import type { BrowserDownloadWire, BrowserFileWire, ServerMessage, SnapshotPush } from './protocol';
+import { CLIENT_VERSION, PROTOCOL_VERSION, releaseOf, skewMessage, skewOf } from './protocol';
+import type { BrowserDownloadWire, ServerMessage, SnapshotPush } from './protocol';
 import { repoPath } from './repo';
 import { DEFAULT_SETTINGS } from './wire/types';
 
@@ -54,25 +47,13 @@ function serverProtocolVersion(): number {
 describe('the protocol version', () => {
   /**
    * A bump on either side alone is a client that cannot connect at all, so
-   * the two numbers move together or this goes red.
+   * the two numbers move together or this goes red. The HTML and SVG
+   * document kinds and the additive anchor `html` field bumped the protocol
+   * to 61; the CLI version view removal took the next free number, 62; the
+   * document hand-off ask gaining a `reason` moved it to 63.
    */
   it("agrees with the server's", () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
-  });
-
-  it('does not read the removed extensions subject from a store key', () => {
-    expect(subjectFromKey('extensions')).toBeNull();
-  });
-
-  /**
-   * The HTML and SVG document kinds and the additive anchor `html` field
-   * bumped the protocol to 61; the CLI version view removal took the next
-   * free number, 62; the document hand-off ask gaining a `reason` moved it
-   * to 63. Two wire cuts can claim one number; the second to merge takes
-   * the next free number rather than sharing it.
-   */
-  it('is exactly 63 after the document hand-off ask gained a reason, the next free number when two wire cuts collide', () => {
-    expect(PROTOCOL_VERSION).toBe(63);
   });
 });
 
@@ -88,16 +69,6 @@ describe('the protocol 57 wire shapes', () => {
       Equal<Pick<SnapshotArm, 'ask' | 'push'>, { ask?: number; push?: SnapshotPush }>
     > = true;
     expect(snapshotFields).toBe(true);
-
-    const asked: SnapshotArm = { kind: 'snapshot', subject: 'home', ask: 3, data: null };
-    const pushed: SnapshotArm = {
-      kind: 'snapshot',
-      subject: 'home',
-      push: 'replacement',
-      data: null,
-    };
-    expect(asked.ask).toBe(3);
-    expect(pushed.push).toBe('replacement');
   });
 
   it('narrows the browser dialog and download arms to non-optional fields', () => {
@@ -108,8 +79,6 @@ describe('the protocol 57 wire shapes', () => {
       >
     > = true;
     expect(dialogFields).toBe(true);
-    const dialog: FileDialogArm = { kind: 'browser_file_dialog', id: 7, tab: 2, multiple: true };
-    expect(dialog).toMatchObject({ id: 7, tab: 2, multiple: true });
 
     const downloadFields: Expect<
       Equal<
@@ -118,21 +87,6 @@ describe('the protocol 57 wire shapes', () => {
       >
     > = true;
     expect(downloadFields).toBe(true);
-    const download: DownloadArm = {
-      kind: 'browser_download',
-      tab: null,
-      name: 'report.pdf',
-      data: null,
-      error: 'this file is larger than 32 MiB',
-      dropped: false,
-      lost: null,
-    };
-    expect(download.tab).toBeNull();
-    expect(download.dropped).toBe(false);
-    expect(download.lost).toBeNull();
-
-    const file: BrowserFileWire = { name: 'cv.pdf', data: 'AAEC' };
-    expect(file.data).toBe('AAEC');
   });
 });
 

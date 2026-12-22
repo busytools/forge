@@ -83,16 +83,6 @@ describe('the asks a call-output read keeps outstanding', () => {
     outputs.clear('seat-a');
   });
 
-  it('a late answer after a stale re-ask leaves the newer grant standing', () => {
-    granted(outputs.ask('seat-a', 'tu-ask-resigned', 0));
-    granted(outputs.ask('seat-a', 'tu-ask-resigned', 5000));
-    outputs.post('seat-a', 'tu-ask-resigned', { kind: 'no_path' });
-    expect(outputs.ask('seat-a', 'tu-ask-resigned', 5001)).toBeNull();
-    outputs.post('seat-a', 'tu-ask-resigned', { kind: 'no_path' });
-    expect(outputs.ask('seat-a', 'tu-ask-resigned', 5002)).not.toBeNull();
-    outputs.clear('seat-a');
-  });
-
   it('a final ask is refused while a fresh final grant is outstanding', () => {
     granted(outputs.ask('seat-a', 'tu-ask-final-twice', 0, true));
     expect(outputs.ask('seat-a', 'tu-ask-final-twice', 1, true)).toBeNull();

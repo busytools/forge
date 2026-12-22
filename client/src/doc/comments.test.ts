@@ -239,30 +239,16 @@ describe('the document comment helpers', () => {
     });
   });
 
-  it('keys an unkeyed HTML anchor by its quote', () => {
-    const html = {
-      key: null,
-      quote: 'No key here.',
-      prefix: '',
-      suffix: '',
-      occurrence: 1,
-      label: 'Document · p',
-      path: 'p:nth-of-type(1)',
-    };
-    const built = docThread(
-      { id: 'h-2', line: 1, text: 'hi', context: [html.quote], html },
-      '/proj/docs/spec.html',
-    );
-
-    expect(built.anchor.content_hash).toBe(anchorHash('No key here.').toString());
-    expect(built.anchor.html).toEqual(html);
-  });
-
-  it('hashes the quote when the HTML anchor key is empty or whitespace', () => {
+  it('keys an unkeyed HTML anchor by its quote, empty or whitespace included', () => {
     const quote = 'No key here.';
-    for (const key of ['', '   ']) {
+    const cases: { name: string; key: string | null }[] = [
+      { name: 'keys an unkeyed HTML anchor by its quote', key: null },
+      { name: 'hashes the quote when the HTML anchor key is empty or whitespace', key: '' },
+      { name: 'hashes the quote when the HTML anchor key is empty or whitespace', key: '   ' },
+    ];
+    for (const c of cases) {
       const html = {
-        key,
+        key: c.key,
         quote,
         prefix: '',
         suffix: '',
@@ -274,7 +260,10 @@ describe('the document comment helpers', () => {
         { id: 'h-3', line: 1, text: 'hi', context: [quote], html },
         '/proj/docs/spec.html',
       );
-      expect(built.anchor.content_hash, JSON.stringify(key)).toBe(anchorHash(quote).toString());
+      expect(built.anchor.content_hash, `${c.name}: ${JSON.stringify(c.key)}`).toBe(
+        anchorHash(quote).toString(),
+      );
+      expect(built.anchor.html, c.name).toEqual(html);
     }
   });
 });

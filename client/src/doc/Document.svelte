@@ -32,7 +32,8 @@
 
   import { report, type Connection } from '../socket';
   import { mintPromptId } from '../wire/ids';
-  import { DOC_PANEL_STATE, goTo, isDocPanelState } from '../routes';
+  import { DOC_PANEL_STATE, DOC_PANEL_TOKEN, goTo } from '../routes';
+  import { withoutPromptState } from '../platform/prompt-state';
   import Prose from '../chat/Prose.svelte';
   import { echoes } from '../chat/echoes.svelte';
   import { subjectKey, type DocumentKind, type ServerMessage } from '../protocol';
@@ -104,6 +105,7 @@
   import type { HtmlAnchor, HtmlTarget } from './html-types';
   import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
   import { watchDocument, type DocRead } from './live';
+  import { isOwnDocPanelState, mintDocPanelToken, setLiveDocPanelToken } from './panel-owner';
   import Pdf from './Pdf.svelte';
   import { trackTops } from './track';
 
@@ -267,6 +269,7 @@
   const pads = new SvelteMap<Element, HTMLElement>();
   let panelOpen = $state(false);
   let panelClosing = $state(false);
+  let panelToken: string | null = null;
   let panelOrdinal = $state<number | null>(null);
   let panelEl = $state<HTMLElement | null>(null);
   let panelOpener: HTMLElement | null = null;
@@ -728,7 +731,7 @@
   /** A hardware Back closes the narrow panel, as it closes every overlay. */
   $effect(() => {
     const restore = (): void => {
-      if (panelOpen) dropPanel();
+      if (panelOpen && !isOwnDocPanelState(history.state, panelToken)) dropPanel();
       panelClosing = false;
     };
     window.addEventListener('popstate', restore);
@@ -738,11 +741,12 @@
   // **A remount strands nothing.** Leaving the viewer with the panel open
   // on its own history entry pops it on the way out, so it cannot swallow
   // the next Back. A buried entry is left to the shell's popstate handler,
-  // which steps over any document-panel state it lands on; no listener is
-  // left behind here for a pop that may never come.
+  // which steps over any stale document-panel state it lands on; no listener
+  // is left behind here for a pop that may never come.
   onDestroy(() => {
-    if (!panelOpen || panelClosing) return;
-    if (historyHoldsPanel()) history.back();
+    if (panelOpen && !panelClosing && historyHoldsPanel()) history.back();
+    setLiveDocPanelToken(null);
+    panelToken = null;
   });
 
   /** The narrow dialog takes the keyboard when it opens, or when it moves
@@ -1190,9 +1194,11 @@
   });
 
   /**
-   * The key that belongs to this box: a live take consumes Esc wherever the
-   * focus is, and the settings panel is what the next Escape closes - the
-   * same rule the composer's box applies to its own.
+   * Esc belongs to one thing at a time: the settings panel opened off an edit
+   * box owns it first, even when that box lives inside the narrow panel, then
+   * an open narrow panel, then a live take wherever the focus is, then any
+   * other settings panel - the same rule the composer's box applies to its
+   * own.
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
@@ -1224,6 +1230,21 @@
         return;
       }
       if (event.key !== 'Escape') return;
+      if (event.repeat) return;
+      if (dictate.panel && pressedEdit) {
+        event.preventDefault();
+        event.stopPropagation();
+        dictate.panel = false;
+        // The settings hang off the edit box, so its field gets the caret back.
+        editField?.focus();
+        return;
+      }
+      if (panelOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closePanel();
+        return;
+      }
       if (dictate.take !== null || dictate.opening || dictate.held) {
         event.preventDefault();
         event.stopPropagation();
@@ -1238,11 +1259,6 @@
         // The box the take's mic belongs to gets the caret back.
         (pressedFeedback ? feedbackField : field)?.focus();
         return;
-      }
-      if (panelOpen) {
-        event.preventDefault();
-        event.stopPropagation();
-        closePanel();
       }
     };
     window.addEventListener('keydown', onDown, true);
@@ -1977,7 +1993,7 @@
 
   /** Whether this history entry is the panel's own. */
   function historyHoldsPanel(): boolean {
-    return isDocPanelState(history.state);
+    return isOwnDocPanelState(history.state, panelToken);
   }
 
   /** Open the narrow panel, taking one history entry so Back closes it. */
@@ -1985,7 +2001,18 @@
     panelOpener =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
-      history.pushState({ ...historyState(), [DOC_PANEL_STATE]: true }, '', location.href);
+      const token = mintDocPanelToken();
+      history.pushState(
+        {
+          ...withoutPromptState(historyState()),
+          [DOC_PANEL_STATE]: true,
+          [DOC_PANEL_TOKEN]: token,
+        },
+        '',
+        location.href,
+      );
+      panelToken = token;
+      setLiveDocPanelToken(token);
       panelClosing = false;
     }
     panelOpen = true;
@@ -2025,6 +2052,8 @@
     const wasOpen = panelOpen;
     panelOpen = false;
     panelOrdinal = null;
+    setLiveDocPanelToken(null);
+    panelToken = null;
     const opener = panelOpener;
     panelOpener = null;
     if (!wasOpen) return;
@@ -2037,8 +2066,9 @@
 
   /** Close the panel and step back over its history entry, when it has one. */
   function closePanel(): void {
+    const holds = historyHoldsPanel();
     dropPanel();
-    if (historyHoldsPanel()) {
+    if (holds) {
       panelClosing = true;
       history.back();
     }

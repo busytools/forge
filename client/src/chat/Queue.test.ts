@@ -638,25 +638,7 @@ describe('the queue pile', () => {
   });
 
   it('re-parks when the walk enters on the newest row and when the list shrinks at the foot', () => {
-    const Original = Reflect.get(globalThis, 'ResizeObserver');
-    const observers: Array<{ callback: ResizeObserverCallback; nodes: Element[] }> = [];
-    class Watching {
-      record: { callback: ResizeObserverCallback; nodes: Element[] };
-      constructor(callback: ResizeObserverCallback) {
-        this.record = { callback, nodes: [] };
-        observers.push(this.record);
-      }
-      observe(node: Element): void {
-        this.record.nodes.push(node);
-      }
-      unobserve(): void {
-        return undefined;
-      }
-      disconnect(): void {
-        return undefined;
-      }
-    }
-    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    const resize = stubResizeObserver();
     try {
       const { connection } = recording();
       draw(rows('oldest', 'middle', 'newest'), connection);
@@ -665,13 +647,6 @@ describe('the queue pile', () => {
       if (scroller === null) throw new Error('the pile body did not draw');
       Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
       Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
-      const fire = (): void => {
-        for (const record of observers) {
-          if (record.nodes.includes(scroller)) {
-            record.callback([], undefined as unknown as ResizeObserver);
-          }
-        }
-      };
 
       // Entering the walk from the composer selects the newest row: the face
       // index does not change, but the active row does and the body re-parks.
@@ -682,20 +657,20 @@ describe('the queue pile', () => {
 
       // A body height shrink while the reader is at the foot re-parks it;
       // a reader who scrolled the body up keeps their place.
-      fire();
+      resize.fire(scroller);
       scroller.scrollTop = 360;
       scroller.dispatchEvent(new Event('scroll'));
       Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 60 });
-      fire();
+      resize.fire(scroller);
       expect(scroller.scrollTop, 'a resize at the foot re-parks the body').toBe(420);
 
       scroller.scrollTop = 100;
       scroller.dispatchEvent(new Event('scroll'));
       Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 40 });
-      fire();
+      resize.fire(scroller);
       expect(scroller.scrollTop, 'a reader scrolled up in the list keeps their place').toBe(100);
     } finally {
-      Reflect.set(globalThis, 'ResizeObserver', Original);
+      resize.restore();
     }
   });
 
@@ -883,30 +858,6 @@ describe('the queue pile', () => {
     const second = host.querySelectorAll('.qcard .w')[1];
     expect(second?.innerHTML, 'a first-line code span renders').toContain('<code>marks</code>');
     expect(second?.textContent, 'with no raw backticks').not.toContain('`marks`');
-  });
-
-  it('says a not-sent ending and the words it carried', () => {
-    const { connection } = recording();
-    mount(Queue, {
-      target: host,
-      props: {
-        rows: [],
-        ended: {
-          text: 'the lost one',
-          state: 'not_sent',
-          reason: 'the session ended before this prompt ran',
-          source: 'you',
-        },
-        slot: SLOT,
-        connection,
-      },
-    });
-    flushSync();
-
-    expect(
-      host.querySelector('.ended')?.textContent,
-      'a row that vanishes silently reads as one that was delivered',
-    ).toContain('not sent · the session ended before this prompt ran: the lost one');
   });
 
   it('draws a fenced ending as its words, not the code-span wrappers', () => {

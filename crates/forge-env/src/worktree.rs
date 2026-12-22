@@ -1833,38 +1833,30 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn returns_false_for_empty_dir() {
-        let dir = tempdir().expect("tempdir");
-        assert!(!is_git_repo(dir.path()));
-    }
-
-    #[test]
-    fn returns_true_for_initialised_repo() {
-        let dir = tempdir().expect("tempdir");
+    fn is_git_repo_answers_by_directory_shape() {
+        let empty = tempdir().expect("tempdir");
+        let repo = tempdir().expect("tempdir");
         std::process::Command::new("git")
             .args(["init", "-q"])
-            .current_dir(dir.path())
+            .current_dir(repo.path())
             .status()
             .expect("git init");
-        assert!(is_git_repo(dir.path()));
-    }
-
-    #[test]
-    fn returns_false_for_nonexistent_path() {
-        assert!(!is_git_repo(Path::new("/nonexistent/path/that/does/not/exist")));
-    }
-
-    #[test]
-    fn returns_true_for_subdir_of_repo() {
-        let dir = tempdir().expect("tempdir");
-        std::process::Command::new("git")
-            .args(["init", "-q"])
-            .current_dir(dir.path())
-            .status()
-            .expect("git init");
-        let sub = dir.path().join("sub");
+        let sub = repo.path().join("sub");
         fs::create_dir(&sub).expect("mkdir");
-        assert!(is_git_repo(&sub));
+
+        let cases: [(&str, &Path, bool); 4] = [
+            ("an empty directory", empty.path(), false),
+            ("an initialised repository", repo.path(), true),
+            (
+                "a path that does not exist",
+                Path::new("/nonexistent/path/that/does/not/exist"),
+                false,
+            ),
+            ("a subdirectory of a repository", &sub, true),
+        ];
+        for (label, path, expected) in cases {
+            assert_eq!(is_git_repo(path), expected, "{label} must answer {expected}");
+        }
     }
 
     /// A spawn's tree is the repo root of wherever it points: a
@@ -4110,29 +4102,37 @@ mod tests {
         serde_json::json!({ "isolation": "worktree", "prompt": "review it" })
     }
 
-    /// The CLI auto-cleans a no-changes worktree and names no path in the
-    /// response; that population must parse as None, never as a miss that
-    /// guesses.
+    /// Every population that must parse as None: the CLI auto-cleans a
+    /// no-changes worktree and names no path; an async launch's worktree is
+    /// about to be a live agent's cwd; a completed result's text is not a
+    /// structured field; a non-isolated call names no managed worktree; and
+    /// EnterWorktree's response is kept out by the tool-name gate.
     #[test]
-    fn completed_agent_worktree_ignores_a_completed_response_without_a_worktree() {
-        let mut response = kept_worktree_response("/repo/.claude/worktrees/agent-abc123", "w");
-        response.as_object_mut().expect("object").remove("worktreePath");
-        response.as_object_mut().expect("object").remove("worktreeBranch");
-        assert!(completed_agent_worktree("Agent", &agent_input(), &response).is_none());
-    }
-
-    /// An async launch's worktree is about to be a live agent's cwd; the
-    /// response naming no path is what keeps the reap off it.
-    #[test]
-    fn completed_agent_worktree_never_reaps_an_async_launch() {
-        assert!(
-            completed_agent_worktree(
-                "Agent",
-                &agent_input(),
-                &async_launch_response("/tmp/tasks/a01ffe965157f5add.output")
-            )
-            .is_none()
-        );
+    fn completed_agent_worktree_ignores_unstructured_or_unmanaged_responses() {
+        let agent = agent_input();
+        let plain = serde_json::json!({ "prompt": "review it" });
+        let kept_response =
+            kept_worktree_response("/repo/.claude/worktrees/agent-abc123", "worktree-agent-abc123");
+        let mut no_worktree = kept_response.clone();
+        no_worktree.as_object_mut().expect("object").remove("worktreePath");
+        no_worktree.as_object_mut().expect("object").remove("worktreeBranch");
+        let async_launch = async_launch_response("/tmp/tasks/a01ffe965157f5add.output");
+        let text_only = serde_json::json!({
+            "content": [{ "type": "text", "text": "worktreePath: /repo/.claude/worktrees/agent-abc123" }],
+        });
+        let cases: [(&str, &str, &serde_json::Value, &serde_json::Value); 5] = [
+            ("a completed response naming no worktree", "Agent", &agent, &no_worktree),
+            ("an async launch's live tree", "Agent", &agent, &async_launch),
+            ("a path that only appears in result text", "Agent", &agent, &text_only),
+            ("a non-isolated Agent call", "Agent", &plain, &kept_response),
+            ("a tool other than Agent or Task", "EnterWorktree", &agent, &kept_response),
+        ];
+        for (label, tool, input, response) in cases {
+            assert!(
+                completed_agent_worktree(tool, input, response).is_none(),
+                "{label} must yield no managed worktree",
+            );
+        }
     }
 
     #[test]
@@ -4181,50 +4181,6 @@ mod tests {
             ),
         );
         assert!(wt.is_some(), "Task is the pre-rename Agent tool name");
-    }
-
-    /// A completed Agent tool result text quotes the worktreePath template;
-    /// only a structured field may aim the reap.
-    #[test]
-    fn completed_agent_worktree_ignores_the_path_when_it_only_appears_in_text() {
-        let response = serde_json::json!({
-            "content": [{ "type": "text", "text": "worktreePath: /repo/.claude/worktrees/agent-abc123" }],
-        });
-        assert!(completed_agent_worktree("Agent", &agent_input(), &response).is_none());
-    }
-
-    #[test]
-    fn completed_agent_worktree_requires_the_isolation_input() {
-        let plain = serde_json::json!({ "prompt": "review it" });
-        assert!(
-            completed_agent_worktree(
-                "Agent",
-                &plain,
-                &kept_worktree_response(
-                    "/repo/.claude/worktrees/agent-abc123",
-                    "worktree-agent-abc123"
-                ),
-            )
-            .is_none(),
-            "a non-isolated Agent call never names a managed worktree",
-        );
-    }
-
-    /// EnterWorktree's own response also carries worktree fields; the
-    /// tool-name gate is what keeps it out of the reap.
-    #[test]
-    fn completed_agent_worktree_rejects_other_tool_names() {
-        assert!(
-            completed_agent_worktree(
-                "EnterWorktree",
-                &agent_input(),
-                &kept_worktree_response(
-                    "/repo/.claude/worktrees/agent-abc123",
-                    "worktree-agent-abc123"
-                ),
-            )
-            .is_none()
-        );
     }
 
     #[test]
@@ -4601,21 +4557,6 @@ mod tests {
         pid
     }
 
-    /// A lock means a live CLI process owns the tree; the sweep must not
-    /// list it, because the reap's removal unlocks first.
-    #[test]
-    fn stale_agent_worktrees_never_lists_a_locked_tree() {
-        let (dir, wt, _branch) = init_repo_with_agent_worktree("abc123");
-        run_git(dir.path(), &["worktree", "lock", wt.to_str().expect("utf8 path")]);
-
-        assert!(
-            stale_agent_worktrees(dir.path(), std::time::Duration::ZERO)
-                .expect("listing works")
-                .is_empty(),
-            "a locked tree stays out of the sweep"
-        );
-    }
-
     /// The lock the CLI stamps on a live isolation agent's tree: a pid
     /// this process can prove alive. Measured live on CLI 2.1.220.
     #[test]
@@ -4641,12 +4582,6 @@ mod tests {
     #[test]
     fn stale_agent_worktrees_lists_a_dead_pid_lock() {
         let (dir, wt, _branch) = init_repo_with_agent_worktree("abc123");
-        let exited = std::process::Command::new("true")
-            .spawn()
-            .expect("spawn true")
-            .wait()
-            .expect("wait true");
-        assert!(exited.success());
         let dead = dead_child_pid();
         let reason = format!("claude agent agent-abc123 (pid {dead} start now)");
         run_git(
@@ -4659,21 +4594,28 @@ mod tests {
         assert_eq!(listed.len(), 1, "a dead owner's leftover is reapable: {listed:?}");
     }
 
-    /// A lock reason without a pid is one we did not write; its
-    /// lifecycle is not ours to judge, so it skips.
+    /// A lock with no parsable pid - whether git wrote it with no reason or a
+    /// person holds it by hand - has a lifecycle that is not ours to judge,
+    /// so it stays out of the sweep (the reap's removal unlocks first).
     #[test]
     fn stale_agent_worktrees_skips_a_lock_without_a_parsable_pid() {
-        let (dir, wt, _branch) = init_repo_with_agent_worktree("abc123");
-        run_git(
-            dir.path(),
-            &["worktree", "lock", "--reason", "held by hand", wt.to_str().expect("utf8 path")],
-        );
+        for reason in [None, Some("held by hand")] {
+            let (dir, wt, _branch) = init_repo_with_agent_worktree("abc123");
+            let wt_path = wt.to_str().expect("utf8 path");
+            let mut args = vec!["worktree", "lock"];
+            if let Some(reason) = reason {
+                args.extend(["--reason", reason]);
+            }
+            args.push(wt_path);
+            run_git(dir.path(), &args);
 
-        assert!(
-            stale_agent_worktrees(dir.path(), std::time::Duration::ZERO)
-                .expect("listing works")
-                .is_empty()
-        );
+            assert!(
+                stale_agent_worktrees(dir.path(), std::time::Duration::ZERO)
+                    .expect("listing works")
+                    .is_empty(),
+                "reason {reason:?}: a lock without a parsable pid skips"
+            );
+        }
     }
 
     /// The gate the sweep re-runs immediately before each removal, so a

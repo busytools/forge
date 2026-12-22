@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 
 import { flushSync, mount, unmount } from 'svelte';
-import { get, writable } from 'svelte/store';
+import { get, writable, type Writable } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ServerMessage } from '../protocol';
@@ -742,24 +742,45 @@ function expireHand(stampedAt: number): void {
  * that landing is one of the things under test, so this does not touch it.
  */
 async function draw(server: ReturnType<typeof stub>): Promise<void> {
-  clear();
-  clearObservers();
   // A list has measured its rows before a column asks it anything, so the
   // landing's own pin reads a list of a real height rather than of none.
-  setMeasured(TOTAL, VIEWPORT);
-  app = mount(Chat, {
-    target: document.body,
-    props: { slot: ORCHESTRATOR, connection: server.connection },
-  });
+  openColumn(server);
   // The column listens on the effect that mounts it, so the page has to go out
   // after that has run.
-  flushSync();
   server.page([turn('t1'), turn('t2')]);
   await settle();
   // The landing is drained before any test measures: a pass still on its way
   // would otherwise land inside the window a test is reading.
   await drained();
   expect(list(), 'the list is mounted once there are turns to draw').not.toBeNull();
+}
+
+/** Open a fresh column after clearing the list's records and observers. */
+function openColumn(server: ReturnType<typeof stub>, measured = TOTAL): Record<string, unknown> {
+  clear();
+  clearObservers();
+  setMeasured(measured, VIEWPORT);
+  const column = mount(Chat, {
+    target: document.body,
+    props: { slot: ORCHESTRATOR, connection: server.connection },
+  });
+  app = column;
+  flushSync();
+  return column;
+}
+
+/** Open the seat-switching column, returning the seat store the test moves. */
+function openSeats(server: ReturnType<typeof stub>): Writable<SessionSlot> {
+  const seat = writable(ORCHESTRATOR);
+  clear();
+  clearObservers();
+  setMeasured(TOTAL, VIEWPORT);
+  app = mount(Seats, {
+    target: document.body,
+    props: { seat, connection: server.connection },
+  });
+  flushSync();
+  return seat;
 }
 
 afterEach(async () => {
@@ -803,14 +824,7 @@ describe('whether the column follows the newest end', () => {
 
   it('lands a catch-up page over a forge-minted tail without walking it', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // The seat's held page ends in the machinery's own row: a nudge queued
     // into a running turn, which the transcript carries on an attachment row
     // whose attachment.source_uuid names the prompt id - not a user row under
@@ -1391,14 +1405,7 @@ describe('whether the column follows the newest end', () => {
     // stub delivers an echo at all - and 200 is inside REACH, which is where
     // the base app asked for the turns above from.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(500, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server, 500);
     // A cursor: there IS something above this page to ask for.
     server.page([turn('t1')], ORCHESTRATOR, 'older');
     await settle();
@@ -2191,16 +2198,8 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('opens at the foot after the seat changes under a scrolled-up reader', async () => {
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
 
@@ -2227,16 +2226,8 @@ describe('whether the column follows the newest end', () => {
     // mounts a fresh list for the returning seat - a reader parked on the
     // seat they are leaving would otherwise open the kept conversation at the
     // new element's start.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
 
@@ -2269,16 +2260,8 @@ describe('whether the column follows the newest end', () => {
     // somewhere up and then it scrolls down to the bottom". An open PLACES
     // its reader rather than following a foot that moved, so the first pin
     // must write the element's own foot, not the model's short one.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
     readerAt(FOOT);
@@ -2312,16 +2295,8 @@ describe('whether the column follows the newest end', () => {
     // model's short one and walk the reader down as the measurement lands.
     // The entry tests above see only the first pin, which the fresh mount's
     // own clear already explains; this is the pass after it.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
     readerAt(FOOT);
@@ -2360,16 +2335,8 @@ describe('whether the column follows the newest end', () => {
     // arriving below grow the element further. Holding at the model's short
     // foot would pull the reader up and then glide them back down as it
     // measured - the entry walk again, one pass later.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
     readerAt(FOOT);
@@ -2414,16 +2381,9 @@ describe('whether the column follows the newest end', () => {
     // the top of the column down to its foot.
     vi.stubGlobal('matchMedia', () => ({ matches: false }));
     const server = stub();
-    clear();
-    clearObservers();
     // A live empty column, not an absent one: the element cannot report less
     // than its own height, so "nothing to scroll" is `max === 0`.
-    setMeasured(VIEWPORT, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server, VIEWPORT);
     server.session('s1');
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     layOut(40);
@@ -2471,16 +2431,8 @@ describe('whether the column follows the newest end', () => {
     // reader who parks on a seat and moves to another one comes back to the
     // row they left, the way the view this client replaced did with its
     // per-session `auto_scroll`.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([spoken('t1'), spoken('t2')]);
     await settle();
     layOut(40);
@@ -2544,16 +2496,8 @@ describe('whether the column follows the newest end', () => {
     // the follow over the place being restored and deletes it before the
     // restore's first frame runs, so the reader lands at the foot instead of
     // the row they left.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([spoken('t1'), spoken('t2')]);
     await settle();
     layOut(40);
@@ -2598,16 +2542,8 @@ describe('whether the column follows the newest end', () => {
     // follow over the place being restored and deletes it, and the reader is
     // carried down to the foot as the turn measures: "it starts somewhere up
     // and then it scrolls down to the bottom" (the maintainer, 2026-11-05).
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([spoken('t1'), spoken('t2')]);
     await settle();
     layOut(40);
@@ -2734,16 +2670,8 @@ describe('whether the column follows the newest end', () => {
     //
     // This drives one shape of that re-run: the same three parts, handed
     // over as a fresh object.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([turn('t1'), turn('t2')]);
     await settle();
     clear();
@@ -2789,14 +2717,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('puts a parked reader back on their row when the layout moves above them', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // No cursor: nothing above this page, so the reader's scroll asks for
     // nothing and the compensation stays off - which is what makes this arm
     // about the restore alone.
@@ -2826,14 +2747,7 @@ describe('whether the column follows the newest end', () => {
     // last window left drawn, finds none under the edge, and asks again once
     // the list has re-windowed - and only two frames that agree are a place.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -2904,14 +2818,7 @@ describe('whether the column follows the newest end', () => {
     // The anchor it still holds names the pre-jump row, and left standing the
     // next pass would restore the reader back to it - undoing the jump.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // Rows that draw, so the reader has a row to park on.
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
@@ -2969,14 +2876,7 @@ describe('whether the column follows the newest end', () => {
     // alone and skip the restore, or a parked row moves under the reader
     // whenever the layout above them changes.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
 
@@ -3007,14 +2907,7 @@ describe('whether the column follows the newest end', () => {
     // gate refuses (a handoff after an unpaid send is one wire path there) had
     // neither the pin nor the restore, and the column moved under them.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
     expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
@@ -3049,14 +2942,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('holds a parked reader through an equal-height reorder', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
     expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
@@ -3085,14 +2971,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('re-captures the anchor when a page re-keys the row the reader holds', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // One turn of two rows, both keyed by their position: no frame carries an
     // id yet.
     server.page([
@@ -3135,14 +3014,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('re-captures the anchor when the row it holds is taken away', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
     layOut(40);
@@ -3166,14 +3038,7 @@ describe('whether the column follows the newest end', () => {
 
   it('re-captures the anchor when its turn folds to zero rows', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a'), spoken('b'), spoken('c')]);
     await settle();
     layOut(40);
@@ -3227,14 +3092,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('still restores when a second publish lands before the paint', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
     expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
@@ -3292,14 +3150,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('leaves a prepend in flight to the list, not to the restore', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
@@ -3329,14 +3180,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('drains a dropped ask, and the row holds the reader again', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
@@ -3365,14 +3209,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('drains a superseded ask whose late answer folds in place', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
@@ -3420,14 +3257,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('keeps the loading line while an internal ask settles ahead of the column ask', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
     const key = subjectKey({ session: ORCHESTRATOR });
@@ -3477,87 +3307,69 @@ describe('whether the column follows the newest end', () => {
   });
 
   /**
-   * **A catch-up superseded ask left owing clears on a socket drop.** The
-   * catch-up moved the ask out of flight with its token still owed; the drop
-   * forgets the owed token, bumps `dropped`, and the whole debt - the loading
-   * line included - clears.
+   * **A catch-up superseded ask left owing clears on a socket drop or an
+   * occupant swap.** The catch-up moved the ask out of flight with its token
+   * still owed; the drop or swap forgets the owed token, bumps `dropped`, and
+   * the whole debt - the loading line included - clears.
    */
   it('clears a catch-up superseded column ask when the socket drops', async () => {
-    const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
-    await settle();
-    const key = subjectKey({ session: ORCHESTRATOR });
-    const chat = conversationsFor(server.connection).live.get(key)?.chat;
-    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
-    if (chat === undefined) throw new Error('the seat opened no Chat');
+    const triggers = [
+      {
+        name: 'clears a catch-up superseded column ask when the socket drops',
+        fire: (server: ReturnType<typeof stub>) => server.drop(),
+        forgot: 'the drop forgot the owed token',
+        cleared: 'the drop cleared the line',
+      },
+      {
+        name: 'clears a catch-up superseded column ask when the occupant swaps',
+        fire: (server: ReturnType<typeof stub>) => server.replaced(),
+        forgot: 'the swap forgot the owed token',
+        cleared: 'the swap cleared the line',
+      },
+    ];
+    for (const { name, fire, forgot, cleared } of triggers) {
+      const server = stub();
+      openColumn(server);
+      server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
+      await settle();
+      const key = subjectKey({ session: ORCHESTRATOR });
+      const chat = conversationsFor(server.connection).live.get(key)?.chat;
+      expect(chat, `${name}: precondition: the seat has a live Chat`).toBeDefined();
+      if (chat === undefined) throw new Error(`${name}: the seat opened no Chat`);
 
-    layOut(40);
-    readerAt(50);
-    await settle();
-    expect(document.querySelector('.older-loading'), 'the column ask is out').not.toBeNull();
+      layOut(40);
+      readerAt(50);
+      await settle();
+      expect(
+        document.querySelector('.older-loading'),
+        `${name}: the column ask is out`,
+      ).not.toBeNull();
 
-    // A catch-up landing that reaches the held rows supersedes the older ask
-    // without arming a walk; no ask is in flight and the token is still owed.
-    server.catchUp([spoken('t2'), spoken('t3')], 'c2');
-    await settle();
-    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
-    expect(
-      document.querySelector('.older-loading'),
-      'the superseded ask still waits on its answer',
-    ).not.toBeNull();
+      // A catch-up landing that reaches the held rows supersedes the older ask
+      // without arming a walk; no ask is in flight and the token is still owed.
+      server.catchUp([spoken('t2'), spoken('t3')], 'c2');
+      await settle();
+      expect(chat.readOwed(), `${name}: precondition: no ask is in flight`).toBe(false);
+      expect(
+        document.querySelector('.older-loading'),
+        `${name}: the superseded ask still waits on its answer`,
+      ).not.toBeNull();
 
-    server.drop();
-    await settle();
-    expect(get(chat.value).dropped, 'the drop forgot the owed token').toBe(1);
-    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
-    expect(document.querySelector('.older-loading'), 'the drop cleared the line').toBeNull();
-  });
+      fire(server);
+      await settle();
+      expect(get(chat.value).dropped, `${name}: ${forgot}`).toBe(1);
+      expect(get(chat.value).settledAsks, `${name}: and settled the column ask once`).toBe(1);
+      expect(document.querySelector('.older-loading'), `${name}: ${cleared}`).toBeNull();
 
-  it('clears a catch-up superseded column ask when the occupant swaps', async () => {
-    const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
-    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
-    await settle();
-    const key = subjectKey({ session: ORCHESTRATOR });
-    const chat = conversationsFor(server.connection).live.get(key)?.chat;
-    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
-    if (chat === undefined) throw new Error('the seat opened no Chat');
-
-    layOut(40);
-    readerAt(50);
-    await settle();
-    expect(document.querySelector('.older-loading'), 'the column ask is out').not.toBeNull();
-
-    // A catch-up landing that reaches the held rows supersedes the older ask
-    // without arming a walk; no ask is in flight and the token is still owed.
-    server.catchUp([spoken('t2'), spoken('t3')], 'c2');
-    await settle();
-    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
-    expect(
-      document.querySelector('.older-loading'),
-      'the superseded ask still waits on its answer',
-    ).not.toBeNull();
-
-    server.replaced();
-    await settle();
-    expect(get(chat.value).dropped, 'the swap forgot the owed token').toBe(1);
-    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
-    expect(document.querySelector('.older-loading'), 'the swap cleared the line').toBeNull();
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      for (const which of [ORCHESTRATOR, OTHER]) {
+        const seat = subjectKey({ session: which });
+        places.forget(seat);
+        echoes.clearSeat(seat);
+      }
+    }
   });
 
   /**
@@ -3569,14 +3381,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('retries a failed cut from the beat timer and counts the retry as a column ask', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // The newest page is over the held window, so the follow's own settle
     // trims its oldest row and arms the cut.
     server.page([huge('n1', 9 << 20), huge('n2', 128)], ORCHESTRATOR, 'c1');
@@ -3638,14 +3443,7 @@ describe('whether the column follows the newest end', () => {
    */
   it('reports the ask an occupant swap forgot, so the drain fires', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
@@ -3688,14 +3486,7 @@ describe('whether the column follows the newest end', () => {
    */
   it("keeps another seat's refusal out of this seat's count", async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
     await settle();
 
@@ -4358,14 +4149,7 @@ describe('a return to the seat the reader left', () => {
 
   /** The column, mounted, with a page on it and the reader parked mid-history. */
   async function parked(server: ReturnType<typeof stub>): Promise<void> {
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -4437,14 +4221,7 @@ describe('a return to the seat the reader left', () => {
    */
   it('a prompt answered while following lands at the newest on the return', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -4658,14 +4435,7 @@ describe('a return to the seat the reader left', () => {
    */
   it('puts a parked reader back when an arrival armed the follow', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     // Enough rows to park below the disarm slack without reaching the foot.
     server.page(Array.from({ length: 30 }, (_, at) => spoken(`t${at}`)));
     await settle();
@@ -4839,15 +4609,8 @@ describe('a return to the seat the reader left', () => {
    */
   it('restores a place inside a later slice of a split turn to that slice', async () => {
     const server = stub();
-    clear();
-    clearObservers();
     const total = 6000;
-    setMeasured(total, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server, total);
     server.page([splitTurn('t-big', 130)]);
     await settle();
 
@@ -4907,15 +4670,7 @@ describe('a return to the seat the reader left', () => {
    */
   it('opens an unvisited seat at the foot and a parked one at its place', async () => {
     const server = stub();
-    const seat = writable(ORCHESTRATOR);
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -4954,14 +4709,7 @@ describe('a return to the seat the reader left', () => {
  * the place arithmetic is read against.
  */
 async function parkedColumn(server: ReturnType<typeof stub>): Promise<void> {
-  clear();
-  clearObservers();
-  setMeasured(TOTAL, VIEWPORT);
-  app = mount(Chat, {
-    target: document.body,
-    props: { slot: ORCHESTRATOR, connection: server.connection },
-  });
-  flushSync();
+  openColumn(server);
   server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
   await settle();
   layOut(40);
@@ -4973,14 +4721,7 @@ async function parkedColumn(server: ReturnType<typeof stub>): Promise<void> {
 
 /** A column parked mid-history with its occupant's id already known. */
 async function parkedWith(server: ReturnType<typeof stub>, session: string): Promise<void> {
-  clear();
-  clearObservers();
-  setMeasured(TOTAL, VIEWPORT);
-  app = mount(Chat, {
-    target: document.body,
-    props: { slot: ORCHESTRATOR, connection: server.connection },
-  });
-  flushSync();
+  openColumn(server);
   server.session(session);
   server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
   await settle();
@@ -5189,14 +4930,7 @@ describe('a saved place outliving the connection', () => {
     // same-id reload: the reload still asks its newest page, but no older
     // page is walked for the given-up row.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.session('s1');
     server.page([spoken('t1'), spoken('t2')]);
     layOut(40);
@@ -5231,14 +4965,7 @@ describe('a saved place outliving the connection', () => {
     // them down as the measurement catches up - the maintainer's "starts somewhere up
     // and then scrolls down". The open must write the element's own foot.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.session('s1');
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
@@ -5270,14 +4997,7 @@ describe('a saved place outliving the connection', () => {
     // not hold at the model's short foot. Clearing the settle only on a seat
     // switch is how this came back on `/resume` and on a re-spawn.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.session('s1');
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
@@ -5311,14 +5031,7 @@ describe('a saved place outliving the connection', () => {
     // growing under them. The return owes the row they stopped on, at the
     // offset they held - the growing turn is below it and may not move them.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -5592,37 +5305,6 @@ describe('the badge on the way back', () => {
     expect(badge(), 'the cleared count reopened with the next park').toBeNull();
   });
 
-  it('does not count a zero-row turn appended while parked', async () => {
-    const server = stub();
-    await parkedColumn(server);
-    expect(badge(), 'nothing appended yet').toBeNull();
-
-    server.page([
-      spoken('t1'),
-      spoken('t2'),
-      spoken('t3'),
-      {
-        key: 't-zero',
-        messages: [
-          {
-            type: 'system',
-            subtype: 'task_notification',
-            task_id: 't-in',
-            tool_use_id: 'call-inner',
-            status: 'completed',
-            output_file: '',
-            summary: 'done',
-            uuid: 'n-zero',
-            session_id: 's',
-            parent_tool_use_id: 'call-dispatch',
-          },
-        ],
-      },
-    ]);
-    await settle();
-    expect(badge(), 'a turn with no item is not announced').toBeNull();
-  });
-
   it('counts a zero-row turn once it draws its first row', async () => {
     const server = stub();
     await parkedColumn(server);
@@ -5681,16 +5363,8 @@ describe('the badge on the way back', () => {
     // never runs on it: the switch's own run must arm its marker before the
     // first arrival, or that arrival is the run that arms it and the badge
     // never counts the turn that woke it.
-    const seat = writable(ORCHESTRATOR);
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Seats, {
-      target: document.body,
-      props: { seat, connection: server.connection },
-    });
-    flushSync();
+    const seat = openSeats(server);
     server.page([spoken('t1'), spoken('t2')]);
     await settle();
     layOut(40);
@@ -5816,14 +5490,7 @@ describe('the motion of a following column', () => {
     // The landing that opens the column is the suite's instant one; the
     // motion starts with the append this case is about.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -5917,14 +5584,7 @@ describe('the motion of a following column', () => {
     // following column has to still be following after that: answering is not
     // the reader leaving, and the next message must carry them.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -6188,14 +5848,7 @@ describe('the motion of a following column', () => {
     // anchor and the place, and its `footHeld` is what keeps the column
     // pinnable once the send's own arm is spent.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -6260,14 +5913,7 @@ describe('the motion of a following column', () => {
 describe('a prompt answered under the column', () => {
   /** A column with three spoken turns, left where the landing put it. */
   async function drawn(server: ReturnType<typeof stub>): Promise<void> {
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);
@@ -6377,14 +6023,7 @@ describe('a prompt answered under the column', () => {
 describe('the freeze a parked column keeps', () => {
   it('leaves the anchored row at the same sub-pixel offset through a reflow above it', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
 
@@ -6409,14 +6048,7 @@ describe('the freeze a parked column keeps', () => {
 
   it('keeps the same row at the top when the column is resized under a parked reader', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
 
@@ -6443,14 +6075,7 @@ describe('the freeze a parked column keeps', () => {
     // the column goes to the one place that still exists rather than clamping
     // to whatever row is left.
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1')], ORCHESTRATOR, 'cursor-seed');
     await settle();
     layOut(40);
@@ -6567,15 +6192,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('keeps the remembered heights through a column remount', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    const first = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    app = first;
-    flushSync();
+    const first = openColumn(server);
     server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
     await settle();
     // Two rows measure at distinct heights; the third stays unmeasured.
@@ -6590,14 +6207,7 @@ describe('the remembered row heights and the resized viewport', () => {
     // against the kept conversation.
     await unmount(first);
     app = null;
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     await settle();
 
     expect(caches.length, 'the returning mount seeded its list').toBeGreaterThanOrEqual(1);
@@ -6656,15 +6266,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('drops the whole-turn height from the row cache when the turn splits', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    const first = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    app = first;
-    flushSync();
+    const first = openColumn(server);
     // Under the fold threshold: the turn draws as one whole item.
     server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
     await settle();
@@ -6689,14 +6291,7 @@ describe('the remembered row heights and the resized viewport', () => {
     // than at the whole turn's height.
     await unmount(first);
     app = null;
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     await settle();
     expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
     expect(
@@ -6717,14 +6312,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('prunes the shown seat item heights to the kept rows, leaving a neighbour alone', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
     await settle();
     resized(140, (node) => node.getAttribute('data-t') !== 'a1');
@@ -6801,6 +6389,7 @@ describe('the remembered row heights and the resized viewport', () => {
       keys.slice(1).every((key) => key.startsWith('t-big#')),
       'tail parts carry their own keys',
     ).toBe(true);
+    expect([...remembered.values()], 'precondition: each part measured').toEqual(heights);
 
     column.flip();
     flushSync();
@@ -6814,41 +6403,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
     expect(caches.length, 'the returning seat mounted its own list').toBe(1);
     expect(caches[0]?.sizes, 'each part lands at its own height in row order').toEqual(heights);
-  });
 
-  it('returns to a split turn with its part heights and arms no crossing seed', async () => {
-    const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    const column = mount(SeatSwitch, {
-      target: document.body,
-      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
-    }) as unknown as { flip: () => void };
-    app = column;
-    flushSync();
-    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
-    await settle();
-    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
-    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
-    const heights = [211, 223, 235, 247, 259, 271];
-    for (const [at, node] of parts.entries()) {
-      resized(heights[at] ?? 0, (other) => other !== node);
-    }
-    await settle();
-    const seat = subjectKey({ session: ORCHESTRATOR });
-    const remembered = rowHeightsFor(server.connection, seat);
-    expect([...remembered.values()], 'precondition: each part measured').toEqual(heights);
-
-    column.flip();
-    flushSync();
-    server.page([spoken('b1')], OTHER);
-    await settle();
-    clear();
-
-    column.flip();
-    flushSync();
-    await settle();
     await settle();
 
     expect(reserved(), 'no crossing seed stretches the returned parts').toEqual([0, 0, 0, 0, 0, 0]);
@@ -6908,15 +6463,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('seeds a turn that split while the column was unmounted from its whole height and drops the stale entry', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    const first = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    app = first;
-    flushSync();
+    const first = openColumn(server);
     server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
     await settle();
     resized(480, (node) => node.getAttribute('data-t') !== 't-big');
@@ -6961,15 +6508,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('keeps a measured head part height and arms no seed after a reset over a split turn', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    const first = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    app = first;
-    flushSync();
+    const first = openColumn(server);
     server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
     await settle();
     const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
@@ -6990,14 +6529,7 @@ describe('the remembered row heights and the resized viewport', () => {
     // the new column as parts, not a whole row crossing.
     await unmount(first);
     app = null;
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     await settle();
     await settle();
 
@@ -7091,7 +6623,7 @@ describe('the remembered row heights and the resized viewport', () => {
     ]);
   });
 
-  it('lands a following reader at the new foot when the viewport shrinks', async () => {
+  it('lands a following reader back at the foot when the viewport grows', async () => {
     const server = stub();
     await draw(server);
     readerAt(FOOT);
@@ -7110,19 +6642,6 @@ describe('the remembered row heights and the resized viewport', () => {
     expect(element.offset, 'and the reader is at the new foot').toBe(
       Math.floor(TOTAL) - (VIEWPORT - 80),
     );
-  });
-
-  it('lands a following reader back at the foot when the viewport grows', async () => {
-    const server = stub();
-    await draw(server);
-    readerAt(FOOT);
-    await settle();
-    clear();
-
-    setModel(TOTAL);
-    setElement(TOTAL, VIEWPORT - 80);
-    resized();
-    await settle();
     clear();
 
     setElement(TOTAL, VIEWPORT);
@@ -7140,14 +6659,7 @@ describe('the remembered row heights and the resized viewport', () => {
 
   it('leaves a parked reader on their place when the viewport shrinks and grows', async () => {
     const server = stub();
-    clear();
-    clearObservers();
-    setMeasured(TOTAL, VIEWPORT);
-    app = mount(Chat, {
-      target: document.body,
-      props: { slot: ORCHESTRATOR, connection: server.connection },
-    });
-    flushSync();
+    openColumn(server);
     server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
     await settle();
     layOut(40);

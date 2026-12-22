@@ -12,7 +12,7 @@ import { chooseFilesPrompt } from '../platform/picker';
 import { fakePlatform } from '../platform/testing';
 import type { BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
-import type { Dictation } from './dictate.svelte';
+import type { Dictation, RowPhase } from './dictate.svelte';
 import TakeoverBar from './TakeoverBar.svelte';
 import type { Take } from './wire';
 
@@ -489,6 +489,41 @@ function ruleWith(
  * measurement is the PR's.
  */
 describe("the takeover bar's note controls", () => {
+  /** The bar with the note controls a case drives, mounted for one test. */
+  async function noteBar(
+    props: {
+      ondone?: (text: string) => void;
+      onnotnow?: (text: string) => void;
+      onfeedback?: ((text: string) => void) | null;
+      dictate?: Dictation | null;
+      dictation?: boolean;
+      notes?: string;
+      phase?: RowPhase | null;
+      take?: Take | null;
+      takeline?: { tone: string; text: string } | null;
+      opening?: boolean;
+    } = {},
+  ): Promise<HTMLElement> {
+    await stop();
+    surface.viewer = 1;
+    surface.controller = 1;
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    shown = mount(TakeoverBar, {
+      target,
+      props: {
+        title: 'browser hand-off',
+        onback: () => {},
+        ondone: () => {},
+        onnotnow: () => {},
+        onfeedback: () => {},
+        ...props,
+      },
+    });
+    flushSync();
+    return target;
+  }
+
   it('takes the shared send box at the sheet root', () => {
     expect(SHEET, '.sendb is scoped to the dock, or lost the 26px box the dock gives it').toMatch(
       new RegExp(`(^|\\n)\\.sendb \\{ flex: none; width: 26px; height: 26px;`),
@@ -622,25 +657,11 @@ describe("the takeover bar's note controls", () => {
   /// dropping one passes every rule pin above: the sheet would style a class
   /// no control carries.
   it('draws the shared mic in the note line', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback: () => {},
-        dictate: mockDictate(),
-        dictation: true,
-        notes: 'the upload form rejected the file',
-      },
+    const target = await noteBar({
+      dictate: mockDictate(),
+      dictation: true,
+      notes: 'the upload form rejected the file',
     });
-    flushSync();
     expect(
       target.querySelector('.hf-ask .mic'),
       'the note line lost the shared DictateControl',
@@ -656,25 +677,11 @@ describe("the takeover bar's note controls", () => {
   /// **The line's send is the note's**: an empty note offers no send, and the
   /// bar offers no feedback door either, so the two doors never disagree.
   it('draws no send while the note is empty', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback: () => {},
-        dictate: mockDictate(),
-        dictation: true,
-        notes: '   ',
-      },
+    const target = await noteBar({
+      dictate: mockDictate(),
+      dictation: true,
+      notes: '   ',
     });
-    flushSync();
     expect(
       [...target.querySelectorAll('.hf-ask .hf-acts-row button')].map((button) =>
         button.textContent?.trim(),
@@ -687,25 +694,12 @@ describe("the takeover bar's note controls", () => {
   /// to the agent as their message, and the ending is feedback rather than a
   /// decline.
   it('sends the feedback with the line note when the feedback door is pressed', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
     const onfeedback = vi.fn();
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback,
-        dictation: true,
-        notes: 'the upload form rejected the file',
-      },
+    const target = await noteBar({
+      onfeedback,
+      dictation: true,
+      notes: 'the upload form rejected the file',
     });
-    flushSync();
     const feedback = [...target.querySelectorAll('button')].find((button) =>
       button.textContent.includes('send feedback'),
     );
@@ -718,25 +712,13 @@ describe("the takeover bar's note controls", () => {
   /// **Done and Not now carry the line's words too**: the note is optional for
   /// every answer, not only feedback.
   it('sends the line note with Done and Not now', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
     const ondone = vi.fn();
     const onnotnow = vi.fn();
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone,
-        onnotnow,
-        onfeedback: () => {},
-        notes: 'the staging chip is missing',
-      },
+    const target = await noteBar({
+      ondone,
+      onnotnow,
+      notes: 'the staging chip is missing',
     });
-    flushSync();
     const done = [...target.querySelectorAll('button')].find((button) =>
       button.textContent.includes('Done'),
     );
@@ -757,25 +739,11 @@ describe("the takeover bar's note controls", () => {
   /// **The answers wait for the take**: a person dictating the note finishes
   /// before picking an ending, so the three doors are not drawn mid-take.
   it('waits for a running take before offering the answers', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback: () => {},
-        phase: 'recording',
-        take: barTake,
-        notes: 'the staging chip is missing',
-      },
+    const target = await noteBar({
+      phase: 'recording',
+      take: barTake,
+      notes: 'the staging chip is missing',
     });
-    flushSync();
     const labels = [...target.querySelectorAll('button')].map((button) =>
       button.textContent.trim(),
     );
@@ -790,24 +758,10 @@ describe("the takeover bar's note controls", () => {
   /// **The answers wait for the take's open too**: the microphone is opening,
   /// so the line is not answerable yet.
   it('waits for the mic open before offering the answers', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback: () => {},
-        opening: true,
-        notes: 'the staging chip is missing',
-      },
+    const target = await noteBar({
+      opening: true,
+      notes: 'the staging chip is missing',
     });
-    flushSync();
     const labels = [...target.querySelectorAll('button')].map((button) =>
       button.textContent.trim(),
     );
@@ -819,35 +773,47 @@ describe("the takeover bar's note controls", () => {
     ).toBe(false);
   });
 
-  /// **A refusal is the take's, not the ask's**: the answers stay live while
-  /// the line says why the mic did not open.
-  it('answers while a take refusal is drawn', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    const ondone = vi.fn();
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone,
-        onnotnow: () => {},
-        onfeedback: () => {},
-        takeline: { tone: 'bad', text: 'the microphone did not open' },
-        notes: 'the staging chip is missing',
-      },
-    });
-    flushSync();
-    const done = [...target.querySelectorAll('button')].find((button) =>
-      button.textContent.includes('Done'),
+  /// **The line says what the take is doing**, because the composer's own
+  /// notice row is behind the picture while the takeover is up: the open draws
+  /// its ring and words when no refusal is held.
+  it('draws the opening line while the microphone opens', async () => {
+    const target = await noteBar({ opening: true });
+    const line = target.querySelector('.hf-line');
+    if (!(line instanceof HTMLElement)) throw new Error('the bar drew no opening line');
+    expect(line.classList.contains('muted'), 'the open keeps its muted tone').toBe(true);
+    expect(line.classList.contains('bad'), 'the open is not a refusal').toBe(false);
+    expect(line.textContent?.trim(), 'the open says what is happening').toBe(
+      'opening the microphone...',
     );
-    if (done === undefined) throw new Error('the bar draws no Done');
-    done.click();
-    flushSync();
-    expect(ondone).toHaveBeenCalledWith('the staging chip is missing');
+    expect(line.querySelector('.hf-ring'), 'and draws its ring').not.toBeNull();
+  });
+
+  /// **A held refusal stays the line while the microphone opens**, the
+  /// merged deck letting a status line win over the opening row.
+  it('keeps a held refusal while the microphone opens', async () => {
+    const target = await noteBar({
+      opening: true,
+      takeline: { tone: 'bad', text: 'the microphone was refused' },
+    });
+    const lines = [...target.querySelectorAll('.hf-line')];
+    expect(lines, 'the refusal is the one line drawn').toHaveLength(1);
+    const line = lines[0];
+    if (line === undefined) throw new Error('the bar drew no take line');
+    expect(line.classList.contains('bad'), 'the refusal keeps its tone class').toBe(true);
+    expect(line.textContent, 'the refusal stays on the line').toBe('the microphone was refused');
+    expect(line.querySelector('.hf-ring'), 'and no opening ring sits beside it').toBeNull();
+  });
+
+  /// **A refusal pressed here draws in the bar**, in the tone it carries, so
+  /// the press that was refused does not read as dead.
+  it('draws the takeline with its tone and words', async () => {
+    const target = await noteBar({
+      takeline: { tone: 'bad', text: 'the microphone was refused' },
+    });
+    const line = target.querySelector('.hf-line');
+    if (line === null) throw new Error('the bar drew no take line');
+    expect(line.classList.contains('bad'), 'the refusal keeps its tone class').toBe(true);
+    expect(line.textContent, 'the line says what the take did').toBe('the microphone was refused');
   });
 
   /// **The deck's note field is named, not only placeheld.** A screen reader
@@ -881,22 +847,7 @@ describe("the takeover bar's note controls", () => {
   /// a line wearing the dock's is indistinguishable from the dock's box in
   /// every rule that reads it.
   it('names the note line as the bar, not the dock', async () => {
-    await stop();
-    surface.viewer = 1;
-    surface.controller = 1;
-    const target = document.createElement('div');
-    document.body.appendChild(target);
-    shown = mount(TakeoverBar, {
-      target,
-      props: {
-        title: 'browser hand-off',
-        onback: () => {},
-        ondone: () => {},
-        onnotnow: () => {},
-        onfeedback: () => {},
-      },
-    });
-    flushSync();
+    const target = await noteBar();
     const line = target.querySelector('.hf-ask textarea');
     if (!(line instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
     expect(line.dataset['editor'], 'the line is its own box in the caret table').toBe('bar');
@@ -949,14 +900,6 @@ describe("the takeover bar's keyboard", () => {
       ),
     ].filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
   }
-
-  it('takes the keyboard into the bar when it opens', async () => {
-    const target = await full();
-    expect(
-      document.activeElement,
-      'the bar holds focus, so a key cannot land in the chat behind the page',
-    ).toBe(target.querySelector('.takeover-region'));
-  });
 
   it('wraps Tab at both ends, so the keyboard cannot leave the bar', async () => {
     const target = await full();
@@ -1282,9 +1225,10 @@ describe("the takeover bar's keyboard over the page canvas", () => {
 
   it('takes the keyboard into the bar when the takeover opens on a live page', async () => {
     const target = await canvasBar('live');
-    expect(document.activeElement, 'the bar holds focus on open').toBe(
-      target.querySelector('.takeover-region'),
-    );
+    expect(
+      document.activeElement,
+      'the bar holds focus on open, so a key cannot land in the chat behind the page',
+    ).toBe(target.querySelector('.takeover-region'));
     expect(target.querySelector('.hf-kbd'), 'the bar has the keys, so no hint').toBeNull();
     expect(
       target.querySelector('.takeover-region')?.getAttribute('aria-keyshortcuts'),

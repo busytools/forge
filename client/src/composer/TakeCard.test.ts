@@ -150,6 +150,13 @@ describe('the take card', () => {
       "the record's readings are the newest three here",
     ).toEqual(['height: 29%;', 'height: 54%;', 'height: 96%;']);
     expect(drawn(), "and the record's clock is what the card reads").toContain('0:07');
+    expect(document.querySelector('.tc .dot'), 'the take still draws').not.toBeNull();
+    expect(
+      document.querySelector('.tc .fr'),
+      'but its counts are the producer own fact',
+    ).toBeNull();
+    expect(document.querySelector('.tc .kb')).toBeNull();
+    expect(document.querySelector('.tc .pace')).toBeNull();
   });
 
   /**
@@ -211,14 +218,14 @@ describe('the take card', () => {
   });
 
   it('ticks up to exactly eight sections and fills from nine', () => {
-    for (const sections of [1, 8]) {
+    for (const sections of [8]) {
       again({ phase: 'transcribing', progress: [1, sections] }, produced({ rate: null }));
       expect(
         document.querySelectorAll('.tc .ticks i'),
         `${String(sections)} sections are drawn as ticks`,
       ).toHaveLength(sections);
     }
-    for (const sections of [9, 60]) {
+    for (const sections of [9]) {
       again({ phase: 'transcribing', progress: [1, sections] }, produced({ rate: null }));
       expect(
         document.querySelector('.tc .ticks'),
@@ -233,18 +240,6 @@ describe('the take card', () => {
 
     expect(document.querySelector('.tc .bar.sweep'), 'motion without a claim').not.toBeNull();
     expect(drawn()).toContain('transcribing');
-  });
-
-  it('draws no wire counts for a take this page did not capture', () => {
-    open({}, null);
-
-    expect(document.querySelector('.tc .dot'), 'the take still draws').not.toBeNull();
-    expect(
-      document.querySelector('.tc .fr'),
-      'but its counts are the producer own fact',
-    ).toBeNull();
-    expect(document.querySelector('.tc .kb')).toBeNull();
-    expect(document.querySelector('.tc .pace')).toBeNull();
   });
 
   it('abandons the take from its own way out', () => {

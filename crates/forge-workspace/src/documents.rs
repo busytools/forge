@@ -194,8 +194,9 @@ impl Workspace {
     }
 
     /// Hand one document to the reader: read it out of `seat`'s session
-    /// tree, its project's configured `document_roots`, or the project's
-    /// derived documents directory, ask the clients drawing that seat to
+    /// tree, its project's configured `document_roots`, or the seat's
+    /// documents root (the remembered launch root when present, else the
+    /// project's live derived root), ask the clients drawing that seat to
     /// open it, and park until the reader answers.
     ///
     /// The seat's resolution snapshot, the byte ceiling and the whole-file

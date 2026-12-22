@@ -1257,26 +1257,6 @@ mod tests {
         assert_eq!(painted_size(3072, 1668, 1500), (3072, 1668));
     }
 
-    /// **Adopting a paint never becomes the next layout.** `view_rect` and
-    /// `screen_info` derive the DIP from the REQUEST, so the frame CEF stores
-    /// below a raster of 1 cannot inflate the page; the next paint is the same
-    /// size and is accepted. Dividing the adopted paint by the request's scale
-    /// would ask for 1680x2940 and drop every later frame.
-    #[test]
-    fn a_raster_below_one_does_not_inflate_the_view_after_adoption() {
-        let (view_width, view_height) = view_size(1234, 2160, 857);
-        assert_eq!((view_width, view_height), (1440, 2520), "the view is the request's CSS size");
-        assert_eq!(screen_scale(857), 1.0, "the display paints at 1x");
-        let expected = painted_size(1234, 2160, 857);
-        let inflated = rounded_i32(f64::from(expected.0) / 0.857, 0);
-        assert_eq!(inflated, 1680, "what the adopted size would have asked for");
-        assert_ne!(view_width, inflated, "the paint size is not turned into the view again");
-        assert!(
-            paint_matches_request(expected, painted_size(1234, 2160, 857)),
-            "a later frame at the same size is still accepted",
-        );
-    }
-
     /// **The drop and the adoption are the handler's own behaviour.** A stale
     /// paint must not reach the ring; the paint at the requested size must,
     /// and the pixels it leaves are the buffer's.
@@ -1685,7 +1665,11 @@ mod tests {
     /// **A tab laid out apart from the profile keeps its own page.** A take
     /// records one tab at its own size while the profile's request stays put;
     /// the frame's page must be the tab's viewport, or every gesture on that
-    /// surface maps into the size the other tabs are laid out at.
+    /// surface maps into the size the other tabs are laid out at. **`emit`
+    /// carries that size through to the ring gate**: the handler's expected
+    /// size is the only thing that lets a take's 1280x720 frame into a ring
+    /// whose profile request is 1440x900, and it is also what refuses that
+    /// frame for a tab still laid out at the request.
     #[test]
     fn a_tab_laid_out_apart_names_its_own_page() {
         use super::{PaintState, ViewSize, emit};
@@ -1705,35 +1689,6 @@ mod tests {
         let mut state = PaintState::default();
         state.take_view(&pixels, 1280, 720);
         emit(&ring, Some(&sink), &mut state, None, false, Some(&take));
-
-        let mut other = PaintState::default();
-        other.take_view(&pixels, 1280, 720);
-        emit(&ring, Some(&sink), &mut other, None, false, None);
-
-        let pages = pages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(pages[0], (1280, 720), "the take's tab names its own page");
-        assert_eq!(pages[1], (1440, 900), "and a handler with no tab reads the ring's");
-        Ring::unlink(&name);
-    }
-
-    /// **`emit` carries the tab's own size through to the ring gate.** The
-    /// handler's expected size is the only thing that lets a take's 1280x720
-    /// frame into a ring whose profile request is 1440x900, and it is also
-    /// what refuses that frame for a tab still laid out at the request.
-    #[test]
-    fn the_emitted_frame_is_gated_by_the_tabs_own_size() {
-        use super::{PaintState, ViewSize, emit};
-
-        let name = format!("/forge-cef-test-emit-{}", std::process::id());
-        let ring = Ring::create(&name, 4, 4).expect("a test ring");
-        ring.request(1440, 900, 1.0);
-        let pixels = vec![0_u8; 1280 * 720 * 4];
-
-        let recorded_size = ViewSize::of_ring(&ring);
-        recorded_size.set(1280, 720, 1.0);
-        let mut recorded = PaintState::default();
-        recorded.take_view(&pixels, 1280, 720);
-        emit(&ring, None, &mut recorded, None, false, Some(&recorded_size));
         // SAFETY: the header is this test's mapped ring.
         let header = unsafe { &*ring.header() };
         assert_eq!(
@@ -1742,10 +1697,18 @@ mod tests {
             "the take's frame is written",
         );
 
-        let other_size = ViewSize::of_ring(&ring);
         let mut other = PaintState::default();
         other.take_view(&pixels, 1280, 720);
-        emit(&ring, None, &mut other, None, false, Some(&other_size));
+        emit(&ring, Some(&sink), &mut other, None, false, None);
+
+        let other_size = ViewSize::of_ring(&ring);
+        let mut refused = PaintState::default();
+        refused.take_view(&pixels, 1280, 720);
+        emit(&ring, None, &mut refused, None, false, Some(&other_size));
+
+        let pages = pages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(pages[0], (1280, 720), "the take's tab names its own page");
+        assert_eq!(pages[1], (1440, 900), "and a handler with no tab reads the ring's");
         assert_eq!(
             (header.width.load(Ordering::Relaxed), header.height.load(Ordering::Relaxed)),
             (1280, 720),

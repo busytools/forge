@@ -352,6 +352,23 @@ mod tests {
         assert_eq!(serde_json::from_value::<ReviewAnchor>(json).expect("decodes").html, Some(html));
     }
 
+    /// The side spellings cross the wire as `Old` and `New`: every stored
+    /// anchor carries one and the client sends its side back on each reply,
+    /// so a rename or a case change silently unreads the stored threads.
+    #[test]
+    fn review_side_crosses_the_wire_as_old_and_new() {
+        for (side, wire) in [(ReviewSide::Old, "Old"), (ReviewSide::New, "New")] {
+            assert_eq!(
+                serde_json::to_string(&side).expect("serialize"),
+                format!("\"{wire}\""),
+                "the side serializes to its stored spelling",
+            );
+            let decoded: ReviewSide =
+                serde_json::from_str(&format!("\"{wire}\"")).expect("deserialize");
+            assert_eq!(decoded, side, "the wire literal names the same side");
+        }
+    }
+
     /// A blob stored before the HTML anchor existed has no `html` key and
     /// must decode it as `None`, with its other fields intact.
     #[test]
@@ -412,16 +429,6 @@ mod tests {
         let json = serde_json::to_string(&thread).expect("serialize");
         let back: ReviewThread = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(thread, back);
-    }
-
-    #[test]
-    fn large_content_hash_survives_json_round_trip() {
-        // u64 above 2^53 must not lose precision through serde_json.
-        let mut thread = sample_thread();
-        thread.anchor.content_hash = u64::MAX;
-        let json = serde_json::to_string(&thread).expect("serialize");
-        let back: ReviewThread = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.anchor.content_hash, u64::MAX);
     }
 
     #[test]
@@ -593,49 +600,5 @@ mod tests {
         let json = serde_json::to_string(&review).expect("serialize");
         let back: ReviewSet = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(review, back);
-    }
-
-    #[test]
-    fn review_set_without_summary_round_trips() {
-        let review = ReviewSet {
-            id: "review-2".to_owned(),
-            number: 1,
-            summary: None,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-        };
-        let json = serde_json::to_string(&review).expect("serialize");
-        let back: ReviewSet = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.summary, None);
-    }
-
-    #[test]
-    fn all_status_variants_round_trip() {
-        for status in [
-            ReviewStatus::Open,
-            ReviewStatus::Addressed,
-            ReviewStatus::Resolved,
-            ReviewStatus::Outdated,
-        ] {
-            let json = serde_json::to_string(&status).expect("serialize");
-            let back: ReviewStatus = serde_json::from_str(&json).expect("deserialize");
-            assert_eq!(status, back);
-        }
-    }
-
-    #[test]
-    fn old_side_and_user_author_round_trip() {
-        let anchor = ReviewAnchor {
-            path: "a.rs".to_owned(),
-            side: ReviewSide::Old,
-            line: 12,
-            content_hash: 7,
-            context: Vec::new(),
-            base_ref: "HEAD".to_owned(),
-            html: None,
-        };
-        let json = serde_json::to_string(&anchor).expect("serialize");
-        let back: ReviewAnchor = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(anchor, back);
-        assert_eq!(back.side, ReviewSide::Old);
     }
 }

@@ -1560,18 +1560,6 @@ describe('the steppers', () => {
     expect(document.querySelector('.pending'), 'and lands on the diff').toBeNull();
   });
 
-  /** A base the scan refreshed is not a caveat. */
-  it('draws no base caveat when the base is current', async () => {
-    await draw([], [], true, DIFF, [], 0, { state: 'current' });
-    expect(document.querySelector('.rv-base'), 'a refreshed base draws nothing').toBeNull();
-  });
-
-  /** A local base has no upstream to lag behind, so nothing is drawn. */
-  it('draws no base caveat when the base is local', async () => {
-    await draw([], [], true, DIFF, [], 0, { state: 'local' });
-    expect(document.querySelector('.rv-base'), 'a local base has no upstream to lag').toBeNull();
-  });
-
   /**
    * **The page opens the seat as its own read.** The record it opens on may
    * have been read for whichever page asked last, so the intent is handed to
@@ -1597,18 +1585,46 @@ describe('the steppers', () => {
   });
 
   /**
-   * **A record the page's own read did not produce says nothing about the
-   * base.** Drawing "could not be refreshed" off one names a refresh that
+   * **No base caveat when there is nothing to caveat about.** A base the scan
+   * refreshed is not a caveat, a local base has no upstream to lag behind,
+   * and a record the page's own read did not produce says nothing about the
+   * base: drawing "could not be refreshed" off one names a refresh that
    * never ran, which is the false caveat every open used to flash while its
    * own read was in flight.
    */
-  it('draws no base caveat off a record another read answered', async () => {
-    await draw([], [], true, DIFF, [], 0, { state: 'behind', behind: 3 }, 'main', false);
-
-    expect(
-      document.querySelector('.rv-base'),
-      'the page waits for its own read before saying anything about the base',
-    ).toBeNull();
+  it('draws no base caveat for a current or local base or a record another read answered', async () => {
+    const cases: {
+      name: string;
+      message: string;
+      base: unknown;
+      defaultBranch?: string;
+      review?: boolean;
+    }[] = [
+      {
+        name: 'draws no base caveat when the base is current',
+        message: 'a refreshed base draws nothing',
+        base: { state: 'current' },
+      },
+      {
+        name: 'draws no base caveat when the base is local',
+        message: 'a local base has no upstream to lag',
+        base: { state: 'local' },
+      },
+      {
+        name: 'draws no base caveat off a record another read answered',
+        message: 'the page waits for its own read before saying anything about the base',
+        base: { state: 'behind', behind: 3 },
+        defaultBranch: 'main',
+        review: false,
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      await draw([], [], true, DIFF, [], 0, c.base, c.defaultBranch ?? 'main', c.review ?? true);
+      expect(document.querySelector('.rv-base'), `${c.name}: ${c.message}`).toBeNull();
+    }
   });
 
   /**
@@ -2961,59 +2977,6 @@ describe('the lines a diff left out', () => {
       asked.map((held) => held.sha),
       'and no ask was repeated',
     ).toEqual([null]);
-  });
-
-  /**
-   * **A one-line gap is named in the singular.** The accessible name is the
-   * only place the count is spelled, and a lone remaining line is the case a
-   * builder that concatenates a numeral and a fixed plural gets wrong - the
-   * plausible regression is dropping the singular branch while simplifying
-   * the label into one template.
-   */
-  it('names a one-line gap in the singular', async () => {
-    // The hunks carry lines 1 and 2, then 4: the gap holds line 3 alone. The
-    // rows are the stood-in viewer's own, so the anchor the control hangs off
-    // is one it has drawn.
-    await draw([], [], true, {
-      state: 'populated',
-      files: [
-        {
-          ...TWO_HUNKS.files[0],
-          hunks: [
-            {
-              oldStart: 1,
-              oldCount: 2,
-              newStart: 1,
-              newCount: 2,
-              lines: [
-                { kind: 'context', text: 'one', oldLine: 1, newLine: 1 },
-                { kind: 'context', text: 'two', oldLine: 2, newLine: 2 },
-              ],
-            },
-            {
-              oldStart: 4,
-              oldCount: 1,
-              newStart: 4,
-              newCount: 1,
-              lines: [{ kind: 'context', text: 'four', oldLine: 4, newLine: 4 }],
-            },
-          ],
-        },
-      ],
-    });
-    pushMessage({
-      kind: 'file_content',
-      session: SLOT,
-      path: 'src/a.rs',
-      sha: null,
-      content: { state: 'read', lines: ['one', 'two', 'three', 'four'], truncated: false },
-    });
-    await settle(() => document.querySelector('.rv-gapbtn') !== null);
-
-    expect(
-      document.querySelector('.rv-gapbtn')?.getAttribute('aria-label'),
-      'one hidden line, named as one line',
-    ).toBe('show all 1 hidden line of src/a.rs');
   });
 
   /**

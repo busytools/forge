@@ -1172,32 +1172,7 @@ mod tests {
 
     #[test]
     fn review_thread_crud_round_trips_through_the_workspace() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str, line: u32| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line,
-                content_hash: u64::from(line),
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("c{id}"),
-                at: "2026-07-19T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-19T10:00:00Z".to_owned(),
-            updated_at: "2026-07-19T10:00:00Z".to_owned(),
-            commit: None,
-        };
-
+        use forge_primitives::review::ReviewStatus;
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
@@ -1206,8 +1181,8 @@ mod tests {
 
         assert!(ws.load_review_threads("forge", "feat").expect("load").is_empty(), "empty on miss");
 
-        ws.upsert_review_thread("forge", "feat", make("a", 10));
-        ws.upsert_review_thread("forge", "feat", make("b", 20));
+        ws.upsert_review_thread("forge", "feat", sweep_thread("a"));
+        ws.upsert_review_thread("forge", "feat", sweep_thread("b"));
         assert_eq!(ws.load_review_threads("forge", "feat").expect("load").len(), 2);
 
         ws.set_review_thread_status("forge", "feat", "a", ReviewStatus::Resolved);
@@ -1216,7 +1191,7 @@ mod tests {
         assert_eq!(loaded.iter().find(|t| t.id == "b").expect("b").status, ReviewStatus::Open);
 
         // A different (project, branch) is scoped separately.
-        seed(&ws, "forge", "other", &[make("c", 30)]);
+        seed(&ws, "forge", "other", &[sweep_thread("c")]);
         assert_eq!(
             ws.load_review_threads("forge", "feat").expect("load").len(),
             2,
@@ -1234,6 +1209,210 @@ mod tests {
             1,
             "delete is scoped"
         );
+    }
+
+    /// A workspace review write announces `ReviewsChanged` with the scope it
+    /// landed on, so a subscriber re-reads the rows that moved. Every
+    /// announcing write is checked, and each refusal or no-op announces
+    /// nothing.
+    #[test]
+    fn a_review_write_announces_reviews_changed_for_its_scope() {
+        type ReviewWrite = fn(&Workspace, &SessionSlot, &SessionSlot);
+
+        let drain_changed = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::SeatUpdate>| {
+            let mut changed = Vec::new();
+            while let Ok(frame) = rx.try_recv() {
+                if let SessionUpdate::ReviewsChanged { project, branch } = &*frame.update {
+                    changed.push((project.clone(), branch.clone()));
+                }
+            }
+            changed
+        };
+
+        let expected = vec![("forge".to_owned(), "feat".to_owned())];
+
+        let landing: [(&str, ReviewWrite); 6] = [
+            ("upsert", |ws, _caller, _origin| {
+                assert!(
+                    ws.upsert_review_thread("forge", "feat", sweep_thread("a")),
+                    "the review write lands on the open store",
+                );
+            }),
+            ("delete", |ws, _caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                assert!(
+                    ws.delete_review_thread("forge", "feat", "a"),
+                    "deleting an existing thread lands on the open store",
+                );
+            }),
+            ("set status", |ws, _caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                ws.set_review_thread_status(
+                    "forge",
+                    "feat",
+                    "a",
+                    forge_primitives::review::ReviewStatus::Resolved,
+                );
+                let loaded = ws.load_review_threads("forge", "feat").expect("load");
+                assert_eq!(
+                    loaded.iter().find(|t| t.id == "a").expect("a").status,
+                    forge_primitives::review::ReviewStatus::Resolved,
+                    "setting a thread's status lands on the open store",
+                );
+            }),
+            ("submit", |ws, _caller, origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                ws.submit_review("forge", "feat", None, &["a".to_owned()], origin.clone())
+                    .expect("submitting a review lands on the open store");
+            }),
+            ("reply", |ws, caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                ws.review_reply(
+                    caller,
+                    "forge",
+                    "feat",
+                    "a",
+                    "implementer",
+                    "fixed",
+                    "2026-07-23T12:00:00Z",
+                )
+                .expect("replying to a comment lands on the open store");
+            }),
+            ("resolve", |ws, caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                ws.review_resolve(caller, "forge", "feat", "a")
+                    .expect("resolving a comment lands on the open store");
+            }),
+        ];
+
+        for (name, write) in landing {
+            let dir = tempdir().expect("tempdir");
+            let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+            ws.install_db_for_test(
+                crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+            );
+            let caller = SessionSlot::from_str_for_test("review-writer");
+            let origin = SessionSlot::from_str_for_test("reviewer");
+            write(&ws, &caller, &origin);
+            assert_eq!(
+                drain_changed(&mut rx),
+                expected,
+                "{name}: the write announces its own project and branch once",
+            );
+        }
+
+        let refused: [(&str, ReviewWrite); 6] = [
+            ("upsert", |ws, _caller, _origin| {
+                assert!(
+                    !ws.upsert_review_thread("forge", "feat", sweep_thread("a")),
+                    "upsert is refused when the store is unavailable",
+                );
+            }),
+            ("delete", |ws, _caller, _origin| {
+                assert!(
+                    !ws.delete_review_thread("forge", "feat", "a"),
+                    "delete is refused when the store is unavailable",
+                );
+            }),
+            ("set status", |ws, _caller, _origin| {
+                ws.set_review_thread_status(
+                    "forge",
+                    "feat",
+                    "a",
+                    forge_primitives::review::ReviewStatus::Resolved,
+                );
+            }),
+            ("submit", |ws, _caller, origin| {
+                assert!(
+                    ws.submit_review("forge", "feat", None, &[], origin.clone()).is_none(),
+                    "submit is refused when the store is unavailable",
+                );
+            }),
+            ("reply", |ws, caller, _origin| {
+                assert!(
+                    ws.review_reply(
+                        caller,
+                        "forge",
+                        "feat",
+                        "a",
+                        "implementer",
+                        "fixed",
+                        "2026-07-23T12:00:00Z",
+                    )
+                    .is_err(),
+                    "reply is refused when the store is unavailable",
+                );
+            }),
+            ("resolve", |ws, caller, _origin| {
+                assert!(
+                    ws.review_resolve(caller, "forge", "feat", "a").is_err(),
+                    "resolve is refused when the store is unavailable",
+                );
+            }),
+        ];
+
+        for (name, write) in refused {
+            let dir = tempdir().expect("tempdir");
+            let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+            let caller = SessionSlot::from_str_for_test("review-writer");
+            let origin = SessionSlot::from_str_for_test("reviewer");
+            write(&ws, &caller, &origin);
+            assert!(drain_changed(&mut rx).is_empty(), "{name}: a refused write announces nothing");
+        }
+
+        let no_op: [(&str, ReviewWrite); 4] = [
+            ("delete", |ws, _caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                assert!(
+                    !ws.delete_review_thread("forge", "feat", "missing"),
+                    "deleting a missing thread is a no-op",
+                );
+            }),
+            ("set status", |ws, _caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                ws.set_review_thread_status(
+                    "forge",
+                    "feat",
+                    "missing",
+                    forge_primitives::review::ReviewStatus::Resolved,
+                );
+            }),
+            ("reply", |ws, caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                assert!(
+                    ws.review_reply(
+                        caller,
+                        "forge",
+                        "feat",
+                        "missing",
+                        "implementer",
+                        "fixed",
+                        "2026-07-23T12:00:00Z",
+                    )
+                    .is_err(),
+                    "replying to a missing comment is refused",
+                );
+            }),
+            ("resolve", |ws, caller, _origin| {
+                seed(ws, "forge", "feat", &[sweep_thread("a")]);
+                assert!(
+                    ws.review_resolve(caller, "forge", "feat", "missing").is_err(),
+                    "resolving a missing comment is refused",
+                );
+            }),
+        ];
+
+        for (name, write) in no_op {
+            let dir = tempdir().expect("tempdir");
+            let (ws, mut rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+            ws.install_db_for_test(
+                crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
+            );
+            let caller = SessionSlot::from_str_for_test("review-writer");
+            let origin = SessionSlot::from_str_for_test("reviewer");
+            write(&ws, &caller, &origin);
+            assert!(drain_changed(&mut rx).is_empty(), "{name}: a no-op write announces nothing");
+        }
     }
 
     fn sweep_git(dir: &std::path::Path, args: &[&str]) {
@@ -1643,32 +1822,6 @@ mod tests {
 
     #[test]
     fn submit_review_files_listed_threads_through_the_workspace() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("c{id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
-
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
@@ -1676,7 +1829,7 @@ mod tests {
         );
 
         assert!(ws.load_reviews("forge", "feat").expect("load").is_empty(), "empty on miss");
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
 
         let filed = |id: &str| {
             ws.load_review_threads("forge", "feat")
@@ -2026,37 +2179,12 @@ mod tests {
 
     #[test]
     fn drain_review_activity_batches_one_notice_per_review_routed_to_origin() {
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("look at {id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
         let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(
@@ -2223,37 +2351,12 @@ mod tests {
         // clone each, and reset here so a re-run in one process starts clean.
         static SUBMITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         static DRAINS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        use forge_primitives::review::{
-            ReviewAnchor, ReviewAuthor, ReviewComment, ReviewSide, ReviewStatus, ReviewThread,
-        };
-        let make = |id: &str| ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "src/x.rs".to_owned(),
-                side: ReviewSide::New,
-                line: 1,
-                content_hash: 1,
-                context: vec!["ctx".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![ReviewComment {
-                author: ReviewAuthor::User,
-                text: format!("look at {id}"),
-                at: "2026-07-23T10:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: ReviewStatus::Open,
-            created_at: "2026-07-23T10:00:00Z".to_owned(),
-            updated_at: "2026-07-23T10:00:00Z".to_owned(),
-            commit: None,
-        };
         let dir = tempdir().expect("tempdir");
         let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
         ws.install_db_for_test(
             crate::store::Db::open(&dir.path().join("db.redb")).expect("open db"),
         );
-        seed(&ws, "forge", "feat", &[make("a"), make("b"), make("c")]);
+        seed(&ws, "forge", "feat", &[sweep_thread("a"), sweep_thread("b"), sweep_thread("c")]);
         let reviewer = SessionSlot::from_str_for_test("reviewer");
         let thread = SessionSlot::from_str_for_test("thread");
         ws.submit_review(

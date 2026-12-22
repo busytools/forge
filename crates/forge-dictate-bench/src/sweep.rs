@@ -1114,44 +1114,116 @@ mod tests {
     }
 
     /// **A tested pair is the diff's whole guard.** Without the skip, the
-    /// same model would be downloaded and benched every week.
+    /// same model would be downloaded and benched every week. In-use files,
+    /// missing preferred quants, normalizer entries, non-transcribing
+    /// entries and other languages are all skipped for the same reason.
     #[test]
     fn a_tested_pair_is_not_selected_again() {
-        let entries = vec![entry("a", "Q4_K_M", "a-Q4_K_M.gguf", 100, Some(10.0))];
-        let mut tested = TestedState::default();
-        tested.record(pair("a", "Q4_K_M"));
+        let mut tested_pair = TestedState::default();
+        tested_pair.record(pair("a", "Q4_K_M"));
+        let mut no_preferred_quant = entry("a", "F32", "a-F32.gguf", 10, Some(10.0));
+        no_preferred_quant.downloads = vec![Download {
+            quant: "F32".to_owned(),
+            filename: "a-F32.gguf".to_owned(),
+            size_bytes: 10,
+            sha256: None,
+            url: None,
+        }];
+        let mut normalizer = entry("norm", "Q4_K_M", "norm-Q4_K_M.gguf", 10, Some(10.0));
+        normalizer.kind = EntryKind::Normalizer;
+        let mut non_transcribing = entry("lang-id", "Q8_0", "lang-id-Q8_0.gguf", 10, Some(10.0));
+        non_transcribing.capabilities.transcribe =
+            forge_dictate::catalogue::Support { supported: false };
+        let mut french = entry("fr", "Q4_K_M", "fr-Q4_K_M.gguf", 10, Some(10.0));
+        french.languages = vec!["fr".to_owned()];
+        let mut regional = entry("us", "Q4_K_M", "us-Q4_K_M.gguf", 10, Some(10.0));
+        regional.languages = vec!["en-US".to_owned()];
 
-        let selection = select_candidates(&entries, &tested, &[], "en", 1_000, 2);
-
-        assert!(selection.candidates.is_empty(), "a tested pair is not offered again");
-        assert!(
-            selection.skipped.iter().any(|skip| skip.reason == "already tested"),
-            "and it is named: {:?}",
-            selection.skipped
-        );
-    }
-
-    /// **A model in use is not a candidate.** The live ASR's own file is
-    /// the one thing the sweep must never download over.
-    #[test]
-    fn a_file_in_use_is_not_selected() {
-        let entries = vec![entry("a", "Q4_K_M", "a-Q4_K_M.gguf", 100, Some(10.0))];
-
-        let selection = select_candidates(
-            &entries,
-            &TestedState::default(),
-            &["a-Q4_K_M.gguf".to_owned()],
-            "en",
-            1_000,
-            2,
-        );
-
-        assert!(selection.candidates.is_empty());
-        assert!(
-            selection.skipped.iter().any(|skip| skip.reason == "in use"),
-            "skipped: {:?}",
-            selection.skipped
-        );
+        let cases = [
+            (
+                "a tested pair is not offered again",
+                vec![entry("a", "Q4_K_M", "a-Q4_K_M.gguf", 100, Some(10.0))],
+                tested_pair,
+                Vec::new(),
+                "en",
+                0usize,
+                Some("already tested"),
+            ),
+            (
+                "a file in use is not a candidate",
+                vec![entry("a", "Q4_K_M", "a-Q4_K_M.gguf", 100, Some(10.0))],
+                TestedState::default(),
+                vec!["a-Q4_K_M.gguf".to_owned()],
+                "en",
+                0,
+                Some("in use"),
+            ),
+            (
+                "a candidate with no preferred quant is skipped",
+                vec![no_preferred_quant],
+                TestedState::default(),
+                Vec::new(),
+                "en",
+                0,
+                Some("no preferred quantisation"),
+            ),
+            (
+                "a normalizer is not an ASR candidate",
+                vec![normalizer],
+                TestedState::default(),
+                Vec::new(),
+                "en",
+                0,
+                None,
+            ),
+            (
+                "a non-transcribing entry is skipped",
+                vec![non_transcribing],
+                TestedState::default(),
+                Vec::new(),
+                "en",
+                0,
+                Some("does not transcribe"),
+            ),
+            (
+                "an English run does not take a French model",
+                vec![french.clone()],
+                TestedState::default(),
+                Vec::new(),
+                "en",
+                0,
+                Some("does not name en"),
+            ),
+            (
+                "a French run takes it",
+                vec![french],
+                TestedState::default(),
+                Vec::new(),
+                "fr",
+                1,
+                None,
+            ),
+            (
+                "en-US is an English entry",
+                vec![regional],
+                TestedState::default(),
+                Vec::new(),
+                "en",
+                1,
+                None,
+            ),
+        ];
+        for (case, entries, tested, used_in, lang, expected_candidates, expected_reason) in cases {
+            let selection = select_candidates(&entries, &tested, &used_in, lang, 1_000, 2);
+            assert_eq!(selection.candidates.len(), expected_candidates, "{case}");
+            if let Some(reason) = expected_reason {
+                assert!(
+                    selection.skipped.iter().any(|skip| skip.reason == reason),
+                    "{case}: skipped: {:?}",
+                    selection.skipped,
+                );
+            }
+        }
     }
 
     /// **The budget is the run's total, not each candidate's.** A second
@@ -1220,90 +1292,6 @@ mod tests {
         assert_eq!(selection.candidates[0].variant, "newer");
     }
 
-    /// A candidate whose entry ships no preferred quant is not a candidate:
-    /// the sweep will not guess a quantisation the runtime may not run.
-    #[test]
-    fn a_candidate_with_no_preferred_quant_is_skipped() {
-        let mut entry = entry("a", "F32", "a-F32.gguf", 10, Some(10.0));
-        entry.downloads = vec![Download {
-            quant: "F32".to_owned(),
-            filename: "a-F32.gguf".to_owned(),
-            size_bytes: 10,
-            sha256: None,
-            url: None,
-        }];
-
-        let selection = select_candidates(&[entry], &TestedState::default(), &[], "en", 1_000, 2);
-
-        assert!(selection.candidates.is_empty());
-        assert!(
-            selection.skipped.iter().any(|skip| skip.reason == "no preferred quantisation"),
-            "skipped: {:?}",
-            selection.skipped
-        );
-    }
-
-    /// A normalizer entry is not an ASR candidate. The feed's own kind says
-    /// which slot an entry fills.
-    #[test]
-    fn a_normalizer_is_not_an_asr_candidate() {
-        let mut entry = entry("norm", "Q4_K_M", "norm-Q4_K_M.gguf", 10, Some(10.0));
-        entry.kind = EntryKind::Normalizer;
-
-        let selection = select_candidates(&[entry], &TestedState::default(), &[], "en", 1_000, 2);
-
-        assert!(selection.candidates.is_empty());
-    }
-
-    /// **A feed entry that cannot transcribe is not an ASR candidate.** The
-    /// speech feed also lists voice-activity and language-id models; a
-    /// sweep that downloaded one would spend its budget on a model that
-    /// produces no transcript.
-    #[test]
-    fn a_non_transcribing_entry_is_skipped() {
-        let mut entry = entry("lang-id", "Q8_0", "lang-id-Q8_0.gguf", 10, Some(10.0));
-        entry.capabilities.transcribe = forge_dictate::catalogue::Support { supported: false };
-
-        let selection = select_candidates(&[entry], &TestedState::default(), &[], "en", 1_000, 2);
-
-        assert!(selection.candidates.is_empty());
-        assert!(
-            selection.skipped.iter().any(|skip| skip.reason == "does not transcribe"),
-            "skipped: {:?}",
-            selection.skipped
-        );
-    }
-
-    /// **The language is the configured one.** An entry that names another
-    /// language is not a candidate, and the same entry is when the config
-    /// names it.
-    #[test]
-    fn the_language_is_the_configured_one() {
-        let mut french = entry("fr", "Q4_K_M", "fr-Q4_K_M.gguf", 10, Some(10.0));
-        french.languages = vec!["fr".to_owned()];
-
-        let none =
-            select_candidates(&[french.clone()], &TestedState::default(), &[], "en", 1_000, 2);
-        assert!(none.candidates.is_empty(), "an English run does not take a French model");
-        assert!(none.skipped.iter().any(|skip| skip.reason == "does not name en"));
-
-        let taken = select_candidates(&[french], &TestedState::default(), &[], "fr", 1_000, 2);
-        assert_eq!(taken.candidates.len(), 1, "a French run takes it");
-    }
-
-    /// A regional tag of the configured language counts. The feed lists
-    /// `en-US` entries as well as `en`.
-    #[test]
-    fn a_regional_tag_of_the_configured_language_is_taken() {
-        let mut regional = entry("us", "Q4_K_M", "us-Q4_K_M.gguf", 10, Some(10.0));
-        regional.languages = vec!["en-US".to_owned()];
-
-        let selection =
-            select_candidates(&[regional], &TestedState::default(), &[], "en", 1_000, 2);
-
-        assert_eq!(selection.candidates.len(), 1, "en-US is an English entry");
-    }
-
     /// The tested state round-trips through its file, and a missing file is
     /// an empty state rather than a failure.
     #[test]
@@ -1319,7 +1307,9 @@ mod tests {
     }
 
     /// **The load-smoke gate deletes what will not load.** A candidate that
-    /// fails the smoke is reported unloadable and gone, never benched.
+    /// fails the smoke is reported unloadable and gone, never benched; a
+    /// loadable candidate keeps its file for the bench; a delete that fails
+    /// is not swallowed.
     #[test]
     fn the_smoke_gate_deletes_an_unloadable_candidate() {
         let dir = tempfile::tempdir().unwrap();
@@ -1330,11 +1320,7 @@ mod tests {
 
         assert_eq!(outcome, Err("the model would not load".to_owned()));
         assert!(!file.exists(), "an unloadable candidate is deleted");
-    }
 
-    /// A candidate that passes the smoke keeps its file for the bench.
-    #[test]
-    fn the_smoke_gate_keeps_a_loadable_candidate() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("good.gguf");
         std::fs::write(&file, b"weights").unwrap();
@@ -1342,9 +1328,18 @@ mod tests {
         smoke_gate(&file, || Ok(())).unwrap();
 
         assert!(file.exists(), "a loadable candidate stays for the bench");
+
+        let dir = tempfile::tempdir().unwrap();
+
+        let outcome = smoke_gate(dir.path(), || Err("the model would not load".to_owned()));
+
+        let reason = outcome.expect_err("the smoke still failed");
+        assert!(reason.contains("could not be deleted"), "got: {reason}");
     }
 
-    /// A losing candidate's file and its partial are both removed.
+    /// A losing candidate's file and its partial are both removed; a
+    /// missing file is not a cleanup failure; a delete that cannot remove
+    /// the file is reported, never swallowed.
     #[test]
     fn a_clean_download_removes_the_file_and_its_partial() {
         let dir = tempfile::tempdir().unwrap();
@@ -1357,19 +1352,10 @@ mod tests {
 
         assert!(!file.exists(), "the complete file is gone");
         assert!(!partial.exists(), "the partial is gone");
-    }
 
-    /// A missing file is not a cleanup failure.
-    #[test]
-    fn a_clean_download_of_a_missing_file_is_ok() {
         let dir = tempfile::tempdir().unwrap();
         clean_download(dir.path(), "gone.gguf").unwrap();
-    }
 
-    /// A delete that cannot remove the file is reported, never swallowed:
-    /// the report must not claim a file is gone when it is not.
-    #[test]
-    fn a_clean_download_reports_a_failed_delete() {
         let dir = tempfile::tempdir().unwrap();
         // A directory at the file's own name makes `remove_file` fail with
         // EISDIR, so the path is still there afterwards.
@@ -1379,17 +1365,6 @@ mod tests {
         let error = clean_download(dir.path(), "blocked-Q4_K_M.gguf").expect_err("a failed delete");
         assert!(error.contains("blocked-Q4_K_M.gguf"), "the error names the path: {error}");
         assert!(blocked.exists(), "the file is still there");
-    }
-
-    /// A delete that fails is not swallowed: the report carries it.
-    #[test]
-    fn the_smoke_gate_reports_a_failed_delete() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let outcome = smoke_gate(dir.path(), || Err("the model would not load".to_owned()));
-
-        let reason = outcome.expect_err("the smoke still failed");
-        assert!(reason.contains("could not be deleted"), "got: {reason}");
     }
 
     /// The remote-name guard: one normal component, nothing else.
@@ -1527,72 +1502,51 @@ mod tests {
         assert!(retain_file(&candidate, &alone, &live_asr, &live_pair));
     }
 
-    /// **The realtime half of the bar is load-bearing.** A lower WER at a
-    /// worse realtime factor does not beat; a higher WER at a better factor
-    /// does not either.
+    /// **Question (b) is match or beat: an exact WER tie at an equal
+    /// realtime factor clears it.** A one-model candidate that ties the
+    /// live pair is a proposal, not a loss. The realtime half of the bar is
+    /// load-bearing: a lower WER at a worse realtime factor does not beat,
+    /// a higher WER at a better factor does not either, an exact WER tie
+    /// does not clear the strict bar, and a tie at a worse realtime factor
+    /// does not meet the bar. A tier with no word error rate answers "not
+    /// measured" on the meeting bar, never "does not beat", and the
+    /// one-model answer prints the meeting phrase rather than the strict one.
     #[test]
-    fn a_lower_wer_at_a_worse_realtime_factor_does_not_beat() {
+    fn an_exact_tie_meets_the_one_model_bar() {
         let slower = model("candidate", Some(0.0093), 10.0);
         let faster = model("live ASR", Some(0.0280), 20.0);
 
         assert_eq!(beats(&slower, &faster, "public"), Verdict::DoesNotBeat);
         assert_eq!(beats(&faster, &slower, "public"), Verdict::DoesNotBeat);
-    }
 
-    /// A lower WER at an equal realtime factor clears the strict bar.
-    #[test]
-    fn a_lower_wer_at_an_equal_realtime_factor_beats() {
         let candidate = model("candidate", Some(0.0093), 20.0);
         let live_asr = model("live ASR", Some(0.0280), 20.0);
 
         assert_eq!(beats(&candidate, &live_asr, "public"), Verdict::Beats);
-    }
 
-    /// An exact WER tie does not clear the strict bar.
-    #[test]
-    fn an_exact_tie_does_not_beat() {
         let candidate = model("candidate", Some(0.02), 20.0);
         let live_asr = model("live ASR", Some(0.02), 20.0);
 
         assert_eq!(beats(&candidate, &live_asr, "public"), Verdict::DoesNotBeat);
-    }
 
-    /// **Question (b) is match or beat: an exact WER tie at an equal
-    /// realtime factor clears it.** A one-model candidate that ties the
-    /// live pair is a proposal, not a loss.
-    #[test]
-    fn an_exact_tie_meets_the_one_model_bar() {
         let alone = model("candidate (no normalizer)", Some(0.02), 20.0);
         let live_pair = model("live pair", Some(0.02), 20.0);
 
         assert_eq!(meets(&alone, &live_pair, "public"), Verdict::Beats);
         assert_eq!(beats(&alone, &live_pair, "public"), Verdict::DoesNotBeat);
         assert!(retain_file(&alone, &alone, &live_pair, &live_pair), "a tie is retained");
-    }
 
-    /// A tie at a worse realtime factor does not meet the bar either.
-    #[test]
-    fn a_tie_at_a_worse_realtime_factor_does_not_meet() {
         let alone = model("candidate (no normalizer)", Some(0.02), 10.0);
         let live_pair = model("live pair", Some(0.02), 20.0);
 
         assert_eq!(meets(&alone, &live_pair, "public"), Verdict::DoesNotBeat);
-    }
 
-    /// A tier with no word error rate answers "not measured" on the
-    /// meeting bar, never "does not beat".
-    #[test]
-    fn a_tier_without_a_word_error_rate_is_not_measured() {
         let alone = model("candidate (no normalizer)", None, 20.0);
         let live_pair = model("live pair", Some(0.02), 20.0);
 
         assert_eq!(meets(&alone, &live_pair, "public"), Verdict::NotMeasured);
         assert!(one_model_answer(&alone, &live_pair).contains("is not measured"));
-    }
 
-    /// The one-model answer prints the meeting phrase, not the strict one.
-    #[test]
-    fn the_one_model_answer_prints_the_meeting_phrase() {
         let alone = model("candidate (no normalizer)", Some(0.02), 20.0);
         let live_pair = model("live pair", Some(0.02), 20.0);
 
@@ -1602,7 +1556,11 @@ mod tests {
 
     /// **The (a) arm proposes on its own.** A candidate that beats the live
     /// ASR but not the live pair is still a proposal, and its label names
-    /// the with-normalizer configuration.
+    /// the with-normalizer configuration. The b-basis proposal names the
+    /// no-normalizer configuration; a mixed verdict keeps the file; a
+    /// candidate that clears neither bar is not proposed and its file goes;
+    /// a tier with no WER answers "not measured", never "does not beat",
+    /// and does not delete a file.
     #[test]
     fn the_live_asr_bar_proposes_on_its_own() {
         let candidate = model("candidate + normalizer", Some(0.0090), 20.0);
@@ -1617,13 +1575,7 @@ mod tests {
         assert!(proposed.contains("beats the live ASR"), "got: {proposed}");
         assert!(proposed.contains("candidate + normalizer"), "the (a) label is the with config");
         assert!(retain_file(&candidate, &alone, &live_asr, &live_pair));
-    }
 
-    /// **The b-basis proposal names the no-normalizer configuration.** A
-    /// label that named the with-normalizer file would point at the losing
-    /// configuration.
-    #[test]
-    fn the_one_model_proposal_names_the_no_normalizer_configuration() {
         let candidate = model("candidate + normalizer", Some(0.0500), 20.0);
         let alone = model("candidate (no normalizer)", Some(0.0090), 20.0);
         let live_asr = model("live ASR", Some(0.0090), 20.0);
@@ -1633,12 +1585,7 @@ mod tests {
             proposal(&candidate, &alone, &live_asr, &live_pair, "feed").expect("proposal");
         assert!(proposed.contains("candidate (no normalizer)"), "got: {proposed}");
         assert!(!proposed.contains("candidate + normalizer"), "got: {proposed}");
-    }
 
-    /// A mixed verdict keeps the file: a not-measured (a) with a measured
-    /// defeat (b) is not a measured defeat on both bars.
-    #[test]
-    fn a_mixed_not_measured_and_defeat_keeps_the_file() {
         let candidate = model("candidate", None, 10.0);
         let alone = model("candidate (no normalizer)", Some(0.05), 10.0);
         let live_asr = model("live ASR", Some(0.02), 20.0);
@@ -1647,11 +1594,7 @@ mod tests {
         assert_eq!(beats(&candidate, &live_asr, "public"), Verdict::NotMeasured);
         assert_eq!(meets(&alone, &live_pair, "public"), Verdict::DoesNotBeat);
         assert!(retain_file(&candidate, &alone, &live_asr, &live_pair));
-    }
 
-    /// A candidate that clears neither bar is not proposed and its file goes.
-    #[test]
-    fn a_candidate_that_clears_neither_bar_is_not_proposed() {
         let candidate = model("candidate", Some(0.05), 10.0);
         let alone = model("candidate (no normalizer)", Some(0.05), 10.0);
         let live_asr = model("live ASR", Some(0.02), 20.0);
@@ -1659,12 +1602,7 @@ mod tests {
 
         assert!(proposal(&candidate, &alone, &live_asr, &live_pair, "feed").is_none());
         assert!(!retain_file(&candidate, &alone, &live_asr, &live_pair));
-    }
 
-    /// **A tier with no WER answers "not measured", never "does not beat",
-    /// and does not delete a file.**
-    #[test]
-    fn a_not_measured_tier_is_not_a_defeat() {
         let candidate = model("candidate", None, 10.0);
         let alone = model("candidate (no normalizer)", None, 10.0);
         let live_asr = model("live ASR", Some(0.02), 20.0);

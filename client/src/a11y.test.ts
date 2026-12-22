@@ -1,4 +1,5 @@
 import { JSDOM } from 'jsdom';
+import type { ComponentProps } from 'svelte';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -45,6 +46,7 @@ import Models from './models/Models.svelte';
 import Review from './review/Review.svelte';
 import ModelsBody from './models/ModelsBody.svelte';
 import { modelsWire } from './models/testing';
+import type { DictateModelsWire } from './wire/models';
 import Palette from './session/Palette.svelte';
 import Session from './session/Session.svelte';
 import Share from './share/Share.svelte';
@@ -52,8 +54,7 @@ import TerminalSegment from './chat/TerminalSegment.svelte';
 import Terminal from './terminal/Terminal.svelte';
 import { setTerminalRecord } from './terminal/record.svelte';
 import { handOff, surface as terminalSurface } from './terminal/surface.svelte';
-import { PROTOCOL_VERSION } from './protocol';
-import type { Connection } from './socket';
+import { untouched } from './shell/testing/router-mount';
 import { violationsOf } from './testing/axe';
 import { updateState } from './update/state';
 import { DEFAULT_SETTINGS } from './wire/types';
@@ -69,51 +70,30 @@ vi.mock('./browser/link', async (importOriginal) => {
   return { ...actual, drawsSurface: (): boolean => true };
 });
 
-/**
- * A connection the server render never reaches: the session page subscribes in
- * an effect, and `render` from `svelte/server` runs none. Every method throws
- * so a page that did reach it fails loudly rather than drawing on nothing.
- */
-function untouched(): Connection {
-  const refuse = (): never => {
-    throw new Error('the server render reached the connection');
-  };
+type ModelsProps = ComponentProps<typeof ModelsBody>;
+
+/** The callback props the models page asks for, inert under axe. */
+function modelsProps(wire: DictateModelsWire, extra: Partial<ModelsProps> = {}): ModelsProps {
   return {
-    subscribe: refuse,
-    unsubscribe: refuse,
-    holds: refuse,
-    refresh: refuse,
-    showing: refuse,
-    claimVaultEnrolment: refuse,
-    relist: refuse,
-    declare: refuse,
-    release: refuse,
-    dispatch: refuse,
-    more: refuse,
-    commitDiff: refuse,
-    fileContent: refuse,
-    readDocument: refuse,
-    seatRange: refuse,
-    frame: refuse,
-    sendChunk: refuse,
-    watchCallOutput: refuse,
-    browserInput: refuse,
-    browserFileAnswer: refuse,
-    onBrowserFrame: refuse,
-    onMessage: refuse,
-    onStatus: refuse,
-    onAsk: refuse,
-    store: refuse,
-    settings: refuse,
-    skew: refuse,
-    // The rail's footer reads the protocol pair as it RENDERS, so this one
-    // answers: refusing it would be refusing the page, not the socket.
-    serverProtocol: () => PROTOCOL_VERSION,
-    status: refuse,
-    lastHeard: () => null,
-    onHeard: () => () => {},
-    probe: refuse,
-    close: refuse,
+    wire,
+    oncheck: () => {},
+    oninstall: () => {},
+    onactivate: () => {},
+    ondeactivate: () => {},
+    onbench: () => {},
+    onbenchstop: () => {},
+    onspeakbench: () => {},
+    onspeakbenchstop: () => {},
+    onrecord: () => {},
+    onrecordstop: () => {},
+    onrecorddelete: () => {},
+    onbenchdelete: () => {},
+    onupdate: () => {},
+    onsweep: () => {},
+    onsweepcancel: () => {},
+    onadopt: () => {},
+    onuninstall: () => {},
+    ...extra,
   };
 }
 
@@ -942,28 +922,7 @@ describe('axe over the rendered pages', () => {
   });
 
   it('draws the models page with no violations', async () => {
-    const html = render(ModelsBody, {
-      props: {
-        wire: modelsWire,
-        oncheck: () => {},
-        oninstall: () => {},
-        onactivate: () => {},
-        ondeactivate: () => {},
-        onbench: () => {},
-        onbenchstop: () => {},
-        onspeakbench: () => {},
-        onspeakbenchstop: () => {},
-        onrecord: () => {},
-        onrecordstop: () => {},
-        onrecorddelete: () => {},
-        onbenchdelete: () => {},
-        onupdate: () => {},
-        onsweep: () => {},
-        onsweepcancel: () => {},
-        onadopt: () => {},
-        onuninstall: () => {},
-      },
-    }).body;
+    const html = render(ModelsBody, { props: modelsProps(modelsWire) }).body;
     expect(html, 'the feed drew, so axe saw it').toContain('update available');
     expect(await idsOf(html)).toEqual([]);
   });
@@ -976,8 +935,8 @@ describe('axe over the rendered pages', () => {
    */
   it('draws a verdict, a failed bench and a recording with no violations', async () => {
     const html = render(ModelsBody, {
-      props: {
-        wire: {
+      props: modelsProps(
+        {
           ...modelsWire,
           bench: {
             state: 'failed',
@@ -993,67 +952,52 @@ describe('axe over the rendered pages', () => {
             unknown: false,
           },
         },
-        verdicts: [
-          {
-            role: 'cleanup',
-            best: {
-              run: {
-                variant: 'a/norm-a',
-                role: 'cleanup',
-                file: 'a-norm-a-Q4_K_M.gguf',
-                size_bytes: 1,
-                installed: false,
-                why: 'candidate',
-              },
-              result: {
-                target: { file: 'a-norm-a-Q4_K_M.gguf', role: 'cleanup', pinned: false },
-                tier: 'read_aloud',
-                metrics: {
-                  clips: 1,
-                  audio_seconds: 12,
-                  wall_seconds: 3,
-                  xrt_wall: 4,
-                  term_accuracy: 0.9,
-                  wer: 0.1,
-                  matched: null,
-                  stages_ms: {
-                    model_load_ms: 1,
-                    encode_ms: 1,
-                    decode_ms: 1,
-                    normalize_ms: 1,
-                  },
+        {
+          verdicts: [
+            {
+              role: 'cleanup',
+              best: {
+                run: {
+                  variant: 'a/norm-a',
+                  role: 'cleanup',
+                  file: 'a-norm-a-Q4_K_M.gguf',
+                  size_bytes: 1,
+                  installed: false,
+                  why: 'candidate',
                 },
-                at: '2026-10-08T00:00:00Z',
-                corpus: { clips: 1, audio_seconds: 12, sha256: 'aa' },
+                result: {
+                  target: { file: 'a-norm-a-Q4_K_M.gguf', role: 'cleanup', pinned: false },
+                  tier: 'read_aloud',
+                  metrics: {
+                    clips: 1,
+                    audio_seconds: 12,
+                    wall_seconds: 3,
+                    xrt_wall: 4,
+                    term_accuracy: 0.9,
+                    wer: 0.1,
+                    matched: null,
+                    stages_ms: {
+                      model_load_ms: 1,
+                      encode_ms: 1,
+                      decode_ms: 1,
+                      normalize_ms: 1,
+                    },
+                  },
+                  at: '2026-10-08T00:00:00Z',
+                  corpus: { clips: 1, audio_seconds: 12, sha256: 'aa' },
+                },
               },
+              baseline: null,
+              onBest: false,
+              scored: 1,
+              beyond: 4,
+              tried: 3,
+              pick: false,
+              tier: 'read_aloud',
             },
-            baseline: null,
-            onBest: false,
-            scored: 1,
-            beyond: 4,
-            tried: 3,
-            pick: false,
-            tier: 'read_aloud',
-          },
-        ],
-        oncheck: () => {},
-        oninstall: () => {},
-        onactivate: () => {},
-        ondeactivate: () => {},
-        onbench: () => {},
-        onbenchstop: () => {},
-        onspeakbench: () => {},
-        onspeakbenchstop: () => {},
-        onrecord: () => {},
-        onrecordstop: () => {},
-        onrecorddelete: () => {},
-        onbenchdelete: () => {},
-        onupdate: () => {},
-        onsweep: () => {},
-        onsweepcancel: () => {},
-        onadopt: () => {},
-        onuninstall: () => {},
-      },
+          ],
+        },
+      ),
     }).body;
     expect(html, 'the verdict drew, so axe saw it').toContain('switch to it');
     expect(html).toContain('the bench did not finish');
@@ -1067,34 +1011,15 @@ describe('axe over the rendered pages', () => {
    */
   it('draws a download in flight with no violations', async () => {
     const html = render(ModelsBody, {
-      props: {
-        wire: {
-          ...modelsWire,
-          install: {
-            state: 'downloading',
-            file: 'granite-speech-5.0-470m-turboctc-Q4_K_M.gguf',
-            got: 106_000_000,
-            total: 279_000_000,
-          },
+      props: modelsProps({
+        ...modelsWire,
+        install: {
+          state: 'downloading',
+          file: 'granite-speech-5.0-470m-turboctc-Q4_K_M.gguf',
+          got: 106_000_000,
+          total: 279_000_000,
         },
-        oncheck: () => {},
-        oninstall: () => {},
-        onactivate: () => {},
-        ondeactivate: () => {},
-        onbench: () => {},
-        onbenchstop: () => {},
-        onspeakbench: () => {},
-        onspeakbenchstop: () => {},
-        onrecord: () => {},
-        onrecordstop: () => {},
-        onrecorddelete: () => {},
-        onbenchdelete: () => {},
-        onupdate: () => {},
-        onsweep: () => {},
-        onsweepcancel: () => {},
-        onadopt: () => {},
-        onuninstall: () => {},
-      },
+      }),
     }).body;
     expect(html).toContain('downloading');
     expect(await idsOf(html)).toEqual([]);
@@ -1106,33 +1031,14 @@ describe('axe over the rendered pages', () => {
    */
   it('draws the models page with dictation off, with no violations', async () => {
     const html = render(ModelsBody, {
-      props: {
-        wire: {
-          ...modelsWire,
-          enabled: false,
-          in_use: [],
-          updates: [],
-          check: { state: 'never' },
-          rows: [],
-        },
-        oncheck: () => {},
-        oninstall: () => {},
-        onactivate: () => {},
-        ondeactivate: () => {},
-        onbench: () => {},
-        onbenchstop: () => {},
-        onspeakbench: () => {},
-        onspeakbenchstop: () => {},
-        onrecord: () => {},
-        onrecordstop: () => {},
-        onrecorddelete: () => {},
-        onbenchdelete: () => {},
-        onupdate: () => {},
-        onsweep: () => {},
-        onsweepcancel: () => {},
-        onadopt: () => {},
-        onuninstall: () => {},
-      },
+      props: modelsProps({
+        ...modelsWire,
+        enabled: false,
+        in_use: [],
+        updates: [],
+        check: { state: 'never' },
+        rows: [],
+      }),
     }).body;
     expect(html).toContain('no model is in use');
     expect(html).toContain('read only with');

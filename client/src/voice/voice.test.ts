@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { SLOT } from '../composer/testing';
 import type { SessionUpdate } from '../protocol';
 import { Stores } from '../stores';
-import type { Speaker } from './playback.svelte';
+import { FakeSpeaker, settle } from './testing';
 import { Voice, connectionPort, type VoicePort } from './voice.svelte';
 
 class FakePort implements VoicePort {
@@ -32,43 +32,6 @@ class FakePort implements VoicePort {
   }
 
   seeded = 0;
-}
-
-class FakeSpeaker implements Speaker {
-  played: { pcm: number[]; rate: number }[] = [];
-  unlocked = 0;
-  stopped = 0;
-  closed = false;
-  private readonly endings: (() => void)[] = [];
-
-  unlock(): Promise<void> {
-    this.unlocked += 1;
-    return Promise.resolve();
-  }
-
-  play(pcm: Int16Array, rate: number): Promise<void> {
-    this.played.push({ pcm: Array.from(pcm), rate });
-    return new Promise<void>((resolve) => this.endings.push(resolve));
-  }
-
-  stop(): void {
-    this.stopped += 1;
-    this.finish();
-  }
-
-  close(): void {
-    this.closed = true;
-  }
-
-  /** Let the clip sounding now end. */
-  finish(): void {
-    this.endings.shift()?.();
-  }
-}
-
-/** Let the player's own promise chain run. */
-async function settle(): Promise<void> {
-  for (let at = 0; at < 10; at += 1) await Promise.resolve();
 }
 
 function voice(): { voice: Voice; port: FakePort; speaker: FakeSpeaker } {

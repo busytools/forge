@@ -887,6 +887,7 @@ interface PreparedSource {
 function prepareSource(parsed: Document, kind: HtmlDocKind): PreparedSource {
   const styleTexts: string[] = [];
   for (const style of Array.from(parsed.getElementsByTagName('style'))) {
+    if (style.closest('noscript') !== null) continue;
     styleTexts.push(style.textContent ?? '');
     style.remove();
   }

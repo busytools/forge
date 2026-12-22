@@ -17,7 +17,7 @@ writes: the reviewed range on the row.
 
 ## Step 2
 
-Select the axes by paths and risk with forge-review-loop's Selection by diff and Selection by risk tables - they are the one axis list; the list below is the short pointer. Invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family.
+Select the axes by paths and risk with forge-review-loop's Selection by diff and Selection by risk tables. Invoke forge-review-loop and forge-dispatching-parallel-agents; score the findings with forge-evaluation-framework and judge per family. The pointer below names the agents and skills for each kind of change, including the skill axes (the entries that name a skill rather than an agent) the tables do not list.
 
 - Rust crate: the family's selected axes; `forge-rust-soundness-reviewer`, `forge-rust-concurrency-reviewer` and `forge-rust-api-reviewer`. For a Rust crate the family's selected axes dispatch (all three when no narrower axis fits).
 - Go package: the Go family agents; `forge-api-review` for an exported API with no family agent.
@@ -27,7 +27,7 @@ Select the axes by paths and risk with forge-review-loop's Selection by diff and
 - Docs, config or another language: forge-code-reviewer; a plan, spec or brief: forge-readiness-reviewer and forge-comprehension-reviewer; factual claims: forge-claims-auditor.
 - Data layer or migration: forge-data-reviewer.
 - CI workflow: forge-ci-reviewer.
-- Operational readiness: forge-sre-reviewer; release go/no-go: forge-release-auditor; incident diagnosis: forge-incident-diagnoser.
+- Operational readiness: forge-sre-reviewer.
 - Tests: forge-test-reviewer (criteria, gaps and over-testing); `forge-mutation-testing` on a test-strength pass.
 - Error or control-flow change: none specific; `forge-error-patterns`.
 - Manifest or lockfile: none specific; `forge-supply-chain-advisory`.
@@ -39,6 +39,8 @@ Select the axes by paths and risk with forge-review-loop's Selection by diff and
 - High risk tier from `forge-risk-classification`: add security, data, SRE and supply-chain; `forge-supply-chain-advisory`.
 - Foreign project with no matching family: none; `forge-unified-review`.
 - Any family's adjudication: forge-review-judge; `forge-evaluation-framework` rubric.
+
+`forge-release-auditor` and `forge-incident-diagnoser` are standalone dispatches outside a per-change review: one audits a release cut, the other an incident's evidence.
 
 writes: the axis list and the judge reports.
 

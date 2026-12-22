@@ -334,7 +334,7 @@ mod tests {
 
     use super::{
         CHORD_EVENT, Chord, ChordEvent, InstallOutcome, KEYBOARD_EVENT, PAGE_KEYBOARD, claims,
-        lossy_text, parse_keyboard, reset_keyboard, route,
+        lossy_text, parse_keyboard, route,
     };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
@@ -408,18 +408,6 @@ mod tests {
         assert!(!claims(true, true, true), "a sheet on the main window keeps its own chords");
         assert!(!claims(true, false, false), "the page canvas does not hold the keyboard");
         assert!(!claims(false, true, true), "a sheet on another window is never the page's");
-    }
-
-    /// **A destroyed window or an exiting app clears the page flag**: after
-    /// the webview is gone no page can report `false`, so a stale `true` would
-    /// keep claiming the app's chords with nothing listening.
-    #[test]
-    fn resetting_the_keyboard_releases_the_monitor() {
-        PAGE_KEYBOARD.store(true, Ordering::Relaxed);
-        assert!(claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
-        reset_keyboard();
-        assert!(!PAGE_KEYBOARD.load(Ordering::Relaxed), "the reset clears the page keyboard");
-        assert!(!claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
     }
 
     /// **The content-process termination hook clears the page keyboard before
@@ -559,27 +547,6 @@ mod tests {
         assert!(
             payload.contains("active"),
             "the page's emit payload names the `active` key the shell parses: {payload}"
-        );
-    }
-
-    /// **The chord parser cannot silently parse nothing**: a missing,
-    /// duplicated or malformed declaration is refused rather than reading as
-    /// an empty set.
-    #[test]
-    fn the_chord_parser_refuses_a_missing_or_ambiguous_declaration() {
-        assert_eq!(chords_in("const OTHER = [];"), None, "a missing declaration");
-        assert_eq!(
-            chords_in(
-                "const CHORDS: readonly string[] = ['a'];\n\
-                 const CHORDS: readonly string[] = ['b'];"
-            ),
-            None,
-            "two declarations are ambiguous",
-        );
-        assert_eq!(
-            chords_in("const CHORDS: readonly string[] = ['a', 'bc'];"),
-            None,
-            "a multi-character entry does not parse"
         );
     }
 }

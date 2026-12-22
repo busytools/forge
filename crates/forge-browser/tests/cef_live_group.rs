@@ -11,10 +11,12 @@
 
 use std::path::PathBuf;
 
-/// forge-browser's live tests boot a host directly. Built from parts so this
-/// file does not match its own needle when the scan reads the directory it
-/// lives in.
+/// forge-browser's live tests boot a host directly, or through the shared
+/// `support::Live` start helper (whose `start` and `start_with_inner` share one
+/// implementation). Built from parts so this file does not match its own
+/// needles when the scan reads the directory it lives in.
 const BROWSER_BOOT: &str = concat!("Host", "::", "start");
+const BROWSER_BOOT_HELPER: &str = concat!("Live::", "start");
 
 /// forge-server's live tests boot through the browser service instead.
 const SERVER_BOOTS: [&str; 3] = ["BrowserService", "spawn_with", "checked_executable"];
@@ -36,7 +38,11 @@ fn host_booting_test_binaries_join_the_cef_live_group() {
     assert!(config.contains("max-threads = 1"), "the cef-live group must still serialise hosts");
 
     for (dir, needles, sentinel) in [
-        ("../../crates/forge-browser/tests", &[BROWSER_BOOT][..], "dialog_live"),
+        (
+            "../../crates/forge-browser/tests",
+            &[BROWSER_BOOT, BROWSER_BOOT_HELPER][..],
+            "dialog_live",
+        ),
         ("../../crates/forge-server/tests", &SERVER_BOOTS[..], "browser_service"),
     ] {
         let directory = manifest.join(dir);

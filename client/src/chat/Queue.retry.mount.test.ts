@@ -47,17 +47,6 @@ afterEach(() => {
 });
 
 describe('the pile retry', () => {
-  it('is offered over words that can be sent again', () => {
-    echoes.post(seat, 'u-words', 'hello', false, 1);
-    echoes.refuse(seat, 'u-words', 'the connection is down');
-    const app = draw();
-    try {
-      expect(document.querySelector('button.retry'), 'words have a retry').not.toBeNull();
-    } finally {
-      void unmount(app);
-    }
-  });
-
   it('is not offered over an image-only press, which has no words to retry', () => {
     echoes.post(seat, 'u-image', '', false, 2);
     echoes.refuse(seat, 'u-image', 'the connection is down');

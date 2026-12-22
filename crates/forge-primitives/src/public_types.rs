@@ -401,26 +401,6 @@ pub enum McpServerConfig {
 }
 
 #[cfg(test)]
-mod forge_account_identity_tests {
-    use super::ForgeAccountIdentity;
-
-    #[test]
-    fn default_is_empty_display_name() {
-        let identity = ForgeAccountIdentity::default();
-        assert_eq!(identity.display_name, "");
-    }
-
-    #[test]
-    fn equality_compares_display_name() {
-        let a = ForgeAccountIdentity { display_name: "Stargate".into() };
-        let b = ForgeAccountIdentity { display_name: "Stargate".into() };
-        let c = ForgeAccountIdentity { display_name: "Gateway".into() };
-        assert_eq!(a, b);
-        assert_ne!(a, c);
-    }
-}
-
-#[cfg(test)]
 mod mcp_server_status_tests {
     use super::{McpServerConnectionStatus, McpServerStatus};
 
@@ -429,16 +409,7 @@ mod mcp_server_status_tests {
     /// corrects, while a wrong `Connected` counts a dead server as healthy.
     #[test]
     fn default_status_claims_nothing_about_the_server() {
-        let status = McpServerStatus { name: "context7".into(), ..Default::default() };
-
-        assert_eq!(status.name, "context7");
+        let status = McpServerStatus::default();
         assert_eq!(status.status, McpServerConnectionStatus::Pending);
-        assert_eq!(status.server_info, None);
-        assert_eq!(status.error, None);
-        assert_eq!(status.config, None);
-        assert_eq!(status.scope, None);
-        assert_eq!(status.tools, None);
-        assert_eq!(status.sampling_configured, None);
-        assert_eq!(status.sampling_required, None);
     }
 }

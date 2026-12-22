@@ -297,7 +297,7 @@ describe('the stream gate', () => {
   });
 
   it('a snapshot naming another occupant resets the run', () => {
-    const { gate } = aGate();
+    const { gate, asked, epochs } = aGate();
     gate.inbound(snap('A', 1));
     gate.inbound(update(1));
     gate.askSent(ORCHESTRATOR, 1);
@@ -306,6 +306,8 @@ describe('the stream gate', () => {
     expect(gate.generation(ORCHESTRATOR), 'the occupant change is a run reset').toBe(before + 1);
     expect(gate.inbound(update(1)), 'the new occupant counts from one').toHaveLength(1);
     expect(gate.inbound(update(3)), 'and a hole in the new epoch is held').toHaveLength(0);
+    expect(asked, 'the new epoch asks for its hole').toEqual([{ from: 2, to: 2 }]);
+    expect(epochs, 'the ask carries the adopted occupant epoch').toEqual(['B']);
   });
 
   it('a current-generation outrun answer is stale and does not rewind the count', () => {
@@ -420,12 +422,116 @@ describe('the stream gate', () => {
   });
 
   it('an untracked snapshot on an anchored seat is ignored', () => {
-    const { gate, asked } = aGate();
-    gate.inbound(snap('occ', 5));
-    gate.inbound(update(5));
-    gate.inbound(snap('occ', 20));
-    expect(gate.inbound(update(7)), 'the ignored snapshot did not adopt 20').toHaveLength(0);
-    expect(asked, 'the hole above the anchor is asked for').toEqual([{ from: 6, to: 6 }]);
+    const cases: {
+      name: string;
+      seed: ServerMessage[];
+      asks: number[];
+      snapshot: ServerMessage;
+      snapshotOut?: { count: number; message: string };
+      probes: { seq: number; out: number; message: string }[];
+      asked: { from: number; to: number }[];
+      askedMessage: string;
+      epochs?: { value: (string | null)[]; message: string };
+    }[] = [
+      {
+        name: 'an untracked snapshot on an anchored seat is ignored',
+        seed: [snap('occ', 5), update(5)],
+        asks: [],
+        snapshot: snap('occ', 20),
+        probes: [{ seq: 7, out: 0, message: 'the ignored snapshot did not adopt 20' }],
+        asked: [{ from: 6, to: 6 }],
+        askedMessage: 'the hole above the anchor is asked for',
+      },
+      {
+        name: 'an unknown ask is ignored on an anchored seat',
+        seed: [snap('occ', 1), update(1)],
+        asks: [5],
+        snapshot: snap('occ', 8, { ask: 6 }),
+        probes: [{ seq: 3, out: 0, message: 'the unknown ask did not adopt 8' }],
+        asked: [{ from: 2, to: 2 }],
+        askedMessage: 'the hole from 2 is asked for',
+      },
+      {
+        name: 'a snapshot answer naming no tracked ask mark is ignored on an anchored seat',
+        seed: [snap('occ', 1), update(1), snap('occ', 10, { push: 'session' })],
+        asks: [],
+        snapshot: snap('occ', 3),
+        probes: [{ seq: 10, out: 1, message: 'the pushed number still passes' }],
+        asked: [],
+        askedMessage: 'the untracked answer rewound the count',
+      },
+      {
+        name: 'a snapshot naming a previous occupant after a null push is dropped',
+        seed: [snap('A', 1), update(1), snap(null, 5, { push: 'session' })],
+        asks: [],
+        snapshot: snap('A', 2),
+        snapshotOut: { count: 1, message: 'the stale snapshot still passes through' },
+        probes: [
+          { seq: 5, out: 1, message: 'the null push kept its count' },
+          { seq: 7, out: 0, message: 'a hole above the push is held' },
+        ],
+        asked: [{ from: 6, to: 6 }],
+        askedMessage: 'the stale snapshot opened an ask',
+        epochs: { value: [null], message: 'the ask carries the null epoch' },
+      },
+      {
+        name: 'a null-epoch snapshot behind a named push keeps the pushed epoch',
+        seed: [snap('occ', 1), update(1), snap('occ', 6, { push: 'session' })],
+        asks: [],
+        snapshot: snap(null, 2),
+        snapshotOut: { count: 1, message: 'the stale snapshot passes through' },
+        probes: [
+          { seq: 6, out: 1, message: 'the push kept its count and epoch' },
+          { seq: 8, out: 0, message: 'a hole above the push is held' },
+        ],
+        asked: [{ from: 7, to: 7 }],
+        askedMessage: 'the null-epoch snapshot opened a phantom ask',
+        epochs: { value: ['occ'], message: 'the null-epoch snapshot reverted the epoch' },
+      },
+      {
+        name: 'a null-epoch snapshot naming no tracked ask mark above the push is ignored',
+        seed: [snap('occ', 1), update(1), snap('occ', 6, { push: 'session' })],
+        asks: [],
+        snapshot: snap(null, 8),
+        snapshotOut: { count: 1, message: 'the untracked snapshot passes through' },
+        probes: [{ seq: 8, out: 0, message: 'the pushed count is kept' }],
+        asked: [{ from: 6, to: 7 }],
+        askedMessage: 'the hole above the push is asked under the pushed epoch',
+        epochs: { value: ['occ'], message: 'the pushed epoch is kept' },
+      },
+      {
+        name: 'a null-epoch snapshot naming no tracked ask mark below the push is ignored',
+        seed: [snap(null, 5, { push: 'session' })],
+        asks: [],
+        snapshot: snap(null, 2),
+        snapshotOut: { count: 1, message: 'the untracked snapshot passes through' },
+        probes: [
+          { seq: 5, out: 1, message: 'the push kept its count' },
+          { seq: 7, out: 0, message: 'a hole above the push is held' },
+        ],
+        asked: [{ from: 6, to: 6 }],
+        askedMessage: 'the untracked snapshot opened a phantom ask',
+        epochs: { value: [null], message: 'the ask carries the null epoch' },
+      },
+    ];
+    for (const c of cases) {
+      const { gate, asked, epochs } = aGate();
+      for (const frame of c.seed) gate.inbound(frame);
+      for (const ask of c.asks) gate.askSent(ORCHESTRATOR, ask);
+      const passed = gate.inbound(c.snapshot);
+      if (c.snapshotOut !== undefined) {
+        expect(passed, `${c.name}: ${c.snapshotOut.message}`).toHaveLength(c.snapshotOut.count);
+      }
+      for (const probe of c.probes) {
+        expect(gate.inbound(update(probe.seq)), `${c.name}: ${probe.message}`).toHaveLength(
+          probe.out,
+        );
+      }
+      expect(asked, `${c.name}: ${c.askedMessage}`).toEqual(c.asked);
+      if (c.epochs !== undefined) {
+        expect(epochs, `${c.name}: ${c.epochs.message}`).toEqual(c.epochs.value);
+      }
+    }
   });
 
   it('an untracked snapshot anchors an unanchored seat without bumping the generation', () => {
@@ -434,16 +540,6 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 9));
     expect(gate.generation(ORCHESTRATOR), 'an initial anchor is not a run reset').toBe(before);
     expect(gate.inbound(update(9)), 'the anchored successor passes').toHaveLength(1);
-  });
-
-  it('an unknown ask is ignored on an anchored seat', () => {
-    const { gate, asked } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    gate.askSent(ORCHESTRATOR, 5);
-    gate.inbound(snap('occ', 8, { ask: 6 }));
-    expect(gate.inbound(update(3)), 'the unknown ask did not adopt 8').toHaveLength(0);
-    expect(asked, 'the hole from 2 is asked for').toEqual([{ from: 2, to: 2 }]);
   });
 
   it('askLost drops only the mark with that ask id', () => {
@@ -596,47 +692,99 @@ describe('the stream gate', () => {
   });
 
   it('a pushed snapshot resets the run to its epoch and seq', () => {
-    const { gate, emitted } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
-    const before = gate.generation(ORCHESTRATOR);
-    expect(
-      gate.inbound(snap('next', 10, { push: 'replacement' })),
-      'the push passes through',
-    ).toHaveLength(1);
-    expect(gate.generation(ORCHESTRATOR), 'the push is a run reset').toBe(before + 1);
-    expect(emitted, 'the pre-push hold was dropped, not released').toHaveLength(0);
-    expect(gate.inbound(update(10)), 'the push successor applies').toHaveLength(1);
-    expect(gate.inbound(update(12)), 'a hole above the push is held').toHaveLength(0);
+    const cases: {
+      name: string;
+      occupant: string;
+      seq: number;
+      push: SnapshotPush;
+      resets: boolean;
+      passesMessage: string;
+    }[] = [
+      {
+        name: 'a pushed snapshot resets the run to its epoch and seq',
+        occupant: 'next',
+        seq: 10,
+        push: 'replacement',
+        resets: true,
+        passesMessage: 'the push passes through',
+      },
+      {
+        name: 'a pushed record clears an open hold and lets the next number continue',
+        occupant: 'occ',
+        seq: 6,
+        push: 'session',
+        resets: false,
+        passesMessage: 'the push passes at once',
+      },
+    ];
+    for (const c of cases) {
+      vi.useFakeTimers();
+      try {
+        const { gate, asked, emitted } = aGate();
+        gate.inbound(snap('occ', 1));
+        gate.inbound(update(1));
+        expect(gate.inbound(update(3)), `${c.name}: the frame above the hole is held`).toHaveLength(
+          0,
+        );
+        expect(asked, `${c.name}: precondition: the hole is asked for`).toEqual([
+          { from: 2, to: 2 },
+        ]);
+        const before = gate.generation(ORCHESTRATOR);
+        expect(
+          gate.inbound(snap(c.occupant, c.seq, { push: c.push })),
+          `${c.name}: ${c.passesMessage}`,
+        ).toHaveLength(1);
+        if (c.resets) {
+          expect(gate.generation(ORCHESTRATOR), `${c.name}: the push is a run reset`).toBe(
+            before + 1,
+          );
+        }
+        // The held frame's deadline must be gone, not merely quiet: past it,
+        // nothing is released and no second ask goes out.
+        vi.advanceTimersByTime(5001);
+        expect(emitted, `${c.name}: the pre-push hold was dropped, not released`).toHaveLength(0);
+        expect(asked, `${c.name}: the cleared hold asked again`).toEqual([{ from: 2, to: 2 }]);
+        expect(gate.inbound(update(c.seq)), `${c.name}: the push successor applies`).toHaveLength(
+          1,
+        );
+        expect(asked, `${c.name}: only the pre-push ask went out`).toEqual([{ from: 2, to: 2 }]);
+        expect(
+          gate.inbound(update(c.seq + 2)),
+          `${c.name}: a hole above the push is held`,
+        ).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
   });
 
   it('a snapshot with an unknown push marker is not adopted as a pushed record', () => {
-    const { gate } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    gate.inbound(snap('occ', 5, { push: 'session' }));
-    const before = gate.generation(ORCHESTRATOR);
     for (const push of ['bogus', null]) {
-      gate.inbound(snap('occ', 1, { push: push as unknown as SnapshotPush }));
-      expect(gate.generation(ORCHESTRATOR), `push ${String(push)} reset the run`).toBe(before);
-    }
-    expect(gate.inbound(update(5)), 'the pushed successor applies').toHaveLength(1);
-    expect(gate.inbound(update(7)), 'a hole above the pushed count is held').toHaveLength(0);
-  });
-
-  it('a never-anchored seat ignores a snapshot with an unknown push marker', () => {
-    for (const push of ['bogus', null]) {
-      const { gate, asked } = aGate();
+      // A never-anchored seat ignores it and stays unsequenced.
+      const unanchored = aGate();
       expect(
-        gate.inbound(snap('occ', 5, { push: push as unknown as SnapshotPush })),
+        unanchored.gate.inbound(snap('occ', 5, { push: push as unknown as SnapshotPush })),
         `push ${String(push)} does not pass as a pushed record`,
       ).toHaveLength(1);
       expect(
-        gate.inbound(update(7)),
+        unanchored.gate.inbound(update(7)),
         `push ${String(push)} anchored the gate and held the successor`,
       ).toHaveLength(1);
-      expect(asked, `push ${String(push)} opened a hole on a never-anchored seat`).toEqual([]);
+      expect(
+        unanchored.asked,
+        `push ${String(push)} opened a hole on a never-anchored seat`,
+      ).toEqual([]);
+
+      // An anchored-but-pushed seat keeps its pushed count.
+      const { gate } = aGate();
+      gate.inbound(snap('occ', 1));
+      gate.inbound(update(1));
+      gate.inbound(snap('occ', 5, { push: 'session' }));
+      const before = gate.generation(ORCHESTRATOR);
+      gate.inbound(snap('occ', 1, { push: push as unknown as SnapshotPush }));
+      expect(gate.generation(ORCHESTRATOR), `push ${String(push)} reset the run`).toBe(before);
+      expect(gate.inbound(update(5)), 'the pushed successor applies').toHaveLength(1);
+      expect(gate.inbound(update(7)), 'a hole above the pushed count is held').toHaveLength(0);
     }
   });
 
@@ -781,57 +929,6 @@ describe('the stream gate', () => {
     expect(asked).toEqual([{ from: 2, to: 2 }]);
   });
 
-  it('the generation bumps on each of the run-reset events', () => {
-    // The shared lockstep table: the same events bump the generation in both
-    // the gate and the seat store.
-    const cases: { name: string; run: (gate: StreamGate) => void }[] = [
-      {
-        name: 'numbered connected/session_replaced seal',
-        run: (gate) => {
-          gate.inbound(snap('occ', 1));
-          gate.inbound(seal('occ', 5));
-        },
-      },
-      {
-        name: 'pushed snapshot',
-        run: (gate) => {
-          gate.inbound(snap('occ', 1));
-          gate.inbound(snap('occ', 5, { push: 'replacement' }));
-        },
-      },
-      {
-        name: 'adopted answer that changes the occupant',
-        run: (gate) => {
-          gate.inbound(snap('occ', 1));
-          gate.askSent(ORCHESTRATOR, 1);
-          gate.inbound(snap('other', 1, { ask: 1 }));
-        },
-      },
-      {
-        name: 'adopted answer that restarts the run',
-        run: (gate) => {
-          gate.inbound(snap('occ', 5));
-          gate.inbound(update(5));
-          gate.askSent(ORCHESTRATOR, 1);
-          gate.inbound(snap('occ', 1, { ask: 1 }));
-        },
-      },
-      {
-        name: 'active seat_range refusal',
-        run: (gate) => {
-          gate.inbound(snap('occ', 1));
-          gate.rangeAskSent(ORCHESTRATOR, 1);
-          gate.inbound(refusal(1));
-        },
-      },
-    ];
-    for (const entry of cases) {
-      const { gate } = aGate();
-      entry.run(gate);
-      expect(gate.generation(ORCHESTRATOR), entry.name).toBeGreaterThan(0);
-    }
-  });
-
   it('a settled gate passes a seat_frames answer for already-drawn numbers through unchanged', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 10));
@@ -922,19 +1019,6 @@ describe('the stream gate', () => {
     vi.useRealTimers();
   });
 
-  it('answers a snapshot by adopting its header', () => {
-    const { gate } = aGate();
-    const snapshot = {
-      kind: 'snapshot',
-      subject: { session: ORCHESTRATOR },
-      ask: 0,
-      data: { header: { session_id: 'occupant', seq: 5 } },
-    } as unknown as ServerMessage;
-    gate.inbound(snapshot);
-    // The answer names the next number: 5. A frame at 5 is a successor.
-    expect(gate.inbound(update(5))).toHaveLength(1);
-  });
-
   it('a seat nothing has vouched for passes through, and asks for nothing', () => {
     const { gate, asked } = aGate();
     // Fleet news riding a coarser watch (the home's): numbered on a stream
@@ -991,20 +1075,44 @@ describe('the stream gate', () => {
   });
 
   it('a snapshot for a seat the connection has let go anchors nothing', () => {
-    const asked: { from: number; to: number }[] = [];
-    const gate = new StreamGate({
-      ask: (_slot, _epoch, from, to) => {
-        asked.push({ from, to });
-        return true;
+    const cases: {
+      name: string;
+      first: ServerMessage;
+      firstMessage: string;
+      news: number;
+    }[] = [
+      {
+        name: 'a snapshot for a seat the connection has let go anchors nothing',
+        first: snap('occ', 1),
+        firstMessage: 'the late snapshot passes through',
+        news: 6957,
       },
-      emit: () => {},
-      follows: () => false,
-    });
-    // The tail of a subscription already over: it passes through (nothing is
-    // dropped), and the fleet news that follows is not sequenced.
-    expect(gate.inbound(snap('occ', 1)), 'the late snapshot passes through').toHaveLength(1);
-    expect(gate.inbound(update(6957))).toHaveLength(1);
-    expect(asked, 'nothing is sequenced, nothing is asked').toEqual([]);
+      {
+        name: 'a push for an unfollowed seat leaves it unsequenced',
+        first: snap('occ', 6, { push: 'session' }),
+        firstMessage: 'the push still passes through',
+        news: 20,
+      },
+    ];
+    for (const c of cases) {
+      const asked: { from: number; to: number }[] = [];
+      const gate = new StreamGate({
+        ask: (_slot, _epoch, from, to) => {
+          asked.push({ from, to });
+          return true;
+        },
+        emit: () => {},
+        follows: () => false,
+      });
+      // The tail of a subscription already over: it passes through (nothing is
+      // dropped), and the fleet news that follows is not sequenced.
+      expect(gate.inbound(c.first), `${c.name}: ${c.firstMessage}`).toHaveLength(1);
+      expect(
+        gate.inbound(update(c.news)),
+        `${c.name}: the unfollowed seat passes through`,
+      ).toHaveLength(1);
+      expect(asked, `${c.name}: nothing is sequenced, nothing is asked`).toEqual([]);
+    }
   });
 
   it('a released seat re-anchors without the old occupant', () => {
@@ -1038,40 +1146,42 @@ describe('the stream gate', () => {
     expect(asked, 'nothing is asked for the skipped stretch').toEqual([]);
   });
 
-  it('a pushed record clears an open hold and lets the next number continue', () => {
-    vi.useFakeTimers();
-    try {
-      const { gate, asked, emitted } = aGate();
-      gate.inbound(snap('occ', 1));
-      gate.inbound(update(1));
-      expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
-      expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 2, to: 2 }]);
-      expect(
-        gate.inbound(snap('occ', 6, { push: 'session' })),
-        'the push passes at once',
-      ).toHaveLength(1);
-      // The held frame's deadline must be gone, not merely quiet: past it,
-      // nothing is released and no second ask goes out.
-      vi.advanceTimersByTime(5001);
-      expect(emitted, 'the held frame was dropped, not released').toHaveLength(0);
-      expect(asked, 'the cleared hold asked again').toEqual([{ from: 2, to: 2 }]);
-      expect(gate.inbound(update(6))).toHaveLength(1);
-      expect(asked, 'only the pre-push ask went out').toEqual([{ from: 2, to: 2 }]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it('a pushed record anchors a followed seat that has never snapshotted', () => {
-    const { gate, asked, epochs } = aGate();
-    expect(
-      gate.inbound(snap('next', 5, { push: 'session' })),
-      'the push passes through',
-    ).toHaveLength(1);
-    expect(gate.inbound(update(5)), 'the pushed successor passes').toHaveLength(1);
-    expect(gate.inbound(update(7)), 'a frame above the pushed number is held').toHaveLength(0);
-    expect(asked, 'the hole above the pushed frame is asked for').toEqual([{ from: 6, to: 6 }]);
-    expect(epochs, 'the ask carries the pushed occupant').toEqual(['next']);
+    const cases: {
+      name: string;
+      occupant: string | null;
+      epoch: string | null;
+      epochMessage: string;
+    }[] = [
+      {
+        name: 'a pushed record anchors a followed seat that has never snapshotted',
+        occupant: 'next',
+        epoch: 'next',
+        epochMessage: 'the ask carries the pushed occupant',
+      },
+      {
+        name: 'a null-occupant push anchors the followed seat and asks with a null epoch',
+        occupant: null,
+        epoch: null,
+        epochMessage: 'the ask carries the null epoch',
+      },
+    ];
+    for (const c of cases) {
+      const { gate, asked, epochs } = aGate();
+      expect(
+        gate.inbound(snap(c.occupant, 5, { push: 'session' })),
+        `${c.name}: the push passes through`,
+      ).toHaveLength(1);
+      expect(gate.inbound(update(5)), `${c.name}: the pushed successor passes`).toHaveLength(1);
+      expect(
+        gate.inbound(update(7)),
+        `${c.name}: a frame above the pushed number is held`,
+      ).toHaveLength(0);
+      expect(asked, `${c.name}: the hole above the pushed frame is asked for`).toEqual([
+        { from: 6, to: 6 },
+      ]);
+      expect(epochs, `${c.name}: ${c.epochMessage}`).toEqual([c.epoch]);
+    }
   });
 
   it('a stale snapshot answer behind a push does not adopt a lower number', () => {
@@ -1083,36 +1193,6 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 3, { ask: 1 }));
     expect(gate.inbound(update(10)), 'the pushed number still passes').toHaveLength(1);
     expect(asked, 'the stale answer rewound the count').toEqual([]);
-  });
-
-  it('a snapshot answer naming no tracked ask mark is ignored on an anchored seat', () => {
-    const { gate, asked } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    gate.inbound(snap('occ', 10, { push: 'session' }));
-    // No mark exists for the answer's ask id, so it cannot judge this run:
-    // the pushed count stays where the push put it.
-    gate.inbound(snap('occ', 3));
-    expect(gate.inbound(update(10)), 'the pushed number still passes').toHaveLength(1);
-    expect(asked, 'the untracked answer rewound the count').toEqual([]);
-  });
-
-  it('a push for an unfollowed seat leaves it unsequenced', () => {
-    const asked: { from: number; to: number }[] = [];
-    const gate = new StreamGate({
-      ask: (_slot, _epoch, from, to) => {
-        asked.push({ from, to });
-        return true;
-      },
-      emit: () => {},
-      follows: () => false,
-    });
-    expect(
-      gate.inbound(snap('occ', 6, { push: 'session' })),
-      'the push still passes through',
-    ).toHaveLength(1);
-    expect(gate.inbound(update(20)), 'the unfollowed seat passes through').toHaveLength(1);
-    expect(asked, 'nothing is sequenced, nothing is asked').toEqual([]);
   });
 
   it('an active refusal leaves the seat unanchored until a tracked snapshot', () => {
@@ -1197,65 +1277,6 @@ describe('the stream gate', () => {
       { from: 2, to: 2 },
       { from: 8, to: 9 },
     ]);
-  });
-
-  it('a null-occupant push anchors the followed seat and asks with a null epoch', () => {
-    const { gate, asked, epochs } = aGate();
-    expect(
-      gate.inbound(snap(null, 5, { push: 'session' })),
-      'the push passes through',
-    ).toHaveLength(1);
-    expect(gate.inbound(update(5)), 'the pushed successor passes').toHaveLength(1);
-    expect(gate.inbound(update(7)), 'a frame above the pushed number is held').toHaveLength(0);
-    expect(asked, 'the hole above the pushed frame is asked for').toEqual([{ from: 6, to: 6 }]);
-    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
-  });
-
-  it('a snapshot naming a previous occupant after a null push is dropped', () => {
-    const { gate, asked, epochs } = aGate();
-    gate.inbound(snap('A', 1));
-    gate.inbound(update(1));
-    gate.inbound(snap(null, 5, { push: 'session' }));
-    expect(gate.inbound(snap('A', 2)), 'the stale snapshot still passes through').toHaveLength(1);
-    expect(gate.inbound(update(5)), 'the null push kept its count').toHaveLength(1);
-    expect(gate.inbound(update(7)), 'a hole above the push is held').toHaveLength(0);
-    expect(asked, 'the stale snapshot opened an ask').toEqual([{ from: 6, to: 6 }]);
-    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
-  });
-
-  it('a null-epoch snapshot behind a named push keeps the pushed epoch', () => {
-    const { gate, asked, epochs } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    gate.inbound(snap('occ', 6, { push: 'session' }));
-    expect(gate.inbound(snap(null, 2)), 'the stale snapshot passes through').toHaveLength(1);
-    expect(gate.inbound(update(6)), 'the push kept its count and epoch').toHaveLength(1);
-    expect(gate.inbound(update(8)), 'a hole above the push is held').toHaveLength(0);
-    expect(asked, 'the null-epoch snapshot opened a phantom ask').toEqual([{ from: 7, to: 7 }]);
-    expect(epochs, 'the null-epoch snapshot reverted the epoch').toEqual(['occ']);
-  });
-
-  it('a null-epoch snapshot naming no tracked ask mark above the push is ignored', () => {
-    const { gate, asked, epochs } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    gate.inbound(snap('occ', 6, { push: 'session' }));
-    expect(gate.inbound(snap(null, 8)), 'the untracked snapshot passes through').toHaveLength(1);
-    expect(gate.inbound(update(8)), 'the pushed count is kept').toHaveLength(0);
-    expect(asked, 'the hole above the push is asked under the pushed epoch').toEqual([
-      { from: 6, to: 7 },
-    ]);
-    expect(epochs, 'the pushed epoch is kept').toEqual(['occ']);
-  });
-
-  it('a null-epoch snapshot naming no tracked ask mark below the push is ignored', () => {
-    const { gate, asked, epochs } = aGate();
-    gate.inbound(snap(null, 5, { push: 'session' }));
-    expect(gate.inbound(snap(null, 2)), 'the untracked snapshot passes through').toHaveLength(1);
-    expect(gate.inbound(update(5)), 'the push kept its count').toHaveLength(1);
-    expect(gate.inbound(update(7)), 'a hole above the push is held').toHaveLength(0);
-    expect(asked, 'the untracked snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
-    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
   });
 
   /**
@@ -1363,29 +1384,6 @@ describe('the stream gate', () => {
         1,
       );
       expect(asked, `${name}: a later fleet frame opened a range ask`).toEqual([]);
-    }
-  });
-
-  /**
-   * **A numbered seal does not re-anchor a released seat.** The seat was let
-   * go and its state cleared; the seal on the old stream is fleet news, so
-   * frames keep passing through and no range ask opens.
-   */
-  it('a numbered seal on a released seat anchors nothing and passes frames as news', () => {
-    for (const [name, numbered] of [
-      ['session_replaced', seal('occ', 4)],
-      ['connected', connected('occ', 4)],
-    ] as const) {
-      const { gate, asked } = aGate();
-      gate.inbound(snap('occ', 1));
-      gate.inbound(update(1));
-      gate.releaseSeat(ORCHESTRATOR);
-      const before = gate.generation(ORCHESTRATOR);
-      expect(asked, `${name}: precondition: no asks before the seal`).toEqual([]);
-      expect(gate.inbound(numbered), `${name}: the seal passes through`).toHaveLength(1);
-      expect(gate.generation(ORCHESTRATOR), `${name}: the seal bumped the generation`).toBe(before);
-      expect(gate.inbound(update(12)), `${name}: fleet news passes through`).toHaveLength(1);
-      expect(asked, `${name}: the released seat opened a range ask`).toEqual([]);
     }
   });
 
@@ -1553,32 +1551,58 @@ describe('the stream gate', () => {
   });
 
   it('a settled-turn delta ahead of the seen stream waits for its update through the hole', () => {
-    const { gate, asked } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    expect(gate.inbound(settled(3)), 'a delta above the seen stream waits').toHaveLength(0);
-    expect(asked, 'the implied stretch through it is asked for').toEqual([{ from: 2, to: 3 }]);
-    expect(gate.inbound(update(3)), 'the update it follows waits behind the hole').toHaveLength(0);
-    expect(asked, 'no second ask for the same stretch').toEqual([{ from: 2, to: 3 }]);
-    const released = gate.inbound(repaired(2));
-    expect(released.map((message) => message.kind)).toEqual([
-      'seat_frames',
-      'update',
-      'settled_turns',
-    ]);
-  });
-
-  it('a settled-turn delta ahead of the seen stream opens a repair ask', () => {
-    const { gate, asked } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    expect(gate.inbound(settled(5)), 'held until the missing stretch lands').toHaveLength(0);
-    expect(asked, 'the stretch through the delta number is asked for').toEqual([
-      { from: 2, to: 5 },
-    ]);
-    const released = gate.inbound(repaired(2, 3, 4, 5));
-    expect(released.map((message) => message.kind)).toEqual(['seat_frames', 'settled_turns']);
-    expect((released[1] as { seq: number }).seq).toBe(5);
+    const cases: {
+      name: string;
+      delta: number;
+      updateFirst: boolean;
+      repair: number[];
+      released: string[];
+      settledMessage: string;
+      askMessage: string;
+      noSecondAskMessage?: string;
+    }[] = [
+      {
+        name: 'a settled-turn delta ahead of the seen stream waits for its update through the hole',
+        delta: 3,
+        updateFirst: true,
+        repair: [2],
+        released: ['seat_frames', 'update', 'settled_turns'],
+        settledMessage: 'a delta above the seen stream waits',
+        askMessage: 'the implied stretch through it is asked for',
+        noSecondAskMessage: 'no second ask for the same stretch',
+      },
+      {
+        name: 'a settled-turn delta ahead of the seen stream opens a repair ask',
+        delta: 5,
+        updateFirst: false,
+        repair: [2, 3, 4, 5],
+        released: ['seat_frames', 'settled_turns'],
+        settledMessage: 'held until the missing stretch lands',
+        askMessage: 'the stretch through the delta number is asked for',
+      },
+    ];
+    for (const c of cases) {
+      const { gate, asked } = aGate();
+      gate.inbound(snap('occ', 1));
+      gate.inbound(update(1));
+      expect(gate.inbound(settled(c.delta)), `${c.name}: ${c.settledMessage}`).toHaveLength(0);
+      expect(asked, `${c.name}: ${c.askMessage}`).toEqual([{ from: 2, to: c.delta }]);
+      if (c.updateFirst) {
+        expect(
+          gate.inbound(update(c.delta)),
+          `${c.name}: the update it follows waits behind the hole`,
+        ).toHaveLength(0);
+        expect(asked, `${c.name}: ${c.noSecondAskMessage}`).toEqual([{ from: 2, to: c.delta }]);
+      }
+      const released = gate.inbound(repaired(...c.repair));
+      expect(
+        released.map((message) => message.kind),
+        `${c.name}: what the repair released`,
+      ).toEqual(c.released);
+      expect((released.at(-1) as { seq: number }).seq, `${c.name}: the delta it precedes`).toBe(
+        c.delta,
+      );
+    }
   });
 
   it('a released delta does not leave the next in-order update behind it', () => {

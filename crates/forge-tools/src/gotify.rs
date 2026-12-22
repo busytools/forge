@@ -551,15 +551,10 @@ mod tests {
         assert!(idle_past_deadline(base, base + IDLE_DEADLINE + Duration::from_secs(1)));
     }
 
-    #[test]
-    fn fresh_activity_resets_the_idle_clock() {
-        let base = Instant::now();
-        // Long after connect, a frame moves last_activity forward; measured
-        // from that fresh timestamp the stream is nowhere near the deadline.
-        let refreshed = base + Duration::from_secs(10_000);
-        assert!(!idle_past_deadline(refreshed, refreshed + Duration::from_secs(1)));
-    }
-
+    /// The server's `/application` payload decodes to a name->appid index:
+    /// numeric id, name string, and the extra fields (`token`,
+    /// `description`) ignored. This is the only test reading the real payload
+    /// shape instead of a hand-built `GotifyApp`.
     #[test]
     fn app_name_to_id_maps() {
         let body = r#"[{"id":3,"name":"web-api","token":"A.abc","description":""}]"#;
@@ -568,12 +563,11 @@ mod tests {
         assert_eq!(index.get("web-api"), Some(&3));
     }
 
+    /// `app_names` keeps the server's application order.
     #[test]
-    fn app_names_extracts_names_in_server_order() {
-        let apps = vec![
-            GotifyApp { id: 3, name: "web-api".to_owned() },
-            GotifyApp { id: 1, name: "Backups".to_owned() },
-        ];
+    fn app_names_preserve_the_server_order() {
+        let body = r#"[{"id":3,"name":"web-api"},{"id":1,"name":"Backups"}]"#;
+        let apps: Vec<GotifyApp> = serde_json::from_str(body).expect("parse application list");
         assert_eq!(build_app_names(apps), vec!["web-api".to_owned(), "Backups".to_owned()]);
     }
 

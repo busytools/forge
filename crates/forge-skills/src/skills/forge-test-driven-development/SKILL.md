@@ -22,6 +22,9 @@ A test earns its place only when you can name the production change that would b
 - Each test names one failure; when it fails the cause is obvious. Prefer real objects to mocks; no logic in tests; a little duplication in tests is fine.
 - Every test is a cost: keep the count small but fully covered. A review finding gets a test only if the defect can recur; tests accumulating on the cut's own scaffolding are pruned rather than grown. There is no test for an unreachable branch - delete the guard. Before asking for coverage, ask which mutation the new test kills; a killed mutant is not permission to write more tests; a vacuous test (one that cannot fail or asserts nothing) is removed, not kept as redundancy; prefer changing the guard over contorting a test, and never assert how many times a call site ran.
 - Mutation verifies a test you already decided to keep; a kill is not evidence the test should exist.
+- When sibling tests repeat across paths, components, inputs or layers, fold them into one table or one shared runner with a row per case and a per-case failure message naming the case, rather than copying the suite per component.
+- A merge carries every assertion and its failure message into the survivor: a merge that drops an assertion is a deletion, not a merge.
+- Time-dependent assertions use a fixed or synthetic clock, or assert the recorded timestamp; never a wall-clock window.
 - The exception stays: a throwaway prototype, generated code or a configuration value needs no test, and where the test shape is not obvious (an exploratory refactor) an integration or characterization test suffices.
 
 ## Step 1

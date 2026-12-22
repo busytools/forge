@@ -594,10 +594,6 @@ mod tests {
     #[test]
     fn usage_url_defaults_to_anthropic_host() {
         assert_eq!(usage_url(None), OAUTH_USAGE_URL);
-    }
-
-    #[test]
-    fn usage_url_uses_base_url_override_and_trims_trailing_slash() {
         assert_eq!(
             usage_url(Some("http://localhost:18765")),
             "http://localhost:18765/api/oauth/usage",
@@ -624,10 +620,7 @@ mod tests {
                 bearer: "sk-codex".to_owned(),
             }),
         );
-    }
 
-    #[test]
-    fn base_url_credential_trims_whitespace_around_the_base() {
         let mut env = HashMap::new();
         env.insert("ANTHROPIC_BASE_URL".to_owned(), "  http://localhost:18765  ".to_owned());
         let credential = base_url_credential(&env).expect("credential");
@@ -658,10 +651,7 @@ mod tests {
         env.insert("ANTHROPIC_BASE_URL".to_owned(), "http://localhost:18765".to_owned());
         assert_eq!(base_url_credential(&env).expect("credential").bearer, "");
         assert_eq!(base_url_credential(&HashMap::new()).expect_err("no base"), MissingBase);
-    }
 
-    #[test]
-    fn base_url_credential_rejects_a_base_that_is_empty_after_trim() {
         let mut env = HashMap::new();
         env.insert("ANTHROPIC_BASE_URL".to_owned(), "   ".to_owned());
         assert_eq!(base_url_credential(&env), Err(MissingBase));
@@ -751,6 +741,12 @@ mod tests {
         assert_eq!(extra.used_credits, Some(1240.0));
         assert_eq!(extra.utilization, Some(62.0));
         assert_eq!(extra.currency.as_deref(), Some("USD"));
+
+        let extra = map_extra_usage(Some(extra)).expect("extra usage");
+        assert_eq!(extra.monthly_limit, Some(20.0));
+        assert_eq!(extra.used_credits, Some(12.4));
+        assert_eq!(extra.utilization, Some(62.0));
+        assert_eq!(extra.currency.as_deref(), Some("USD"));
     }
 
     #[test]
@@ -766,6 +762,14 @@ mod tests {
         let snapshot = snapshot_from_payload_lenient(payload);
         assert!(snapshot.five_hour.is_none());
         assert_eq!(snapshot.seven_day.as_ref().map(|window| window.utilization), Some(10.0));
+
+        let payload: OauthUsage = serde_json::from_slice(
+            br#"{ "five_hour": { "utilization": 42.0, "resets_at": "2025-12-25T12:00:00.000Z" } }"#,
+        )
+        .expect("decode");
+        let snapshot = snapshot_from_payload_lenient(payload);
+        assert_eq!(snapshot.five_hour.as_ref().map(|window| window.utilization), Some(42.0));
+        assert!(snapshot.seven_day.is_none());
     }
 
     #[test]
@@ -778,39 +782,6 @@ mod tests {
         assert!(snapshot.seven_day_opus.is_none());
         assert!(snapshot.seven_day_sonnet.is_none());
         assert_eq!(snapshot.source, UsageSourceKind::Oauth);
-    }
-
-    #[test]
-    fn lenient_maps_five_hour_only_populated() {
-        let payload: OauthUsage = serde_json::from_slice(
-            br#"{ "five_hour": { "utilization": 42.0, "resets_at": "2025-12-25T12:00:00.000Z" } }"#,
-        )
-        .expect("decode");
-        let snapshot = snapshot_from_payload_lenient(payload);
-        assert_eq!(snapshot.five_hour.as_ref().map(|window| window.utilization), Some(42.0));
-        assert!(snapshot.seven_day.is_none());
-    }
-
-    #[test]
-    fn maps_extra_usage_amounts_in_major_units() {
-        let payload: OauthUsage = serde_json::from_slice(
-            br#"{
-                "five_hour": { "utilization": 1, "resets_at": "2025-12-25T12:00:00.000Z" },
-                "extra_usage": {
-                    "is_enabled": true,
-                    "monthly_limit": 2000,
-                    "used_credits": 1240,
-                    "utilization": 62,
-                    "currency": "USD"
-                }
-            }"#,
-        )
-        .expect("decode");
-        let extra = map_extra_usage(payload.extra_usage).expect("extra usage");
-        assert_eq!(extra.monthly_limit, Some(20.0));
-        assert_eq!(extra.used_credits, Some(12.4));
-        assert_eq!(extra.utilization, Some(62.0));
-        assert_eq!(extra.currency.as_deref(), Some("USD"));
     }
 
     #[test]
@@ -859,42 +830,44 @@ mod tests {
 
     #[test]
     fn parses_iso8601_timestamp() {
-        let parsed = parse_iso8601_timestamp("2025-12-25T12:00:00.000Z").expect("timestamp");
-        assert_eq!(
-            parsed.duration_since(SystemTime::UNIX_EPOCH).expect("after epoch"),
-            Duration::from_secs(1_766_664_000),
-            "2025-12-25T12:00:00Z == epoch second 1766664000"
-        );
-    }
-
-    #[test]
-    fn parses_numeric_millisecond_timestamp() {
-        let parsed =
-            parse_timestamp_value(&serde_json::json!(1_735_128_000_000_i64)).expect("timestamp");
-        assert_eq!(
-            parsed.duration_since(SystemTime::UNIX_EPOCH).expect("after epoch"),
-            Duration::from_secs(1_735_128_000),
-            "milliseconds must land on the matching epoch second"
-        );
-    }
-
-    /// A negative UTC offset applies its true sign: the same wall
-    /// clock written in -05:30 lands 19_800s LATER than the Z form.
-    #[test]
-    fn parses_negative_offset_timestamp() {
-        let parsed = parse_iso8601_timestamp("2025-12-25T06:30:00-05:30").expect("timestamp");
-        assert_eq!(
-            parsed.duration_since(SystemTime::UNIX_EPOCH).expect("after epoch"),
-            Duration::from_secs(1_766_664_000),
-            "06:30-05:30 is the same instant as 12:00Z"
-        );
-    }
-
-    /// Pre-epoch instants are rejected on purpose: `SystemTime +
-    /// Duration` cannot represent them, so a negative epoch returns
-    /// None rather than silently wrapping or clamping.
-    #[test]
-    fn rejects_pre_epoch_timestamps() {
-        assert!(parse_iso8601_timestamp("1969-12-31T23:59:59.000Z").is_none());
+        // A negative UTC offset applies its true sign: the same wall
+        // clock written in -05:30 lands 19_800s LATER than the Z form.
+        // Pre-epoch instants are rejected on purpose: `SystemTime +
+        // Duration` cannot represent them, so a negative epoch returns
+        // None rather than silently wrapping or clamping.
+        for (case, parsed, expected) in [
+            (
+                "2025-12-25T12:00:00Z == epoch second 1766664000",
+                parse_iso8601_timestamp("2025-12-25T12:00:00.000Z"),
+                Some(1_766_664_000),
+            ),
+            (
+                "milliseconds must land on the matching epoch second",
+                parse_timestamp_value(&serde_json::json!(1_735_128_000_000_i64)),
+                Some(1_735_128_000),
+            ),
+            (
+                "06:30-05:30 is the same instant as 12:00Z",
+                parse_iso8601_timestamp("2025-12-25T06:30:00-05:30"),
+                Some(1_766_664_000),
+            ),
+            (
+                "pre-epoch timestamp is rejected",
+                parse_iso8601_timestamp("1969-12-31T23:59:59.000Z"),
+                None,
+            ),
+        ] {
+            match expected {
+                Some(secs) => {
+                    let parsed = parsed.unwrap_or_else(|| panic!("{case}: timestamp must parse"));
+                    assert_eq!(
+                        parsed.duration_since(SystemTime::UNIX_EPOCH).expect("after epoch"),
+                        Duration::from_secs(secs),
+                        "{case}",
+                    );
+                }
+                None => assert!(parsed.is_none(), "{case}"),
+            }
+        }
     }
 }

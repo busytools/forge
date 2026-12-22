@@ -1705,15 +1705,19 @@ mod tests_digest_cache {
 
     #[test]
     fn a_moved_mtime_is_hashed_again() {
-        let models = tempfile::tempdir().unwrap();
-        let digests = tempfile::tempdir().unwrap();
-        let file = models.path().join("asr.gguf");
-        fs::write(&file, BODY).unwrap();
-        let cfg = config(models.path(), digests.path());
-        prepare_ok(&cfg);
+        fn cached_file() -> (tempfile::TempDir, tempfile::TempDir, PathBuf, Config) {
+            let models = tempfile::tempdir().unwrap();
+            let digests = tempfile::tempdir().unwrap();
+            let file = models.path().join("asr.gguf");
+            fs::write(&file, BODY).unwrap();
+            let cfg = config(models.path(), digests.path());
+            prepare_ok(&cfg);
+            (models, digests, file, cfg)
+        }
 
         // Identical bytes delivered under a new mtime: a copy, or a
         // re-download. The state moved, so the record no longer covers it.
+        let (_models, _digests, file, cfg) = cached_file();
         touch_mtime(&file, SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000));
         deny_reads(&file);
         let err = prepare(&cfg, |_| ControlFlow::Continue(()))
@@ -1729,19 +1733,10 @@ mod tests_digest_cache {
             ["verifying", "ready"],
             "and once re-verified it is usable again"
         );
-    }
-
-    #[test]
-    fn a_size_change_is_not_taken_on_trust_with_the_mtime_restored() {
-        let models = tempfile::tempdir().unwrap();
-        let digests = tempfile::tempdir().unwrap();
-        let file = models.path().join("asr.gguf");
-        fs::write(&file, BODY).unwrap();
-        let cfg = config(models.path(), digests.path());
-        prepare_ok(&cfg);
 
         // One byte longer, mtime put back to what the record holds, so
         // the size is the only field that can keep it from being a hit.
+        let (_models, _digests, file, cfg) = cached_file();
         let recorded = mtime(&file);
         fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"!").unwrap();
         touch_mtime(&file, recorded);
@@ -1752,20 +1747,12 @@ mod tests_digest_cache {
         );
 
         refuse_after_repair(&cfg, &file);
-    }
 
-    /// A build that pins a new digest for a re-released model, over a
-    /// file already on disk: the record covers the file's state, not the
-    /// spec, so a moved spec must re-hash rather than report the old file
-    /// ready under a digest this build no longer blesses.
-    #[test]
-    fn a_moved_spec_digest_is_not_a_hit() {
-        let models = tempfile::tempdir().unwrap();
-        let digests = tempfile::tempdir().unwrap();
-        let file = models.path().join("asr.gguf");
-        fs::write(&file, BODY).unwrap();
-        prepare_ok(&config(models.path(), digests.path()));
-
+        // A build that pins a new digest for a re-released model, over a
+        // file already on disk: the record covers the file's state, not the
+        // spec, so a moved spec must re-hash rather than report the old file
+        // ready under a digest this build no longer blesses.
+        let (models, digests, file, _cfg) = cached_file();
         let mut moved = offline_spec("asr.gguf", BODY);
         moved.sha256 = Some(hex::encode(Sha256::digest(b"what the re-release weights are")));
         assert_eq!(
@@ -1775,20 +1762,11 @@ mod tests_digest_cache {
         );
 
         refuse_after_repair(&config_with(models.path(), digests.path(), moved), &file);
-    }
 
-    /// The direction that has to keep working: a file whose bytes were
-    /// replaced is caught, because every real replacement moves the
-    /// mtime with it.
-    #[test]
-    fn a_corrupted_file_whose_mtime_moved_is_still_caught() {
-        let models = tempfile::tempdir().unwrap();
-        let digests = tempfile::tempdir().unwrap();
-        let file = models.path().join("asr.gguf");
-        fs::write(&file, BODY).unwrap();
-        let cfg = config(models.path(), digests.path());
-        prepare_ok(&cfg);
-
+        // The direction that has to keep working: a file whose bytes were
+        // replaced is caught, because every real replacement moves the
+        // mtime with it.
+        let (_models, _digests, file, cfg) = cached_file();
         fs::write(&file, vec![b'x'; BODY.len()]).unwrap();
         touch_mtime(&file, SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000));
 

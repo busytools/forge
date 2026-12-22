@@ -82,59 +82,59 @@ describe('the copy control', () => {
 
   /**
    * A write is issued for the id the row was showing, and it can settle after
-   * an occupant swap has already put a new one there. A resolve that does not
-   * match the id on the row must change nothing, or the control vouches for a
-   * string the clipboard holds and the row no longer shows.
+   * an occupant swap has already put a new one there. A resolve or refusal
+   * that does not match the id on the row must change nothing, or the control
+   * vouches for a string the clipboard holds and the row no longer shows.
    */
   it('ignores a write that settles after the occupant changed', async () => {
-    // In a box, because the assignment happens inside the promise's own
-    // executor and a plain `let` reads as `null` to the type checker here.
-    const gate: { land: (() => void) | null } = { land: null };
-    clipboard(
-      () =>
-        new Promise<void>((resolve) => {
-          gate.land = resolve;
-        }),
-    );
-    const props = boxed<{ id: string }>({ id: 'd4f70669-1f2a' });
-    app = mount(SessionId, { target: document.body, props });
+    const cases: {
+      name: string;
+      message: string;
+      settle: (gate: { land: ((error?: Error) => void) | null }) => void;
+    }[] = [
+      {
+        name: 'ignores a write that settles after the occupant changed',
+        message: 'a write issued for the previous id vouched for the new one',
+        settle: (gate) => gate.land?.(),
+      },
+      {
+        name: 'ignores a refused write that settles after the occupant changed',
+        message: 'a refusal issued for the previous id spoke for the new one',
+        settle: (gate) => gate.land?.(new Error('refused')),
+      },
+    ];
+    for (const c of cases) {
+      // In a box, because the assignment happens inside the promise's own
+      // executor and a plain `let` reads as `null` to the type checker here.
+      const gate: { land: ((error?: Error) => void) | null } = { land: null };
+      clipboard(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            gate.land = (error) => {
+              if (error === undefined) resolve();
+              else reject(error);
+            };
+          }),
+      );
+      const props = boxed<{ id: string }>({ id: 'd4f70669-1f2a' });
+      app = mount(SessionId, { target: document.body, props });
 
-    control().click();
+      control().click();
 
-    // The swap lands first, and the reset has already run.
-    props.id = 'aaaa1111-2222';
-    flushSync();
-    expect(mark(), 'the reset did not run on the swap').toBe('#i-copy');
+      // The swap lands first, and the reset has already run.
+      props.id = 'aaaa1111-2222';
+      flushSync();
+      expect(mark(), `${c.name}: the reset did not run on the swap`).toBe('#i-copy');
 
-    // Now the write the FIRST occupant's row issued comes back.
-    gate.land?.();
-    await settle();
-    expect(mark(), 'a write issued for the previous id vouched for the new one').toBe('#i-copy');
-  });
+      // Now the write the FIRST occupant's row issued comes back.
+      c.settle(gate);
+      await settle();
+      expect(mark(), `${c.name}: ${c.message}`).toBe('#i-copy');
 
-  /**
-   * The other arm of the same guard. A refusal that lands after a swap is
-   * about the occupant the row has already left, so it must no more change the
-   * control's mark than a resolve would.
-   */
-  it('ignores a refused write that settles after the occupant changed', async () => {
-    const gate: { refuse: (() => void) | null } = { refuse: null };
-    clipboard(
-      () =>
-        new Promise<void>((_resolve, reject) => {
-          gate.refuse = () => reject(new Error('refused'));
-        }),
-    );
-    const props = boxed<{ id: string }>({ id: 'd4f70669-1f2a' });
-    app = mount(SessionId, { target: document.body, props });
-
-    control().click();
-    props.id = 'aaaa1111-2222';
-    flushSync();
-
-    gate.refuse?.();
-    await settle();
-    expect(mark(), 'a refusal issued for the previous id spoke for the new one').toBe('#i-copy');
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+    }
   });
 
   it('says the write was refused rather than passing as a click that worked', async () => {

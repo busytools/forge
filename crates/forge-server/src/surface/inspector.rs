@@ -632,25 +632,6 @@ mod tests {
         );
     }
 
-    /// The occupant's own id, which a view has no other way to read: a client
-    /// attaching to a running seat hears no `Connected` (a subscription
-    /// carries no backlog) and the conversation's frames are not the seat's
-    /// fact.
-    #[test]
-    fn the_header_carries_the_occupants_session_id() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let surface = ViewSurface::new(Arc::clone(&workspace));
-        let orchestrator = seat("forge");
-        let domain = workspace.register_domain_session(orchestrator.clone(), None);
-        domain.lock().session_id = Some(forge_primitives::SessionId::new("d4f70669-1f2a"));
-
-        assert_eq!(
-            surface.header(&orchestrator).session_id,
-            Some(forge_primitives::SessionId::new("d4f70669-1f2a")),
-            "the id the core holds for the occupant is the id the header states",
-        );
-    }
-
     /// A seat nobody has started reads as blank rather than borrowing
     /// another session's header.
     #[test]

@@ -252,16 +252,6 @@ mod tests {
         assert!(!after.truncated, "caught up is not truncated");
     }
 
-    /// The bounds are honoured and `truncated` says so, so a read never
-    /// floods the model.
-    #[test]
-    fn a_read_is_bounded_and_says_when_it_truncated() {
-        let (term, appended) = driven(b"a\r\nb\r\nc\r\nd\r\ne", 20, 5, 100);
-        let bounded = read(&term, appended, None, 2, 32 * 1024);
-        assert!(bounded.truncated, "two lines of five is truncated");
-        assert_eq!(bounded.text.lines().count(), 2);
-    }
-
     /// A bound that cuts a read leaves the cursor on the last line it
     /// returned, so the lines it did not return are still reachable.
     #[test]

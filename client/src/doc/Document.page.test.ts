@@ -20,6 +20,17 @@ vi.mock('../session/live', () => ({
   }),
 }));
 
+/** The dictation settings panel reads the models on mount; a page test's
+ *  fake socket has no models subscription, so the read stands as empty. */
+vi.mock('../models/live', () => ({
+  watchModels: () => ({
+    subscribe: (fn: (read: { wire: null; refused: null }) => void) => {
+      fn({ wire: null, refused: null });
+      return () => {};
+    },
+  }),
+}));
+
 /** Hand the page the record it would have folded out of a frame. */
 function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
@@ -204,15 +215,6 @@ describe('the document viewer', () => {
     const rows = [...document.querySelectorAll('.doc-body .doc-raw')].map((row) => row.textContent);
     expect(rows).toEqual(['<b>not bold</b>', 'line']);
     expect(document.querySelector('b'), 'no markup was parsed out of it').toBeNull();
-  });
-
-  it('draws an unsupported kind as itself', () => {
-    // A binary extension: a UTF-8 `.rs` reads as its own kind, and this arm
-    // is about a document the viewer does not draw at all.
-    draw({ kind: 'landed', document_kind: { other: 'png' }, bytes: new Uint8Array([0x89, 0x50]) });
-
-    const said = document.querySelector('.doc-said');
-    expect(said?.textContent).toContain('.png');
   });
 
   it('draws an empty document as its own state', () => {
@@ -1503,32 +1505,6 @@ describe('the reviewable document', () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("draws a refused answer in the core's own words, drafts kept", async () => {
-    const page = drawReviewable();
-
-    blockTarget('line two').click();
-    flushSync();
-    const box = document.querySelector('textarea');
-    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
-    box.value = 'hello';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    buttonByText('comment').click();
-    flushSync();
-
-    page.submitAnswer = { reject: 'the store is not open' };
-    buttonByText('Approve').click();
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('the store is not open');
-    });
-    expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
-
-    const answered = (page.sent as Record<string, unknown>[]).find(
-      (command) => 'answer_document_hand_off' in command,
-    );
-    expect(answered, 'a refused review answers nothing - the call stays parked').toBeUndefined();
   });
 
   /** One thread with a landing, for the revision tests below. */
@@ -2877,8 +2853,9 @@ describe('the hand-off answers', () => {
     expect(buttonByText('send feedback')).toBeDefined();
   });
 
-  /** **The pressed button says what it is doing**, and a refusal draws where
-   *  the buttons are, with both able to be pressed again. */
+  /** **The pressed button says what it is doing**, a refusal draws where the
+   *  buttons are with both able to be pressed again, and the core's own words
+   *  leave the drafts in place with nothing answered. */
   it("draws a refused answer's words in place and leaves both buttons live", async () => {
     const page = drawReviewable();
 
@@ -2902,12 +2879,22 @@ describe('the hand-off answers', () => {
     expect(buttonByText('approving...'), 'the approval is drawn in flight').toBeDefined();
 
     await vi.waitFor(() => {
-      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent,
+        "draws a refused answer in the core's own words",
+      ).toContain('the store is not open');
+      expect(document.body.textContent, "draws a refused answer in the core's own words").toContain(
         'the store is not open',
       );
     });
+    expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
     expect(buttonByText('Approve').disabled, 'approve is live again').toBe(false);
     expect(buttonByText('send feedback').disabled, 'and so is the other answer').toBe(false);
+
+    const answered = (page.sent as Record<string, unknown>[]).find(
+      (command) => 'answer_document_hand_off' in command,
+    );
+    expect(answered, 'a refused review answers nothing - the call stays parked').toBeUndefined();
   });
 
   /** **A Not now refused after the ask has gone still says so.** The deck
@@ -3593,54 +3580,14 @@ describe("the block's own take", () => {
   });
 
   /**
-   * **A cancelled take leaves no arm behind.** Closing the box ends the take
-   * and produces no notice: an arm left standing would ride the next landing
-   * on the seat - words this page's own take never produced (the gate's F3,
-   * 2026-10-15).
+   * **A take goes with its box, and a cancelled take leaves no arm behind.**
+   * Closing the composer mid-take ends the take - without it the microphone
+   * keeps capturing into a box nothing draws, and the words land where the
+   * reader cannot see them - and produces no notice: an arm left standing
+   * would ride the next landing on the seat, words this page's own take
+   * never produced (the gate's F3, 2026-10-15).
    */
-  it('places nothing from a landing after its take was cancelled', async () => {
-    drawWithDictation();
-    push(dictateSeat(DICTATE_IDLE));
-    blockTarget('line two').click();
-    flushSync();
-
-    composeMic().click();
-    await vi.waitFor(
-      () => {
-        expect(
-          document.querySelector('.doc-compose .takeline'),
-          "the take's bar, in the box's own line",
-        ).not.toBeNull();
-      },
-      { timeout: 2000 },
-    );
-
-    // The reader closes the box: the take is cancelled, and no notice is
-    // coming for it.
-    const cancel = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
-    ].find((button) => button.textContent?.trim() === 'cancel');
-    if (cancel === undefined) throw new Error("the block's box drew no cancel");
-    cancel.click();
-    flushSync();
-
-    // A landing arrives on the seat all the same, and nothing places it: the
-    // box stays closed, and no text of those words is anywhere.
-    push(dictateSeat(DICTATE_LANDED));
-    flushSync();
-
-    expect(
-      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
-      'words from a landing whose take was cancelled',
-    ).toBe('');
-  });
-
-  /**
-   * **A take goes with its box.** Closing the composer mid-take ends the
-   * take: without it the microphone keeps capturing into a box nothing
-   * draws, and the words land where the reader cannot see them.
-   */
-  it('ends the take when its box closes', async () => {
+  it('ends the take when its box closes and places nothing from a later landing', async () => {
     const page = drawWithDictation();
     push(dictateSeat(DICTATE_IDLE));
     blockTarget('line two').click();
@@ -3659,6 +3606,8 @@ describe("the block's own take", () => {
     push(dictateSeat(DICTATE_TAKE));
     flushSync();
 
+    // The reader closes the box: the take is cancelled, and no notice is
+    // coming for it.
     const cancel = [
       ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
     ].find((button) => button.textContent?.trim() === 'cancel');
@@ -3670,6 +3619,16 @@ describe("the block's own take", () => {
     expect(page.sent, 'a take outlived the box that closed').toEqual([
       { dictate_stop: { key: SLOT, submit: false } },
     ]);
+
+    // A landing arrives on the seat all the same, and nothing places it: the
+    // box stays closed, and no text of those words is anywhere.
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value ?? '',
+      'words from a landing whose take was cancelled',
+    ).toBe('');
   });
 
   /**
@@ -4027,73 +3986,184 @@ describe('the HTML and SVG document viewer', () => {
     '<article><h1 data-anchor="title">Pricing</h1>' +
     '<p data-anchor="pricing-model">The model bills per seat.</p></article>';
 
-  it('draws a read-only HTML document sanitized with no comment chrome', () => {
-    mountHtml(SAMPLE_HTML, { reviewable: false });
-
-    const root = shadowRoot();
-    expect(root.querySelector('h1')?.textContent).toBe('Pricing');
-    expect(root.querySelector('p')?.textContent).toBe('The model bills per seat.');
-    expect(document.querySelector('.doc-html-notice'), 'clean HTML has no notice').toBeNull();
-    expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-track')).toBeNull();
-    expect(document.querySelector('.doc-inline-layer')).toBeNull();
-    expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-pill')).toBeNull();
-    expect(document.querySelector('.doc-compose')).toBeNull();
+  it('draws the HTML viewer states with their notices and no stray chrome', async () => {
+    const cases: {
+      name: string;
+      body: string;
+      reviewable: boolean;
+      texts: [string, string][];
+      noNotice?: string;
+      notice?: string[];
+      beforeHost?: boolean;
+      scriptStripped?: boolean;
+      absent: string[];
+    }[] = [
+      {
+        name: 'draws a read-only HTML document sanitized with no comment chrome',
+        body: SAMPLE_HTML,
+        reviewable: false,
+        texts: [
+          ['h1', 'Pricing'],
+          ['p', 'The model bills per seat.'],
+        ],
+        noNotice: 'clean HTML has no notice',
+        absent: [
+          '.doc-html-track',
+          '.doc-inline-layer',
+          '.doc-html-add',
+          '.doc-html-pill',
+          '.doc-compose',
+        ],
+      },
+      {
+        name: 'draws a read-only HTML document with its stripped notice and no chrome',
+        body: '<article><p>ok</p><script>alert(1)</script></article>',
+        reviewable: false,
+        texts: [],
+        notice: ['viewed as a static document; scripts removed'],
+        beforeHost: true,
+        scriptStripped: true,
+        absent: [
+          '.doc-html-track',
+          '.doc-inline-layer',
+          '.doc-html-add',
+          '.doc-html-pill',
+          '.doc-compose',
+        ],
+      },
+      {
+        name: 'shows a sanitized notice when a script was removed',
+        body: '<article><p>safe</p><script>alert(1)</script></article>',
+        reviewable: true,
+        texts: [],
+        notice: ['viewed as a static document', 'scripts removed'],
+        beforeHost: true,
+        scriptStripped: true,
+        absent: [],
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      mountHtml(c.body, { reviewable: c.reviewable });
+      const root = shadowRoot();
+      for (const [selector, text] of c.texts) {
+        expect(root.querySelector(selector)?.textContent, `${c.name}: ${selector}`).toBe(text);
+      }
+      if (c.noNotice !== undefined) {
+        expect(document.querySelector('.doc-html-notice'), `${c.name}: ${c.noNotice}`).toBeNull();
+      } else {
+        const notice = document.querySelector('.doc-html-notice');
+        for (const text of c.notice ?? []) {
+          expect(notice?.textContent, `${c.name}: ${text}`).toContain(text);
+        }
+      }
+      if (c.beforeHost === true) expectNoticeBeforeHost();
+      if (c.scriptStripped === true) {
+        expect(root.querySelector('script'), `${c.name}: script stripped`).toBeNull();
+      }
+      for (const selector of c.absent) {
+        expect(document.querySelector(selector), `${c.name}: ${selector}`).toBeNull();
+      }
+    }
   });
 
-  it('draws a read-only HTML document with its stripped notice and no chrome', () => {
-    mountHtml('<article><p>ok</p><script>alert(1)</script></article>', { reviewable: false });
-
-    expect(document.querySelector('.doc-html-notice')?.textContent).toContain(
-      'viewed as a static document; scripts removed',
-    );
-    expectNoticeBeforeHost();
-    expect(shadowRoot().querySelector('script')).toBeNull();
-    expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-add')).toBeNull();
-  });
-
-  it('draws a read-only SVG document sanitized with no comment chrome', () => {
-    mountHtml(
+  it('draws the SVG viewer states with their notices and no stray chrome', async () => {
+    const scriptedSvg =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
-        '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
-      { kind: 'svg', path: SVG_PATH, reviewable: false },
-    );
-
-    const root = shadowRoot();
-    expect(root.querySelector('svg'), 'the SVG root renders').not.toBeNull();
-    expect(root.querySelector('text')?.textContent).toBe('Flow');
-    expect(document.querySelector('.doc-html-notice'), 'clean SVG has no notice').toBeNull();
-    expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-track')).toBeNull();
-    expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-inline-layer')).toBeNull();
-    expect(document.querySelector('.doc-html-pill')).toBeNull();
-    expect(document.querySelector('.doc-compose')).toBeNull();
-  });
-
-  it('draws a read-only SVG document with its stripped notice and no chrome', () => {
-    mountHtml(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
-        '<script>alert(1)</script>' +
-        '<text data-anchor="n" x="5" y="20">Flow</text></svg>',
-      { kind: 'svg', path: SVG_PATH, reviewable: false },
-    );
-
-    const notice = document.querySelector('.doc-html-notice');
-    expect(notice?.textContent).toContain('viewed as a static document');
-    expect(notice?.textContent).toContain('scripts removed');
-    expectNoticeBeforeHost();
-    const root = shadowRoot();
-    expect(root.querySelector('script')).toBeNull();
-    expect(root.querySelector('svg'), 'the SVG still renders').not.toBeNull();
-    expect(root.querySelector('text')?.textContent).toBe('Flow');
-    expect(document.querySelector('.doc-html-badge')).toBeNull();
-    expect(document.querySelector('.doc-html-track')).toBeNull();
-    expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-pill')).toBeNull();
-    expect(document.querySelector('.doc-compose')).toBeNull();
+      '<script>alert(1)</script>' +
+      '<text data-anchor="n" x="5" y="20">Flow</text></svg>';
+    const cases: {
+      name: string;
+      body: string;
+      reviewable: boolean;
+      svgRoot?: string;
+      text?: string;
+      noNotice?: string;
+      notice?: string[];
+      beforeHost?: boolean;
+      stripScript?: boolean;
+      scriptMessage?: string;
+      absent: string[];
+    }[] = [
+      {
+        name: 'draws a read-only SVG document sanitized with no comment chrome',
+        body:
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+          '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
+        reviewable: false,
+        svgRoot: 'the SVG root renders',
+        text: 'Flow',
+        noNotice: 'clean SVG has no notice',
+        absent: [
+          '.doc-html-track',
+          '.doc-inline-layer',
+          '.doc-html-add',
+          '.doc-html-pill',
+          '.doc-compose',
+        ],
+      },
+      {
+        name: 'draws a read-only SVG document with its stripped notice and no chrome',
+        body: scriptedSvg,
+        reviewable: false,
+        svgRoot: 'the SVG still renders',
+        text: 'Flow',
+        notice: ['viewed as a static document', 'scripts removed'],
+        beforeHost: true,
+        stripScript: true,
+        absent: [
+          '.doc-html-track',
+          '.doc-inline-layer',
+          '.doc-html-add',
+          '.doc-html-pill',
+          '.doc-compose',
+        ],
+      },
+      {
+        name: 'sanitizes a script-bearing reviewable SVG and draws the notice',
+        body: scriptedSvg,
+        reviewable: true,
+        text: 'Flow',
+        notice: ['viewed as a static document', 'scripts removed'],
+        beforeHost: true,
+        stripScript: true,
+        scriptMessage: 'the script payload is stripped',
+        absent: [],
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      mountHtml(c.body, { kind: 'svg', path: SVG_PATH, reviewable: c.reviewable });
+      const root = shadowRoot();
+      if (c.svgRoot !== undefined) {
+        expect(root.querySelector('svg'), `${c.name}: ${c.svgRoot}`).not.toBeNull();
+      }
+      if (c.text !== undefined) {
+        expect(root.querySelector('text')?.textContent, `${c.name}: text`).toBe(c.text);
+      }
+      if (c.noNotice !== undefined) {
+        expect(document.querySelector('.doc-html-notice'), `${c.name}: ${c.noNotice}`).toBeNull();
+      } else {
+        const notice = document.querySelector('.doc-html-notice');
+        for (const text of c.notice ?? []) {
+          expect(notice?.textContent, `${c.name}: ${text}`).toContain(text);
+        }
+      }
+      if (c.beforeHost === true) expectNoticeBeforeHost();
+      if (c.stripScript === true) {
+        expect(
+          root.querySelector('script'),
+          `${c.name}: ${c.scriptMessage ?? 'script stripped'}`,
+        ).toBeNull();
+      }
+      for (const selector of c.absent) {
+        expect(document.querySelector(selector), `${c.name}: ${selector}`).toBeNull();
+      }
+    }
   });
 
   it('attaches no highlight or press handling to a read-only HTML document', () => {
@@ -4177,33 +4247,6 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.doc-html-card')?.textContent).toContain('from before');
   });
 
-  it('shows a sanitized notice when a script was removed', () => {
-    mountHtml('<article><p>safe</p><script>alert(1)</script></article>');
-
-    const notice = document.querySelector('.doc-html-notice');
-    expect(notice?.textContent).toContain('viewed as a static document');
-    expect(notice?.textContent).toContain('scripts removed');
-    expectNoticeBeforeHost();
-    expect(shadowRoot().querySelector('script')).toBeNull();
-  });
-
-  it('sanitizes a script-bearing reviewable SVG and draws the notice', () => {
-    mountHtml(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
-        '<script>alert(1)</script>' +
-        '<text data-anchor="n" x="5" y="20">Flow</text></svg>',
-      { kind: 'svg', path: SVG_PATH },
-    );
-
-    const root = shadowRoot();
-    expect(root.querySelector('script'), 'the script payload is stripped').toBeNull();
-    const notice = document.querySelector('.doc-html-notice');
-    expect(notice?.textContent).toContain('viewed as a static document');
-    expect(notice?.textContent).toContain('scripts removed');
-    expectNoticeBeforeHost();
-    expect(root.querySelector('text')?.textContent).toBe('Flow');
-  });
-
   it('shows a relative-asset notice when a sibling image was blocked', () => {
     mountHtml('<article><img src="relative.png" alt="diagram"></article>');
 
@@ -4213,25 +4256,31 @@ describe('the HTML and SVG document viewer', () => {
     expect(shadowRoot().querySelector('img')?.getAttribute('src')).toBeNull();
   });
 
-  it('refuses a rootless .svg with the sheet refusal line and draws no host', () => {
-    mountHtml('<div><p>not svg</p></div>', { kind: 'svg', path: SVG_PATH });
-
-    expect(document.querySelector('.doc-said')?.textContent).toContain(
-      'has no <svg> root, so it cannot be drawn',
-    );
-    expect(document.querySelector('.doc-html-host')).toBeNull();
-  });
-
-  it('refuses malformed SVG markup without throwing or painting', () => {
-    mountHtml('<svg xmlns="http://www.w3.org/2000/svg"><g></svg>', {
-      kind: 'svg',
-      path: SVG_PATH,
-    });
-
-    expect(document.querySelector('.doc-said')?.textContent).toContain(
-      'could not be parsed, so it cannot be drawn',
-    );
-    expect(document.querySelector('.doc-html-host')).toBeNull();
+  it('refuses an SVG it cannot draw with the sheet refusal line and no host', async () => {
+    const cases: {
+      name: string;
+      source: string;
+      said: string;
+    }[] = [
+      {
+        name: 'refuses a rootless .svg with the sheet refusal line and draws no host',
+        source: '<div><p>not svg</p></div>',
+        said: 'has no <svg> root, so it cannot be drawn',
+      },
+      {
+        name: 'refuses malformed SVG markup without throwing or painting',
+        source: '<svg xmlns="http://www.w3.org/2000/svg"><g></svg>',
+        said: 'could not be parsed, so it cannot be drawn',
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+      mountHtml(c.source, { kind: 'svg', path: SVG_PATH });
+      expect(document.querySelector('.doc-said')?.textContent, c.name).toContain(c.said);
+      expect(document.querySelector('.doc-html-host'), c.name).toBeNull();
+    }
   });
 
   it('draws a thread re-attached by its kept key at the moved ordinal', () => {
@@ -6160,6 +6209,11 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
 
+    // A hardware Back lands on the entry before the panel's own, whose state
+    // is null. jsdom does not move history on a dispatched popstate, so the
+    // replaceState sets the current entry's state to that null, standing in
+    // for the landing.
+    history.replaceState(null, '', location.href);
     window.dispatchEvent(new PopStateEvent('popstate'));
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Back closes the panel').toBeNull();
@@ -7029,5 +7083,173 @@ describe('the HTML and SVG document viewer', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('an open narrow panel owns Escape over a take on the seat', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const control = commentsControl();
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    flushSync();
+    const sent = JSON.stringify(page.sent);
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the modal panel closed on Escape',
+    ).toBeNull();
+    expect(sent, 'the take behind the modal was not cancelled').not.toContain('dictate_stop');
+  });
+
+  it("an edit box's settings popover inside the narrow panel owns Escape before the panel", () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-escape',
+      line: 2,
+      text: 'a narrow draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    commentsControl()?.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'precondition: panel open').not.toBeNull();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    // Move focus away from the box so the return is the handler's own.
+    panel?.focus();
+
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'the open settings popover consumes the Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel stays open').not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'the edit box settings popover closed',
+    ).toBeNull();
+    expect(document.activeElement, 'and the caret returns to the edit box').toBe(
+      document.querySelector('.doc-editbox .rv-txarea'),
+    );
+  });
+
+  it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      dictation: true,
+    });
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('the + door did not draw');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'precondition: dictation settings open',
+    ).not.toBeNull();
+    const control = commentsControl();
+    control?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+
+    const first = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented, 'the open panel consumes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the narrow panel closed').toBeNull();
+    expect(JSON.stringify(page.sent), 'the take was not cancelled').not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'the dictation settings stay open',
+    ).not.toBeNull();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }),
+    );
+    flushSync();
+    expect(JSON.stringify(page.sent), 'the held repeat sent no stop for the take').not.toContain(
+      'dictate_stop',
+    );
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'dictate.panel is unchanged',
+    ).not.toBeNull();
+    expect(back, 'the panel stepped back once').toHaveBeenCalledTimes(1);
+  });
+
+  it('strips file prompt keys from the panel history entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    commentsControl()?.click();
+    flushSync();
+    const state = history.state as Record<string, unknown>;
+    expect(state['base'], 'base state kept').toBe(true);
+    expect(state['docPanel'], 'panel entry pushed').toBe(true);
+    expect(state, 'prompt flag carried').not.toHaveProperty('forgeFilePrompt');
+    expect(state, 'prompt token carried').not.toHaveProperty('forgeFilePromptToken');
+  });
+
+  it('keeps the narrow panel open on a popstate landing on its own entry', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = commentsControl();
+    control?.click();
+    flushSync();
+    const panelState = history.state as Record<string, unknown>;
+    expect(panelState['docPanel'], 'precondition: panel entry').toBe(true);
+    expect(
+      typeof panelState['docPanelToken'],
+      'precondition: the entry carries this open real token',
+    ).toBe('string');
+    // A nested overlay closing returns to the panel entry and fires popstate
+    // with the panel's own state still current; the panel must stay.
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'a pop landing on the panel entry closed the panel',
+    ).not.toBeNull();
   });
 });

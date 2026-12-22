@@ -26,13 +26,28 @@ fn description(name: &str) -> Option<&'static str> {
     frontmatter.lines().find_map(|line| line.strip_prefix("description: ")).map(str::trim)
 }
 
-/// The prose of one skill body's `## <step>` section, trimmed.
+/// The prose of one skill body's `## <step>` section, trimmed. A named
+/// section matches its heading exactly; a numbered step (`Step 2`) matches
+/// a heading line beginning `## Step 2` followed by end-of-line or ` - `,
+/// so rewording a step's prose title does not break the lookup.
 fn step_section<'a>(body: &'a str, step: &str) -> Option<&'a str> {
-    let marker = format!("## {step}\n");
-    let start = body.find(&marker)? + marker.len();
-    let rest = &body[start..];
-    let end = rest.find("\n## ").unwrap_or(rest.len());
-    Some(rest[..end].trim())
+    let marker = format!("## {step}");
+    let mut search_from = 0;
+    while let Some(found) = body[search_from..].find(&marker) {
+        let at = search_from + found;
+        search_from = at + marker.len();
+        let at_line_start = at == 0 || body[..at].ends_with('\n');
+        let after = &body[at + marker.len()..];
+        let heading_end = after.is_empty() || after.starts_with('\n') || after.starts_with(" - ");
+        if !at_line_start || !heading_end {
+            continue;
+        }
+        let next_line = after.find('\n').map_or(body.len(), |end| at + marker.len() + end + 1);
+        let rest = &body[next_line..];
+        let end = rest.find("\n## ").unwrap_or(rest.len());
+        return Some(rest[..end].trim());
+    }
+    None
 }
 
 /// The `SKILL.md` body of one shipped skill.
@@ -622,6 +637,32 @@ fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
         caught, expected,
         "the control trips each rule exactly once (agent, name, plugin shape, \
          command shape, home path, personal name)",
+    );
+}
+
+/// **The shipped-command list is pinned to the shipped skills.** A name
+/// that ships as a command but is not a shipped skill, or a shipped skill
+/// that the command list omits, is a roster drift the surface guard cannot
+/// see.
+#[test]
+fn the_shipped_commands_match_the_shipped_skills() {
+    for skill in shipped_skills() {
+        assert!(
+            SHIPPED_COMMANDS.contains(&skill.name),
+            "SHIPPED_COMMANDS drops shipped skill '{}'",
+            skill.name,
+        );
+    }
+    for command in SHIPPED_COMMANDS {
+        assert!(
+            shipped_skills().iter().any(|skill| skill.name == command),
+            "SHIPPED_COMMANDS carries '{command}', which is not a shipped skill",
+        );
+    }
+    assert_eq!(
+        SHIPPED_COMMANDS.len(),
+        shipped_skills().len(),
+        "SHIPPED_COMMANDS and shipped_skills() carry the same number of names",
     );
 }
 
@@ -1437,121 +1478,316 @@ fn the_review_loop_skill_dispatches_the_selected_axes() {
 #[test]
 fn the_review_loop_skill_carries_the_implementer_routing() {
     let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
-    for (clause, why) in [
-        (
-            "Dispatch only `forge-*` agents, except `Explore` for read-only codebase research",
-            "the roster's Explore exception",
-        ),
-        (
-            "Never substitute a general-purpose agent where a forge agent fits",
-            "the general-purpose ban beyond review",
-        ),
-        (
-            "for an edit dispatch the implementer family (forge-rust-implementer, \
-             forge-ts-implementer, forge-python-implementer, forge-implementer), or \
-             forge-frontend-builder for a visible UI change",
-            "the edit-dispatch types and the UI builder",
-        ),
-        (
-            "dispatches the fixes to implementer-family subagents or to forge-frontend-builder \
-             for a visible UI change",
-            "the review-round fix dispatch types",
-        ),
+    let roster = step_section(review_loop, "Roster").expect("the review loop has a Roster section");
+    for (token, why) in [
+        ("`forge-*` agents", "the roster dispatches only forge agents"),
+        ("`Explore`", "the roster's Explore exception"),
+        ("read-only codebase research", "Explore's limit to read-only research"),
+        ("general-purpose", "the general-purpose ban beyond review"),
+        ("where a forge agent fits", "the general-purpose ban's trigger"),
+        ("implementer family", "the edit-dispatch family"),
+        ("forge-rust-implementer", "the Rust implementer type"),
+        ("forge-ts-implementer", "the TypeScript implementer type"),
+        ("forge-python-implementer", "the Python implementer type"),
+        ("forge-implementer", "the fallback implementer type"),
+        ("forge-frontend-builder", "the UI builder type"),
+        ("visible UI change", "the UI builder trigger"),
     ] {
-        assert!(review_loop.contains(clause), "the review-loop skill drops '{clause}' ({why})");
+        assert!(roster.contains(token), "the review-loop roster drops '{token}' ({why})");
+    }
+    let ownership = step_section(review_loop, "Fix ownership")
+        .expect("the review loop has a Fix ownership section");
+    for (token, why) in [
+        ("implementer-family subagents", "the review-round fix dispatch family"),
+        ("forge-frontend-builder", "the review-round UI builder type"),
+        ("visible UI change", "the review-round UI builder trigger"),
+    ] {
+        assert!(ownership.contains(token), "the review-loop fix ownership drops '{token}' ({why})");
     }
 }
 
-/// **The six other edited skills carry their routing text.** Each clause
-/// is the rule the cut added to that asset, so reverting any of them to
-/// base fails here.
+/// **The other edited skills carry their routing text.** The rule-bearing
+/// tokens must not silently drop: each is the rule the cut added to that
+/// asset, so reverting or deleting it fails here while a reword keeping the
+/// rule tokens passes.
 #[test]
 fn the_other_edited_skills_carry_their_dispatch_text() {
-    for (skill, clause, why) in [
+    let review = body("forge-review").expect("the forge-review skill ships SKILL.md");
+    for (token, why) in [
+        ("Selection by diff", "the axis selection uses the review loop's diff table"),
+        ("Selection by risk", "the axis selection uses the review loop's risk table"),
+        ("skill axes", "the pointer names the skill axes where they apply"),
         (
-            "forge-review",
-            "Select the axes by paths and risk with forge-review-loop's Selection by diff and \
-             Selection by risk tables - they are the one axis list; the list below is the \
-             short pointer",
-            "the axis list defers to the loop's tables",
+            "name a skill rather than an agent",
+            "the pointer defines a skill axis as one that names a skill rather than an agent",
         ),
+        ("tables do not list", "the pointer notes the selection tables do not list those axes"),
+        ("forge-code-reviewer", "the docs, config and other-language axis"),
+        ("forge-readiness-reviewer", "the plan, spec and brief axis"),
+        ("forge-comprehension-reviewer", "the plan, spec and brief fresh-reader axis"),
+        ("forge-claims-auditor", "the factual-claims axis"),
+        ("forge-data-reviewer", "the data axis"),
+        ("forge-ci-reviewer", "the CI axis"),
+        ("forge-sre-reviewer", "the operational readiness axis"),
+    ] {
+        assert!(review.contains(token), "the forge-review skill drops '{token}' ({why})");
+    }
+    let axis_mapping: [(&str, &[&str]); 20] = [
         (
-            "forge-review",
-            "- Docs, config or another language: forge-code-reviewer; a plan, spec or brief: \
-             forge-readiness-reviewer and forge-comprehension-reviewer; factual claims: \
-             forge-claims-auditor.",
-            "the docs, config, plan and claims axes",
+            "- Rust crate:",
+            &[
+                "forge-rust-soundness-reviewer",
+                "forge-rust-concurrency-reviewer",
+                "forge-rust-api-reviewer",
+            ],
         ),
-        ("forge-review", "- Data layer or migration: forge-data-reviewer.", "the data axis"),
-        ("forge-review", "- CI workflow: forge-ci-reviewer.", "the CI axis"),
+        ("- Go package:", &["forge-api-review"]),
         (
-            "forge-review",
-            "- Operational readiness: forge-sre-reviewer; release go/no-go: \
-             forge-release-auditor; incident diagnosis: forge-incident-diagnoser.",
-            "the SRE, release and incident axes",
+            "- TypeScript or Svelte:",
+            &[
+                "forge-ux-review",
+                "forge-accessibility",
+                "forge-touch-and-mobile",
+                "forge-design-reviewer",
+                "forge-review-animations",
+                "forge-interrupt-ui",
+                "forge-animation-performance",
+            ],
         ),
+        ("- Shell or Nix:", &["forge-shell-reviewer"]),
+        ("- Makefile or justfile:", &["forge-makefile-reviewer"]),
+        (
+            "- Docs, config or another language:",
+            &[
+                "forge-code-reviewer",
+                "forge-readiness-reviewer",
+                "forge-comprehension-reviewer",
+                "forge-claims-auditor",
+            ],
+        ),
+        ("- Data layer or migration:", &["forge-data-reviewer"]),
+        ("- CI workflow:", &["forge-ci-reviewer"]),
+        ("- Operational readiness:", &["forge-sre-reviewer"]),
+        ("- Tests:", &["forge-test-reviewer", "forge-mutation-testing"]),
+        ("- Error or control-flow change:", &["forge-error-patterns"]),
+        ("- Manifest or lockfile:", &["forge-supply-chain-advisory"]),
+        ("- Security surface:", &["forge-security-reviewer", "forge-harden"]),
+        (
+            "- Architecture or boundary move:",
+            &["forge-system-designer", "forge-architecture-review"],
+        ),
+        ("- Performance-sensitive diff:", &["forge-performance-reviewer"]),
+        ("- Numeric or algorithmic change:", &["forge-math-reviewer"]),
+        ("- Financial, medical or high-reliability code:", &["forge-safety-critical-reviewer"]),
+        ("- High risk tier from `forge-risk-classification`:", &["forge-supply-chain-advisory"]),
+        ("- Foreign project with no matching family:", &["forge-unified-review"]),
+        ("- Any family's adjudication:", &["forge-review-judge", "forge-evaluation-framework"]),
+    ];
+    for (prefix, agents) in axis_mapping {
+        let line = review
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the forge-review skill lists the '{prefix}' axis"));
+        for &agent in agents {
+            assert!(
+                line.contains(agent),
+                "the forge-review skill's '{prefix}' axis drops '{agent}': {line}",
+            );
+        }
+    }
+    assert!(
+        !review.contains("one axis list"),
+        "forge-review's axis pointer overstates the loop's selection tables",
+    );
+    let operational = review
+        .lines()
+        .find(|line| line.starts_with("- Operational readiness:"))
+        .expect("forge-review lists its operational readiness axis");
+    assert!(
+        operational.contains("forge-sre-reviewer"),
+        "the operational readiness axis is forge-sre-reviewer",
+    );
+    assert!(
+        !operational.contains("forge-release-auditor")
+            && !operational.contains("forge-incident-diagnoser"),
+        "the operational readiness bullet keeps the standalone agents out of the per-change axes",
+    );
+    let mut standalone_paragraphs = 0;
+    for paragraph in review.split("\n\n") {
+        if paragraph.contains("forge-release-auditor")
+            || paragraph.contains("forge-incident-diagnoser")
+        {
+            standalone_paragraphs += 1;
+            for (token, why) in [
+                ("forge-release-auditor", "the release auditor"),
+                ("forge-incident-diagnoser", "the incident diagnoser"),
+                ("standalone dispatches", "both are standalone dispatches"),
+                ("outside a per-change review", "outside the per-change axes"),
+                ("release cut", "what the release auditor audits"),
+                ("incident's evidence", "what the incident diagnoser reads"),
+            ] {
+                assert!(
+                    paragraph.contains(token),
+                    "forge-review's standalone clause drops '{token}' ({why}): {paragraph}",
+                );
+            }
+        }
+    }
+    assert_eq!(
+        standalone_paragraphs, 1,
+        "forge-review names the standalone agents in one paragraph outside the axes",
+    );
+
+    let cases: [(&str, &[(&str, &str)]); 5] = [
         (
             "forge-receiving-code-review",
-            "The fix owner dispatches the edit to implementer-family subagents or \
-             forge-frontend-builder for a visible UI change (forge-rust-implementer, \
-             forge-ts-implementer, forge-python-implementer or forge-implementer, one per \
-             file-disjoint batch) unless a named inline exception applies.",
-            "the fix owner dispatches the edit by type",
+            &[
+                ("implementer-family subagents", "the fix owner dispatches the implementer family"),
+                ("forge-frontend-builder", "the UI builder type"),
+                ("visible UI change", "the UI builder trigger"),
+                ("forge-rust-implementer", "the Rust implementer type"),
+                ("forge-ts-implementer", "the TypeScript implementer type"),
+                ("forge-python-implementer", "the Python implementer type"),
+                ("forge-implementer", "the fallback implementer type"),
+                ("file-disjoint batch", "one per file-disjoint batch"),
+                ("inline exception", "the named inline exception boundary"),
+            ],
         ),
         (
             "forge-dispatching-parallel-agents",
-            "Name the type on each dispatch: the implementer family for an edit \
-             (forge-rust-implementer, forge-ts-implementer, forge-python-implementer, \
-             forge-implementer) or forge-frontend-builder for a visible UI change, Explore \
-             or forge-source-researcher for read-only research, the forge reviewers for \
-             review; never general-purpose where a forge agent or Explore fits.",
-            "the parallel dispatch type rule",
+            &[
+                ("Name the type on each dispatch", "the dispatch type rule"),
+                ("implementer family", "the edit-dispatch family"),
+                ("forge-rust-implementer", "the Rust implementer type"),
+                ("forge-ts-implementer", "the TypeScript implementer type"),
+                ("forge-python-implementer", "the Python implementer type"),
+                ("forge-implementer", "the fallback implementer type"),
+                ("forge-frontend-builder", "the UI builder type"),
+                ("visible UI change", "the UI builder trigger"),
+                ("Explore or forge-source-researcher", "the read-only research types"),
+                ("read-only research", "the research scope"),
+                ("the forge reviewers for review", "the review dispatch types"),
+                ("general-purpose", "the general-purpose ban"),
+                ("forge agent or Explore fits", "the general-purpose ban's trigger"),
+            ],
         ),
         (
             "forge-subagent-driven-development",
-            "Dispatch one fresh implementer-family subagent per slice (forge-rust-implementer, \
-             forge-ts-implementer, forge-python-implementer, or forge-implementer for a mixed \
-             or other slice; forge-frontend-builder for a UI component) with a brief file \
-             holding its exact values",
-            "the slice subagent names its family",
-        ),
-        (
-            "forge-subagent-driven-development",
-            "Name the type on every dispatch; never general-purpose where a forge agent fits.",
-            "the type rule",
-        ),
-        (
-            "forge-improve-animations",
-            "hand execution to the implementer family (forge-rust-implementer, \
-             forge-ts-implementer, forge-python-implementer, forge-implementer; \
-             forge-frontend-builder for a UI change), backgrounded like every subagent \
-             dispatch",
-            "the advisor hands execution to the family",
-        ),
-        (
-            "forge-improve-animations",
-            "Dispatch implementer-family subagents or forge-frontend-builder for a visible UI \
-             change (forge-rust-implementer, forge-ts-implementer, forge-python-implementer \
-             or forge-implementer), backgrounded and one type per slice, to implement the \
-             plan in an isolated worktree",
-            "the execute row dispatches the family",
-        ),
-        (
-            "forge-improve-animations",
-            "Background every dispatch and name its type: Explore for a codebase scan; never \
-             general-purpose where a forge agent or Explore fits.",
-            "the audit-paragraph dispatch line is typed and backgrounded",
+            &[
+                ("implementer-family subagent per slice", "the slice subagent names its family"),
+                ("forge-rust-implementer", "the Rust implementer type"),
+                ("forge-ts-implementer", "the TypeScript implementer type"),
+                ("forge-python-implementer", "the Python implementer type"),
+                ("forge-implementer", "the fallback implementer type"),
+                ("forge-frontend-builder", "the UI builder type"),
+                ("UI component", "the UI builder trigger"),
+                ("brief file", "the brief file the slice receives"),
+                ("Name the type on every dispatch", "the dispatch type rule"),
+                ("general-purpose", "the general-purpose ban"),
+                ("where a forge agent fits", "the general-purpose ban's trigger"),
+            ],
         ),
         (
             "forge-pptx",
-            "(a general-purpose subagent works well for this if you have one - image \
-             inspection is not a code edit, fix, review or research, so it is allowed there; \
-             background it like every dispatch)",
-            "image QA allows a general-purpose subagent",
+            &[
+                ("general-purpose subagent", "image QA allows a general-purpose subagent"),
+                ("image inspection", "image inspection is the allowed task"),
+                ("not a code edit, fix, review or research", "the exception's boundary"),
+                ("background it like every dispatch", "the image-QA dispatch stays backgrounded"),
+            ],
         ),
-    ] {
+        (
+            "forge-unified-review",
+            &[
+                ("Name the type on every dispatch", "the dispatch type rule"),
+                (
+                    "always-on forge rules",
+                    "the pointer attributes the type rule to the always-on forge rules",
+                ),
+                ("implementer family", "the edit-dispatch family"),
+                ("forge-rust-implementer", "the Rust implementer type"),
+                ("forge-ts-implementer", "the TypeScript implementer type"),
+                ("forge-python-implementer", "the Python implementer type"),
+                ("forge-implementer", "the fallback implementer type"),
+                ("forge-frontend-builder", "the UI builder type"),
+                ("visible UI change", "the UI builder trigger"),
+                ("Explore or forge-source-researcher", "the read-only research types"),
+                ("read-only research", "the research scope"),
+                ("the forge reviewers for review", "the review dispatch types"),
+                ("general-purpose", "the general-purpose ban"),
+                ("forge agent or Explore fits", "the general-purpose ban's trigger"),
+            ],
+        ),
+    ];
+    for (skill, tokens) in cases {
         let text = body(skill).unwrap_or_else(|| panic!("the {skill} skill ships SKILL.md"));
-        assert!(text.contains(clause), "the {skill} skill drops '{clause}' ({why})");
+        for (token, why) in tokens {
+            assert!(text.contains(token), "the {skill} skill drops '{token}' ({why})");
+        }
+    }
+
+    let animations =
+        body("forge-improve-animations").expect("forge-improve-animations ships SKILL.md");
+    let advisor = animations
+        .split("\n\n")
+        .find(|paragraph| {
+            !paragraph.starts_with("---")
+                && !paragraph.starts_with("description:")
+                && paragraph.contains("advisor")
+                && paragraph.contains("implementer family")
+        })
+        .expect("forge-improve-animations carries the advisor hand-off");
+    for (token, why) in [
+        ("implementer family", "the advisor hands execution to the implementer family"),
+        ("forge-rust-implementer", "the Rust implementer type"),
+        ("forge-ts-implementer", "the TypeScript implementer type"),
+        ("forge-python-implementer", "the Python implementer type"),
+        ("forge-implementer", "the fallback implementer type"),
+        ("forge-frontend-builder", "the UI builder type"),
+        ("UI change", "the UI builder trigger"),
+        ("backgrounded", "the hand-off is backgrounded"),
+    ] {
+        assert!(
+            advisor.contains(token),
+            "forge-improve-animations' advisor clause drops '{token}' ({why})",
+        );
+    }
+    let execute_row = animations
+        .lines()
+        .find(|line| line.starts_with("| `execute <plan>` |"))
+        .expect("forge-improve-animations carries the execute invocation row");
+    for (token, why) in [
+        ("implementer-family subagents", "the execute row dispatches the implementer family"),
+        ("forge-frontend-builder", "the UI builder type"),
+        ("visible UI change", "the UI builder trigger"),
+        ("forge-rust-implementer", "the Rust implementer type"),
+        ("forge-ts-implementer", "the TypeScript implementer type"),
+        ("forge-python-implementer", "the Python implementer type"),
+        ("forge-implementer", "the fallback implementer type"),
+        ("backgrounded", "the execute dispatch is backgrounded"),
+        ("one type per slice", "one type per slice"),
+        ("isolated worktree", "the isolated worktree"),
+    ] {
+        assert!(
+            execute_row.contains(token),
+            "forge-improve-animations' execute row drops '{token}' ({why})",
+        );
+    }
+    let audit = animations
+        .lines()
+        .find(|line| line.contains("Explore for a codebase scan"))
+        .expect("forge-improve-animations carries the audit fan-out rule");
+    for (token, why) in [
+        ("Background every dispatch", "the audit fan-out background rule"),
+        ("name its type", "the audit fan-out type rule"),
+        ("Explore for a codebase scan", "the Explore exception"),
+        ("general-purpose", "the general-purpose ban"),
+        ("forge agent or Explore fits", "the general-purpose ban's trigger"),
+    ] {
+        assert!(
+            audit.contains(token),
+            "forge-improve-animations' audit clause drops '{token}' ({why})",
+        );
     }
 }
 
@@ -1929,54 +2165,191 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
 #[test]
 fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     let document = body("forge-document").expect("forge-document ships SKILL.md");
-    for clause in [
-        "Brief: TLDR table",
-        "Decision journal: TLDR table",
-        "write the file at its absolute path under that directory as `<kind>/YYYY-MM-DD-<slug>.html`",
-        "the hand-off resolves cwd first, then the project documents directory",
-        "Split child specs under the main spec as the index",
+    let where_it_goes = step_section(document, "Step 1").expect("forge-document has Step 1");
+    for (token, why) in [
+        ("The project's documents directory", "forge-document names the documents directory"),
+        ("the system prompt names", "the system prompt is the directory's source"),
+        ("absolute path", "the file is written at an absolute path"),
+        ("`<kind>/YYYY-MM-DD-<slug>.html`", "the file path template"),
+        ("resolves cwd first", "the hand-off tries cwd first"),
+        ("then the project documents directory", "the hand-off falls back to the documents dir"),
+        ("A design doc goes to `brainstorms/`", "design docs go to brainstorms/"),
+        ("`mockups/` holds HTML visual specimens", "mockups/ holds the visual specimens"),
+        ("not design prose", "mockups/ carries no design prose"),
+        ("Three named exceptions", "the named file-naming exceptions"),
+        ("`decisions/YYYY-MM-DD-<slug>-decisions.html`", "the decisions file path"),
+        ("forge-decision-journal", "the decisions journal owner"),
+        ("`reports/YYYY-MM-DD-<slug>-prompt.md`", "the UI research prompt path"),
+        ("forge-ui-research", "the UI research prompt owner"),
+        ("plain-text prompt", "the UI research prompt is a plain-text prompt"),
+        ("`reports/agent-portfolio-ledger.md`", "the portfolio ledger path"),
+        ("plain-text note", "the ledger is a plain-text note"),
     ] {
-        assert!(document.contains(clause), "forge-document drops '{clause}'");
+        assert!(where_it_goes.contains(token), "forge-document drops '{token}' ({why})");
     }
     assert!(
         !document.contains("Never spell the storage location yourself"),
         "forge-document no longer contradicts the absolute write path",
     );
     assert!(
-        document.contains("The project's documents directory is the one the system prompt names"),
-        "forge-document names the documents directory by the system prompt",
-    );
-    assert!(
         !document.contains("session context"),
         "forge-document drops the undefined session-context term",
     );
-    for clause in [
-        "Round hand-off report: a long-running multi-round thread (a trim or port loop) writes one at the end of each round, when it reports back, under `reports/` for the user's review",
-        "It is distinct from the forge-handoff note, which stays in the project memory directory in its own shape",
+
+    let first_screen = step_section(document, "Step 3").expect("forge-document has Step 3");
+    for (token, why) in [
+        ("Every document except", "the opening TLDR rule's scope"),
+        ("plain-text note", "a plain-text note is exempt from the TLDR block"),
+        ("ledger file", "a ledger file is exempt from the TLDR block"),
+        ("reviewer report", "a reviewer report is exempt from the TLDR block"),
+        ("opens with its TLDR block", "the document opens with its TLDR block"),
+        ("Reviewer reports", "reviewer reports follow their own templates"),
+        ("forge-readiness-reviewer", "the readiness reviewer template"),
+        ("forge-comprehension-reviewer", "the comprehension reviewer template"),
+        ("templates", "the reviewer reports' own templates"),
+        ("exempt like ledgers", "reviewer reports are exempt like ledgers"),
+        ("settled set", "the document is the settled set, refreshed each round"),
+        ("each round", "the refresh cadence is each round"),
     ] {
-        assert!(document.contains(clause), "forge-document drops '{clause}'");
+        assert!(first_screen.contains(token), "forge-document drops '{token}' ({why})");
     }
-    let handoff = body("forge-handoff").expect("forge-handoff ships SKILL.md");
+
+    let anchors = step_section(document, "Step 4").expect("forge-document has Step 4");
+    for (token, why) in [
+        ("`data-anchor=\"<stable-slug>\"`", "the anchor attribute placeholder"),
+        ("on every section, paragraph, list item, figure, table", "the anchored element set"),
+        ("SVG `<g>`", "SVG group anchors"),
+        ("`<text>`", "SVG text anchors"),
+        ("a reader may comment on", "the anchor scope"),
+        ("re-attaches a comment by key first", "key-first comment reattachment"),
+        ("then by the element's text", "the text fallback"),
+    ] {
+        assert!(anchors.contains(token), "forge-document drops '{token}' ({why})");
+    }
+
+    let skeletons = step_section(document, "Step 5").expect("forge-document has Step 5");
+    for (token, why) in [
+        ("Brief: TLDR table", "the brief skeleton opens with its TLDR table"),
+        ("Decision journal: TLDR table", "the decision journal opens with its TLDR table"),
+        ("Spec: TLDR table", "the spec skeleton opens with its TLDR table"),
+        ("Plan: TLDR table", "the plan skeleton opens with its TLDR table"),
+        ("Global constraints (verbatim)", "the plan skeleton's global constraints"),
+        ("Settled decisions", "the plan skeleton's settled decisions"),
+        ("Report: TLDR", "the report skeleton's TLDR"),
+        ("Split child specs", "child specs split under the main spec"),
+        ("main spec as the index", "the spec index rule"),
+        ("Mockup: an HTML visual specimen", "the mockup skeleton entry"),
+        ("goes to `mockups/`", "the mockup skeleton's location"),
+        ("board row detail is canonical", "the board row detail is the canonical ledger"),
+        ("file ledger", "the file ledger exception"),
+        ("evidence volume", "when a file ledger is needed"),
+        ("no fixed headings", "the ledger has no fixed headings"),
+    ] {
+        assert!(skeletons.contains(token), "forge-document drops '{token}' ({why})");
+    }
+    let ledger = skeletons
+        .lines()
+        .find(|line| line.starts_with("- Ledger:"))
+        .expect("forge-document carries the ledger skeleton");
     assert!(
-        handoff.contains(
-            "A long-running multi-round thread's round hand-off report is a different document"
-        ),
-        "forge-handoff distinguishes the round hand-off report from the handoff note",
+        ledger.contains("under `reports/`"),
+        "forge-document's ledger skeleton drops its location: {ledger}",
     );
+    let round_handoff = skeletons
+        .lines()
+        .find(|line| line.starts_with("- Round hand-off report:"))
+        .expect("forge-document carries the round hand-off report skeleton");
+    for (token, why) in [
+        ("long-running multi-round thread", "the round hand-off report's audience"),
+        ("trim or port loop", "the round hand-off report's loop kinds"),
+        ("end of each round", "the round hand-off report's cadence"),
+        ("`reports/`", "the round hand-off report's location"),
+        ("for the user's review", "the round hand-off report's reader"),
+        ("It is distinct from the forge-handoff note", "distinct from the handoff note"),
+        ("project memory directory", "the handoff note's location"),
+        ("in its own shape", "the handoff note keeps its own shape"),
+    ] {
+        assert!(
+            round_handoff.contains(token),
+            "forge-document's round hand-off skeleton drops '{token}' ({why})",
+        );
+    }
+    let plan_audit_line = skeletons
+        .lines()
+        .find(|line| line.starts_with("- Plan audit:"))
+        .expect("forge-document carries the plan audit skeleton entry");
+    for (token, why) in [
+        ("forge-readiness-reviewer", "the readiness reviewer on the plan audit"),
+        ("forge-comprehension-reviewer", "the comprehension reviewer on the plan audit"),
+        ("templates", "the audit reports follow their own templates"),
+        ("exempt", "the audit reports' exemption"),
+        ("TLDR block", "the exemption's subject is the TLDR block"),
+        ("TLDR block exists", "the readiness TLDR check"),
+        ("task index table", "the plan task-index check"),
+    ] {
+        assert!(
+            plan_audit_line.contains(token),
+            "forge-document's plan audit entry drops '{token}' ({why})",
+        );
+    }
+
+    for (token, why) in [
+        ("Visual triggers", "the automatic visual-trigger switch"),
+        ("never wait to be asked", "visual triggers run without asking"),
+    ] {
+        assert!(document.contains(token), "forge-document drops '{token}' ({why})");
+    }
+    let visual = step_section(document, "Step 6").expect("forge-document has Step 6");
+    for (token, why) in [
+        ("a diagram for any flow", "the diagram trigger"),
+        ("state machine, schema or architecture", "the diagram's subject set"),
+        ("ledger file under `reports/`", "the ledger file's location"),
+        ("no fixed headings", "the ledger has no fixed headings"),
+        ("needs no diagram", "the ledger needs no diagram"),
+    ] {
+        assert!(visual.contains(token), "forge-document's visual triggers drop '{token}' ({why})");
+    }
+    for prefix in ["- Spec:", "- Plan:"] {
+        let line = visual
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("forge-document carries the {prefix} visual-trigger line"));
+        assert!(
+            line.contains("TLDR table always"),
+            "forge-document's {prefix} visual-trigger line drops its always-on TLDR table: {line}",
+        );
+    }
+
+    let handoff = body("forge-handoff").expect("forge-handoff ships SKILL.md");
+    let flat_handoff = handoff.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (token, why) in [
+        ("round hand-off report", "the handoff skill names the round hand-off report"),
+        ("a different document", "the round hand-off report is a different document"),
+        ("`reports/`", "the round hand-off report's location"),
+        ("project memory directory", "the handoff note's location"),
+        ("in its own shape", "the handoff note keeps its own shape"),
+    ] {
+        assert!(flat_handoff.contains(token), "forge-handoff drops '{token}' ({why})");
+    }
+
     let conversion =
         body("forge-document-conversion").expect("forge-document-conversion ships SKILL.md");
-    for clause in [
-        "clean the markdown first: one title, ATX headings, repaired tables, stripped page furniture, and a review marker on every garbled section",
-        "A project document follows forge-document as self-contained HTML, with the cleaned markdown as its input; the result stays Markdown only when plain text is the point",
-    ] {
-        assert!(conversion.contains(clause), "forge-document-conversion drops '{clause}'");
-    }
-    assert!(
-        document.contains(
-            "Three named exceptions: `decisions/YYYY-MM-DD-<slug>-decisions.html` (forge-decision-journal), `reports/YYYY-MM-DD-<slug>-prompt.md` (forge-ui-research, plain-text prompt) and `reports/agent-portfolio-ledger.md` (the monthly agent portfolio review ledger, a plain-text note)"
+    for (token, why) in [
+        ("clean the markdown first", "conversion cleans the markdown first"),
+        ("one title, ATX headings, repaired tables, stripped page furniture", "the cleanup set"),
+        ("review marker on every garbled section", "the garbled-section review marker"),
+        (
+            "A project document follows forge-document",
+            "a project document defers to forge-document",
         ),
-        "forge-document names all three file-naming exceptions",
-    );
+        ("self-contained HTML", "the project document format"),
+        ("cleaned markdown as its input", "the cleaned markdown is the input"),
+        ("Markdown", "the Markdown-only exception"),
+        ("plain text", "the Markdown-only exception's trigger"),
+    ] {
+        assert!(conversion.contains(token), "forge-document-conversion drops '{token}' ({why})");
+    }
+
     let decision_journal =
         body("forge-decision-journal").expect("forge-decision-journal ships SKILL.md");
     assert!(
@@ -1988,24 +2361,18 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         ui_research.contains("reports/YYYY-MM-DD-<slug>-prompt.md"),
         "forge-ui-research keeps the prompt file path",
     );
-    for clause in [
-        "A design doc goes to `brainstorms/`; `mockups/` holds HTML visual specimens (static mockups), not design prose",
-        "Mockup: an HTML visual specimen (a static mockup) goes to `mockups/`",
-        "the board row detail is canonical; a file ledger only where evidence volume needs one, under `reports/`, with no fixed headings",
-        "a ledger file under `reports/` has no fixed headings and needs no diagram",
-    ] {
-        assert!(document.contains(clause), "forge-document drops '{clause}'");
-    }
     let brainstorming = body("forge-brainstorming").expect("forge-brainstorming ships SKILL.md");
-    assert!(
-        brainstorming.contains(
-            "Write the design doc under `brainstorms/` as static HTML via forge-document (diagrams first)"
-        ),
-        "forge-brainstorming places its design doc under brainstorms/",
-    );
+    for (token, why) in [
+        ("design doc under `brainstorms/`", "forge-brainstorming places its design doc"),
+        ("static HTML", "the design doc format"),
+        ("via forge-document", "the design doc follows forge-document"),
+        ("diagrams first", "diagrams come first"),
+    ] {
+        assert!(brainstorming.contains(token), "forge-brainstorming drops '{token}' ({why})");
+    }
     let writing_plans = body("forge-writing-plans").expect("forge-writing-plans ships SKILL.md");
     assert!(
-        writing_plans.contains("following forge-document's plan skeleton"),
+        writing_plans.contains("forge-document's plan skeleton"),
         "forge-writing-plans defers to the full plan skeleton",
     );
     assert!(
@@ -2013,42 +2380,46 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "forge-writing-plans carries no partial skeleton list",
     );
     let cut_brief = body("forge-cut-brief").expect("forge-cut-brief ships SKILL.md");
-    assert!(
-        cut_brief.contains(
-            "TLDR, ASK (the user's words, dated), What the user gets, Acceptance criteria (outcome level), Scope boundary, Non-goals, Constraints, Thread owns (what the thread decides and delivers - the design, the plan, the code and the review)"
-        ),
-        "forge-cut-brief matches the forge-document brief field set",
-    );
-    for clause in [
-        "Every document except a plain-text note, a ledger file or a reviewer report opens with its TLDR block",
-        "Reviewer reports (the forge-readiness-reviewer and forge-comprehension-reviewer reports) follow their own templates and are exempt like ledgers",
-        "Refresh the TLDR at the top each round",
-        "Put `data-anchor=\"<stable-slug>\"` on every section, paragraph, list item, figure, table, SVG `<g>` and `<text>` a reader may comment on",
-        "The viewer re-attaches a comment by key first, then by the element's text",
-        "Visual triggers (automatic, never wait to be asked)",
-        "a diagram for any flow, state machine, schema or architecture change",
-        "TLDR table always",
-        "Spec: TLDR table",
-        "Plan: TLDR table / Global constraints (verbatim) / Settled decisions",
-        "Report: TLDR",
-        "Plan audit: the forge-readiness-reviewer and forge-comprehension-reviewer reports' own tables, following their own templates and exempt from the TLDR block like ledgers; forge-readiness-reviewer also checks the TLDR block exists and, for a plan, the task index table",
+    let cut_brief_step = step_section(cut_brief, "Step 2").expect("forge-cut-brief has Step 2");
+    for (token, why) in [
+        ("TLDR", "the brief skeleton's TLDR"),
+        ("ASK (the user's words, dated)", "the brief skeleton's ASK"),
+        ("What the user gets", "the brief skeleton's outcome"),
+        ("Acceptance criteria (outcome level)", "the brief skeleton's acceptance criteria"),
+        ("Scope boundary", "the brief skeleton's scope boundary"),
+        ("Non-goals", "the brief skeleton's non-goals"),
+        ("Constraints", "the brief skeleton's constraints"),
+        ("Thread owns", "the brief skeleton's thread ownership"),
     ] {
-        assert!(document.contains(clause), "forge-document drops '{clause}'");
+        assert!(
+            cut_brief_step.contains(token),
+            "forge-cut-brief's brief field set drops '{token}' ({why})",
+        );
     }
     let spec = body("forge-spec").expect("forge-spec ships SKILL.md");
-    for clause in [
-        "Follow forge-document for the format, location and the spec skeleton",
-        "following forge-document for the plan skeleton; link both on the row",
+    let spec_step2 = step_section(spec, "Step 2").expect("forge-spec has Step 2");
+    for (token, why) in [
+        ("Follow forge-document", "the spec write defers to forge-document"),
+        ("format, location and the spec skeleton", "the spec skeleton"),
     ] {
-        assert!(spec.contains(clause), "forge-spec drops '{clause}'");
+        assert!(spec_step2.contains(token), "forge-spec drops '{token}' ({why})");
+    }
+    let spec_step4 = step_section(spec, "Step 4").expect("forge-spec has Step 4");
+    for (token, why) in [
+        ("following forge-document", "the plan write defers to forge-document"),
+        ("plan skeleton", "the plan skeleton"),
+        ("link both on the row", "the spec and plan link on the row"),
+    ] {
+        assert!(spec_step4.contains(token), "forge-spec drops '{token}' ({why})");
     }
     let plan_audit = body("forge-plan-audit").expect("forge-plan-audit ships SKILL.md");
-    assert!(
-        plan_audit.contains(
-            "readiness also checks the TLDR block exists and, for a plan, the task index table"
-        ),
-        "forge-plan-audit pins the TLDR and plan task-index readiness check",
-    );
+    for (token, why) in [
+        ("forge-readiness-reviewer", "the readiness reviewer is dispatched"),
+        ("TLDR block", "the readiness TLDR check"),
+        ("task index table", "the plan task-index readiness check"),
+    ] {
+        assert!(plan_audit.contains(token), "forge-plan-audit drops '{token}' ({why})");
+    }
 }
 
 /// **The document template ships beside its skill and the skill names it.**
@@ -2411,41 +2782,156 @@ fn folded_leaf_checks_live_in_the_agent_contracts() {
 #[test]
 fn the_test_skills_carry_the_test_bar() {
     let tdd = body("forge-test-driven-development").expect("the TDD skill ships SKILL.md");
-    for clause in [
-        "A test earns its place only when you can name the production change that would break it",
-        "One test per behaviour or decision, never one per config item",
-        "A literal source-text pin is not a behaviour test",
+    let bar = step_section(tdd, "When a test earns its place")
+        .expect("the TDD skill has its test-bar section");
+    for (token, why) in [
+        ("test earns its place", "a test earns its place only when a production change breaks it"),
+        ("name the production change that would break it", "the production-change question"),
+        ("One test per behaviour or decision", "one test per behaviour or decision"),
+        ("never one per config item", "never one test per config item"),
+        ("literal source-text pin", "a literal source-text pin"),
+        ("not a behaviour test", "a literal source-text pin is not a behaviour test"),
+        (
+            "fold them into one table or one shared runner",
+            "sibling tests fold into one table or shared runner",
+        ),
+        (
+            "A merge carries every assertion and its failure message into the survivor",
+            "a merge preserves every assertion and its failure message",
+        ),
+        (
+            "Time-dependent assertions use a fixed or synthetic clock",
+            "time-dependent assertions use a fixed or synthetic clock",
+        ),
     ] {
-        assert!(tdd.contains(clause), "forge-test-driven-development drops '{clause}'");
+        assert!(bar.contains(token), "forge-test-driven-development drops '{token}' ({why})");
     }
     let cleanup = body("forge-test-cleanup").expect("the cleanup skill ships SKILL.md");
-    for clause in [
-        "KEEP - names a behaviour a plausible production change would break",
-        "a deletion that leaves behaviour uncovered is not TRIM",
-        "Write the report to the project documents directory `reports/` via forge-document",
+    for (token, why) in [
+        ("KEEP - names a behaviour", "KEEP names a behaviour"),
+        ("plausible production change would break", "the behaviour a plausible change breaks"),
+        ("deletion that leaves behaviour uncovered", "a deletion covering behaviour"),
+        ("not TRIM", "a deletion that leaves behaviour uncovered is not TRIM"),
+        ("merge campaign", "a cleanup is a merge campaign"),
+        ("structural guard scans", "the structural guard scans stay where runtime cannot reach"),
+        (
+            "cross-language wire mirrors that read the other side's source",
+            "the structural guard scan examples name the cross-language wire mirrors",
+        ),
+        (
+            "is behaviour in a project that tests it and stays",
+            "Step 1 keeps exact user-facing copy as behaviour in a project that tests it and stays",
+        ),
+        (
+            "exact user-facing copy - error sentences, ask-card summaries - is behaviour and its \
+             tests stay",
+            "Step 3 keeps exact user-facing copy as behaviour and its tests stay",
+        ),
+        ("duplication census", "the duplication census runs over the inventory"),
+        (
+            "every assertion and its failure message into the survivor",
+            "a merge preserves every assertion and its failure message",
+        ),
+        (
+            "follow-up change to that shipped text",
+            "the cleanup closes a gap with a follow-up shipped-text change",
+        ),
     ] {
-        assert!(cleanup.contains(clause), "forge-test-cleanup drops '{clause}'");
+        assert!(cleanup.contains(token), "forge-test-cleanup drops '{token}' ({why})");
+    }
+    let cleanup_report =
+        step_section(cleanup, "Step 6").expect("the cleanup skill has its report step");
+    for (token, why) in [
+        ("project documents directory `reports/`", "the report location"),
+        ("via forge-document", "the report follows forge-document"),
+    ] {
+        assert!(cleanup_report.contains(token), "forge-test-cleanup drops '{token}' ({why})");
     }
     assert!(
         !cleanup.contains("else ask the user where the project keeps reports"),
         "forge-test-cleanup drops the ask-the-user reports fallback",
     );
     let reviewer = agent_contents("forge-test-reviewer").expect("the test reviewer ships");
-    for clause in
-        ["names the test or tests to delete or merge", "one test may prove several criteria"]
-    {
-        assert!(reviewer.contains(clause), "forge-test-reviewer drops '{clause}'");
+    for (token, why) in [
+        (
+            "names the test or tests to delete or merge",
+            "each finding names the tests to delete or merge",
+        ),
+        ("one test may prove several criteria", "one test may prove several criteria"),
+        (
+            "An exact-source-text pin of a project literal, a restated constant, or a derived \
+             Default or PartialEq assertion is a change-detector candidate; exact user-facing \
+             copy (error sentences, ask-card summaries) is behaviour and its tests stay",
+            "check 12 keeps the exact user-facing copy boundary",
+        ),
+        (
+            "the surviving test carries every assertion and its failure message from the removed tests",
+            "a merge preserves every assertion and its failure message",
+        ),
+    ] {
+        assert!(reviewer.contains(token), "forge-test-reviewer drops '{token}' ({why})");
     }
     assert!(
         reviewer.lines().any(|line| line.starts_with("12. ") && line.contains("Over-testing")),
         "forge-test-reviewer drops the over-testing check 12",
     );
     let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    for (token, why) in [
+        ("KEEP only when the test pins a behaviour", "KEEP requires a pinned behaviour"),
+        ("plausible production change would break", "the behaviour a plausible change breaks"),
+    ] {
+        assert!(review_loop.contains(token), "forge-review-loop drops '{token}' ({why})");
+    }
+}
+
+/// **A gap in shipped text closes with a follow-up change.** The cleanup,
+/// the thread skill and the orchestrator charter carry the same default, so
+/// a gap surfaced during a run becomes a shipped-text edit and not a chat
+/// note.
+#[test]
+fn the_shipped_text_follow_up_rides_the_thread_and_charter() {
+    let cleanup = body("forge-test-cleanup").expect("the cleanup skill ships SKILL.md");
     assert!(
-        review_loop.contains(
-            "KEEP only when the test pins a behaviour a plausible production change would break"
+        cleanup.contains("follow-up change to that shipped text"),
+        "forge-test-cleanup drops the shipped-text follow-up default: {cleanup}",
+    );
+    assert!(
+        cleanup.contains("never a chat note"),
+        "forge-test-cleanup drops the never-a-chat-note default: {cleanup}",
+    );
+    let thread = body("forge-thread").expect("forge-thread ships SKILL.md");
+    assert!(
+        thread.contains("follow-up change to that shipped text"),
+        "forge-thread drops the shipped-text follow-up default: {thread}",
+    );
+    assert!(
+        thread.contains("never a chat note"),
+        "forge-thread drops the never-a-chat-note default: {thread}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("follow-up change to that shipped text"),
+        "the orchestrator charter drops the shipped-text follow-up default",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("never a chat note"),
+        "the orchestrator charter drops the never-a-chat-note default",
+    );
+}
+
+/// **A test-cleanup thread is budgeted for a read-only fan-out audit.** The
+/// orchestrator charter names the fan-out, the structural-duplication tiers
+/// and the too-small plan it refuses, so a cleanup is not opened to cull
+/// trivial tests alone.
+#[test]
+fn the_charter_budgets_a_test_cleanup_fan_out_audit() {
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "When you open a test-cleanup thread, budget a read-only fan-out audit (one fresh \
+             `forge-test-reviewer` per file-disjoint slice), expect the first plan to be \
+             measured against structural-duplication tiers, and do not accept a plan that only \
+             culls trivial tests.",
         ),
-        "forge-review-loop drops the KEEP rule",
+        "the orchestrator charter drops the test-cleanup fan-out audit budget",
     );
 }
 
@@ -2857,148 +3343,94 @@ fn ui_branch_pins_ride_thread_build_and_review() {
     }
 }
 
-/// **forge-pptx requires lxml only for its shared validator script.** The
-/// prerequisite line names `scripts/office/validate.py`, and the measured
-/// imports back it: no forge-pptx script outside `scripts/office/` imports
+/// **forge-pptx and forge-docx require lxml only for the shared validator
+/// script.** Each prerequisite line names `scripts/office/validate.py`, and
+/// the measured imports back it: no script outside `scripts/office/` imports
 /// lxml, while validate.py loads the shared validators that do.
 #[test]
 fn pptx_skill_names_lxml_only_for_the_shipped_validator() {
     const CLAUSE: &str = "and `lxml` 5.0 or newer (for the shipped `scripts/office/validate.py`);";
-    let skill = skill_named("forge-pptx").expect("forge-pptx ships as a registered skill");
-    let imports_lxml = |text: &str| {
-        text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("import lxml") || line.starts_with("from lxml")
-        })
-    };
-    assert!(imports_lxml("    import lxml.etree\n"), "an indented lazy import counts");
-    let slide_helper = skill_file("forge-pptx", "scripts/office/helpers/pptx_slide.py")
-        .expect("forge-pptx ships the shared pptx slide helper");
-    assert!(
-        slide_helper.contains("lxml's messages") && !imports_lxml(slide_helper),
-        "the docstring mention in pptx_slide.py is not an import",
-    );
-
-    let mut prerequisites = skill
-        .files
-        .iter()
-        .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
-        .expect("forge-pptx ships SKILL.md")
-        .lines()
-        .filter(|line| line.starts_with("Prerequisites on the user's machine:"));
-    let prerequisite = prerequisites.next().expect("forge-pptx SKILL.md states its prerequisites");
-    assert!(prerequisites.next().is_none(), "forge-pptx SKILL.md states one prerequisites line");
-    assert!(
-        prerequisite.contains(CLAUSE),
-        "the lxml prerequisite names the shipped validator: {prerequisite}",
-    );
-    for script in ["slide_text.py", "thumbnail.py", "clean.py", "add_slide.py"] {
+    let cases: [(&str, &[&str]); 2] = [
+        ("forge-pptx", &["slide_text.py", "thumbnail.py", "clean.py", "add_slide.py"]),
+        ("forge-docx", &["helper scripts", "accept_changes.py", "comment.py", "merge_runs.py"]),
+    ];
+    for (skill_name, excluded) in cases {
+        let skill = skill_named(skill_name)
+            .unwrap_or_else(|| panic!("{skill_name} ships as a registered skill"));
+        let imports_lxml = |text: &str| {
+            text.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("import lxml") || line.starts_with("from lxml")
+            })
+        };
+        assert!(imports_lxml("    import lxml.etree\n"), "an indented lazy import counts");
+        let slide_helper = skill_file(skill_name, "scripts/office/helpers/pptx_slide.py")
+            .unwrap_or_else(|| panic!("{skill_name} ships the shared pptx slide helper"));
         assert!(
-            !prerequisite.contains(script),
-            "the prerequisite line does not attribute lxml to {script}: {prerequisite}",
+            slide_helper.contains("lxml's messages") && !imports_lxml(slide_helper),
+            "{skill_name}: the docstring mention in pptx_slide.py is not an import",
         );
-    }
 
-    let mut importers: Vec<&str> = skill
-        .files
-        .iter()
-        .filter(|(file, contents)| has_extension(file, "py") && imports_lxml(contents))
-        .map(|(file, _)| *file)
-        .collect();
-    importers.sort_unstable();
-    assert_eq!(
-        importers,
-        vec![
-            "scripts/office/validators/base.py",
-            "scripts/office/validators/docx.py",
-            "scripts/office/validators/pptx.py",
-        ],
-        "lxml is imported only by the shared validators",
-    );
-    for (file, contents) in skill.files {
-        if has_extension(file, "py") && !file.starts_with("scripts/office/") {
-            assert!(!contents.contains("lxml"), "{file} imports no lxml");
-        }
-    }
-    let validate = skill_file("forge-pptx", "scripts/office/validate.py")
-        .expect("forge-pptx ships the shared validator script");
-    assert!(validate.contains("from validators import"), "validate.py loads the shared validators");
-    let validators = skill_file("forge-pptx", "scripts/office/validators/__init__.py")
-        .expect("forge-pptx ships the shared validators package");
-    for module in ["from .base import", "from .docx import", "from .pptx import"] {
-        assert!(validators.contains(module), "validators/__init__.py loads {module}");
-    }
-}
-
-/// **forge-docx requires lxml only for its shared validator script.** The
-/// prerequisite line names `scripts/office/validate.py`, and the measured
-/// imports back it: no forge-docx script outside `scripts/office/` imports
-/// lxml, while validate.py loads the shared validators that do.
-#[test]
-fn docx_skill_names_lxml_only_for_the_shipped_validator() {
-    const CLAUSE: &str = "and `lxml` 5.0 or newer (for the shipped `scripts/office/validate.py`);";
-    let skill = skill_named("forge-docx").expect("forge-docx ships as a registered skill");
-    let imports_lxml = |text: &str| {
-        text.lines().any(|line| {
-            let line = line.trim_start();
-            line.starts_with("import lxml") || line.starts_with("from lxml")
-        })
-    };
-    assert!(imports_lxml("    import lxml.etree\n"), "an indented lazy import counts");
-    let slide_helper = skill_file("forge-docx", "scripts/office/helpers/pptx_slide.py")
-        .expect("forge-docx ships the shared pptx slide helper");
-    assert!(
-        slide_helper.contains("lxml's messages") && !imports_lxml(slide_helper),
-        "the docstring mention in pptx_slide.py is not an import",
-    );
-
-    let mut prerequisites = skill
-        .files
-        .iter()
-        .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
-        .expect("forge-docx ships SKILL.md")
-        .lines()
-        .filter(|line| line.starts_with("Prerequisites on the user's machine:"));
-    let prerequisite = prerequisites.next().expect("forge-docx SKILL.md states its prerequisites");
-    assert!(prerequisites.next().is_none(), "forge-docx SKILL.md states one prerequisites line");
-    assert!(
-        prerequisite.contains(CLAUSE),
-        "the lxml prerequisite names the shipped validator: {prerequisite}",
-    );
-    for needle in ["helper scripts", "accept_changes.py", "comment.py", "merge_runs.py"] {
+        let mut prerequisites = skill
+            .files
+            .iter()
+            .find_map(|(file, contents)| (*file == "SKILL.md").then_some(*contents))
+            .unwrap_or_else(|| panic!("{skill_name} ships SKILL.md"))
+            .lines()
+            .filter(|line| line.starts_with("Prerequisites on the user's machine:"));
+        let prerequisite = prerequisites
+            .next()
+            .unwrap_or_else(|| panic!("{skill_name} SKILL.md states its prerequisites"));
         assert!(
-            !prerequisite.contains(needle),
-            "the prerequisite line does not attribute lxml to {needle}: {prerequisite}",
+            prerequisites.next().is_none(),
+            "{skill_name} SKILL.md states one prerequisites line",
         );
-    }
-
-    let mut importers: Vec<&str> = skill
-        .files
-        .iter()
-        .filter(|(file, contents)| has_extension(file, "py") && imports_lxml(contents))
-        .map(|(file, _)| *file)
-        .collect();
-    importers.sort_unstable();
-    assert_eq!(
-        importers,
-        vec![
-            "scripts/office/validators/base.py",
-            "scripts/office/validators/docx.py",
-            "scripts/office/validators/pptx.py",
-        ],
-        "lxml is imported only by the shared validators",
-    );
-    for (file, contents) in skill.files {
-        if has_extension(file, "py") && !file.starts_with("scripts/office/") {
-            assert!(!contents.contains("lxml"), "{file} imports no lxml");
+        assert!(
+            prerequisite.contains(CLAUSE),
+            "{skill_name}: the lxml prerequisite names the shipped validator: {prerequisite}",
+        );
+        for needle in excluded {
+            assert!(
+                !prerequisite.contains(needle),
+                "{skill_name}: the prerequisite line does not attribute lxml to {needle}: \
+                 {prerequisite}",
+            );
         }
-    }
-    let validate = skill_file("forge-docx", "scripts/office/validate.py")
-        .expect("forge-docx ships the shared validator script");
-    assert!(validate.contains("from validators import"), "validate.py loads the shared validators");
-    let validators = skill_file("forge-docx", "scripts/office/validators/__init__.py")
-        .expect("forge-docx ships the shared validators package");
-    for module in ["from .base import", "from .docx import", "from .pptx import"] {
-        assert!(validators.contains(module), "validators/__init__.py loads {module}");
+
+        let mut importers: Vec<&str> = skill
+            .files
+            .iter()
+            .filter(|(file, contents)| has_extension(file, "py") && imports_lxml(contents))
+            .map(|(file, _)| *file)
+            .collect();
+        importers.sort_unstable();
+        assert_eq!(
+            importers,
+            vec![
+                "scripts/office/validators/base.py",
+                "scripts/office/validators/docx.py",
+                "scripts/office/validators/pptx.py",
+            ],
+            "{skill_name}: lxml is imported only by the shared validators",
+        );
+        for (file, contents) in skill.files {
+            if has_extension(file, "py") && !file.starts_with("scripts/office/") {
+                assert!(!contents.contains("lxml"), "{skill_name}: {file} imports no lxml");
+            }
+        }
+        let validate = skill_file(skill_name, "scripts/office/validate.py")
+            .unwrap_or_else(|| panic!("{skill_name} ships the shared validator script"));
+        assert!(
+            validate.contains("from validators import"),
+            "{skill_name}: validate.py loads the shared validators",
+        );
+        let validators = skill_file(skill_name, "scripts/office/validators/__init__.py")
+            .unwrap_or_else(|| panic!("{skill_name} ships the shared validators package"));
+        for module in ["from .base import", "from .docx import", "from .pptx import"] {
+            assert!(
+                validators.contains(module),
+                "{skill_name}: validators/__init__.py loads {module}",
+            );
+        }
     }
 }

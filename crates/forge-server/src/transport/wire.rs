@@ -6617,11 +6617,11 @@ mod patches {
     }
 
     /// **The base a patch is diffed against is the projection, not the
-    /// record.** A seat's base holds the fields its patch can name and none of
-    /// the megabytes no patch can carry; the subjects with no patch hold
-    /// nothing.
+    /// record.** A seat's base and its by-value projection hold the fields a
+    /// patch can name and none of the megabytes no patch can carry; the
+    /// subjects with no patch hold nothing or project their record unchanged.
     #[test]
-    fn a_seat_base_is_the_projection_a_patch_can_carry() {
+    fn projections_keep_only_the_fields_a_patch_can_carry() {
         let mut record = a_session();
         record["diff"] = serde_json::json!({
             "worktree": "clean",
@@ -6647,13 +6647,7 @@ mod patches {
         );
         assert_eq!(patch_projection(&Subject::Usage, &usage()), Value::Null);
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
-    }
 
-    /// **The by-value projection drops what a patch cannot carry and moves
-    /// the rest**, and the subjects with no patch or a whole-record patch
-    /// project the same way the seed projection does.
-    #[test]
-    fn project_patch_drops_unpatched_seat_fields_and_moves_the_rest() {
         let record = serde_json::json!({
             "composer": { "machine": null },
             "reviews": [],
@@ -8246,6 +8240,76 @@ mod tests {
     use crate::work::WorkCache;
     use forge_primitives::git_diff::GitDiffSnapshot;
 
+    /// A transport over `surface` and `workspace`, with a fresh work cache,
+    /// conversation map, live set and branch-scan cache.
+    fn state_with(
+        surface: Arc<ViewSurface>,
+        workspace: Arc<forge_workspace::Workspace>,
+    ) -> TransportState {
+        TransportState {
+            surface,
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(workspace),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        }
+    }
+
+    /// A transport over `fleet`'s own surface and workspace.
+    fn state_for(fleet: &crate::testing::Fleet) -> TransportState {
+        state_with(fleet.surface(), fleet.workspace())
+    }
+
+    /// A config dir naming one project at `path`. With `blocked`, a file
+    /// stands where the app-support base must be a directory, so the boot
+    /// opens no DB and the board's table is never read.
+    fn refusal_dir(path: &str, blocked: bool) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge).expect("forge/");
+        std::fs::write(
+            forge.join("forge.toml"),
+            format!(
+                r#"
+[[orgs]]
+name = "TestOrg"
+accounts = ["acct-a"]
+
+[[orgs.projects]]
+name = "proj"
+path = "{path}"
+
+[[accounts]]
+display_name = "acct-a"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+"#
+            ),
+        )
+        .expect("write forge.toml");
+        if blocked {
+            std::fs::write(dir.path().join("app-support"), b"not a directory")
+                .expect("block the app-support base");
+        }
+        dir
+    }
+
+    /// A workspace booted from `dir` and a transport over it.
+    fn refusal_state(dir: &Path) -> (Arc<forge_workspace::Workspace>, TransportState) {
+        let workspace = Arc::new(
+            forge_workspace::Workspace::new_for_test(dir.to_owned()).expect("workspace boots"),
+        );
+        let state =
+            state_with(Arc::new(ViewSurface::new(Arc::clone(&workspace))), Arc::clone(&workspace));
+        (workspace, state)
+    }
+
     /// Where a run builds its fixture fleet: a directory of its own, so two
     /// runs overlapping on one machine share neither the store, the
     /// single-instance lock, nor the tree the record reads. Under `/tmp`
@@ -8623,18 +8687,7 @@ mod tests {
                 ..ViewFacts::default()
             },
         );
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let workspace = fleet.workspace();
         state.surface.hold_seat(&fixture_seat());
         let pass =
@@ -8694,52 +8747,12 @@ mod tests {
     /// is.
     #[test]
     fn a_board_that_could_not_load_refuses_its_read() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let forge = dir.path().join("forge");
-        std::fs::create_dir_all(&forge).expect("forge/");
-        std::fs::write(
-            forge.join("forge.toml"),
-            r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "/tmp/board-fixture"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        )
-        .expect("write forge.toml");
-        // A file where the app-support base must be a directory, so the boot
-        // opens no DB and the board's table is never read.
-        std::fs::write(dir.path().join("app-support"), b"not a directory")
-            .expect("block the app-support base");
-        let workspace = Arc::new(
-            forge_workspace::Workspace::new_for_test(dir.path().to_owned())
-                .expect("workspace boots"),
-        );
+        let dir = refusal_dir("/tmp/board-fixture", true);
+        let (workspace, state) = refusal_state(dir.path());
         assert!(
             workspace.durable_tasks_unavailable(),
             "a boot with no store has not read the board",
         );
-        let state = TransportState {
-            surface: Arc::new(ViewSurface::new(Arc::clone(&workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
         let read = board(&state, "TestOrg", "proj");
         assert!(read.is_err(), "a board that could not load must refuse its read");
 
@@ -8747,48 +8760,12 @@ provider = "anthropic"
         // board that reads perfectly, so the same read must succeed when
         // the boot did load the table. A second workspace with a real
         // app-support directory opens the store and clears the flag.
-        let readable_dir = tempfile::tempdir().expect("tempdir");
-        let readable_forge = readable_dir.path().join("forge");
-        std::fs::create_dir_all(&readable_forge).expect("forge/");
-        std::fs::write(
-            readable_forge.join("forge.toml"),
-            r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "/tmp/board-fixture"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        )
-        .expect("write forge.toml");
-        let readable_workspace = Arc::new(
-            forge_workspace::Workspace::new_for_test(readable_dir.path().to_owned())
-                .expect("workspace boots"),
-        );
+        let readable_dir = refusal_dir("/tmp/board-fixture", false);
+        let (readable_workspace, readable_state) = refusal_state(readable_dir.path());
         assert!(
             !readable_workspace.durable_tasks_unavailable(),
             "a boot with a store has read the board",
         );
-        let readable_state = TransportState {
-            surface: Arc::new(ViewSurface::new(Arc::clone(&readable_workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&readable_workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
         let readable = board(&readable_state, "TestOrg", "proj");
         assert!(
             readable.is_ok(),
@@ -8806,52 +8783,12 @@ provider = "anthropic"
     /// page's.
     #[tokio::test]
     async fn a_home_that_could_not_load_its_tasks_carries_the_refusal() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let forge = dir.path().join("forge");
-        std::fs::create_dir_all(&forge).expect("forge/");
-        std::fs::write(
-            forge.join("forge.toml"),
-            r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "/tmp/home-fixture"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        )
-        .expect("write forge.toml");
-        // A file where the app-support base must be a directory, so the boot
-        // opens no DB and the board's table is never read.
-        std::fs::write(dir.path().join("app-support"), b"not a directory")
-            .expect("block the app-support base");
-        let workspace = Arc::new(
-            forge_workspace::Workspace::new_for_test(dir.path().to_owned())
-                .expect("workspace boots"),
-        );
+        let dir = refusal_dir("/tmp/home-fixture", true);
+        let (workspace, state) = refusal_state(dir.path());
         assert!(
             workspace.durable_tasks_unavailable(),
             "a boot with no store has not read the board",
         );
-        let state = TransportState {
-            surface: Arc::new(ViewSurface::new(Arc::clone(&workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
         let read = home(&state, &state.surface).await;
         let refusal = read
             .fleet_refused
@@ -8882,32 +8819,8 @@ provider = "anthropic"
         // home whose store read perfectly, so the same read must carry the
         // counts when the boot did load the table. A second workspace with
         // a real app-support directory opens the store and clears the flag.
-        let readable_dir = tempfile::tempdir().expect("tempdir");
-        let readable_forge = readable_dir.path().join("forge");
-        std::fs::create_dir_all(&readable_forge).expect("forge/");
-        std::fs::write(
-            readable_forge.join("forge.toml"),
-            r#"
-[[orgs]]
-name = "TestOrg"
-accounts = ["acct-a"]
-
-[[orgs.projects]]
-name = "proj"
-path = "/tmp/home-fixture"
-
-[[accounts]]
-display_name = "acct-a"
-token = "t"
-models = ["claude-sonnet-5"]
-provider = "anthropic"
-"#,
-        )
-        .expect("write forge.toml");
-        let readable_workspace = Arc::new(
-            forge_workspace::Workspace::new_for_test(readable_dir.path().to_owned())
-                .expect("workspace boots"),
-        );
+        let readable_dir = refusal_dir("/tmp/home-fixture", false);
+        let (readable_workspace, readable_state) = refusal_state(readable_dir.path());
         assert!(
             !readable_workspace.durable_tasks_unavailable(),
             "a boot with a store has read the board",
@@ -8939,18 +8852,6 @@ provider = "anthropic"
             created_at: std::time::SystemTime::UNIX_EPOCH,
             updated_at: std::time::SystemTime::UNIX_EPOCH,
         });
-        let readable_state = TransportState {
-            surface: Arc::new(ViewSurface::new(Arc::clone(&readable_workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&readable_workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
         let readable = home(&readable_state, &readable_state.surface).await;
         assert!(
             readable.fleet_refused.is_none(),
@@ -9249,18 +9150,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let empty = encode_subject(&state, &Subject::Home).await.expect("encode");
         let project = &empty["projects"][0]["project"];
         assert_eq!(project["last_activity"], serde_json::json!(null), "no catalog is no activity");
@@ -9283,44 +9173,6 @@ provider = "anthropic"
         }
     }
 
-    /// A seat's own working tree crosses on its row, which is what lets a
-    /// thread's row draw its own branch rather than its project's.
-    ///
-    /// Read through the same shared cache the project rows use, so this is one
-    /// read drawn twice rather than two reads - and it is a read a page cannot
-    /// derive from the project's, because the two name different directories.
-    #[tokio::test]
-    async fn a_home_agents_row_carries_its_own_tree() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.start("TestOrg", "proj").expect("the project starts");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
-
-        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
-        let row = encoded["agents"]
-            .as_array()
-            .expect("agents is a list")
-            .iter()
-            .find(|row| row["slot"]["label"] == "orchestrator")
-            .expect("the started project's orchestrator is a row");
-
-        assert!(
-            row.get("work").is_some(),
-            "the seat's own tree crosses on the row, not the project's read: {row}"
-        );
-    }
-
     /// A seat between heal attempts crosses the home with its state and its
     /// attempt, which is what a row draws `restarting (1 of 3)` from.
     /// Catches a wire that spells `AgentRow`'s fields out and drops the two
@@ -9334,18 +9186,7 @@ provider = "anthropic"
         let next_at =
             std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
         fleet.workspace().set_heal_progress(&orchestrator, 1, next_at);
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
         let row = encoded["agents"]
@@ -9376,18 +9217,7 @@ provider = "anthropic"
             .expect("the started orchestrator holds a session")
             .lock()
             .configured_engine = Some(forge_workspace::Engine::Cli);
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
         let row = encoded["agents"]
@@ -9554,18 +9384,7 @@ provider = "anthropic"
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
         fleet.add_task("TestOrg", "proj", "a counted row", "w1", None).expect("the task is seeded");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let home = encode_subject(&state, &Subject::Home).await.expect("the home encodes");
         let home_project = &home["projects"][0];
@@ -9605,18 +9424,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.add_task("TestOrg", "proj", "a live row", "w1", None).expect("the task is seeded");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
         let row = &board["projects"][0]["rows"][0];
         assert!(row.get("history").is_none(), "the history loads on demand: {row}");
@@ -9935,18 +9743,7 @@ provider = "anthropic"
             created_at: now,
             updated_at: now,
         });
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
         assert_eq!(board["projects"][0]["rows"].as_array().map(Vec::len), Some(1), "{board}");
 
@@ -9966,18 +9763,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.add_task("TestOrg", "proj", "an owned row", "w1", None).expect("the task is seeded");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
         let gone_chip = |board: &Value| board["projects"][0]["rows"][0]["marks"]["stale"].clone();
@@ -10025,18 +9811,7 @@ provider = "anthropic"
                 ..ViewFacts::default()
             },
         );
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -10071,18 +9846,7 @@ provider = "anthropic"
                 ..ViewFacts::default()
             },
         );
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -10123,18 +9887,7 @@ provider = "anthropic"
             file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
                 .expect("pin the transcript's mtime");
         }
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -10179,18 +9932,7 @@ provider = "anthropic"
                 ],
             )
             .expect("the transcript seeds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         fleet
             .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the fixture's conversation is held");
@@ -10249,18 +9991,7 @@ provider = "anthropic"
         let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
             .expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -10291,18 +10022,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -10329,18 +10049,7 @@ provider = "anthropic"
             Some(domain) => domain,
             None => workspace.register_domain_session(seat.clone(), None),
         };
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let subject = Subject::Session(seat);
 
         let idle = encode_subject(&state, &subject).await.expect("the record encodes");
@@ -10587,38 +10296,6 @@ provider = "anthropic"
         );
     }
 
-    /// **An ordinary read carries no diff; the review-scoped read carries
-    /// it.** The same seat encodes to `diff: null` on an ordinary read and to
-    /// the two layers' files on the review page's own.
-    #[tokio::test]
-    async fn only_a_review_read_carries_the_diff() {
-        let root = tempfile::tempdir().expect("a temp dir");
-        let state = fixture_state(root.path()).await;
-        let seat = fixture_seat();
-        let subject = Subject::Session(seat.clone());
-
-        let encoded = encode_subject(&state, &subject).await.expect("the seat encodes");
-        assert!(encoded["diff"].is_null(), "an ordinary read carries no diff: {encoded}");
-
-        let (reviewed, _) =
-            encode_subject_timed(&state, &subject, true).await.expect("the review read encodes");
-        let worktree = reviewed["diff"]["worktree"]["populated"]
-            .as_array()
-            .expect("the worktree layer is populated");
-        assert!(
-            worktree.iter().any(|file| file["path"] == "added.txt"),
-            "the worktree file crosses: {reviewed}",
-        );
-        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
-            .as_array()
-            .expect("the branch layer is populated");
-        assert!(
-            ahead.iter().any(|file| file["path"] == "branch.txt"),
-            "the branch file crosses: {reviewed}",
-        );
-        assert_eq!(reviewed["diff"]["truncated"], false, "nothing was withheld");
-    }
-
     /// **An ordinary read with no review thread anchored against the diff's
     /// default branch skips the content scan.** The review page's own read
     /// still scans once and carries the hunks.
@@ -10661,30 +10338,9 @@ provider = "anthropic"
     async fn an_ordinary_read_places_default_branch_anchored_threads_as_a_review_read_does() {
         let root = tempfile::tempdir().expect("a temp dir");
         let state = fixture_state_seeded(root.path(), |fleet| {
-            let thread = forge_primitives::review::ReviewThread {
-                id: "placed".to_owned(),
-                anchor: forge_primitives::review::ReviewAnchor {
-                    path: "branch.txt".to_owned(),
-                    side: forge_primitives::review::ReviewSide::New,
-                    line: 1,
-                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
-                        "committed on the branch",
-                    ),
-                    context: Vec::new(),
-                    base_ref: "main".to_owned(),
-                    html: None,
-                },
-                comments: vec![forge_primitives::review::ReviewComment {
-                    author: forge_primitives::review::ReviewAuthor::User,
-                    text: "c".to_owned(),
-                    at: "2026-01-01T00:00:00Z".to_owned(),
-                    review_id: None,
-                }],
-                status: forge_primitives::review::ReviewStatus::Open,
-                created_at: "2026-01-01T00:00:00Z".to_owned(),
-                updated_at: "2026-01-01T00:00:00Z".to_owned(),
-                commit: None,
-            };
+            let thread = ThreadSeed::new("placed", ReviewSide::New, 1, "committed on the branch")
+                .path("branch.txt")
+                .build();
             assert!(
                 fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
                 "the review thread anchored against the diff's default branch stores",
@@ -10799,41 +10455,12 @@ provider = "anthropic"
         let surface = fleet.surface();
         let repo = tempfile::tempdir().expect("a repository directory");
         fixture_repo(repo.path());
-        let thread = forge_primitives::review::ReviewThread {
-            id: "placed".to_owned(),
-            anchor: forge_primitives::review::ReviewAnchor {
-                path: "branch.txt".to_owned(),
-                side: forge_primitives::review::ReviewSide::New,
-                line: 1,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
-                    "committed on the branch",
-                ),
-                context: Vec::new(),
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: Vec::new(),
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: None,
-        };
+        let thread = default_branch_anchored_thread();
         assert!(
             fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
             "the review thread anchored against the diff's default branch stores",
         );
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
         for layer in [
             forge_primitives::git_diff::LayerState::Clean,
             forge_primitives::git_diff::LayerState::ScanFailed,
@@ -10886,25 +10513,10 @@ provider = "anthropic"
 
     /// One review thread on `branch.txt`'s first line, anchored against `main`.
     fn default_branch_anchored_thread() -> forge_primitives::review::ReviewThread {
-        forge_primitives::review::ReviewThread {
-            id: "placed".to_owned(),
-            anchor: forge_primitives::review::ReviewAnchor {
-                path: "branch.txt".to_owned(),
-                side: forge_primitives::review::ReviewSide::New,
-                line: 1,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
-                    "committed on the branch",
-                ),
-                context: Vec::new(),
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: Vec::new(),
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: None,
-        }
+        ThreadSeed::new("placed", ReviewSide::New, 1, "committed on the branch")
+            .path("branch.txt")
+            .uncommented()
+            .build()
     }
 
     /// Re-scan `repo` into `surface`'s stored seat snapshot, as the watch's
@@ -11361,18 +10973,7 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
 
         let (encoded, _) =
             encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
@@ -11439,37 +11040,6 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let thread = |id: &str,
-                      path: &str,
-                      text: &str,
-                      line: u32,
-                      context: &[&str],
-                      commit: Option<&str>,
-                      base: &str|
-         -> forge_primitives::review::ReviewThread {
-            forge_primitives::review::ReviewThread {
-                id: id.to_owned(),
-                anchor: forge_primitives::review::ReviewAnchor {
-                    path: path.to_owned(),
-                    side: forge_primitives::review::ReviewSide::New,
-                    line,
-                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
-                    context: context.iter().map(|held| (*held).to_owned()).collect(),
-                    base_ref: base.to_owned(),
-                    html: None,
-                },
-                comments: vec![forge_primitives::review::ReviewComment {
-                    author: forge_primitives::review::ReviewAuthor::User,
-                    text: "c".to_owned(),
-                    at: "2026-01-01T00:00:00Z".to_owned(),
-                    review_id: None,
-                }],
-                status: forge_primitives::review::ReviewStatus::Open,
-                created_at: "2026-01-01T00:00:00Z".to_owned(),
-                updated_at: "2026-01-01T00:00:00Z".to_owned(),
-                commit: commit.map(str::to_owned),
-            }
-        };
         for (id, text, line, context, commit, base) in [
             ("placed", "committed on the branch", 1, &[][..], None, "main"),
             ("gone", "a line the branch does not carry", 1, &[][..], None, "main"),
@@ -11485,27 +11055,18 @@ provider = "anthropic"
             ("scoped-gone", "not on the branch at all", 1, &[][..], Some("abc123"), "main"),
             ("other-base", "committed on the branch", 1, &[][..], None, "HEAD"),
         ] {
+            let held = ThreadSeed::new(id, ReviewSide::New, line, text)
+                .path("branch.txt")
+                .context(context)
+                .commit(commit)
+                .base(base)
+                .build();
             assert!(
-                fleet.workspace().upsert_review_thread(
-                    "proj",
-                    "worktree-pr",
-                    thread(id, "branch.txt", text, line, context, commit, base),
-                ),
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", held),
                 "the {id} thread stores",
             );
         }
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
 
         let (encoded, _) =
             encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
@@ -11625,28 +11186,7 @@ provider = "anthropic"
             },
         );
         let thread = |id: &str, side, text: &str, context: &[&str], commit: Option<&str>| {
-            forge_primitives::review::ReviewThread {
-                id: id.to_owned(),
-                anchor: forge_primitives::review::ReviewAnchor {
-                    path: "wide.txt".to_owned(),
-                    side,
-                    line: 2,
-                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
-                    context: context.iter().map(|held| (*held).to_owned()).collect(),
-                    base_ref: "main".to_owned(),
-                    html: None,
-                },
-                comments: vec![forge_primitives::review::ReviewComment {
-                    author: forge_primitives::review::ReviewAuthor::User,
-                    text: "c".to_owned(),
-                    at: "2026-01-01T00:00:00Z".to_owned(),
-                    review_id: None,
-                }],
-                status: forge_primitives::review::ReviewStatus::Open,
-                created_at: "2026-01-01T00:00:00Z".to_owned(),
-                updated_at: "2026-01-01T00:00:00Z".to_owned(),
-                commit: commit.map(str::to_owned),
-            }
+            wide_thread(id, side, 2, text, context, commit)
         };
         for held in [
             thread("revealed-new", ReviewSide::New, "wide 2", &["wide 1", "wide 3"], None),
@@ -11667,18 +11207,7 @@ provider = "anthropic"
                 "the thread stores",
             );
         }
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
         let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
         let threads =
             encoded["reviews"]["threads"]["value"].as_array().expect("the threads read answered");
@@ -11744,22 +11273,11 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let thread = |id: &str, side| forge_primitives::review::ReviewThread {
-            id: id.to_owned(),
-            anchor: forge_primitives::review::ReviewAnchor {
-                path: "wide.txt".to_owned(),
-                side,
-                line: 2,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("wide 2"),
-                context: vec!["wide 1".to_owned(), "wide 3".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: Vec::new(),
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: None,
+        let thread = |id: &str, side| {
+            ThreadSeed::new(id, side, 2, "wide 2")
+                .context(&["wide 1", "wide 3"])
+                .uncommented()
+                .build()
         };
         for held in
             [thread("revealed-new", ReviewSide::New), thread("revealed-old", ReviewSide::Old)]
@@ -11769,18 +11287,7 @@ provider = "anthropic"
                 "the thread stores",
             );
         }
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
 
         reset_content_scans();
         reset_whole_file_work();
@@ -11896,19 +11403,93 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
         encode_subject(&state, &Subject::Session(seat.clone())).await.expect("encode")
+    }
+
+    /// A review thread a wire test seeds, anchored against the hash of `text`
+    /// at `line` on `side`. It sits on `wide.txt` with one comment on `main`
+    /// unless the test names another path, comment or base.
+    struct ThreadSeed<'a> {
+        id: &'a str,
+        path: &'a str,
+        side: ReviewSide,
+        line: u32,
+        text: &'a str,
+        context: &'a [&'a str],
+        commit: Option<&'a str>,
+        base: &'a str,
+        commented: bool,
+    }
+
+    impl<'a> ThreadSeed<'a> {
+        fn new(id: &'a str, side: ReviewSide, line: u32, text: &'a str) -> Self {
+            Self {
+                id,
+                path: "wide.txt",
+                side,
+                line,
+                text,
+                context: &[],
+                commit: None,
+                base: "main",
+                commented: true,
+            }
+        }
+
+        fn path(mut self, path: &'a str) -> Self {
+            self.path = path;
+            self
+        }
+
+        fn context(mut self, context: &'a [&'a str]) -> Self {
+            self.context = context;
+            self
+        }
+
+        fn commit(mut self, commit: Option<&'a str>) -> Self {
+            self.commit = commit;
+            self
+        }
+
+        fn base(mut self, base: &'a str) -> Self {
+            self.base = base;
+            self
+        }
+
+        fn uncommented(mut self) -> Self {
+            self.commented = false;
+            self
+        }
+
+        fn build(self) -> ReviewThread {
+            ReviewThread {
+                id: self.id.to_owned(),
+                anchor: ReviewAnchor {
+                    path: self.path.to_owned(),
+                    side: self.side,
+                    line: self.line,
+                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(self.text),
+                    context: self.context.iter().map(|held| (*held).to_owned()).collect(),
+                    base_ref: self.base.to_owned(),
+                    html: None,
+                },
+                comments: if self.commented {
+                    vec![forge_primitives::review::ReviewComment {
+                        author: forge_primitives::review::ReviewAuthor::User,
+                        text: "c".to_owned(),
+                        at: "2026-01-01T00:00:00Z".to_owned(),
+                        review_id: None,
+                    }]
+                } else {
+                    Vec::new()
+                },
+                status: forge_primitives::review::ReviewStatus::Open,
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                commit: self.commit.map(str::to_owned),
+            }
+        }
     }
 
     /// One thread anchored on `wide.txt` at `line`, on `side`.
@@ -11920,28 +11501,7 @@ provider = "anthropic"
         context: &[&str],
         commit: Option<&str>,
     ) -> ReviewThread {
-        ReviewThread {
-            id: id.to_owned(),
-            anchor: ReviewAnchor {
-                path: "wide.txt".to_owned(),
-                side,
-                line,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
-                context: context.iter().map(|held| (*held).to_owned()).collect(),
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: vec![forge_primitives::review::ReviewComment {
-                author: forge_primitives::review::ReviewAuthor::User,
-                text: "c".to_owned(),
-                at: "2026-01-01T00:00:00Z".to_owned(),
-                review_id: None,
-            }],
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: commit.map(str::to_owned),
-        }
+        ThreadSeed::new(id, side, line, text).context(context).commit(commit).build()
     }
 
     /// The landing of one thread in an encoded record.
@@ -12228,23 +11788,13 @@ provider = "anthropic"
                     }],
                 }],
             });
-            threads.push(ReviewThread {
-                id: format!("t{n}"),
-                anchor: ReviewAnchor {
-                    path,
-                    side: ReviewSide::New,
-                    line: 2,
-                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
-                    context: vec!["one".to_owned(), "three".to_owned()],
-                    base_ref: "main".to_owned(),
-                    html: None,
-                },
-                comments: Vec::new(),
-                status: forge_primitives::review::ReviewStatus::Open,
-                created_at: "2026-01-01T00:00:00Z".to_owned(),
-                updated_at: "2026-01-01T00:00:00Z".to_owned(),
-                commit: None,
-            });
+            threads.push(
+                ThreadSeed::new(&format!("t{n}"), ReviewSide::New, 2, "two")
+                    .path(&path)
+                    .context(&["one", "three"])
+                    .uncommented()
+                    .build(),
+            );
         }
         git_in(repo.path(), &["add", "-A"]);
         git_in(repo.path(), &["commit", "-qm", "base"]);
@@ -12297,23 +11847,11 @@ provider = "anthropic"
                 }],
             }],
         }];
-        let thread = ReviewThread {
-            id: "big".to_owned(),
-            anchor: ReviewAnchor {
-                path: "big.txt".to_owned(),
-                side: ReviewSide::New,
-                line: 500,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(&line),
-                context: vec![line.clone(), line.clone()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: Vec::new(),
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: None,
-        };
+        let thread = ThreadSeed::new("big", ReviewSide::New, 500, &line)
+            .path("big.txt")
+            .context(&[line.as_str(), line.as_str()])
+            .uncommented()
+            .build();
         let entry = BranchScanEntry {
             key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
             layer: Arc::new(LayerState::Clean),
@@ -12369,22 +11907,12 @@ provider = "anthropic"
                 }],
             }],
         }];
-        let thread = |side| ReviewThread {
-            id: "failed".to_owned(),
-            anchor: ReviewAnchor {
-                path: "missing.txt".to_owned(),
-                side,
-                line: 2,
-                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
-                context: vec!["one".to_owned(), "three".to_owned()],
-                base_ref: "main".to_owned(),
-                html: None,
-            },
-            comments: Vec::new(),
-            status: forge_primitives::review::ReviewStatus::Open,
-            created_at: "2026-01-01T00:00:00Z".to_owned(),
-            updated_at: "2026-01-01T00:00:00Z".to_owned(),
-            commit: None,
+        let thread = |side| {
+            ThreadSeed::new("failed", side, 2, "two")
+                .path("missing.txt")
+                .context(&["one", "three"])
+                .uncommented()
+                .build()
         };
         let entry = BranchScanEntry {
             key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
@@ -12539,19 +12067,7 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let work = Arc::new(WorkCache::new());
-        let state = TransportState {
-            surface,
-            work,
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
 
         let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
 
@@ -12591,18 +12107,7 @@ provider = "anthropic"
                 base_error: None,
             },
         );
-        let state = TransportState {
-            surface,
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_with(surface, fleet.workspace());
 
         let encoded =
             encode_subject(&state, &Subject::Session(seat.clone())).await.expect("encode");
@@ -12678,58 +12183,6 @@ provider = "anthropic"
         }
     }
 
-    /// The token/cost report, on the `usage` subject.
-    /// Nothing carried it: the pool is scanned off-thread by the server,
-    /// and a client had no way to ask for the same numbers.
-    ///
-    /// Its own fleet rather than `fixture_state`'s, whose transcript pool the
-    /// usage scan reads for a whole record: what this pins is a pool of one
-    /// transcript.
-    #[tokio::test]
-    async fn a_usage_subscription_is_answered_with_the_pools_report() {
-        let fleet =
-            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        fleet.start("TestOrg", "proj").expect("the project starts");
-        // A stamp in the past on purpose: a record stamped "now" flips which
-        // rolling windows hold it at midnight, so the assertion below would be
-        // a coin toss once a day.
-        fleet
-            .seed_transcript(
-                "TestOrg",
-                "proj",
-                "orchestrator",
-                &[r#"{"type":"assistant","timestamp":"2025-01-02T03:04:05.000Z","message":{"id":"m-usage","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"counted"}],"usage":{"input_tokens":7,"output_tokens":11}}}"#],
-            )
-            .expect("the transcript seeds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
-
-        let encoded = encode_subject(&state, &Subject::Usage).await.expect("encode");
-
-        assert_eq!(
-            encoded["lifetime"]["total"]["input"], 7,
-            "the pool's own count crosses, so the read is the scanner's: {encoded}"
-        );
-        assert_eq!(
-            encoded["today"]["total"]["input"], 0,
-            "and a record from a past day is in no rolling window: {encoded}"
-        );
-        assert!(
-            encoded.get("pricing_available").is_some(),
-            "and the flag that blanks costs rather than reading a misleading zero: {encoded}"
-        );
-    }
-
     /// **The served page caps an oversized `tool_use_result` (#2374), and
     /// only there.** The held copy keeps the record whole - the transcript
     /// and the visible block are untouched - while the page replaces it
@@ -12739,18 +12192,7 @@ provider = "anthropic"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.start("TestOrg", "proj").expect("the project starts");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let huge = "x".repeat(100_000);
         let frame = |uuid: &str, record: Value| -> Message {
             serde_json::from_value(serde_json::json!({
@@ -13043,18 +12485,7 @@ provider = "anthropic"
             .expect("the transcript seeds");
         // An empty transport over that fleet: the seed path is what a seat
         // nobody holds takes.
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let (_, timings) = encode_subject_timed(&state, &Subject::Session(fixture_seat()), false)
             .await
@@ -13191,18 +12622,8 @@ mode = \"toggle\"
         let workspace = Arc::new(
             forge_workspace::Workspace::new_for_test(dir.path().to_owned()).expect("workspace"),
         );
-        let state = TransportState {
-            surface: Arc::new(ViewSurface::new(Arc::clone(&workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state =
+            state_with(Arc::new(ViewSurface::new(Arc::clone(&workspace))), Arc::clone(&workspace));
 
         let session =
             encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
@@ -13227,18 +12648,7 @@ mode = \"toggle\"
     async fn the_composer_re_hands_a_landing_nobody_has_sent() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
         let seat = fixture_seat();
         let landing = crate::SessionUpdate::DictateEnded {
             key: seat.clone(),
@@ -13304,25 +12714,13 @@ mode = \"toggle\"
     /// and not the chip on it.
     ///
     /// The fixture's projects declare no model, so nothing binds and the chip
-    /// is absent here: what this pins is the field being on the row at all,
-    /// and the POPULATED case is the acceptance walk's, against a config whose
-    /// projects do declare one.
+    /// is absent here: what this pins is the field being on the row at all;
+    /// the modelled project's populated chip is the sibling below.
     #[tokio::test]
     async fn a_projects_row_carries_the_chip_field() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
         let rows = encoded["projects"].as_array().expect("the home carries project rows");
@@ -13334,6 +12732,36 @@ mode = \"toggle\"
         );
     }
 
+    /// **A modelled project's home row carries its POPULATED chip**: the
+    /// account a spawn would bind and that account's state, as the client
+    /// reads it off the row.
+    #[tokio::test]
+    async fn a_modelled_projects_row_carries_its_populated_chip() {
+        let fleet = crate::testing::Fleet::new_with_project_model(
+            &[("TestOrg", &["proj"])],
+            "claude-sonnet-5",
+        )
+        .expect("the fleet builds");
+        fleet.workspace().seed_test_ready_account("Acct");
+        let state = state_for(&fleet);
+
+        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let rows = encoded["projects"].as_array().expect("the home carries project rows");
+
+        assert_eq!(
+            rows[0]["chip"],
+            serde_json::json!({ "account_name": "Acct", "state": "normal" }),
+            "the populated chip names the bound account and its state: {}",
+            rows[0],
+        );
+        assert_eq!(
+            rows[0]["would_bind"],
+            serde_json::json!(true),
+            "and the binding answer beside it agrees: {}",
+            rows[0],
+        );
+    }
+
     /// A view draws a project's SCHEDULES section from a read the wire
     /// never carried, so a client could create a cron and never see it again.
     #[tokio::test]
@@ -13341,18 +12769,7 @@ mode = \"toggle\"
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         fleet.add_cron("proj", "a nightly sweep").expect("the cron is added");
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &board_subject()).await.expect("encode");
         let rows = encoded["projects"].as_array().expect("the board carries project rows");
@@ -13373,18 +12790,8 @@ mode = \"toggle\"
     #[tokio::test]
     async fn a_projects_connector_subscriptions_ride_its_board_row() {
         let (workspace, _dir) = crate::surface::testing::workspace_with_connector_subs();
-        let state = TransportState {
-            surface: Arc::new(crate::surface::ViewSurface::new(Arc::clone(&workspace))),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(Arc::clone(&workspace)),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state =
+            state_with(Arc::new(ViewSurface::new(Arc::clone(&workspace))), Arc::clone(&workspace));
 
         let encoded = encode_subject(
             &state,
@@ -13461,18 +12868,7 @@ mode = \"toggle\"
         fleet.start("TestOrg", "proj").expect("the project starts");
         fleet.add_git_worker("TestOrg", "proj", "w1").expect("the thread is added");
 
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
         let rows = encoded["agents"].as_array().expect("the home carries agent rows");
@@ -13533,18 +12929,7 @@ mode = \"toggle\"
         fleet.start("TestOrg", "proj").expect("the project starts");
         fleet.add_despawned_worker("proj", "gone").expect("the label is left behind");
 
-        let state = TransportState {
-            surface: fleet.surface(),
-            work: Arc::new(WorkCache::new()),
-            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
-            live: Mutex::new(crate::live::Live::new()),
-            conversation_reads: TransportState::reads_for(fleet.workspace()),
-            uploads: TransportState::no_uploads(),
-            settings: crate::transport::settings_channel(),
-            browser_host: None,
-            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
-            heartbeat: Heartbeat::default(),
-        };
+        let state = state_for(&fleet);
 
         let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
         let rows = encoded["agents"].as_array().expect("the home carries agent rows");

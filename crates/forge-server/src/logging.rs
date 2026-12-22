@@ -180,6 +180,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     agent.catalog_scan=debug,\
     forge_userdata::catalog::scan=debug,\
     forge_workspace::output_tail=debug,\
+    forge_workspace::documents=debug,\
     forge_workspace::handoff=debug,\
     forge_workspace::drive=debug,\
     forge_workspace::voice=debug,\
@@ -495,186 +496,95 @@ mod tests {
     }
 
     #[test]
-    fn resolve_log_path_returns_default_with_no_triggers_set() {
+    fn resolve_log_path_returns_default_without_an_explicit_path() {
         // Logs are on by default - no CLI flag, env var, or filter
         // needed. Pins the policy so a future refactor can't
-        // accidentally re-introduce the "opt-in" gate.
-        let cli = Cli {
-            project: None,
-            new: false,
-            generate_completion: None,
-            diagnostics_preset: None,
-            log_file: None,
-            log_filter: None,
-        };
+        // accidentally re-introduce the "opt-in" gate, whatever else
+        // the operator asked for.
+        let cases = [
+            ("no triggers set", None, None),
+            ("filter enables logging", Some("app.render=trace"), None),
+            ("a preset is set", None, Some(DiagnosticsPreset::Session)),
+        ];
+        for (case, log_filter, diagnostics_preset) in cases {
+            let cli = Cli {
+                project: None,
+                new: false,
+                generate_completion: None,
+                diagnostics_preset,
+                log_file: None,
+                log_filter: log_filter.map(str::to_owned),
+            };
 
-        let resolved = resolve_log_path(&cli).expect("resolve succeeds").expect("path exists");
-        assert_eq!(resolved.source.as_str(), "default");
-        let path = resolved.path.to_string_lossy().replace('\\', "/");
-        assert!(path.ends_with("forge/logs/forge.log"));
+            let resolved = resolve_log_path(&cli).expect("resolve succeeds").expect("path exists");
+            assert_eq!(resolved.source.as_str(), "default", "{case}: source");
+            let path = resolved.path.to_string_lossy().replace('\\', "/");
+            assert!(path.ends_with("forge/logs/forge.log"), "{case}: {path}");
+        }
     }
 
     #[test]
     fn default_log_directives_target_the_drop_diagnosis_paths() {
-        // `app.input` covers input submission; `bridge.lifecycle`
-        // covers connect/spawn. Anything dropping out of these
-        // regresses the always-on debug coverage we ship for triage.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("app.input=debug"));
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("bridge.lifecycle=debug"));
-        // `sdk.reader` carries the control reader's own bookkeeping - a
-        // cancelled dispatch and, since round 1's demotion off WARN, an
-        // answer for an abandoned request. They are `debug` and land
-        // nowhere without the directive, which is how the record stayed
-        // unreadable despite existing.
-        let reader_target = "sdk.reader=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == reader_target),
-            "the reader's cancelled and abandoned control records stay readable \
-             ({reader_target}): {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `agent.env_git` is the target whose records were demoted out of
-        // WARN; dropping it from this set would silence the git probe miss
-        // entirely, which is the state the levels moved away from.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("agent.env_git=debug"));
-        // `forge_server` pins the whole server crate at `debug`, so the
-        // transport, surface and boot records ride it alongside the session
-        // reads. Without the directive those records land nowhere at all.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_server=debug"));
-        // `forge_supervise` pins the registry's start and stop records at
-        // `debug`: without the directive the two lines that say a member
-        // came up or was stopped land nowhere at all.
-        let supervise_target = "forge_supervise=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == supervise_target),
-            "the supervisor's start and stop records keep their directive ({supervise_target}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `forge_workspace::drive` carries the drive's nudge record, which
-        // is a `debug` and lands nowhere without this directive.
-        let drive_target = "forge_workspace::drive=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == drive_target),
-            "the drive's nudge records keep their directive ({drive_target}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `forge_workspace::voice` carries the speaking prewarm's records,
-        // the bench refusal among them, which are `debug` and land nowhere
-        // without this directive.
-        let voice_target = "forge_workspace::voice=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == voice_target),
-            "the speaking prewarm's records keep their directive ({voice_target}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `forge_userdata::catalog::scan` carries the scan's
-        // module-path records at `debug`: an unparseable transcript line, a
-        // session with no on-disk file, an anchor no row names. Each is one
-        // session's own data rather than forge's health, and without the
-        // directive the records land nowhere at all.
-        let scan_module = "forge_userdata::catalog::scan=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_module),
-            "the scan's module path keeps its directive ({scan_module}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `config_watch`'s two records emit under an explicit target literal
-        // that predates the crate split and is kept byte for byte, so the
-        // directive must stay on that literal rather than the new module
-        // path: otherwise the `debug` record (`config_watch_rearm_waiting`)
-        // falls out of the default filter and the silence has no explanation.
-        let config_watch_target = "forge_agent::env::config_watch=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES
-                .split(',')
-                .any(|directive| directive.trim() == config_watch_target),
-            "the config watch's preserved target keeps its directive ({config_watch_target}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `forge_workspace::subagent_cards` carries the tracker's record for a
-        // parented frame it cannot resolve: the frame keeps its wire parent
-        // and draws nowhere, so without the directive its only trace lands
-        // nowhere too.
-        let tracker_module = "forge_workspace::subagent_cards=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == tracker_module),
-            "the tracker's module path keeps its directive ({tracker_module}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // The scan's lite-read failures carry a target of their own, which
-        // the module-path directive above does not match: a target is not a
-        // module path. Without this directive those records - the only trace
-        // of a session whose transcript could not be read - land nowhere at
-        // all. The expected directive is built from the constant the sites
-        // emit under, so renaming that constant cannot leave the directive
-        // pointing at a name no record carries; matched as a whole directive
-        // rather than a substring, so a prefix ending in this target cannot
-        // satisfy the pin.
+        // Each directive names a target whose records land nowhere without it,
+        // so dropping one regresses the always-on coverage we ship for triage.
+        // The scan's lite-read failures carry a target of their own, which the
+        // module-path directive does not match; it is built from the constant
+        // the sites emit under so renaming that constant cannot leave the
+        // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == scan_directive),
-            "the lite-read target has a directive of its own ({scan_directive}): \
-             {DEFAULT_LOG_DIRECTIVES}",
-        );
-        // `forge_workspace::output_tail` carries the tail read's
-        // unreadable-line record, demoted there for the same reason: a line
-        // the watched command wrote that cannot be decoded is that command's
-        // own output. Without the directive the record never lands at all.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::output_tail=debug"));
-        // The seat's working-tree watch says why it holds nothing and why it
-        // stops, both at `debug` because neither is forge's health. They are
-        // the only record of a seat whose tree is silently not being read, so
-        // the target needs the directive or the silence has no explanation.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::work=debug"));
-        // `forge_workspace::gotify` carries the subsystem's declines at
-        // `debug`: unconfigured, idle and already running are expected
-        // states, not forge problems. Without the directive the only record
-        // of a subsystem that is not running lands nowhere.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::gotify=debug"));
-        // `forge_workspace::terminal` and `forge_terminal` carry the
-        // terminal subsystem's records. The WARN records are visible under
-        // the `info` baseline; the two directives admit the DEBUG records -
-        // a spawn, an exit, an idle close, and a hand-off resolving - which
-        // without the directives land nowhere.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::terminal=debug"));
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_terminal=debug"));
-        // `forge_workspace::browser` records the browser calls a session
-        // made - what ran, for whom, how it ended - at `debug` because a
-        // call is the session's own work. Without the directive the call
-        // record lands nowhere at all.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::browser=debug"));
-        // `forge_browser` records what happened to a person's gesture and to
-        // the controller role that is supposed to carry it. Both are the
-        // session's own work, demoted to `debug` - so without the directive
-        // the records land nowhere and a dead page keeps its silence.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_browser=debug"));
-        // `forge_workspace::mcp` records the tool surface a spawn hands its
-        // child and `forge_agent::mcp` records the surface the CLI's boot
-        // init frame reports. The list is fixed once the child starts, so
-        // the pair is the only artifact that says which side lacked a name
-        // when a tool answers "not found"; without the directives both
-        // lines land nowhere at all.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::mcp=debug"));
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_agent::mcp=debug"));
-        // Dictation's capture and recognition records are debug because
-        // they are one session's own work, not forge's health; without
-        // this directive they land nowhere at all. The chunked cleanup's
-        // degradation is a WARN under this target (as are
-        // normalization_failed and the diagnostics write failures), and
-        // the debug ceiling still admits every one. `forge_dictate` covers
-        // every site by module-path prefix.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_dictate=debug"));
-        // The `[server] enabled = false` record is a `debug` on
-        // `app.lifecycle` because a config choice is not a problem, so
-        // the target needs the directive or that record never lands.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("app.lifecycle=debug"));
-        // llama-cpp emits per-token INFO/WARN chatter while a model runs.
-        // Pinning to `error` rejects it at the filter before
-        // serialisation.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("llama_cpp_2=error"));
-        // The engine reaches tracing under both spellings of its target
-        // (module path and hyphenated), so the pin has to ride both or the
-        // chatter arrives under the one left out.
-        assert!(DEFAULT_LOG_DIRECTIVES.contains("llama-cpp-2=error"));
+        let cases: [(&str, &str); 26] = [
+            ("app.input=debug", "input submission records stay readable"),
+            ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
+            (
+                "sdk.reader=debug",
+                "the reader's cancelled and abandoned control records stay readable",
+            ),
+            ("agent.env_git=debug", "the git probe's demoted records stay readable"),
+            ("forge_server=debug", "the transport, surface and boot records ride the crate target"),
+            (
+                "forge_supervise=debug",
+                "the supervisor's start and stop records keep their directive",
+            ),
+            ("forge_workspace::drive=debug", "the drive's nudge records keep their directive"),
+            ("forge_workspace::voice=debug", "the speaking prewarm's records keep their directive"),
+            ("forge_userdata::catalog::scan=debug", "the scan's module path keeps its directive"),
+            (
+                "forge_agent::env::config_watch=debug",
+                "the config watch's preserved target keeps its directive",
+            ),
+            (
+                "forge_workspace::subagent_cards=debug",
+                "the tracker's module path keeps its directive",
+            ),
+            (scan_directive.as_str(), "the lite-read target has a directive of its own"),
+            (
+                "forge_workspace::output_tail=debug",
+                "the tail read's unreadable-line record stays readable",
+            ),
+            ("forge_workspace::work=debug", "the seat's working-tree watch records stay readable"),
+            ("forge_workspace::gotify=debug", "the gotify subsystem's declines stay readable"),
+            (
+                "forge_workspace::terminal=debug",
+                "the terminal subsystem's debug records stay readable",
+            ),
+            ("forge_terminal=debug", "the terminal crate's debug records stay readable"),
+            ("forge_workspace::browser=debug", "the browser call records stay readable"),
+            ("forge_browser=debug", "the browser gesture and controller records stay readable"),
+            ("forge_workspace::mcp=debug", "the spawned tool surface records stay readable"),
+            ("forge_agent::mcp=debug", "the boot-init tool surface records stay readable"),
+            ("forge_dictate=debug", "dictation's capture and recognition records stay readable"),
+            ("app.lifecycle=debug", "the disabled-server record stays readable"),
+            ("llama_cpp_2=error", "llama-cpp's chatter is rejected at the filter"),
+            ("llama-cpp-2=error", "and under its hyphenated target spelling too"),
+            (
+                "forge_workspace::documents=debug",
+                "the document hand-off record keeps its directive",
+            ),
+        ];
+        let directives: Vec<&str> = DEFAULT_LOG_DIRECTIVES.split(',').map(str::trim).collect();
+        for (target, why) in cases {
+            assert!(directives.contains(&target), "{why} ({target}): {DEFAULT_LOG_DIRECTIVES}");
+        }
         // A directive the parser rejects takes the whole filter with it
         // and leaves forge logging nothing, so the default set is
         // checked by parsing it rather than by reading it.
@@ -684,16 +594,31 @@ mod tests {
         );
     }
 
-    /// The OpenRouter call record is a `debug` on the gateway's forward
-    /// target: without the directive the only post-hoc trace of which host
-    /// served a turn and what it cost lands nowhere.
+    /// **The `forge_workspace::skills` directive is applied by the default
+    /// filter**: a `debug` event under that target is enabled while a `trace`
+    /// one past its ceiling is not, parsed and asked through the same
+    /// `EnvFilter` production builds rather than read as a string out of the
+    /// constant.
     #[test]
-    fn the_default_directives_keep_the_gateway_call_record() {
-        let target = "forge_gateway::forward=debug";
-        assert!(
-            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == target),
-            "the call record keeps its directive ({target}): {DEFAULT_LOG_DIRECTIVES}",
-        );
+    fn the_default_filter_enables_the_skills_target_at_debug() {
+        let filter = tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES)
+            .expect("the default directives parse");
+        let subscriber = tracing_subscriber::fmt().with_env_filter(filter).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "forge_workspace::skills", tracing::Level::DEBUG),
+                "the default filter must enable debug under the skills target: \
+                 {DEFAULT_LOG_DIRECTIVES}",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::skills", tracing::Level::TRACE),
+                "the skills directive sets debug, not trace",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_workspace::unlisted", tracing::Level::DEBUG),
+                "an unlisted target keeps the info baseline",
+            );
+        });
     }
 
     /// **The call record is readable at the default filter.** Driven
@@ -1096,53 +1021,6 @@ mod tests {
                 "{label} has no working `info` baseline, so an unnamed target goes dark: {caught}",
             );
         }
-    }
-
-    #[test]
-    fn resolve_log_path_uses_default_when_filter_enables_logging() {
-        let cli = Cli {
-            project: None,
-            new: false,
-            generate_completion: None,
-            diagnostics_preset: None,
-            log_file: None,
-            log_filter: Some("app.render=trace".to_owned()),
-        };
-
-        let resolved = resolve_log_path(&cli).expect("resolve succeeds").expect("path exists");
-        assert_eq!(resolved.source.as_str(), "default");
-        let path = resolved.path.to_string_lossy().replace('\\', "/");
-        assert!(path.ends_with("forge/logs/forge.log"));
-    }
-
-    #[test]
-    fn resolve_log_path_uses_default_when_no_log_file() {
-        let cli = Cli {
-            project: None,
-            new: false,
-            generate_completion: None,
-            diagnostics_preset: None,
-            log_file: None,
-            log_filter: None,
-        };
-
-        let resolved = resolve_log_path(&cli).expect("resolve succeeds").expect("path exists");
-        assert_eq!(resolved.source.as_str(), "default");
-    }
-
-    #[test]
-    fn resolve_log_path_uses_default_when_preset_is_set() {
-        let cli = Cli {
-            project: None,
-            new: false,
-            generate_completion: None,
-            diagnostics_preset: Some(DiagnosticsPreset::Session),
-            log_file: None,
-            log_filter: None,
-        };
-
-        let resolved = resolve_log_path(&cli).expect("resolve succeeds").expect("path exists");
-        assert_eq!(resolved.source.as_str(), "default");
     }
 
     #[test]

@@ -128,6 +128,8 @@ mod tests {
     /// A kind the list does not know crosses as itself, and one with no
     /// extension as an empty name - the two shapes a viewer's narrowing has
     /// to read, so they are pinned here rather than only in the envelope.
+    /// HTML and SVG cross as their own names, so the viewer and the client
+    /// widen on the kind rather than guessing from an `Other` extension.
     #[test]
     fn other_kinds_cross_as_their_own_name() {
         let known = serde_json::to_value(DocumentKind::Markdown).expect("a kind encodes");
@@ -138,6 +140,23 @@ mod tests {
 
         let back: DocumentKind = serde_json::from_value(other).expect("decodes");
         assert_eq!(back, DocumentKind::Other("rs".to_owned()));
+
+        assert_eq!(
+            serde_json::to_value(DocumentKind::Html).expect("encodes"),
+            serde_json::json!("html")
+        );
+        assert_eq!(
+            serde_json::to_value(DocumentKind::Svg).expect("encodes"),
+            serde_json::json!("svg")
+        );
+        assert_eq!(
+            serde_json::from_value::<DocumentKind>(serde_json::json!("html")).expect("decodes"),
+            DocumentKind::Html
+        );
+        assert_eq!(
+            serde_json::from_value::<DocumentKind>(serde_json::json!("svg")).expect("decodes"),
+            DocumentKind::Svg
+        );
     }
 
     /// **The hand-off ask carries a reason under its own key.** What the
@@ -159,27 +178,5 @@ mod tests {
         );
         let back: DocumentHandOffAsk = serde_json::from_value(value).expect("the ask decodes");
         assert_eq!(back, ask);
-    }
-
-    /// HTML and SVG cross as their own names, so the viewer and the client
-    /// widen on the kind rather than guessing from an `Other` extension.
-    #[test]
-    fn html_and_svg_kinds_cross_as_their_own_names() {
-        assert_eq!(
-            serde_json::to_value(DocumentKind::Html).expect("encodes"),
-            serde_json::json!("html")
-        );
-        assert_eq!(
-            serde_json::to_value(DocumentKind::Svg).expect("encodes"),
-            serde_json::json!("svg")
-        );
-        assert_eq!(
-            serde_json::from_value::<DocumentKind>(serde_json::json!("html")).expect("decodes"),
-            DocumentKind::Html
-        );
-        assert_eq!(
-            serde_json::from_value::<DocumentKind>(serde_json::json!("svg")).expect("decodes"),
-            DocumentKind::Svg
-        );
     }
 }

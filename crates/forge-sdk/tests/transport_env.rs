@@ -53,57 +53,6 @@ async fn spawn_and_capture_env(
 
 #[tokio::test]
 async fn spawn_does_not_stamp_entrypoint_by_default() {
-    let env = spawn_and_capture_env(|b| b).await;
-    assert!(
-        !env.contains_key("CLAUDE_CODE_ENTRYPOINT"),
-        "CLAUDE_CODE_ENTRYPOINT must NOT be stamped by default - let the CLI self-classify. Stamped: {:?}",
-        env.get("CLAUDE_CODE_ENTRYPOINT")
-    );
-}
-
-#[tokio::test]
-async fn spawn_stamps_agent_sdk_version() {
-    let env = spawn_and_capture_env(|b| b).await;
-    let version =
-        env.get("CLAUDE_AGENT_SDK_VERSION").expect("CLAUDE_AGENT_SDK_VERSION must be stamped");
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
-}
-
-#[tokio::test]
-async fn spawn_sets_pwd_to_cwd_when_present() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cwd = tmp.path().to_path_buf();
-    let env = spawn_and_capture_env(|b| b.cwd(cwd.clone())).await;
-    assert_eq!(
-        env.get("PWD").map(String::as_str),
-        Some(cwd.to_string_lossy().as_ref()),
-        "PWD must match the Options::cwd"
-    );
-}
-
-#[tokio::test]
-async fn options_env_can_set_entrypoint_and_is_preserved() {
-    // Callers may still preset CLAUDE_CODE_ENTRYPOINT through
-    // options.env if they want (used by integration tests).
-    let env = spawn_and_capture_env(|b| {
-        b.env("CLAUDE_CODE_ENTRYPOINT", "custom-entry")
-            .env("CLAUDE_AGENT_SDK_VERSION", "999.999.999")
-    })
-    .await;
-    assert_eq!(
-        env.get("CLAUDE_CODE_ENTRYPOINT").map(String::as_str),
-        Some("custom-entry"),
-        "options.env must be honored when caller explicitly sets ENTRYPOINT"
-    );
-    assert_eq!(
-        env.get("CLAUDE_AGENT_SDK_VERSION").map(String::as_str),
-        Some(env!("CARGO_PKG_VERSION")),
-        "SDK version must NOT be overridable from options.env"
-    );
-}
-
-#[tokio::test]
-async fn spawn_does_not_stamp_proxy_or_ca_env() {
     // The SDK must not ADD or REWRITE proxy/CA env vars at all. The
     // child inherits the parent's environment by default - if the
     // parent shell already exports HTTPS_PROXY, the child sees it
@@ -114,6 +63,14 @@ async fn spawn_does_not_stamp_proxy_or_ca_env() {
     let parent_http = std::env::var("HTTP_PROXY").ok();
     let parent_ca = std::env::var("NODE_EXTRA_CA_CERTS").ok();
     let env = spawn_and_capture_env(|b| b).await;
+    assert!(
+        !env.contains_key("CLAUDE_CODE_ENTRYPOINT"),
+        "CLAUDE_CODE_ENTRYPOINT must NOT be stamped by default - let the CLI self-classify. Stamped: {:?}",
+        env.get("CLAUDE_CODE_ENTRYPOINT")
+    );
+    let version =
+        env.get("CLAUDE_AGENT_SDK_VERSION").expect("CLAUDE_AGENT_SDK_VERSION must be stamped");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         env.get("HTTPS_PROXY").cloned(),
         parent_https,
@@ -128,5 +85,32 @@ async fn spawn_does_not_stamp_proxy_or_ca_env() {
         env.get("NODE_EXTRA_CA_CERTS").cloned(),
         parent_ca,
         "SDK must not add or rewrite NODE_EXTRA_CA_CERTS"
+    );
+
+    // Callers may still preset CLAUDE_CODE_ENTRYPOINT through
+    // options.env if they want (used by integration tests); PWD is
+    // stamped from Options::cwd and the SDK version is not overridable.
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().to_path_buf();
+    let env = spawn_and_capture_env(|b| {
+        b.cwd(cwd.clone())
+            .env("CLAUDE_CODE_ENTRYPOINT", "custom-entry")
+            .env("CLAUDE_AGENT_SDK_VERSION", "999.999.999")
+    })
+    .await;
+    assert_eq!(
+        env.get("PWD").map(String::as_str),
+        Some(cwd.to_string_lossy().as_ref()),
+        "PWD must match the Options::cwd"
+    );
+    assert_eq!(
+        env.get("CLAUDE_CODE_ENTRYPOINT").map(String::as_str),
+        Some("custom-entry"),
+        "options.env must be honored when caller explicitly sets ENTRYPOINT"
+    );
+    assert_eq!(
+        env.get("CLAUDE_AGENT_SDK_VERSION").map(String::as_str),
+        Some(env!("CARGO_PKG_VERSION")),
+        "SDK version must NOT be overridable from options.env"
     );
 }

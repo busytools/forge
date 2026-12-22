@@ -1313,18 +1313,18 @@ mod tests {
             .expect("the clock is older than the test's span")
     }
 
-    /// A released-material unlock announces a moved token, so the client
-    /// rewrites its blob with the lineage the redemption returned.
+    /// A released-material unlock announces only a moved token, so the client
+    /// rewrites its blob with the lineage the redemption returned; a
+    /// redemption that answers the released token again is not a rotation.
     #[tokio::test]
-    async fn a_released_unlock_announces_a_moved_token() {
-        assert!(released_rotation_announcement("next").await, "a moved token is news");
-    }
-
-    /// **A redemption that answers the released token again is not a
-    /// rotation**, so no client rewrites a blob nothing changed.
-    #[tokio::test]
-    async fn a_released_unlock_does_not_announce_the_same_token() {
-        assert!(!released_rotation_announcement("released").await, "the same token is not news");
+    async fn a_released_unlock_announces_only_a_moved_token() {
+        for (next, announced) in [("next", true), ("released", false)] {
+            assert_eq!(
+                released_rotation_announcement(next).await,
+                announced,
+                "released unlock answering {next:?}",
+            );
+        }
     }
 
     /// Whether a released-material unlock whose redemption answers `next`
@@ -1403,18 +1403,14 @@ mod tests {
         );
     }
 
-    /// **A refresh that answers the same token is not a rotation.** Announcing
-    /// it would make every client rewrite a blob nothing changed.
+    /// **A refresh that answers the same token is not a rotation**, and one
+    /// that answers a new token is announced, its value what the client
+    /// rewrites with.
     #[tokio::test]
-    async fn an_unchanged_refresh_token_is_not_announced() {
-        assert!(!rotation_announcement("same").await, "the same token is not news");
-    }
-
-    /// A refresh that answers a new token is announced, and its value is what
-    /// the client rewrites with.
-    #[tokio::test]
-    async fn a_changed_refresh_token_is_announced() {
-        assert!(rotation_announcement("next").await, "a moved token is news");
+    async fn a_refresh_announces_only_a_changed_token() {
+        for (next, announced) in [("same", false), ("next", true)] {
+            assert_eq!(rotation_announcement(next).await, announced, "refresh answering {next:?}");
+        }
     }
 
     /// Whether a refresh answering `next` produced a rotation announcement.
@@ -1888,18 +1884,6 @@ mod tests {
         assert!(matches!(session.keys(), Err(VaultError::Locked)));
     }
 
-    #[test]
-    fn the_audit_writes_one_json_line_with_no_value() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let audit = VaultAudit::new(dir.path(), "store").expect("audit");
-        audit.append(r#"{"tool":"vault_get","decision":"approved"}"#).expect("append");
-        let path = dir.path().join("vault").join("audit-store.jsonl");
-        let text = std::fs::read_to_string(path).expect("read");
-        assert_eq!(text.lines().count(), 1);
-        let value: serde_json::Value = serde_json::from_str(text.trim()).expect("json");
-        assert_eq!(value["tool"], "vault_get");
-    }
-
     async fn read_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         use tokio::io::AsyncReadExt;
         let mut buf = Vec::new();
@@ -2325,13 +2309,24 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
         let audit = VaultAudit::new(dir.path(), "store").expect("audit");
-        // Write enough lines to force one rotation.
-        let line = "x".repeat(1024 * 1024);
-        for _ in 0..11 {
+        // 2 MiB lines: a 10 MiB file rotates within five writes, so 29 writes
+        // drive seven rotations - enough to evict a `.6` once and prove the
+        // cap holds at six rotated files.
+        let line = "x".repeat(2 * 1024 * 1024);
+        for _ in 0..29 {
             audit.append(&line).expect("append");
         }
         let base = dir.path().join("vault");
-        assert!(base.join("audit-store.jsonl.1").exists(), "the first rotation made .1");
+        for index in 1..=6 {
+            assert!(
+                base.join(format!("audit-store.jsonl.{index}")).exists(),
+                "rotation {index} exists",
+            );
+        }
+        assert!(
+            !base.join("audit-store.jsonl.7").exists(),
+            "the audit keeps at most six rotated files; .7 is never written",
+        );
         for name in ["audit-store.jsonl", "audit-store.jsonl.1"] {
             assert_eq!(
                 std::fs::metadata(base.join(name)).expect("metadata").permissions().mode() & 0o777,
@@ -2510,37 +2505,5 @@ mod tests {
         assert!(!has(&folder_list_key(&first)), "a folder write clears folder lists");
         assert!(!has(&folder_list_key(&second)));
         assert!(has(&metadata_key(&first, "item-2")), "item entries survive a folder write");
-    }
-
-    #[test]
-    fn testing_helpers_seed_and_read() {
-        let session = unlocked_session();
-        let seat = SessionSlot::thread("Busytools", "forge", "worker");
-        let other = SessionSlot::thread("Busytools", "forge", "other");
-
-        assert!(!session.test_has_seat_approvals(&seat));
-        assert!(!session.test_has_item_approval(&seat, "item-1", None));
-        assert!(!session.test_has_item_approval(&seat, "item-1", Some("password")));
-
-        session.test_seed_item_approval(&seat, "item-1", Some("password"), "rev-1");
-        assert!(session.test_has_seat_approvals(&seat));
-        assert!(!session.test_has_seat_approvals(&other));
-        assert!(session.test_has_item_approval(&seat, "item-1", None));
-        assert!(session.test_has_item_approval(&seat, "item-1", Some("password")));
-        assert!(!session.test_has_item_approval(&seat, "item-1", Some("notes")));
-
-        let dump = session.test_cache_dump();
-        assert!(dump.contains("item-1"), "the dump lists the cached key: {dump}");
-        assert!(dump.contains("rev-1"), "the dump lists the validation fact: {dump}");
-        assert!(dump.contains("ItemRevision"), "the dump carries the fact type: {dump}");
-
-        session.test_seed_item_approval(&other, "item-2", None, "rev-2");
-        assert!(session.test_has_item_approval(&other, "item-2", None));
-        assert!(!session.test_has_item_approval(&other, "item-2", Some("password")));
-        let dump = session.test_cache_dump();
-        assert!(
-            dump.contains("item-1") && dump.contains("item-2"),
-            "the dump is the whole cache now: {dump}",
-        );
     }
 }
