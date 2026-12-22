@@ -18713,7 +18713,14 @@ mod tests {
     async fn a_parked_push_encode_is_bounded_and_refused_visibly() {
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj", "proj2"])])
             .expect("the fleet builds");
-        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        // **The keepalive's dead bound is raised past the test's virtual
+        // span**: the wait's hops cover real setup time, so a setup past the
+        // 15 s beat would otherwise age an unanswered ping past the 60 s dead
+        // bound during the 239.5 s advance and reap the peer.
+        let state = Arc::new(
+            TransportState::for_workspace(&fleet.workspace())
+                .with_heartbeat(Heartbeat { dead: WEDGE_DEAD * 4, ..Heartbeat::default() }),
+        );
         let seat = orchestrator();
         let other = SessionSlot::orchestrator("TestOrg", "proj2");
         fleet.workspace().register_domain_session(seat.clone(), None);
@@ -18765,10 +18772,10 @@ mod tests {
         read_hold.release.add_permits(1);
         await_entered(&mut entered_rx).await;
         // The ping is sent and answered while the encode is still parked. Its pong
-        // is the last completed write before the 239.5 s advance, so the wedge
-        // watchdog (`Progress` / `WEDGE_DEAD`, 240 s since the last completed
-        // write) stays inside its bound, as it did when the ping sat before the
-        // hold.
+        // and the fence update flushed by the wait below are the completed writes
+        // before the 239.5 s advance, so the wedge watchdog (`Progress` /
+        // `WEDGE_DEAD`, 240 s since the last completed write) stays inside its
+        // bound, as it did when the ping sat before the hold.
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
@@ -18791,7 +18798,11 @@ mod tests {
         // before the deadline releases the refused encode.
         fleet.emit(a_chat_update(&seat, a_said_row("after-timeout-encode", "fence")));
         fleet.emit(a_chat_update(&other, a_said_row("other-fence", "fence")));
-        until(
+        // **The fence frame rides the update batch, whose deadline is taken
+        // from the std clock** (`Batch::due`, armed as `sleep_until`), so the
+        // wait drives the paused clock past it instead of relying on the
+        // 1 s virtual lead: real setup time can outrun that lead under load.
+        advance_until(
             || {
                 written.lock().expect("the frame log").iter().any(|frame| matches!(
                     frame,
@@ -18813,7 +18824,7 @@ mod tests {
             "the frame emitted while the encode was parked is held in its capture",
         );
         // Past the push's deadline the join is abandoned for a visible error;
-        // the watchdog is still short of its bound after the ping's stamp.
+        // the watchdog is still short of its bound after the fence flush's stamp.
         advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
         until(
             || {
@@ -26058,13 +26069,16 @@ mod tests {
     }
 
     /// Advance the paused clock in bounded hops until `condition` holds, or
-    /// fail the test with `why`. **A coalesce deadline is taken from the std
-    /// clock**, so its distance from the paused clock depends on how much real
-    /// time the test already spent; one hop may land short of it, so the hop
-    /// repeats while the condition is still false.
+    /// fail the test with `why`. **A deadline taken from the std clock** - a
+    /// record patch's coalesce deadline, or the update batch's flush deadline
+    /// (`Batch::due`, armed as `sleep_until`) - has a distance from the paused
+    /// clock that depends on how much real time the test already spent; one hop
+    /// may land short of it, so the hop repeats while the condition is still
+    /// false.
     async fn advance_until(condition: impl Fn() -> bool, why: &str) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !condition() {
+            assert!(std::time::Instant::now() < deadline, "{why}");
             advance_and_settle(PATCH_COALESCE + Duration::from_millis(150)).await;
             for _ in 0..50 {
                 if condition() {
@@ -26072,7 +26086,6 @@ mod tests {
                 }
                 tokio::task::yield_now().await;
             }
-            assert!(std::time::Instant::now() < deadline, "{why}");
         }
     }
 
