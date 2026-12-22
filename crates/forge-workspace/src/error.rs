@@ -95,10 +95,40 @@ pub enum WorkspaceError {
     GatewayRotationInvalid { path: PathBuf, key: &'static str },
 
     #[error(
-        "models \"{model}\" in forge.toml at {} sets auto_compact_window = {value}, which is not usable; it must name a positive window in tokens, so remove the key to leave the CLI's own resolution in place",
+        "models \"{model}\" in forge.toml at {} sets auto_compact_window = {value}, which is not usable; it must name a positive window in tokens, so remove the key to leave the engine's own resolution in place",
         path.display()
     )]
     ModelAutoCompactWindowInvalid { path: PathBuf, model: String, value: i64 },
+
+    #[error(
+        "models \"{model}\" in forge.toml at {} sets max_output_tokens = {value}, which is not usable; it must name a positive output-token ceiling, so remove the key to leave the engine's default in place",
+        path.display()
+    )]
+    ModelMaxOutputTokensInvalid { path: PathBuf, model: String, value: i64 },
+
+    #[error(
+        "models \"{model}\" in forge.toml at {} sets max_context_tokens = {value}, which is not usable; it must name a positive context window in tokens, so remove the key to leave the engine's default in place",
+        path.display()
+    )]
+    ModelMaxContextTokensInvalid { path: PathBuf, model: String, value: i64 },
+
+    #[error(
+        "models \"{model}\" in forge.toml at {} sets max_thinking_tokens = {value}, which is not usable; it must name a positive thinking budget in tokens, so remove the key to leave thinking at the engine's default",
+        path.display()
+    )]
+    ModelMaxThinkingTokensInvalid { path: PathBuf, model: String, value: i64 },
+
+    #[error(
+        "models \"{model}\" in forge.toml at {} sets effort = \"{value}\", which is not usable; it must name one of low, medium, high, xhigh or max (extra_high is accepted as an alias for xhigh), so remove the key to leave the launch settings' effortLevel (default max) in place",
+        path.display()
+    )]
+    ModelEffortInvalid { path: PathBuf, model: String, value: String },
+
+    #[error(
+        "models \"{model}\" in forge.toml at {} sets both max_thinking_tokens and disable_thinking = true, which contradict each other; remove one of the two keys",
+        path.display()
+    )]
+    ModelThinkingConflict { path: PathBuf, model: String },
 
     #[error(
         "the handoff table at {scope} in forge.toml at {} sets at_percent = {value}, which is not usable; it must name a share of the context window between 1 and 100, so remove the key for the {}% default",

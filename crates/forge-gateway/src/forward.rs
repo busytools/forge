@@ -3599,10 +3599,9 @@ mod tests {
         }]);
     }
 
-    /// The forward leg reads a native account's credential from the
-    /// variable the stamp put its dummy in - the same rule the stamper
-    /// and the loader call, so the reader cannot drift to the other
-    /// variable and 503 every turn.
+    /// The forward leg reads a native account's real credential from
+    /// the account's own variable (credential_variable_for); the child's
+    /// dummy in ANTHROPIC_AUTH_TOKEN is replaced with it upstream.
     #[tokio::test]
     async fn the_forward_leg_reads_a_native_accounts_credential_variable() {
         let harness = harness(Duration::ZERO).await;

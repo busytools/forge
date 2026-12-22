@@ -203,7 +203,7 @@ An array of tables. At least one is required, or the load fails with
 | --------------- | --------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `display_name`  | string          | yes      |         | Must be unique. This is the name orgs reference.                                                                                                                                                                                                                                                                                                                                                                         |
 | `provider`      | string          | yes      |         | One of `"anthropic"`, `"codex"`, `"openrouter"`, `"zai"`. Decides how the account is probed and how its usage reads.                                                                                                                                                                                                                                                                                                     |
-| `token`         | string          | yes      |         | The credential the gateway forwards, mapped onto the provider's own variable at spawn. Trimmed once at load.                                                                                                                                                                                                                                                                                                             |
+| `token`         | string          | yes      |         | The account credential. The flat token is mapped at load into the account's resolved env map under the provider's own variable (`CLAUDE_CODE_OAUTH_TOKEN` for `"anthropic"` accounts, whether or not they set `base_url`; `ANTHROPIC_AUTH_TOKEN` for `"codex"`, `"openrouter"` and `"zai"` accounts); the gateway forward leg reads it from that env map per request; the child receives only the dummy credential (`forge-gateway-unused`, the placeholder the gateway replaces upstream) in `ANTHROPIC_AUTH_TOKEN` plus the forced-empty API key and OAuth variable (see [Environment layering](#environment-layering)). Trimmed once at load.                                                                                                                                                                                                                                                                                                             |
 | `base_url`      | string          | no       |         | The upstream base. Required for `"codex"`, `"openrouter"` and `"zai"`, and validated per provider. An `"anthropic"` account may omit it - the gateway constant is its upstream - or set it to reach an Anthropic-compatible endpoint.                                                                                                                                                                                      |
 | `models`        | list of strings | yes      |         | The canonical model names the account serves. Selection and the route's model gate match against this list; an empty list fails the load (`AccountModelsRequired`).                                                                                                                                                                                                                                                      |
 | `model_slugs`   | table           | no       | `{}`    | Canonical name -> upstream spelling, only where they differ. Every slug key must be in `models`, or the load fails (`AccountSlugUndeclared`).                                                                                                                                                                                                                                                                            |
@@ -305,19 +305,30 @@ CLAUDE_CODE_AUTO_COMPACT_WINDOW = "950000"
 
 ## `[models."<name>"]`
 
-Optional per-model tables, keyed by a model name. Each key is read by its
-own lookup: `auto_compact_window` is read by the exact spelling a
-project's `model` pins, so one entry serves every project pinned to that
-model, and an entry setting it that no project pins warns at boot because
-nothing reads that key; the `provider` block is read by the model
-spelling in the request body first, then by the account's declared model
-name that spelling resolves to. When non-empty tables exist under both,
+Optional per-model tables, keyed by a model name. The six spawn
+parameters are `auto_compact_window`, `max_output_tokens`,
+`max_context_tokens`, `effort`, `max_thinking_tokens` and
+`disable_thinking`; each is read by the exact spelling a project's
+`model` pins, so one entry serves every project pinned to that model, and
+an entry that sets any of these keys under a model no project pins warns
+at boot (`model_parameters_unpinned`) because nothing reads them; the
+`provider` block is read by the model spelling in the request body first,
+then by the account's declared model name that spelling resolves to. When
+non-empty tables exist under both,
 the body's spelling wins; an empty body-spelling table does not shadow
 the declared-name block. The block applies only when the serving account declares
-the model, directly or through an alias. An absent `auto_compact_window`
-changes nothing: no parameter is stamped and the `claude` CLI's own
-resolution stands. An absent `provider` block sends no `provider` object.
-The two keys are independent: a provider-only entry is read, and a window
+the model, directly or through an alias. The token and thinking
+parameters stamp nothing when absent, so the engine's own resolution
+stands. Forge builds a session's launch settings from
+`<config_dir>/settings.json` (where forge reads `effortLevel` and
+`alwaysThinkingEnabled`), `<cwd>/.claude/settings.local.json` and
+`$HOME/.claude.json`. `effort` is the exception: when the table leaves
+`effort` unset, forge passes the engine an `--effort` flag carrying the
+launch settings' `effortLevel` from `<config_dir>/settings.json` (default
+`max`); an env layer naming `CLAUDE_CODE_EFFORT_LEVEL` is preferred by the
+engine over that flag. An absent `provider` block sends no `provider`
+object.
+The keys are independent: a provider-only entry is read, and a parameter
 without a block still stamps. A `provider` block no org-listed OpenRouter
 account declares or aliases also warns at boot (`provider_block_unread`),
 because no forward would read it: only an account an org names can bind
@@ -326,12 +337,21 @@ nothing, so it warns nothing.
 
 | Key                   | Type    | Required | Default | Notes                                                                     |
 | --------------------- | ------- | -------- | ------- | ------------------------------------------------------------------------- |
-| `auto_compact_window` | integer | no       | unset   | The window, in tokens, the CLI's auto-compaction triggers against.        |
+| `auto_compact_window` | integer | no       | unset   | The window, in tokens, the engine's auto-compaction triggers against. Stamped as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. |
+| `max_output_tokens` | integer | no | unset | The output-token ceiling, stamped as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. |
+| `max_context_tokens` | integer | no | unset | The context window in tokens, stamped as `CLAUDE_CODE_MAX_CONTEXT_TOKENS`. |
+| `effort` | string | no | unset | One of `low`, `medium`, `high`, `xhigh`, `max`, stamped as `CLAUDE_CODE_EFFORT_LEVEL`. The hand-written `forge.toml` also accepts `extra_high` as a load-only alias that normalizes to `xhigh`; `settings__set` offers the five canonical levels only. |
+| `max_thinking_tokens` | integer | no | unset | A positive thinking budget in tokens, stamped as `MAX_THINKING_TOKENS`; turns thinking on. Refused together with `disable_thinking = true`. |
+| `disable_thinking` | boolean | no | unset | `true` stamps `CLAUDE_CODE_DISABLE_THINKING=1`; `false` or absent stamps nothing. |
 | `provider`            | table   | no       | unset   | Written as `[models."<name>".provider]`. The model's OpenRouter provider-routing block, sent only on `"openrouter"` accounts. Its keys are listed under [Provider routing](#provider-routing). |
 
 ```toml
 [models."deepseek-v4.1-flash"]
 auto_compact_window = 983040
+max_output_tokens = 32000
+max_context_tokens = 1048576
+effort = "high"
+max_thinking_tokens = 16000
 
 [models."deepseek-v4.1-flash".provider]
 quantizations = ["fp8"]
@@ -354,11 +374,60 @@ headroom (a 983040 window for a 1,048,576-token model) is measured to fit
 with room over. An env layer that names
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` itself replaces the table's value.
 
+The remaining keys stamp their own variables: `max_output_tokens` as
+`CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `max_context_tokens` as
+`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, `effort` as `CLAUDE_CODE_EFFORT_LEVEL`,
+`max_thinking_tokens` as `MAX_THINKING_TOKENS`, and `disable_thinking =
+true` as `CLAUDE_CODE_DISABLE_THINKING=1`. They are stamped at a session's
+spawn for the project's model, and among the six `[models]` variables an
+env layer (`[env]`, `[accounts.env]` or the project's `env`) naming a
+variable replaces the table's value, as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+does; the gateway's five carve-out keys (`ANTHROPIC_BASE_URL`,
+`CLAUDE_CODE_API_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+`CLAUDE_CODE_OAUTH_TOKEN`) override every layer, and the
+project's `model` stamps `CLAUDE_CODE_SUBAGENT_MODEL` over any env layer, so
+an env layer naming that variable is overwritten. Nothing is stamped for a token or
+thinking key the table leaves unset, so the engine's own default stands.
+`disable_thinking = false` stamps nothing because the variable is truthy
+for `1`, `true`, `yes` and `on`, so absence and `false` both leave
+`CLAUDE_CODE_DISABLE_THINKING` unstamped; the boolean exists to write the
+not-disabled state explicitly beside `max_thinking_tokens` without
+tripping the conflict rule below, and an env layer naming
+`CLAUDE_CODE_DISABLE_THINKING` still wins. Thinking is off by default on
+the `forge` engine (the built-in `claude-headless` port):
+`max_thinking_tokens` is what turns it on (a budget), and
+`alwaysThinkingEnabled` in `<config_dir>/settings.json` has no effect
+there; the `cli` engine keeps the `claude` CLI's own behaviour. Effort is
+the exception: when the table leaves `effort` unset, forge passes the
+engine an `--effort` flag carrying the launch settings' `effortLevel` from
+`<config_dir>/settings.json` (default `max`); an env layer naming
+`CLAUDE_CODE_EFFORT_LEVEL` is preferred by the engine over that flag.
+A running session's `/new` or `/resume` re-spawns on the same seat and
+keeps its spawn env; close the session and start it again for an edit to
+apply.
+
 A value that is not a positive integer fails the load:
 `models "name" in forge.toml ... sets auto_compact_window = 0, which is
-not usable; it must name a positive window in tokens`. Unknown keys
-inside a `[models."<name>"]` table are rejected, so a mistyped key fails
-the load instead of quietly applying nothing.
+not usable; it must name a positive window in tokens, so remove the key to
+leave the engine's own resolution in place`.
+`max_output_tokens`, `max_context_tokens` and `max_thinking_tokens` carry
+their own messages: `models "name" in forge.toml ... sets max_output_tokens
+= 0, which is not usable; it must name a positive output-token ceiling, so
+remove the key to leave the engine's default in place`; `... sets
+max_context_tokens = 0, which is not usable; it must name a positive
+context window in tokens, so remove the key to leave the engine's default
+in place`; `... sets max_thinking_tokens = 0, which is not usable; it must
+name a positive thinking budget in tokens, so remove the key to leave
+thinking at the engine's default`. An `effort` outside the accepted levels fails the load:
+`models "name" in forge.toml ... sets effort = "brisk", which is not
+usable; it must name one of low, medium, high, xhigh or max (extra_high is
+accepted as an alias for xhigh), so remove the key to leave the launch
+settings' effortLevel (default max) in place`. Setting `disable_thinking = true`
+together with `max_thinking_tokens` fails: `models "name" in forge.toml ...
+sets both max_thinking_tokens and disable_thinking = true, which contradict
+each other; remove one of the two keys`. Unknown keys inside a
+`[models."<name>"]` table are rejected, so a mistyped key fails the load
+instead of quietly applying nothing.
 
 ### Provider routing
 
@@ -468,7 +537,7 @@ quietly applying nothing.
 | `env_file`        | string  | none    | Path to a `KEY=value` file whose entries join this project's env.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `max_threads`     | integer | `2`     | Cap on this project's concurrently live dynamic threads. The count is per project: threads live in other projects neither consume this project's budget nor raise its cap. A thread between heal attempts still holds its slot until its heal gives up. A spawn over the cap errors instead of queuing; despawning a thread frees its slot. Threads restored by the boot or orchestrator-reconnect respawn of persisted rows are exempt, but still count toward the cap once live. `0` disables dynamic spawns for the project. |
 | `permission_mode` | string  | `auto`  | Stamps the CLI's permission mode onto every session this project spawns, overriding the session default. Absent means `auto`, not the session default, so a project's sessions run one mode however its org's accounts rotate.                                                                                                                                                                                                                                                                                                                                                 |
-| `model`           | string  |         | The project's model. Fills the CLI's model slots at spawn (`ANTHROPIC_DEFAULT_HAIKU_MODEL`, `_OPUS_MODEL`, `_SONNET_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL` all carry it) and is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every slot and 503 each session's first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. |
+| `model` | string | | The project's model. Forge passes it to the engine as the session model and fills `CLAUDE_CODE_SUBAGENT_MODEL` at spawn over any env layer; it is the session default a `/model` change overrides. Must be declared by at least one account in the org, or the load fails - a model no account serves would otherwise stamp every session's model and 503 its first request. Required: the walk that picks a session's account matches on the model an account serves, so a project without one is refused at spawn. |
 | `document_roots`  | array   | `[]`    | Extra roots the document read accepts beyond the session's own tree and the seat's documents root (the root remembered from its launch stamp, the directory its session prompt named, else the project's live derived documents directory `<config_dir>/projects/<project key>/documents` when the config directory is absolute; a relative `$CLAUDE_CONFIG_DIR` yields no derived documents directory), so a project's documents can live outside its repo (a vault, a shared spec directory). Each entry is an absolute path, `~` or a `~/` path; a relative one fails the load. |
 | `handoff`         | table   | none    | Written as `[orgs.projects.handoff]` under its own entry. Sets this project's handoff trigger; every key is optional and falls back to the top-level `[handoff]` section above. |
 | `browser_profile` | string  | the org's | The browser profile's name inside this project's org: a project setting `work` under `Busytools` drives `Busytools/work`. Absent keeps the org's, and a bad name fails the load naming the key and the value. |
@@ -602,11 +671,20 @@ projects and merging sooner would leak one project's keys into every
 other project on that account.
 
 One carve-out applies to project spawns: after those layers compose,
-the gateway re-stamps four keys over the result - `ANTHROPIC_BASE_URL`
+the gateway re-stamps five keys over the result - `ANTHROPIC_BASE_URL`
 (the listener with the session's routing segments), the
-`CLAUDE_CODE_API_BASE_URL` slot, the account's credential variable, and
-`ANTHROPIC_API_KEY` (forced empty) - so no layer can point a child away
-from the listener while it holds only the dummy credential.
+`CLAUDE_CODE_API_BASE_URL` slot, `ANTHROPIC_AUTH_TOKEN` (the dummy
+credential, for every provider: the account's real credential stays in
+the account's resolved env map the forward leg reads - `ANTHROPIC_AUTH_TOKEN` for
+`"codex"`, `"openrouter"` and `"zai"` accounts, `CLAUDE_CODE_OAUTH_TOKEN`
+for `"anthropic"` accounts whether or not they set `base_url` - and the
+child's env receives only the dummy in `ANTHROPIC_AUTH_TOKEN`, with the
+resolved env map's copy of that variable dropped from the child's env and
+replaced by the dummy), `ANTHROPIC_API_KEY` (forced
+empty), and `CLAUDE_CODE_OAUTH_TOKEN`
+(forced empty so an inherited value from the server environment cannot
+reach the child) - so no layer can point a child away from the listener
+while it holds only the dummy credential.
 
 One key is reserved by forge: `CLAUDE_CONFIG_DIR`. Setting it in any
 env layer overrides forge's own stamp. The value still applies, since
@@ -622,7 +700,7 @@ nor the pool the usage probe and the forward leg read: the flat keys
 own them. Setting `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` at the
 _project_ layer instead desynchronises forge's own accounting, because
 the usage probe, plan detection and the account pool all read the
-account map.
+account's resolved env map.
 
 An `"anthropic"` account's flat `token` - minted by
 `claude setup-token` - is its credential. The usage endpoint
@@ -1630,7 +1708,8 @@ Each key carries one of three classes, and `settings__index` reports the same
 class the reload does:
 
 - **live** - read on the key's next use.
-- **next session** - read when a session or a connection opens.
+- **next session** - read when a session or a connection opens; a running
+  session's `/new` or `/resume` keeps its spawn env.
 - **restart** - built once at boot; an edit needs a restart.
 
 The catalogue in `crates/forge-workspace/src/settings.rs` is the one source
@@ -1647,7 +1726,7 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: sessions bound to it keep working, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. |
 | `[[accounts]]` - `env` | Next session. Folded into each account's env at load, so the next spawn carries it; a running child keeps its own environment. |
 | `[env]` | Next session. Folded into each account's env at load, so the next spawn carries it. |
-| `[models."<name>"] auto_compact_window` | Next session. The next spawn stamps the new parameters. |
+| `[models."<name>"]` `auto_compact_window`, `max_output_tokens`, `max_context_tokens`, `effort`, `max_thinking_tokens`, `disable_thinking` | Next session. Read on a new spawn, which stamps the new parameters; a running session's `/new` or `/resume` re-spawns on the same seat and keeps its spawn env, so close the session and start it again to pick up an edit. |
 | `[models."<name>"] provider` | Live. The gateway's forward leg reads the block on its next request. |
 | `[handoff]`, `[orgs.projects.handoff]` | Live. The next handoff reads it. |
 | `[systemone]` | Next session. A session's MCP facade captures the client when it spawns, so a session already running keeps the tools it had. |

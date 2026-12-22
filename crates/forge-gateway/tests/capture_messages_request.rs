@@ -247,7 +247,7 @@ async fn capture_a_real_messages_request_body() {
         .arg("Reply with the single word OK.")
         .env("CLAUDE_CONFIG_DIR", config_dir.path())
         .env("ANTHROPIC_BASE_URL", format!("{base}/Capture/forge/capture-1"))
-        .env("CLAUDE_CODE_OAUTH_TOKEN", "forge-gateway-unused")
+        .env("ANTHROPIC_AUTH_TOKEN", "forge-gateway-unused")
         .env("ANTHROPIC_API_KEY", "")
         // A throwaway config dir does not keep the user's global CLAUDE.md
         // out of the body: the CLI reads that from the real home regardless

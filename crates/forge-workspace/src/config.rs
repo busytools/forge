@@ -107,8 +107,13 @@ struct ForgeToml {
     #[serde(default)]
     accounts: Vec<AccountEntry>,
     /// Optional `[models."<name>"]` tables - parameters a model name
-    /// carries to every spawn. Absent means no model parameters are
-    /// stamped and the CLI's own resolution stands.
+    /// carries to every spawn. An absent `[models]` table stamps no
+    /// `[models]` env key: effort still comes from the launch settings'
+    /// `effortLevel` (forge passes it as `--effort`, default `max`), and a
+    /// `CLAUDE_CODE_EFFORT_LEVEL` in the child env (from an env layer or
+    /// `[models].effort`) is preferred by the engine over that flag;
+    /// thinking is off on the forge engine unless `max_thinking_tokens` is
+    /// set.
     #[serde(default)]
     models: HashMap<String, ModelSettings>,
     /// Optional `[handoff]` section - when forge replaces a session with a
@@ -669,10 +674,9 @@ struct ProjectEntry {
     /// self-contained.
     #[serde(default)]
     connector: Option<ConnectorKind>,
-    /// The project's model: fills the CLI's model slots at spawn
-    /// (`ANTHROPIC_DEFAULT_*_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
-    /// `CLAUDE_CODE_SUBAGENT_MODEL`). Required to be declared by at
-    /// least one account in the org.
+    /// The project's model: reaches the session as the launch settings'
+    /// `model` and fills `CLAUDE_CODE_SUBAGENT_MODEL` at spawn. Required to
+    /// be declared by at least one account in the org.
     #[serde(default)]
     model: Option<String>,
     /// CLI permission mode stamped onto every session this project
@@ -822,14 +826,33 @@ pub(crate) const DEFAULT_MAX_THREADS_PER_PROJECT: usize = 2;
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ModelSettings {
-    /// The window, in tokens, the CLI's auto-compaction triggers against,
-    /// stamped onto the child as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. It is
-    /// set below the model's context so the compact request has room to
-    /// fit - compaction fires near a window's top, and the request itself
-    /// needs headroom beyond that. Absent leaves the CLI's own resolution
-    /// in place.
+    /// The window, in tokens, the engine's auto-compaction triggers
+    /// against, stamped onto the child as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+    /// It is set below the model's context so the compact request has room
+    /// to fit - compaction fires near a window's top, and the request
+    /// itself needs headroom beyond that. Absent leaves the engine's own
+    /// resolution in place.
     #[serde(default)]
     pub auto_compact_window: Option<i64>,
+    /// The output-token ceiling, stamped as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`.
+    #[serde(default)]
+    pub max_output_tokens: Option<i64>,
+    /// The context window in tokens, stamped as `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+    #[serde(default)]
+    pub max_context_tokens: Option<i64>,
+    /// The effort level (low, medium, high, xhigh, max), stamped as
+    /// `CLAUDE_CODE_EFFORT_LEVEL`. The load also accepts `extra_high` as an
+    /// alias for `xhigh`, normalized at the spawn stamp.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The thinking budget in tokens, stamped as `MAX_THINKING_TOKENS`; a
+    /// positive budget turns thinking on. Refused with `disable_thinking = true`.
+    #[serde(default)]
+    pub max_thinking_tokens: Option<i64>,
+    /// `true` stamps `CLAUDE_CODE_DISABLE_THINKING=1`; `false` or absent
+    /// stamps nothing.
+    #[serde(default)]
+    pub disable_thinking: Option<bool>,
     /// The model's OpenRouter provider-routing block, spliced into every
     /// request that names it on an OpenRouter account. Absent leaves the
     /// request without a `provider` object.
@@ -1171,10 +1194,10 @@ pub(crate) struct LoadedProject {
     /// Cached fallback list from the project's org, alongside
     /// `accounts`. Absent key -> empty.
     pub fallback_accounts: Vec<String>,
-    /// The project's model: fills the CLI's model slots at spawn
-    /// (`ANTHROPIC_DEFAULT_*_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
-    /// `CLAUDE_CODE_SUBAGENT_MODEL`) and is the model the walk matches
-    /// accounts on. A project that declares none cannot spawn.
+    /// The project's model: reaches the session as the launch settings'
+    /// `model` and fills `CLAUDE_CODE_SUBAGENT_MODEL` at spawn, and is the
+    /// model the walk matches accounts on. A project that declares none
+    /// cannot spawn.
     pub model: Option<String>,
     /// Per-project environment from the entry's env table, layered
     /// over the account's env at spawn. An `ANTHROPIC_BASE_URL` or
@@ -1633,8 +1656,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         let mut env = global_env.clone();
         env.extend(entry.env);
         // The flat credential: mapped onto the provider's own variable
-        // below, which is what the probe, the gateway forward and the
-        // child stamp all read.
+        // below, which is what the probe and the gateway forward read.
         let token = match entry.token.as_deref().map(str::trim) {
             Some(t) if !t.is_empty() => t.to_owned(),
             _ => {
@@ -1724,7 +1746,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         // windows. The probe skip keys on the declared base_url alone;
         // whether the endpoint serves the unified headers is not measured.
         // Map the flat keys onto the provider's variables - what the
-        // probe, the gateway forward and the child stamp all read.
+        // probe and the gateway forward read.
         if let Some(base_url) = &base_url {
             env.insert("ANTHROPIC_BASE_URL".to_owned(), base_url.clone());
         }
@@ -2008,9 +2030,10 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         None => None,
     };
 
-    // `auto_compact_window` is read by the exact spelling a project's
-    // `model` pins - not by what accounts declare - so an entry setting it
-    // under a name no project pins is a statement nothing will act on. A
+    // The [models] spawn parameters are read by the exact spelling a
+    // project's `model` pins - not by what accounts declare - so an entry
+    // setting any of them under a name no project pins is a statement
+    // nothing will act on. A
     // `provider` block is read by an OpenRouter account serving the name
     // instead, so a provider-only entry is read even with no pin. Warned
     // rather than refused: a project may pin the model on a later edit,
@@ -2025,13 +2048,19 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
     let pinned: std::collections::HashSet<&str> =
         projects.iter().filter_map(|project| project.model.as_deref()).collect();
     for (model, parameters) in &parsed.models {
-        if parameters.auto_compact_window.is_some() && !pinned.contains(model.as_str()) {
+        let stamped_knobs_set = parameters.auto_compact_window.is_some()
+            || parameters.max_output_tokens.is_some()
+            || parameters.max_context_tokens.is_some()
+            || parameters.effort.is_some()
+            || parameters.max_thinking_tokens.is_some()
+            || parameters.disable_thinking.is_some();
+        if stamped_knobs_set && !pinned.contains(model.as_str()) {
             tracing::warn!(
                 target: "forge_workspace::config",
                 event_name = "model_parameters_unpinned",
                 model = %model,
-                "the [models] table sets auto_compact_window for a model no project pins; \
-                 only a project's pin reads that key",
+                "the [models] table sets parameters for a model no project pins; \
+                 only a project's pin reads them",
             );
         }
         if parameters.provider.as_ref().is_some_and(|block| !block.is_empty())
@@ -2061,6 +2090,45 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 model: model.clone(),
                 value: window,
             });
+        }
+        if let Some(value) = parameters.max_output_tokens
+            && value <= 0
+        {
+            return Err(WorkspaceError::ModelMaxOutputTokensInvalid {
+                path,
+                model: model.clone(),
+                value,
+            });
+        }
+        if let Some(value) = parameters.max_context_tokens
+            && value <= 0
+        {
+            return Err(WorkspaceError::ModelMaxContextTokensInvalid {
+                path,
+                model: model.clone(),
+                value,
+            });
+        }
+        if let Some(value) = parameters.max_thinking_tokens
+            && value <= 0
+        {
+            return Err(WorkspaceError::ModelMaxThinkingTokensInvalid {
+                path,
+                model: model.clone(),
+                value,
+            });
+        }
+        if let Some(effort) = parameters.effort.as_deref()
+            && forge_primitives::EffortLevel::from_stored(effort).is_none()
+        {
+            return Err(WorkspaceError::ModelEffortInvalid {
+                path,
+                model: model.clone(),
+                value: effort.to_owned(),
+            });
+        }
+        if parameters.disable_thinking == Some(true) && parameters.max_thinking_tokens.is_some() {
+            return Err(WorkspaceError::ModelThinkingConflict { path, model: model.clone() });
         }
     }
 
@@ -5289,7 +5357,7 @@ path = "~/Projects/forge"
 
     /// The `[models."<name>"]` table parses by the spelling a project's
     /// `model` pins and reaches the loaded config; an absent table leaves
-    /// the map empty, so every spawn stays on the CLI's own resolution.
+    /// the map empty, so every spawn stays on the engine's own resolution.
     #[test]
     fn parses_the_models_table_by_name() {
         let dir = tempdir().expect("tempdir");
@@ -5344,7 +5412,7 @@ provider = "anthropic"
 
     /// A window that is not positive is refused by name, pointing at the
     /// model whose entry carries it: a zero or negative window would leave
-    /// the CLI compacting on every turn.
+    /// the engine compacting on every turn.
     #[test]
     fn a_non_positive_auto_compact_window_errors() {
         let dir = tempdir().expect("tempdir");
@@ -5384,6 +5452,152 @@ auto_compact_window = 0
                 && message.contains("positive window in tokens"),
             "and says what to fix, got: {message}",
         );
+    }
+
+    /// A `forge.toml` whose `[models]` table holds `table` for
+    /// `deepseek-v4.1-flash`, so the load validation tests can vary one key.
+    fn model_table_config(table: &str) -> String {
+        format!(
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["deepseek-v4.1-flash"]
+provider = "anthropic"
+
+[models."deepseek-v4.1-flash"]
+{table}
+"#
+        )
+    }
+
+    /// Every token-budget key is refused at zero and at a negative value,
+    /// naming the model, the key and the value: a non-positive ceiling is
+    /// never usable.
+    #[test]
+    fn non_positive_model_token_keys_error() {
+        let cases = [
+            ("max_output_tokens", 0),
+            ("max_output_tokens", -1),
+            ("max_context_tokens", 0),
+            ("max_context_tokens", -1),
+            ("max_thinking_tokens", 0),
+            ("max_thinking_tokens", -1),
+        ];
+        for (key, value) in cases {
+            let dir = tempdir().expect("tempdir");
+            write_config(dir.path(), &model_table_config(&format!("{key} = {value}")));
+            let err = load_from_dir(dir.path()).expect_err("a non-positive token key should error");
+            let message = err.to_string();
+            let named = match &err {
+                WorkspaceError::ModelMaxOutputTokensInvalid { model, value: found, .. } => {
+                    key == "max_output_tokens" && model == "deepseek-v4.1-flash" && *found == value
+                }
+                WorkspaceError::ModelMaxContextTokensInvalid { model, value: found, .. } => {
+                    key == "max_context_tokens" && model == "deepseek-v4.1-flash" && *found == value
+                }
+                WorkspaceError::ModelMaxThinkingTokensInvalid { model, value: found, .. } => {
+                    key == "max_thinking_tokens"
+                        && model == "deepseek-v4.1-flash"
+                        && *found == value
+                }
+                _ => false,
+            };
+            assert!(
+                named,
+                "the refusal names the model, key and value for {key} = {value}, got: {message}",
+            );
+            assert!(
+                message.contains(key)
+                    && message.contains(&value.to_string())
+                    && message.contains("positive"),
+                "and says what to fix for {key} = {value}, got: {message}",
+            );
+        }
+    }
+
+    /// An effort outside the accepted levels is refused naming the model,
+    /// key, value and accepted set.
+    #[test]
+    fn an_unknown_model_effort_errors() {
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), &model_table_config("effort = \"brisk\""));
+        let err = load_from_dir(dir.path()).expect_err("an unknown effort should error");
+        let message = err.to_string();
+        assert!(
+            matches!(
+                err,
+                WorkspaceError::ModelEffortInvalid { ref model, ref value, .. }
+                    if model == "deepseek-v4.1-flash" && value == "brisk"
+            ),
+            "the refusal names the model and value, got: {message}",
+        );
+        assert!(
+            message.contains("effort")
+                && message.contains("brisk")
+                && message.contains("low, medium, high, xhigh or max"),
+            "and names the key, value and accepted levels, got: {message}",
+        );
+    }
+
+    /// `disable_thinking = true` beside a thinking budget is refused, naming
+    /// the model and both keys.
+    #[test]
+    fn a_thinking_disable_conflict_errors() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            &model_table_config("max_thinking_tokens = 100\ndisable_thinking = true"),
+        );
+        let err = load_from_dir(dir.path()).expect_err("the conflict should error");
+        let message = err.to_string();
+        assert!(
+            matches!(
+                err,
+                WorkspaceError::ModelThinkingConflict { ref model, .. }
+                    if model == "deepseek-v4.1-flash"
+            ),
+            "the refusal names the model, got: {message}",
+        );
+        assert!(
+            message.contains("max_thinking_tokens") && message.contains("disable_thinking"),
+            "and names both keys, got: {message}",
+        );
+    }
+
+    /// Valid `[models]` parameters parse into `ModelSettings`; `effort` keeps
+    /// the raw string (`extra_high` normalizes only at the spawn stamp).
+    #[test]
+    fn model_parameters_parse_into_settings() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            &model_table_config(
+                "max_output_tokens = 32000\n\
+                 max_context_tokens = 200000\n\
+                 effort = \"extra_high\"\n\
+                 max_thinking_tokens = 16000\n\
+                 disable_thinking = false",
+            ),
+        );
+        let config = load_from_dir(dir.path()).expect("the parameters load");
+        let parameters = &config.models["deepseek-v4.1-flash"];
+        assert_eq!(parameters.max_output_tokens, Some(32_000));
+        assert_eq!(parameters.max_context_tokens, Some(200_000));
+        assert_eq!(
+            parameters.effort,
+            Some("extra_high".to_owned()),
+            "the raw string is stored; the spawn stamp normalizes it to xhigh",
+        );
+        assert_eq!(parameters.max_thinking_tokens, Some(16_000));
+        assert_eq!(parameters.disable_thinking, Some(false));
     }
 
     /// A model's `provider` block accepts all five keys, reaches the
@@ -5760,6 +5974,31 @@ provider = "anthropic"
             (
                 "a [models] entry for a model nobody pins",
                 "\n[models.\"nobody-pins-this\"]\nauto_compact_window = 100\n",
+                "model_parameters_unpinned",
+            ),
+            (
+                "a [models] entry for a model nobody pins setting a new token key",
+                "\n[models.\"nobody-pins-this\"]\nmax_output_tokens = 100\n",
+                "model_parameters_unpinned",
+            ),
+            (
+                "a [models] entry for a model nobody pins setting disable_thinking = false",
+                "\n[models.\"nobody-pins-this\"]\ndisable_thinking = false\n",
+                "model_parameters_unpinned",
+            ),
+            (
+                "a [models] entry for a model nobody pins setting max_context_tokens",
+                "\n[models.\"nobody-pins-this\"]\nmax_context_tokens = 100\n",
+                "model_parameters_unpinned",
+            ),
+            (
+                "a [models] entry for a model nobody pins setting effort",
+                "\n[models.\"nobody-pins-this\"]\neffort = \"high\"\n",
+                "model_parameters_unpinned",
+            ),
+            (
+                "a [models] entry for a model nobody pins setting max_thinking_tokens",
+                "\n[models.\"nobody-pins-this\"]\nmax_thinking_tokens = 100\n",
                 "model_parameters_unpinned",
             ),
         ];

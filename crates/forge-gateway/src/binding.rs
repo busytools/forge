@@ -3,10 +3,15 @@
 //!
 //! The child never holds a real credential. Its `ANTHROPIC_BASE_URL`
 //! points at this listener with the three routing segments in the
-//! path, and the credential it does hold is a dummy delivered through
-//! the SAME variable the account's real credential uses - moving a
-//! credential between variables changes which entitlements reach the
-//! backend, not only which header carries it.
+//! path, and the credential it does hold is a dummy delivered in
+//! `ANTHROPIC_AUTH_TOKEN` for every provider. The gateway reads the
+//! real credential from the variable `credential_variable_for` names
+//! for the account's provider and attaches it upstream.
+//!
+//! The child's env always carries the dummy in `ANTHROPIC_AUTH_TOKEN`
+//! and an explicit empty `CLAUDE_CODE_OAUTH_TOKEN` and
+//! `ANTHROPIC_API_KEY`, so an inherited value from the server
+//! environment cannot reach the child.
 
 use std::collections::HashMap;
 
@@ -101,13 +106,16 @@ impl Bindings {
         EnvSet(env)
     }
 
-    /// Re-register `registration` and return ONLY the four
+    /// Re-register `registration` and return ONLY the non-empty
     /// gateway-owned keys for a respawn's launch-settings overrides:
-    /// the base URL naming this listener, the alt base-url slot, the
-    /// dummy in the account's credential variable, and the forced-empty
-    /// API key. The account and project env already live in the bridge
-    /// from the original spawn, so carrying the whole env here would
-    /// let a key declared in both layers revert to its account value.
+    /// the base URL naming this listener, the alt base-url slot, and
+    /// the dummy in `ANTHROPIC_AUTH_TOKEN`. The forced-empty API key and
+    /// the empty OAuth variable are stamped at cold spawn and stay in
+    /// the bridge env map, so their empty values keep overriding any
+    /// inherited environment on respawn too. The account and project
+    /// env already live in the bridge from the original spawn, so
+    /// carrying the whole env here would let a key declared in both
+    /// layers revert to its account value.
     ///
     /// `registration.session` is the segment the respawned child runs
     /// under; `replaced_session` is the one the child it replaces ran
@@ -136,7 +144,10 @@ impl Bindings {
                 registration.account.clone(),
             );
         }
-        stamped_gateway_keys(registration, listener_base).into_iter().collect()
+        stamped_gateway_keys(registration, listener_base)
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .collect()
     }
 
     /// The account bound to the three routing segments, if any.
@@ -176,28 +187,28 @@ impl Bindings {
     }
 }
 
-/// The four gateway-owned keys, stamped fresh for `registration`:
+/// The five gateway-owned keys, stamped fresh for `registration`:
 /// every other env key composes per the documented precedence, these
-/// four are the gateway's alone.
+/// five are the gateway's alone.
 fn stamped_gateway_keys(registration: &Registration, listener_base: &str) -> Vec<(String, String)> {
     let base_url = format!(
         "{}/{}/{}/{}",
         listener_base, registration.org, registration.project, registration.session
     );
-    let credential_variable = credential_variable_for(registration.provider);
     vec![
         (BASE_URL_VARIABLE.to_owned(), base_url.clone()),
         (ALT_BASE_URL_VARIABLE.to_owned(), base_url),
-        (credential_variable.to_owned(), DUMMY_CREDENTIAL.to_owned()),
+        (AUTH_TOKEN_VARIABLE.to_owned(), DUMMY_CREDENTIAL.to_owned()),
         (API_KEY_VARIABLE.to_owned(), String::new()),
+        (OAUTH_VARIABLE.to_owned(), String::new()),
     ]
 }
 
-/// The variable the account's real credential lives in, which is the
-/// variable its dummy has to travel in too. The one home for the rule:
-/// the config load maps the flat token onto it, the stamp puts the
-/// dummy in it, and the forward leg reads the real credential back out
-/// of it.
+/// The variable an account's real credential lives in. The one home
+/// for the rule: the config load maps the flat token onto it, the
+/// forward leg reads the real credential back out of it, and the
+/// settings catalogue reports it. The child's dummy always travels in
+/// `ANTHROPIC_AUTH_TOKEN`, whichever provider the account uses.
 pub fn credential_variable_for(provider: Provider) -> &'static str {
     if provider.uses_base_url() { AUTH_TOKEN_VARIABLE } else { OAUTH_VARIABLE }
 }
@@ -261,7 +272,13 @@ mod tests {
         assert_eq!(
             env.get("ANTHROPIC_AUTH_TOKEN"),
             Some(DUMMY_CREDENTIAL),
-            "the dummy travels in the same variable the real credential uses",
+            "the dummy travels in ANTHROPIC_AUTH_TOKEN",
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_OAUTH_TOKEN"),
+            Some(""),
+            "the OAuth variable is stamped empty for every provider so no inherited value \
+             reaches the child",
         );
         assert!(
             !env_contains_secret(&env, "real-openrouter-key"),
@@ -270,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn an_anthropic_account_gets_its_dummy_in_the_oauth_variable() {
+    fn an_anthropic_account_gets_its_dummy_in_the_auth_token_variable() {
         let bindings = Bindings::default();
         let env = bindings.register(
             &registration(Provider::Anthropic),
@@ -278,9 +295,14 @@ mod tests {
             &anthropic_env(),
         );
         assert_eq!(
-            env.get("CLAUDE_CODE_OAUTH_TOKEN"),
+            env.get("ANTHROPIC_AUTH_TOKEN"),
             Some(DUMMY_CREDENTIAL),
-            "the OAuth variable carries the dummy, not the real setup token",
+            "the child's dummy travels in ANTHROPIC_AUTH_TOKEN for every provider",
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_OAUTH_TOKEN"),
+            Some(""),
+            "the OAuth variable is stamped empty so no inherited value reaches the child",
         );
         assert!(
             !env_contains_secret(&env, "real-oauth-token"),
@@ -289,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn an_anthropic_account_never_passes_a_stray_auth_token_to_the_child() {
+    fn an_anthropic_account_never_passes_a_stray_credential_to_the_child() {
         let bindings = Bindings::default();
         let mut env = anthropic_env();
         env.insert("ANTHROPIC_AUTH_TOKEN".to_owned(), "stray-base-url-key".to_owned());
@@ -297,17 +319,18 @@ mod tests {
             bindings.register(&registration(Provider::Anthropic), "http://127.0.0.1:8787", &env);
         assert_eq!(
             stamped.get("ANTHROPIC_AUTH_TOKEN"),
-            None,
-            "the credential variable the account does not use is removed, not passed through",
-        );
-        assert!(
-            !env_contains_secret(&stamped, "stray-base-url-key"),
-            "a foreign credential never reaches the child",
+            Some(DUMMY_CREDENTIAL),
+            "a stray value in the child's credential variable is replaced by the dummy",
         );
         assert_eq!(
             stamped.get("CLAUDE_CODE_OAUTH_TOKEN"),
-            Some(DUMMY_CREDENTIAL),
-            "the account's own variable still carries the dummy",
+            Some(""),
+            "the OAuth variable is stamped empty so no inherited value reaches the child",
+        );
+        assert!(
+            !env_contains_secret(&stamped, "stray-base-url-key")
+                && !env_contains_secret(&stamped, "real-oauth-token"),
+            "a real credential never reaches the child",
         );
     }
 
@@ -395,6 +418,26 @@ mod tests {
             overrides.get("ANTHROPIC_BASE_URL").map(String::as_str),
             Some("http://127.0.0.1:8787/Busytools/forge/session-2"),
             "the respawned child's base URL names the id it runs under",
+        );
+        assert_eq!(
+            overrides.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some(DUMMY_CREDENTIAL),
+            "the respawned child keeps the dummy in ANTHROPIC_AUTH_TOKEN",
+        );
+        assert_eq!(
+            overrides.get("ANTHROPIC_API_KEY"),
+            None,
+            "the forced-empty API key stays in the bridge env map, not the respawn overrides",
+        );
+        assert_eq!(
+            overrides.get("CLAUDE_CODE_OAUTH_TOKEN"),
+            None,
+            "the empty OAuth variable stays in the bridge env map, not the respawn overrides",
+        );
+        assert_eq!(
+            overrides.len(),
+            3,
+            "only the non-empty gateway-owned keys are respawn overrides",
         );
         assert_eq!(
             bindings.binding_for("Busytools", "forge", "session-2"),
