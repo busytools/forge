@@ -4,8 +4,25 @@ One terminal per seat, in the `forge` server process: the PTY, the screen
 model and the scrollback are the server's, the client draws with xterm.js,
 and bytes cross the socket as their own binary frames. It is hidden by
 default and raised by the strip's **show** or a terminal hand-off's **Open**,
-the browser takeover's sibling. The drawing it is held against is
+the browser takeover's sibling: the shared hand-off bar at the top, the
+terminal under it, and the docked ask deck at the bottom while a hand-off is
+parked. The drawing it is held against is
 [web-terminal.html](./web-terminal.html), beside this page.
+
+**The raised surface wears the shared hand-off shell.** The bar, the deck and
+the dock's card come from `client/src/handoff/` and are shared with the
+browser takeover and the document viewer: the **bar** (`HandoffBar`) is the
+top row - **back to chat**, the kind mark, the title, the shell and its cwd as
+the subtitle while an ask is parked, the state word in its tone, and the
+controls; the **deck** (`HandoffAsk`) is the bottom row while an ask is parked
+- the agent's reason under the `ask` tag, an optional status line, the note
+row with its mic, and the answer row (**Done**, **send feedback** once the
+note has words, and **Not now**), a running take's card (a take is one
+dictation pass) taking the note field's place; the **card** (`HandoffCard`) is the dock's ask card - the kind
+mark, the needs-you tag, the title, the agent's reason, a fixed description of
+what Open does beside that reason, its verbs, and a fold control in its head
+that collapses the card to one bar. `Terminal.svelte` draws the bar and deck
+for the raised surface.
 
 **The terminal belongs to the seat, not the occupant.** It is created lazily
 on first use and carries the seat's own cwd and environment - a thread in a
@@ -38,11 +55,12 @@ typed.
 
 | Region | Shows | Read from |
 |---|---|---|
-| The hand-off's card | `terminal hand-off · terminal N`, the agent's reason, **Open terminal**, **Done** and **Not now** before the surface is up. Once the surface is live the card leaves the actions to its bar | the `terminal_hand_off` ask, and the page's own surface state |
-| The surface's bar | the browser takeover's own bar: **back to chat**, `terminal N · <shell> · <cwd>`, the state line - `the agent is running a command`, `waiting for you`, `another client has the keyboard`, `the agent took the keyboard`, `the shell exited`, `the terminal closed`, `you have control`, `view only`, `opening the terminal`, or the server's sentence when it failed or refused a take - and, while a terminal hand-off is the front ask, its reason, **Done** and **Not now**; and **take control** / **release control** whenever the surface is live, a parked hand-off included (`taking control...` / `releasing...` while the server answers, and the server's refusal in the state line beside the door). **No other door**: back to chat is the close, and the screen is read through the terminal's own accessibility tree | the terminals state push, the record's `terminal`, the page's own surface state and the parked ask |
+| The hand-off's card | one shared hand-off card: the terminal mark, `terminal hand-off · terminal N`, the agent's reason, the description, **Open terminal**, **Done** and **Not now**. Once the surface is live its live line replaces the description and the actions: `the terminal is open over the window` | the `terminal_hand_off` ask, and the page's own surface state |
+| The surface's bar | the shared hand-off bar: **back to chat**, the terminal mark, the title - `terminal N · <shell> · <cwd>` with no ask parked, `terminal hand-off · terminal N` while one is (the bare `terminal hand-off` until the ask names a terminal) - the shell and its cwd as the subtitle under it while an ask is parked, and the state word in its tone: `the agent is running a command`, `waiting for you`, `another client has the keyboard`, `the agent took the keyboard`, `the shell exited`, `the terminal closed`, `you have control`, `view only`, `opening the terminal`, or the server's sentence when it failed or refused a take. The tone is bad for a failure, accent while this client holds control, warn while a hand-off is parked - so `waiting for you` draws warn, and another client's or the agent's hold and an exited shell also draw warn under a parked hand-off - and muted otherwise; the state keeps one fixed-width slot so taking or giving up the keyboard does not reflow the bar. **take control** / **release control** is drawn whenever the surface is live, a parked hand-off included (`taking control...` / `releasing...` while the server answers, disabled until it lands, and the server's refusal in the state line beside the door). **No other door**: back to chat is the close, and the screen is read through the terminal's own accessibility tree | the terminals state push, the record's `terminal`, the page's own surface state and the parked ask |
+| The docked ask deck | while a terminal hand-off is parked, docked at the bottom: the agent's reason under the `ask` tag, the note field (`an optional note for the agent`) with the dictation mic and its settings panel, and the answer row - **Done**, **send feedback** once the note has words, and **Not now**. A running take replaces the note field with the shared take card, and the answer row hides while the take runs; while the answer is sending the deck's status line draws `sending...` and the answer row stays hidden; a slow microphone open draws `opening the microphone...` in the deck's line with the answers waiting. A refused answer draws its line above the row and keeps the words and the ask | the `terminal_hand_off` ask, the seat's composer record and the page's own state |
 | The surface | the terminal under the bar, filling the rest: the shell's screen, its colours and its cursor | the attach's `terminal_view` repaint, then the kind-4 output frames |
-| The strip's row | one pill, like the browser's: the terminal glyph, the state mark, `terminal`, the state in words - `a command is running`, `waiting for you`, `you have control`, `exited`, `idle`, `off` - and **show** / **hide**, or **start** on a seat with no terminal. **The row is the person's door even before an agent opens one.** On a seat with no working tree - the read refused, a thread never spawned, a slot naming no project - the row is a note, not a door: `terminal` and `the seat has no session yet - start it first`, because a terminal opened there would run with no record for the page to draw | the session record's `terminal`, the pushed `terminal_changed` update, and the seat read's refusal for the no-working-tree state |
-| The touch key bar | under `pointer: coarse`: Ctrl and Alt (sticky), Esc, Tab, Ctrl-C, the four arrows, Enter, `/`, `-`, `\|` and `~`, each at a 44px target | the page's pointer capability |
+| The strip's row | one pill, like the browser's: the terminal glyph, the state mark, `terminal`, the state in words - `a command is running`, `waiting for you`, `you have control`, `exited`, `idle`, `off` - and a go word: **show** while the terminal is live and lowered, **hide** while this page has the surface up (the raised surface covers the strip row, so **back to chat** in its bar is the door there), and **start** on a seat with no terminal. **The row is the person's door even before an agent opens one.** On a seat with no working tree - the read refused, a thread never spawned, a slot naming no project - the row is a note, not a door: `terminal` and `the seat has no session yet - start it first`, because a terminal opened there would run with no record for the page to draw | the session record's `terminal`, the pushed `terminal_changed` update, and the seat read's refusal for the no-working-tree state |
+| The touch key bar | under `pointer: coarse`, while the surface is live: Ctrl and Alt (sticky), Esc, Tab, Ctrl-C, the four arrows, Enter, `/`, `-`, `\|` and `~`, each at a 44px target; it sits below the terminal screen and above the docked ask deck | the page's pointer capability |
 | The states | `opening the terminal…`, the server's own sentence when the attach failed, and the terminal when it is live. Every state is words as well as colour | the page's surface state |
 
 ## The rules
@@ -63,7 +81,7 @@ clipboard (OSC 52) and image (Sixel and iTerm2 IIP) are loaded beside it.
 **Kitty graphics is not drawn**; that gap is named rather than hidden.
 
 **The keyboard is taken explicitly and lost implicitly.** The person presses
-**take control** on the bar, and only then do the key bar and the terminal
+**take control** in the bar, and only then do the key bar and the terminal
 take their keys. One holder at a time across clients - another client's take
 overrides it - and the agent's own call takes it back from the person.
 **Every loss is said**: a client that lost the role reads `another client has
@@ -86,6 +104,22 @@ shell. **A finger cannot produce Escape, Tab or an arrow**, so the
 touch key bar is required rather than a fallback, every control it offers is
 44px, and Ctrl and Alt are sticky keys for the next character the soft
 keyboard types.
+
+**The deck is the hand-off's answer.** A parked terminal hand-off raises the
+shared ask deck at the bottom of the layer, because the dock is behind the
+surface while it is up. **The note goes to the agent as a prompt under the
+answer**: words in the field are sent as a `prompt_under` (a prompt dispatched
+to the session's own chat alongside the answer, before the ending command), so
+the session reads them beside the answer - for **Done** and **Not now** alike,
+and **send feedback**, which needs words and ends the park as the feedback
+ending. A send that never crosses draws `Not sent - the connection
+is down.` in the deck's own line, keeps the words in the field and leaves the
+ask and the surface up for the retry. **The deck's mic is the composer's
+own**: a press starts or ends a take, a hold opens the dictation settings
+panel, and the take's words land at the end of the field. A running take
+replaces the field with the shared take card, and the answer row waits until
+the card leaves. Every answer lowers the surface; the shell, its scrollback
+and its state stay running behind it.
 
 **Accessibility is honest about its limit.** xterm.js's `screenReaderMode`
 exposes the buffer as an accessibility tree, so a reader who cannot use a

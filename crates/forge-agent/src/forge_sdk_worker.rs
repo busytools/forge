@@ -301,10 +301,13 @@ your orchestrator, or the project adds the root. When you write a project \
 document, follow the `forge-document` skill for format, skeleton and \
 location.\n\
 \n\
-**A document hand-off's answer is approve or feedback.** Feedback means revise the \
-document and hand it off again, and keep handing it off until the reader \
-approves; approval is the one signal to proceed, and never proceed on \
-feedback. Both may carry a note, and the note reaches you with the answer.\n\
+**A document hand-off's answer is one of three endings: approve, send feedback, \
+or not now.** Feedback means revise the document and hand it off again, and \
+keep handing it off until the reader approves; approval is the one signal to \
+proceed, and never proceed on feedback. Both approve and feedback may carry a \
+note, and the note reaches you with the answer. Not now means the reader \
+declined and is not reading the document. A bare open answers nothing: a \
+reader who opens the document and decides nothing leaves the call parked.\n\
 \n\
 You run your own adversarial verification: fresh forge reviewer \
 subagents, the ledger on your row, the judge, the cap. Do not review \
@@ -5780,9 +5783,11 @@ mod tests {
             "the boundary is pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("**A document hand-off's answer is approve or feedback.**"),
-            "the two outcomes are named where the agent reads them",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "**A document hand-off's answer is one of three endings: approve, send \
+                 feedback, or not now.**"
+            ),
+            "the three endings are named where the agent reads them",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5793,9 +5798,23 @@ mod tests {
             "the loop's next step and its one signal are pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("Both may carry a note, and the note reaches you with the answer"),
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "Both approve and feedback may carry a note, and the note reaches you with the \
+                 answer"
+            ),
             "the note's delivery is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("Not now means the reader declined and is not reading the document"),
+            "the not-now ending's meaning is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A bare open answers nothing: a reader who opens the document and decides \
+                 nothing leaves the call parked"
+            ),
+            "a bare open answers nothing is pinned",
         );
     }
 

@@ -1822,9 +1822,10 @@ fn frames_record() -> Value {
     );
     // **The document hand-off's ask, whose fields a viewer opens by and
     // answers by.** A rename here - the id an answer names, the path a
-    // route addresses, or the flag deciding whether comments are offered -
-    // moves no census line and would leave the ask drawn as a blank, so the
-    // sample is what makes the next such rename a record change.
+    // route addresses, the flag deciding whether comments are offered, or
+    // the reason the card words its ask from - moves no census line and
+    // would leave the ask drawn as a blank, so the sample is what makes the
+    // next such rename a record change.
     payload_sampled.insert(
         "DocumentHandOffPending".to_owned(),
         shape_of(&an_update(SessionUpdate::DocumentHandOffPending {
@@ -1832,6 +1833,7 @@ fn frames_record() -> Value {
             id: uuid::Uuid::new_v4(),
             path: "/proj/docs/readme.md".to_owned(),
             reviewable: true,
+            reason: "approve the plan before I cut it".to_owned(),
         })),
     );
     // The ask's resolution: a view that did not answer it closes on the id,

@@ -132,6 +132,37 @@ async function stubForge(): Promise<DocForge> {
         );
         return;
       }
+      if (
+        message['kind'] === 'subscribe' &&
+        typeof message['what'] === 'object' &&
+        message['what'] !== null &&
+        'session' in (message['what'] as Record<string, unknown>)
+      ) {
+        const subject = message['what'] as { session: SessionSlot };
+        socket.send(
+          JSON.stringify({
+            kind: 'snapshot',
+            subject,
+            ask: message['ask'],
+            data: {
+              slot: subject.session,
+              state: { scan_cwd: '/tmp' },
+              pending_asks: [
+                {
+                  kind: 'document_hand_off',
+                  request: {
+                    id: 'h-1',
+                    path: DOC_PATH,
+                    reviewable: true,
+                    reason: 'Read the pricing page and approve it.',
+                  },
+                },
+              ],
+            },
+          }),
+        );
+        return;
+      }
       if (message['kind'] === 'document_read') {
         const session = message['session'] as SessionSlot;
         const path = message['path'] as string;
@@ -212,11 +243,19 @@ async function openDocument(): Promise<DocForge> {
   await until(() => get(currentRoute).name === 'home', 'the launch to land on the home');
   goTo({ name: 'doc', slot: SLOT, path: DOC_PATH, reviewable: true, handoff: 'h-1' });
   await until(
-    () => document.querySelector('.doc-html-comments') !== null,
-    'the handoff document to draw with its narrow comments control',
+    () => document.querySelector('.doc-shell .hf-bar .hf-btn.sm') !== null,
+    'the handoff document to draw with its comments control',
   );
+  await until(() => document.querySelector('.hf-ask') !== null, 'the parked hand-off deck to draw');
   expect(forge.reads, 'the viewer asked for the document once').toHaveLength(1);
   return forge;
+}
+
+/** The bar's comments control. */
+function commentsControl(): HTMLButtonElement {
+  const found = document.querySelector<HTMLButtonElement>('.doc-shell .hf-bar .hf-btn.sm');
+  if (found === null) throw new Error('the comments control did not draw');
+  return found;
 }
 
 /** The hand-off's answer row: the feedback box and the two parked answers. */
@@ -229,7 +268,7 @@ function handoffFooter(): {
     box: document.querySelector<HTMLTextAreaElement>(
       'textarea[placeholder="feedback on the document..."]',
     ),
-    approve: buttonByText('approve'),
+    approve: buttonByText('Approve'),
     feedback: buttonByText('send feedback'),
   };
 }
@@ -272,8 +311,7 @@ describe('the document viewer through the shell', () => {
       dispatchEvent(new PopStateEvent('popstate'));
     });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    if (control === null) throw new Error('no narrow comments control');
+    const control = commentsControl();
 
     /** Open the panel and assert the parked handoff's footer is on screen. */
     const openPanel = (): void => {
@@ -328,8 +366,7 @@ describe('the document viewer through the shell', () => {
 
   it('keeps Forward able to reach the page left after a panel was open', async () => {
     await openDocument();
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    if (control === null) throw new Error('no narrow comments control');
+    const control = commentsControl();
     control.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
@@ -357,8 +394,7 @@ describe('the document viewer through the shell', () => {
 
   it('leaves a live panel entry open on its own pop and steps over a stale one', async () => {
     const forge = await openDocument();
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    if (control === null) throw new Error('no narrow comments control');
+    const control = commentsControl();
     control.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
@@ -416,8 +452,8 @@ describe('the document viewer through the shell', () => {
 
   it('steps over a stale panel entry when a later Back reaches it', async () => {
     const forge = await openDocument();
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    control?.click();
+    const control = commentsControl();
+    control.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the panel opened').not.toBeNull();
     expect((history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);

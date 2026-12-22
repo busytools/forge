@@ -424,7 +424,7 @@ describe('axe over the rendered pages', () => {
         'aria-label="the browser takeover"',
         'aria-label="back"',
         'aria-label="forward"',
-        'class="tb-title tb-shown"',
+        'class="hf-sub"',
         'back to chat',
         'release control',
         'Done',
@@ -704,9 +704,14 @@ describe('axe over the rendered pages', () => {
     handOff.current = {
       id: 'ask-1',
       reason: 'the sudo password',
+      terminal: 1,
+      line: null,
+      sending: false,
       respond: () => {},
     };
-    const surfaceHtml = render(Terminal, {}).body;
+    const surfaceHtml = render(Terminal, {
+      props: { connection: untouched(), seat: SLOT },
+    }).body;
     expect(await idsOf(surfaceHtml)).toEqual([]);
     expect(surfaceHtml).toContain('the sudo password');
     expect(surfaceHtml).not.toContain('typing is hidden');

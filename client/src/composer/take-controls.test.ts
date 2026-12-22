@@ -49,6 +49,9 @@ function sides(declared: string): { top: number; right: number; bottom: number; 
   if (second !== undefined && third === undefined && fourth === undefined) {
     return { top: first, right: second, bottom: first, left: second };
   }
+  if (second !== undefined && third !== undefined && fourth === undefined) {
+    return { top: first, right: second, bottom: third, left: second };
+  }
   if (second !== undefined && third !== undefined && fourth !== undefined) {
     return { top: first, right: second, bottom: third, left: fourth };
   }
@@ -155,9 +158,9 @@ describe('the take row at a phone width under a finger', () => {
     const border = pixels(rule('.surf'), 'border');
     const dockPad = sides(rule('.dock'));
     const dockGap = pixels(rule('.dock .qrow'), 'gap');
-    const barPad = sides(rule('.tb-feedback'));
-    const barGap = pixels(rule('.tb-feedback'), 'gap');
-    // The dock is a lane of the surface; the takeover bar spans the window.
+    const barPad = sides(rule('.hf-ask'));
+    const barGap = pixels(rule('.hf-ask'), 'gap');
+    // The dock is a lane of the surface; the shared deck spans the window.
     const cards = (phone: number): { dock: number; bar: number } => ({
       dock: phone - 2 * border - dockPad.left - dockPad.right - dockGap - FLOOR,
       bar: phone - barPad.left - barPad.right - barGap - FLOOR,

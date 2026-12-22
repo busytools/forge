@@ -13694,7 +13694,12 @@ mod tests {
             ),
             false,
         );
-        ws.register_document_hand_off(&key, "/proj/docs/plan.md", true);
+        ws.register_document_hand_off(
+            &key,
+            "/proj/docs/plan.md",
+            true,
+            "approve the plan before I cut it",
+        );
 
         // The superseded predecessor (account A) exits and runs its
         // cleanup. Its handle no longer matches the pooled one, so the
@@ -19687,8 +19692,12 @@ provider = "anthropic"
                 tagged: Vec::new(),
             },
         );
-        let (document_id, mut document) =
-            workspace.register_document_hand_off(&slot, "/proj/docs/plan.md", true);
+        let (document_id, mut document) = workspace.register_document_hand_off(
+            &slot,
+            "/proj/docs/plan.md",
+            true,
+            "approve the plan before I cut it",
+        );
         assert_eq!(workspace.pending_asks(&slot).len(), 4, "the control: four asks are parked");
 
         workspace.release_session(&slot);
@@ -23289,8 +23298,12 @@ mod thread_activity_tests {
                 Some(id)
             }
             PendingInteractionKind::DocumentHandOff => {
-                let (id, _ending) =
-                    ws.register_document_hand_off(&seat, "/proj/docs/plan.md", true);
+                let (id, _ending) = ws.register_document_hand_off(
+                    &seat,
+                    "/proj/docs/plan.md",
+                    true,
+                    "approve the plan before I cut it",
+                );
                 Some(id)
             }
             PendingInteractionKind::SettingsWrite => {
@@ -23515,7 +23528,12 @@ mod thread_activity_tests {
 
         let other = SessionSlot::from_str_for_test("precedence-other");
         ws.register_domain_session(other.clone(), None).lock().turn_pending = true;
-        let (_id, _ending) = ws.register_document_hand_off(&other, "/proj/docs/plan.md", true);
+        let (_id, _ending) = ws.register_document_hand_off(
+            &other,
+            "/proj/docs/plan.md",
+            true,
+            "approve the plan before I cut it",
+        );
         ws.seed_test_pending_interaction(&other, PendingInteractionKind::SlackDraft);
         assert_eq!(
             ws.pending_interaction(&other),
@@ -29684,7 +29702,9 @@ mod git_scan_cwd_tests {
         let handed = {
             let ws = Arc::clone(&ws);
             let seat = session_key.clone();
-            tokio::spawn(async move { ws.hand_off_document(&seat, "docs/readme.md", true).await })
+            tokio::spawn(async move {
+                ws.hand_off_document(&seat, "docs/readme.md", true, "approve the readme").await
+            })
         };
         // The ask crosses, carrying the id the answer will name.
         let ask = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -29695,9 +29715,13 @@ mod git_scan_cwd_tests {
                     .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
                 {
                     Some(SessionUpdate::DocumentHandOffPending {
-                        id, path, reviewable, ..
+                        id,
+                        path,
+                        reviewable,
+                        reason,
+                        ..
                     }) => {
-                        break (id, path, reviewable);
+                        break (id, path, reviewable, reason);
                     }
                     Some(_) => {}
                     None => panic!("the stream ended before the ask"),
@@ -29708,6 +29732,7 @@ mod git_scan_cwd_tests {
         .expect("the ask reaches the seat's stream");
         assert_eq!(ask.1, expected.to_string_lossy(), "with the resolved path - the address");
         assert!(ask.2, "and the flag the hand-off passed");
+        assert_eq!(ask.3, "approve the readme", "and the session's own reason");
 
         assert!(ws.resolve_document_hand_off(
             ask.0,
@@ -29749,7 +29774,7 @@ mod git_scan_cwd_tests {
         std::fs::create_dir_all(&cwd).expect("the worktree");
 
         let refused = ws
-            .hand_off_document(&session_key, "gone.md", false)
+            .hand_off_document(&session_key, "gone.md", false, "read gone.md")
             .await
             .expect_err("nothing to read");
 
@@ -29787,7 +29812,9 @@ mod git_scan_cwd_tests {
         let handed = {
             let ws = Arc::clone(&ws);
             let seat = session_key.clone();
-            tokio::spawn(async move { ws.hand_off_document(&seat, "docs/readme.md", false).await })
+            tokio::spawn(async move {
+                ws.hand_off_document(&seat, "docs/readme.md", false, "read the readme").await
+            })
         };
         let ask = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
@@ -29894,7 +29921,7 @@ mod git_scan_cwd_tests {
         std::fs::remove_file(&document).expect("the deletion");
 
         let refused = ws
-            .hand_off_document(&session_key, "docs/plan.md", false)
+            .hand_off_document(&session_key, "docs/plan.md", false, "read the plan")
             .await
             .expect_err("the stable address now refuses");
         assert!(refused.contains("no document at"), "and says what it met: {refused}");

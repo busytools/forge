@@ -4,20 +4,23 @@
 //! conversation.
 //!
 //! **The tool answers at the reader's decision, like the browser hand-off.**
-//! The call parks on the ask - **open** or **not now** - and the viewer's
+//! The call parks on the ask and answers when the reader decides:
 //! **approve** or **feedback** releases it with the decision, the note and
-//! the review the finish filed; a review the reader leaves
-//! is filed under the document's own scope and named in the answer, so the
-//! agent reads it back like any review. A session spawned without the
+//! the review the finish filed; a review the reader leaves is filed under
+//! the document's own scope and named in the answer, so the agent reads it
+//! back like any review. **Not now** releases it with the reader's decline.
+//! A bare open is not an answer: a reader who opens the document and
+//! decides nothing leaves the call parked. A session spawned without the
 //! `review` family still hands off, but its description and answer name the
 //! family it lacks instead of telling it to call a tool it does not have.
-//! `NotNow` ends the call with the reader's decline. A detached client - or
-//! no client at all - leaves the call parked, and the ask is re-readable
-//! when a client returns; only the waiter's own drop abandons it.
+//! A detached client - or no client at all - leaves the call parked, and
+//! the ask is re-readable when a client returns; the call is abandoned when
+//! the waiting call is dropped (a cancelled turn) or the seat is torn down
+//! before an answer.
 //!
 //! **Any-caller and not toggleable, like the browser**: every session may
-//! hand a document out of its session tree, its project documents
-//! directory, or under one of its project's configured `document_roots` -
+//! hand a document out of its session tree, the project's documents
+//! directory, or under one of the project's configured `document_roots` -
 //! so there is nothing a project could withhold. Every state the read can
 //! refuse is the call's failure, with the read's own sentence in it.
 
@@ -86,9 +89,9 @@ impl ToolProvider for DocumentTools {
 /// What the model reads about the tool before calling it: what it hands
 /// over, when `reviewable` earns its place, and which moment this answers.
 const DESCRIPTION: &str = "\
-Hand the reader a document from this session's working tree, its project's \
-derived documents directory, or one of the project's document roots, opened \
-in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, the project's \
+documents directory, or one of the project's document roots, opened in \
+their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -96,34 +99,50 @@ PNG goes to the browser instead: navigate to it and hand off that tab with \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory or to the seat's project \
-documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. An HTML or SVG document for review should be one \
-self-contained file (inline CSS and SVG, `data:` URIs only) with \
+chat. `path` is relative to the working directory or the project's documents \
+directory, or absolute under one of the project's `document_roots` or the \
+project's documents directory. Pass `reason`: what the person should do with \
+it, in your own words; it is what they read while deciding. An HTML document \
+written for a reader uses the shipped `d-*` design vocabulary from the \
+forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
+figures): the viewer styles those classes from the one theme, so the document \
+looks designed with no author CSS. An HTML or SVG document for review should \
+be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Set `reviewable` \
-when you want review comments back: the reader opens it, comments on \
-lines and answers, and their review then arrives filed under the \
-document's own scope. A PDF always opens read-only. **The answer is \
-approve or send feedback**: feedback means revise the document, hand it \
-off again, and keep handing it off until the reader approves; approval \
-is the one signal to proceed, and neither may be read as the other; the \
-one feedback box reaches you with either \
-answer, though approve may leave it empty and send feedback may not. \
-The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now. The card is where \
-the reader decides this call, so never pre-ask the same decision in chat first.";
+Whether the page draws comment targets is the viewer's rule, not this \
+flag: Markdown, text, HTML and SVG documents draw comment targets and \
+carry comments, whoever opened them, a deep link included, so the flag \
+does not gate that; a PDF opens read-only; any other kind, such as `.rs` \
+or `.toml`, opens by name only, with no comment targets, and the flag is \
+accepted but no review can be filed on one. Set `reviewable: true` to \
+ask the reader for a review: the flag only records the request on the \
+pending ask, where the reader's card says the session asked for comments, \
+and the review the reader files arrives under the document's own scope. \
+Passing `reviewable: true` for a PDF is refused at the hand-off, before \
+any ask, with \"a PDF opens read-only; it cannot be handed reviewable\". \
+**The reader \
+answers with one of three endings: approve, send feedback, or not now.** \
+Approve lets you proceed; send feedback sends the document back to revise \
+and hand off again, and you keep handing it off until the reader approves; \
+not now means the reader declined and is not reading it. Approval is the \
+one signal to proceed, and approve and send feedback may never be read as \
+each other; the one feedback box reaches you with either approve or send \
+feedback, though approve may leave it empty and send feedback may not. \
+A bare open answers nothing: a reader who opens the document and decides \
+nothing leaves the call parked, and **this call waits for them**. The card \
+is where the reader decides this call, so never pre-ask the same decision \
+in chat first.";
 
 /// What a session spawned without `review` reads instead, before it calls:
 /// the hand-off works and the reader may still review, but the review is
 /// the orchestrator's to read, so the plain description would promise it back. The
 /// paragraphs it shares with `DESCRIPTION` change in both.
 const DESCRIPTION_WITHOUT_REVIEW: &str = "\
-Hand the reader a document from this session's working tree, its project's \
-derived documents directory, or one of the project's document roots, opened \
-in their own viewer. This tool is for \
+Hand the reader a document from this session's working tree, the project's \
+documents directory, or one of the project's document roots, opened in \
+their own viewer. This tool is for \
 documents - HTML (static, self-contained), SVG, Markdown, PDF and plain text; \
 an interactive page - an HTML mockup you drive, a live app or a form - or a \
 PNG goes to the browser instead: navigate to it and hand off that tab with \
@@ -131,27 +150,43 @@ PNG goes to the browser instead: navigate to it and hand off that tab with \
 document is the thing the reader should see - a plan, a report, a spec - \
 rather than part of the conversation; a document the reader is meant to \
 review goes here with `reviewable: true`, never as a path or link in \
-chat. `path` is relative to the working directory or to the seat's project \
-documents directory, or absolute under one of the project's `document_roots` \
-or that documents directory. An HTML or SVG document for review should be one \
-self-contained file (inline CSS and SVG, `data:` URIs only) with \
+chat. `path` is relative to the working directory or the project's documents \
+directory, or absolute under one of the project's `document_roots` or the \
+project's documents directory. Pass `reason`: what the person should do with \
+it, in your own words; it is what they read while deciding. An HTML document \
+written for a reader uses the shipped `d-*` design vocabulary from the \
+forge-document template (a TLDR band, callouts, steps, stat tiles, tables and \
+figures): the viewer styles those classes from the one theme, so the document \
+looks designed with no author CSS. An HTML or SVG document for review should \
+be one self-contained file (inline CSS and SVG, `data:` URIs only) with \
 `data-anchor=\"<stable-key>\"` on every section, paragraph, list item, \
 figure, table, SVG group or SVG `<text>` a reader may comment on; keep the \
 keys stable across revisions. \
-Set `reviewable` \
-to ask the reader for a review of it: they open it, comment on lines \
-and answer, and their review is filed under the document's own scope. \
-This session was spawned without the `review` MCP family, so you cannot \
-read it back; the answer names the review's id and scope, which your orchestrator \
-reads with review__get. A PDF always opens read-only. **The answer is \
-approve or send feedback**: feedback means revise the document, hand it \
-off again, and keep handing it off until the reader approves; approval \
-is the one signal to proceed, and neither may be read as the other; the \
-one feedback box reaches you with either \
-answer, though approve may leave it empty and send feedback may not. \
-The reader is asked to open it or not, and **this call waits for them**: \
-it answers when they approve, send feedback or say not now. The card is where \
-the reader decides this call, so never pre-ask the same decision in chat first.";
+Whether the page draws comment targets is the viewer's rule, not this \
+flag: Markdown, text, HTML and SVG documents draw comment targets and \
+carry comments, whoever opened them, a deep link included, so the flag \
+does not gate that; a PDF opens read-only; any other kind, such as `.rs` \
+or `.toml`, opens by name only, with no comment targets, and the flag is \
+accepted but no review can be filed on one. Set `reviewable: true` to \
+ask the reader for a review: the flag only records the request on the \
+pending ask, where the reader's card says the session asked for comments, \
+and the review the reader files arrives under the document's own scope. \
+Passing `reviewable: true` for a PDF is refused at the hand-off, before \
+any ask, with \"a PDF opens read-only; it cannot be handed reviewable\". This \
+session was spawned without the `review` MCP family, so you cannot \
+read it back; the answer names the review's id and scope, which your \
+orchestrator reads with review__get. **The reader \
+answers with one of three endings: approve, send feedback, or not now.** \
+Approve lets you proceed; send feedback sends the document back to revise \
+and hand off again, and you keep handing it off until the reader approves; \
+not now means the reader declined and is not reading it. Approval is the \
+one signal to proceed, and approve and send feedback may never be read as \
+each other; the one feedback box reaches you with either approve or send \
+feedback, though approve may leave it empty and send feedback may not. \
+A bare open answers nothing: a reader who opens the document and decides \
+nothing leaves the call parked, and **this call waits for them**. The card \
+is where the reader decides this call, so never pre-ask the same decision \
+in chat first.";
 
 /// The one tool: the hand-off itself.
 struct HandOffTool {
@@ -183,18 +218,34 @@ impl Tool for HandOffTool {
                 "path": {
                     "type": "string",
                     "description": "The document's path, relative to the working directory or \
-                                    to the seat's project documents directory, or absolute \
-                                    under one of the project's `document_roots` or that \
-                                    documents directory.",
+                                    the project's documents directory, or absolute under one of \
+                                    the project's `document_roots` or the project's documents \
+                                    directory.",
                 },
                 "reviewable": {
                     "type": "boolean",
-                    "description": "Ask the reader for a review of this document. A document a \
-                                    client can read offers its review either way; a PDF always \
-                                    opens read-only.",
+                    "description": "Ask the reader for a review of this document. Whether the \
+                                    page draws comment targets is the viewer's rule, not this \
+                                    flag: Markdown, text, HTML and SVG documents draw comment \
+                                    targets and carry comments, whoever opened them, a deep \
+                                    link included, so the flag does not gate that; a PDF opens \
+                                    read-only; any other kind, such as `.rs` or `.toml`, opens \
+                                    by name only, with no comment targets, and the flag is \
+                                    accepted but no review can be filed on one. The flag only \
+                                    records the request on the pending ask, where the reader's \
+                                    card says the session asked for comments, and the review \
+                                    the reader files arrives under the document's own scope. \
+                                    Passing `reviewable: true` for a PDF is refused at the \
+                                    hand-off, before any ask, with \"a PDF opens read-only; it \
+                                    cannot be handed reviewable\".",
+                },
+                "reason": {
+                    "type": "string",
+                    "description": "What the person should do with it, in your own words - shown \
+                                    verbatim while they decide.",
                 },
             },
-            "required": ["path"],
+            "required": ["path", "reason"],
             "additionalProperties": false,
         })
     }
@@ -228,8 +279,8 @@ impl HandOffTool {
     async fn hand_off(&self, args: Value) -> Result<String, String> {
         let Some(path) = args.get("path").and_then(Value::as_str) else {
             return Err("documents__hand_off needs `path`: the document's path, relative to this \
-                 session's working directory or its project's derived documents directory, or \
-                 absolute under one of the project's document_roots or that derived documents \
+                 session's working directory or the project's documents directory, or \
+                 absolute under one of the project's document_roots or the project's documents \
                  directory"
                 .to_owned());
         };
@@ -238,7 +289,17 @@ impl HandOffTool {
             Some(Value::Bool(flag)) => *flag,
             Some(other) => return Err(format!("`reviewable` is true or false, not {other}")),
         };
-        let (resolved, ending) = self.facade.hand_off(&self.slot, path, reviewable).await?;
+        let Some(reason) = args
+            .get("reason")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned)
+        else {
+            return Err("documents__hand_off needs `reason`: what the person should do".to_owned());
+        };
+        let (resolved, ending) =
+            self.facade.hand_off(&self.slot, path, reviewable, &reason).await?;
         Ok(match ending {
             DocumentHandOffEnding::Approve { review_id, note } => {
                 let opened = format!(
@@ -325,8 +386,8 @@ mod tests {
         HandOffTool { facade, slot: seat(), review_available }
     }
 
-    /// The whole call: the path and the reviewable flag cross to the
-    /// hand-off for the caller's own seat, and the answer carries the
+    /// The whole call: the path, the reviewable flag and the reason cross to
+    /// the hand-off for the caller's own seat, and the answer carries the
     /// resolved path and the ending the park released on.
     #[tokio::test]
     async fn a_hand_off_carries_the_path_and_the_flag_for_the_callers_seat() {
@@ -337,14 +398,18 @@ mod tests {
         ));
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "docs/readme.md", "reviewable": true }))
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
             mock.calls.lock().as_slice(),
-            [("docs/readme.md".to_owned(), true)],
-            "the path and the flag cross verbatim",
+            [("docs/readme.md".to_owned(), true, "approve the plan before I cut it".to_owned(),)],
+            "the path, the flag and the reason cross verbatim",
         );
         assert_eq!(
             mock.seats.lock().as_slice(),
@@ -364,7 +429,7 @@ mod tests {
             Err("the path resolves outside the session's tree: ../../etc/passwd".to_owned());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "../../etc/passwd" }))
+            .call(json!({ "path": "../../etc/passwd", "reason": "check the file" }))
             .await;
 
         assert!(out.is_error, "{:?}", out.blocks);
@@ -384,7 +449,8 @@ mod tests {
         ));
         let tool = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>);
 
-        let with_review = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let with_review =
+            tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(!with_review.is_error, "{:?}", with_review.blocks);
         let text = crate::test_support::block_text(&with_review.blocks[0]);
         assert!(text.contains("r-7"), "the answer names the review: {text}");
@@ -398,7 +464,8 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: None, note: None },
         ));
-        let without = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let without =
+            tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(!without.is_error, "{:?}", without.blocks);
         let text = crate::test_support::block_text(&without.blocks[0]);
         assert!(!text.contains("doc:"), "nothing commented, so no scope to name: {text}");
@@ -420,7 +487,13 @@ mod tests {
                 note: Some("ship it".to_owned()),
             },
         ));
-        let approved = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let approved = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(!approved.is_error, "an approval is a success: {:?}", approved.blocks);
         let text = crate::test_support::block_text(&approved.blocks[0]);
         assert!(text.contains("approved"), "the answer says what happened: {text}");
@@ -434,7 +507,13 @@ mod tests {
                 note: Some("the table is wrong".to_owned()),
             },
         ));
-        let refused = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let refused = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(refused.is_error, "feedback is not a hand-off success: {:?}", refused.blocks);
         let text = crate::test_support::block_text(&refused.blocks[0]);
         assert!(text.contains("sent feedback"), "the reader's answer is named: {text}");
@@ -463,7 +542,13 @@ mod tests {
             "/proj/docs/readme.md".to_owned(),
             DocumentHandOffEnding::Approve { review_id: Some("r-7".to_owned()), note: None },
         ));
-        let out = tool.call(json!({ "path": "docs/readme.md", "reviewable": true })).await;
+        let out = tool
+            .call(json!({
+                "path": "docs/readme.md",
+                "reviewable": true,
+                "reason": "approve the plan before I cut it",
+            }))
+            .await;
         assert!(!out.is_error, "{:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("r-7"), "the review is still named: {text}");
@@ -510,14 +595,14 @@ mod tests {
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::NotNow));
-        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let out = tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(out.is_error, "a decline is not a success: {:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("not now"), "{text}");
 
         *mock.answer.lock() =
             Ok(("/proj/docs/readme.md".to_owned(), DocumentHandOffEnding::Abandoned));
-        let out = tool.call(json!({ "path": "docs/readme.md" })).await;
+        let out = tool.call(json!({ "path": "docs/readme.md", "reason": "read the readme" })).await;
         assert!(out.is_error, "an abandoned hand-off is not a success: {:?}", out.blocks);
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert_eq!(text, "The session went away before the hand-off was answered.", "{text}");
@@ -530,13 +615,13 @@ mod tests {
         let mock = Arc::new(MockDocumentFacade::new());
 
         let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>)
-            .call(json!({ "path": "notes.md" }))
+            .call(json!({ "path": "notes.md", "reason": "check the notes" }))
             .await;
 
         assert!(!out.is_error, "{:?}", out.blocks);
         assert_eq!(
             mock.calls.lock().as_slice(),
-            [("notes.md".to_owned(), false)],
+            [("notes.md".to_owned(), false, "check the notes".to_owned())],
             "an absent flag reads as read-only",
         );
     }
@@ -552,6 +637,207 @@ mod tests {
         let text = crate::test_support::block_text(&out.blocks[0]);
         assert!(text.contains("`path`"), "{text}");
         assert!(mock.calls.lock().is_empty(), "and nothing read");
+    }
+
+    /// A blank reason is no ask: it would hand a document to a person with
+    /// nothing to say what to do with it. Missing and whitespace-only are
+    /// both refused, before anything reads.
+    #[tokio::test]
+    async fn a_hand_off_without_a_reason_is_refused() {
+        let mock = Arc::new(MockDocumentFacade::new());
+        for input in [
+            json!({ "path": "docs/readme.md" }),
+            json!({ "path": "docs/readme.md", "reason": "  \t " }),
+        ] {
+            let out = tool(Arc::clone(&mock) as Arc<dyn DocumentFacade>).call(input.clone()).await;
+            assert!(out.is_error, "a blank reason is refused for {input}: {:?}", out.blocks);
+            let text = crate::test_support::block_text(&out.blocks[0]);
+            assert_eq!(
+                text, "documents__hand_off needs `reason`: what the person should do",
+                "{text}",
+            );
+        }
+        assert!(mock.calls.lock().is_empty(), "and nothing read");
+    }
+
+    /// The schema tells a caller `reason` is required, so a model reading
+    /// the tool learns the person reads it before the call.
+    #[test]
+    fn the_hand_off_schema_requires_a_reason() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        assert_eq!(
+            spec.schema["properties"]["reason"]["type"], "string",
+            "the reason is a string property: {}",
+            spec.schema,
+        );
+        assert_eq!(
+            spec.schema["required"],
+            json!(["path", "reason"]),
+            "and is listed as required beside path: {}",
+            spec.schema,
+        );
+    }
+
+    /// **A PDF is refused for a review at the hand-off itself.** Both
+    /// descriptions and the schema say `reviewable: true` on a PDF is
+    /// refused before any ask, with the read's own sentence.
+    #[test]
+    fn both_descriptions_and_the_schema_refuse_a_reviewable_pdf() {
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in [
+                "for a PDF is refused at the hand-off, before any ask",
+                "a PDF opens read-only; it cannot be handed reviewable",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the refusal is stated (review_available: {review_available}): {description}",
+                );
+            }
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+            .as_str()
+            .expect("the reviewable description is a string");
+        for phrase in [
+            "for a PDF is refused at the hand-off, before any ask",
+            "a PDF opens read-only; it cannot be handed reviewable",
+        ] {
+            assert!(reviewable.contains(phrase), "the schema states the refusal: {reviewable}");
+        }
+    }
+
+    /// **`reviewable` is stated once, accurately, on every surface.** Whether
+    /// the page draws comment targets is the viewer's rule, not the flag;
+    /// Markdown, text, HTML and SVG documents carry comments whoever opened
+    /// them; the request's `reviewable: true` only records the ask on the
+    /// pending ask, and is accepted with no review possible on a kind that
+    /// draws no comment targets, and refused for a PDF.
+    #[test]
+    fn both_descriptions_and_the_schema_state_what_reviewable_means() {
+        let shared = [
+            "Whether the page draws comment targets is the viewer's rule, not this flag",
+            "Markdown, text, HTML and SVG documents draw comment targets and carry comments, \
+             whoever opened them, a deep link included, so the flag does not gate that",
+            "a PDF opens read-only",
+            "any other kind, such as `.rs` or `.toml`, opens by name only, with no comment \
+             targets, and the flag is accepted but no review can be filed on one",
+            "only records the request on the pending ask, where the reader's card says the \
+             session asked for comments",
+            "and the review the reader files arrives under the document's own scope",
+        ];
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in shared {
+                assert!(
+                    description.contains(phrase),
+                    "the description states it (review_available: {review_available}): \
+                     {description}",
+                );
+            }
+            assert!(
+                description.contains("Set `reviewable: true` to ask the reader for a review:"),
+                "the request is the session's ask (review_available: {review_available}): \
+                 {description}",
+            );
+        }
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let reviewable = spec.schema["properties"]["reviewable"]["description"]
+            .as_str()
+            .expect("the reviewable description is a string");
+        for phrase in shared {
+            assert!(reviewable.contains(phrase), "the schema states it: {reviewable}");
+        }
+    }
+
+    /// **One name for the project's documents directory, on every surface.**
+    /// Both descriptions and the schema resolve `path` and `document_roots`
+    /// against the project's documents directory and none carries a stale
+    /// name.
+    #[test]
+    fn both_descriptions_and_the_schema_name_the_project_documents_directory() {
+        let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
+        let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
+        let path = spec.schema["properties"]["path"]["description"]
+            .as_str()
+            .expect("the path description is a string");
+        let surfaces = [
+            ("description", DESCRIPTION),
+            ("description without review", DESCRIPTION_WITHOUT_REVIEW),
+            ("schema", path),
+        ];
+        let relative = "relative to the working directory";
+        let directory = "the project's documents directory";
+        for (surface, text) in surfaces {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let relative_at = text.find(relative).unwrap_or_else(|| {
+                panic!("the {surface} states the relative branch: {relative} in {text}")
+            });
+            let after_relative = relative_at + relative.len();
+            let absolute_at = text[after_relative..].find("absolute").map_or_else(
+                || {
+                    panic!(
+                        "the {surface} states the absolute branch after the relative one: {text}"
+                    )
+                },
+                |at| after_relative + at,
+            );
+            assert!(
+                absolute_at > relative_at,
+                "the {surface} states the relative branch before the absolute one: {text}",
+            );
+            let relative_branch = &text[relative_at..absolute_at];
+            let absolute_tail = &text[absolute_at..];
+            let absolute_end = absolute_tail.find(". ").unwrap_or(absolute_tail.len());
+            let absolute_branch = &absolute_tail[..absolute_end];
+            assert!(
+                relative_branch.contains(directory),
+                "the {surface} resolves a relative path under both bases, naming {directory}: \
+                 {relative_branch}",
+            );
+            assert!(
+                absolute_branch.contains("document_roots"),
+                "the {surface} resolves an absolute path under document_roots: {absolute_branch}",
+            );
+            assert!(
+                absolute_branch.contains(directory),
+                "the {surface} resolves an absolute path under {directory}: {absolute_branch}",
+            );
+            for stale in [
+                "that documents directory",
+                "derived documents directory",
+                "seat's project documents directory",
+            ] {
+                assert!(!text.contains(stale), "the {surface} uses one name: {stale} in {text}");
+            }
+        }
+    }
+
+    /// **Both descriptions state the reason and the design vocabulary
+    /// before the call.** The reason is what the person reads while
+    /// deciding, and a document written for a reader uses the shipped `d-*`
+    /// classes the viewer styles from the one theme.
+    #[test]
+    fn both_descriptions_state_the_reason_and_the_d_design_vocabulary() {
+        for review_available in [true, false] {
+            let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
+            let description = tool.description();
+            for phrase in [
+                "Pass `reason`: what the person should do with it, in your own words; it is what they read while deciding.",
+                "An HTML document written for a reader uses the shipped `d-*` design vocabulary from the forge-document template",
+                "the viewer styles those classes from the one theme, so the document looks designed with no author CSS",
+            ] {
+                assert!(
+                    description.contains(phrase),
+                    "the description states it (review_available: {review_available}): {description}",
+                );
+            }
+        }
     }
 
     /// The description is read at the moment a caller reaches for the tool,
@@ -629,10 +915,11 @@ mod tests {
         }
     }
 
-    /// **The loop is stated before the call, in both descriptions.** A
-    /// session reads the paragraph at the moment it reaches for the tool:
-    /// the two outcomes, feedback's next step and approval's exclusivity,
-    /// the box's delivery, and the decline the call answers with. The
+    /// **The three endings and the loop are stated before the call, in both
+    /// descriptions.** A session reads the paragraph at the moment it
+    /// reaches for the tool: the reader answers by approving, sending
+    /// feedback or saying not now; what each ending means; a bare open
+    /// answers nothing; and the note that rides approve and feedback. The
     /// conduct block pins the same contract for a session that never opens
     /// the tool.
     #[test]
@@ -640,25 +927,23 @@ mod tests {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for token in [
-                "approve or send feedback",
-                "revise the document",
-                "hand it off again",
-                "approves",
-                "signal",
-                "proceed",
-                "neither",
-                "the other",
-                "feedback box",
-                "either answer",
-                "empty",
-                "may not",
-                "not now",
+            for phrase in [
+                "The reader answers with one of three endings: approve, send feedback, or not now",
+                "Approve lets you proceed",
+                "send feedback sends the document back to revise and hand off again, and you keep \
+                 handing it off until the reader approves",
+                "not now means the reader declined and is not reading it",
+                "Approval is the one signal to proceed, and approve and send feedback may never be \
+                 read as each other",
+                "the one feedback box reaches you with either approve or send feedback, though \
+                 approve may leave it empty and send feedback may not",
+                "A bare open answers nothing: a reader who opens the document and decides nothing \
+                 leaves the call parked, and **this call waits for them**",
             ] {
                 assert!(
-                    description.contains(token),
-                    "the hand-off's loop rule is stated with {token:?} \
-                     (review_available: {review_available}): {description}",
+                    description.contains(phrase),
+                    "the hand-off's answer contract is stated (review_available: \
+                     {review_available}): {description}",
                 );
             }
         }

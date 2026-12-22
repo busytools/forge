@@ -84,6 +84,7 @@
     composer = null,
     notice = null,
     noticeSpoken = null,
+    dictation = false,
   }: {
     slot: SessionSlot;
     connection: Connection;
@@ -113,6 +114,9 @@
      * region. `null` when the line has nothing that moves.
      */
     noticeSpoken?: string | null;
+    /** Whether this install offers dictation, which the terminal deck's mic
+     *  rides with the composer's own. */
+    dictation?: boolean;
   } = $props();
 
   // Raw: a read answers with a whole new record, so nothing here is mutated in
@@ -180,7 +184,11 @@
    * the terminal's renderer, not the page's, and a session that never raises
    * the terminal should not download them.
    */
-  let TerminalSurface = $state<Component | null>(null);
+  let TerminalSurface = $state<Component<{
+    connection: Connection;
+    seat: SessionSlot;
+    dictation?: boolean;
+  }> | null>(null);
   $effect(() => {
     if (terminalSurface.phase === 'closed' || TerminalSurface !== null) return;
     void import('../terminal/Terminal.svelte')
@@ -725,7 +733,7 @@
          **xterm.js is its own chunk**: a session that never raises the
          terminal does not pay for the renderer. -->
     {#if TerminalSurface !== null}
-      <TerminalSurface />
+      <TerminalSurface {connection} seat={slot} {dictation} />
     {/if}
   {/if}
 

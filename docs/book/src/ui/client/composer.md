@@ -2,8 +2,8 @@
 
 The input surface at the foot of [a session page](./session.md): one card whose top row says
 what this seat is doing and whose body holds exactly one thing - the field, an ask, a take's
-card, or the reason it cannot take input. The queued prompts that pile above it are [the
-queue](./queue.md)'s page. The drawing it is held against is
+card (a take is one dictation pass), or the reason it cannot take input. The queued prompts
+that pile above it are [the queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
 **The surface is the chat column's in-flow foot.** On the session page the
@@ -79,8 +79,8 @@ or scrolling sideways. A segment with something waiting - the review answer, a f
 takes its tone: the accent for attention, red for a failure.
 
 **The row carries the ask too.** While an ask holds the body, a chip at the row's front names it
-(the question's position, an approval, a held post, a document, a browser hand-off, a terminal
-hand-off, a held vault call or a held configuration write) in the
+(the question's position, an approval, a held post, a document hand-off, a browser hand-off, a
+terminal hand-off, a held vault call or a held configuration write) in the
 attention tone. When the reader has words in their draft, a `draft N lines · show` chip sits on
 the row: one click swaps the field into the body, the ask stays mounted and hidden behind it, and
 the ask's chip brings it back. Nothing the reader had chosen in the ask - a toggled set, the
@@ -151,6 +151,40 @@ holds the caret, because the key names no box of its own. A take whose field clo
 words land keeps them in the composer's draft instead, so nothing spoken is lost. A take that
 never starts says so in the dock's refusal line at its foot, because the box's own notice row is
 not on screen while a prompt holds the slot.
+
+**A hand-off draws the one shared card, and its raised surface wears the
+shared shell.** The card, the bar and the deck are the shell family in
+`client/src/handoff/`, shared by the browser, terminal and document
+hand-offs. The card is one `HandoffCard`: the kind mark, the needs-you tag,
+the title (`browser hand-off · tab N`, `terminal hand-off · terminal N`,
+`document hand-off · <name>`), the agent's reason, the card's fixed
+description of what Open does beside it, and the verbs - **Open browser** /
+**Open terminal** / **Open document**, **Done** on browser and terminal or
+**Approve** on the document, and **Not now**. Every kind folds to its bar:
+the fold control in the card's head - its top row of kind mark, tag, title and
+chevron - collapses the whole card to one bar carrying the kind mark, the
+subject and a chevron that unfolds it. Once the terminal surface is live, or
+the browser surface is live on the tab the hand-off named (or when the ask
+named no tab), the live line replaces the description and the actions - `the
+terminal is open over the window`, `the browser is open over the window` -
+while a followed person window or another tab keeps the description and the
+actions; when the browser takeover lowers, the note field's words go to the
+chat's draft and the card names them instead once a take has landed in that
+field - any words typed in the same field go with them - since the composer is
+behind it, while words typed with no landed take stay in the field and the
+card names none. Each card's answer verb - **Done** on browser and terminal,
+**Approve** on the document - answers from the dock without opening. Once
+the browser takeover is up, the composer's
+`TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
+(back to chat, the kind mark, the title, the page label as its subtitle, and
+the controls) and the docked `HandoffAsk` deck at the bottom while the ask is
+parked (the agent's reason under the `ask` tag, an optional status line, the
+note row with its mic, and the answer row - **Done**, **send feedback** once
+the note has words, and **Not now**), a running take's card taking the note
+field's place. `Terminal.svelte` draws the same two components for the
+terminal surface, and `Document.svelte` draws the same two shared components
+for the document viewer; the shell is described on [the browser surface](./browser.md) and
+[the terminal surface](./terminal.md).
 
 **A held configuration write draws like a held post, with both values.** A `settings__set` or
 `settings__unset` call parks every key it would change, what that key holds now and what the
@@ -662,7 +696,7 @@ or a parked ask takes the body ahead of it, because
 both are the reader's own surface; while the read wait holds the box the
 push-to-talk key begins nothing, since the field is not on screen to receive
 the words. A row the column already
-holds - a send carried across a reload, or one the takeover bar sent - still
+holds - a send carried across a reload, or one the shared hand-off deck sent - still
 draws above as the reader's own, so those words are never lost. A command the
 core answers itself draws no row: its answer is the feedback.
 

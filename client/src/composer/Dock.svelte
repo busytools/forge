@@ -19,6 +19,8 @@
   import Field from './Field.svelte';
   import SendBack from './SendBack.svelte';
   import TakeCard from './TakeCard.svelte';
+  import HandoffCard from '../handoff/HandoffCard.svelte';
+  import { answerLabel, handoffTitle } from '../handoff/ask';
   import DictateControl from './DictateControl.svelte';
   import type { Dictation } from './dictate.svelte';
   import type { Command } from '../protocol';
@@ -1511,6 +1513,12 @@
     void closeTerminal();
   }
 
+  /** The document's own name: the last non-empty path segment. */
+  function documentName(path: string): string {
+    const parts = path.split('/').filter((part) => part !== '');
+    return parts[parts.length - 1] ?? path;
+  }
+
   /**
    * Open the handed document: the client's own route, and no answer - the
    * parked call releases on the viewer's own done, so nothing is told the
@@ -1525,6 +1533,24 @@
       reviewable: ask.request.reviewable,
       handoff: ask.request.id,
     });
+  }
+
+  /** Approve without opening: the answer the core reads as the reader
+   *  accepting the document as it stands, the parked call's other release. */
+  function approveDocument(): void {
+    if (answered || ask.kind !== 'document_hand_off') return;
+    const id = ask.request.id;
+    const sent = answer(
+      {
+        answer_document_hand_off: {
+          key: slot,
+          id,
+          answer: { approve: { review_id: null, note: null } },
+        },
+      },
+      () => onanswerfailed?.(slot, ownKey),
+    );
+    if (sent) onanswer(id);
   }
 
   /** Not now: the answer the core reads as the reader declining, which is
@@ -2074,19 +2100,18 @@
          keeps the dock one system rather than two. -->
       {@render previewRegion(`the ${ask.request.operation} held for approval`, slackBody, false)}
     {:else if ask.kind === 'document_hand_off'}
-      <div class="d-head">
-        <span class="tag warn">&#9888; needs you</span>
-        <span class="q mono">document hand-off</span>
-        {@render foldButton()}
-      </div>
-      <!-- The resolved path verbatim: it is the document's own address, and a
-         basename would be the client guessing at which file was meant. -->
-      <div class="d-q">{ask.request.path}</div>
-      <div class="desc">
-        Open reads it in the viewer{ask.request.reviewable
-          ? ', where the session asked for comments'
-          : ''}; the session waits until you finish. Not now tells it you are not reading this one.
-      </div>
+      <HandoffCard
+        kind="document"
+        title={handoffTitle('document', documentName(ask.request.path))}
+        reason={ask.request.reason}
+        description={`Open reads it in the viewer${
+          ask.request.reviewable ? ', where the session asked for comments' : ''
+        }; the session waits until you finish. Approve answers without opening; Not now tells it you are not reading this one.`}
+        fold={foldButton}
+        open={{ label: 'Open document', onpress: openDocument }}
+        primary={{ label: answerLabel('document'), onpress: approveDocument }}
+        notNow={{ onpress: declineDocument }}
+      />
     {:else if ask.kind === 'settings_write'}
       <div class="d-head">
         <span class="tag warn">&#9888; needs you</span>
@@ -2113,18 +2138,21 @@
         {/if}
       {/each}
     {:else if ask.kind === 'terminal_hand_off'}
-      <div class="d-head">
-        <span class="tag warn">&#9888; needs you</span>
-        <span class="q mono">{handOffTitle}</span>
-        {@render foldButton()}
-      </div>
-      <!-- The reason verbatim: it is what the session needs, in its own words,
-         and a summary of it would be the client guessing at the act. -->
-      <div class="d-q">{ask.request.reason}</div>
-      <div class="desc">
-        {raiseFailed ??
+      <HandoffCard
+        kind="terminal"
+        title={handoffTitle(
+          'terminal',
+          ask.request.terminal === null ? null : `terminal ${ask.request.terminal}`,
+        )}
+        reason={ask.request.reason}
+        description={raiseFailed ??
           "Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does."}
-      </div>
+        fold={foldButton}
+        live={terminalSurface.phase === 'live' ? 'the terminal is open over the window' : null}
+        open={{ label: 'Open terminal', onpress: openTerminalHandOff }}
+        primary={{ label: 'Done', onpress: () => terminalHandOff('done', 'dock') }}
+        notNow={{ onpress: () => terminalHandOff('not_now', 'dock') }}
+      />
     {:else if ask.kind === 'vault'}
       <div class="d-head vault-head">
         <span class="tag warn">&#9888; needs you</span>
@@ -2261,23 +2289,22 @@
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else}
-      <div class="d-head">
-        <span class="tag warn">&#9888; needs you</span>
-        <span class="q mono">{handOffTitle}</span>
-        {@render foldButton()}
-      </div>
-      <!-- The reason verbatim: it is what the session needs, in its own words,
-         and a summary of it would be the client guessing at the act. -->
-      <div class="d-q">{ask.request.reason}</div>
-      {#if carried !== null && carried.trim() !== ''}
-        <div class="desc">
-          What you said at the bar is in the chat's draft: {carried}
-        </div>
-      {/if}
-      <div class="desc">
-        {raiseFailed ??
+      <HandoffCard
+        kind="browser"
+        title={handoffTitle('browser', ask.request.tab === null ? null : `tab ${ask.request.tab}`)}
+        reason={ask.request.reason}
+        description={raiseFailed ??
           'Open browser shows the page the session prepared, exactly as it stands. The session waits, with no timeout, for your answer.'}
-      </div>
+        note={carried}
+        fold={foldButton}
+        live={surface.phase === 'live' &&
+        (ask.request.tab === null || surface.tab === ask.request.tab)
+          ? 'the browser is open over the window'
+          : null}
+        open={{ label: 'Open browser', onpress: open }}
+        primary={{ label: 'Done', onpress: () => handOff('done', 'dock') }}
+        notNow={{ onpress: () => handOff('not_now', 'dock') }}
+      />
     {/if}
 
     {#if rows.length > 0}
@@ -2422,52 +2449,6 @@
           dictating · the words land in your draft either way
         </div>
       {/if}
-    {/if}
-
-    {#if ask.kind === 'browser_hand_off'}
-      <div class="acts">
-        <!-- **The takeover carries the actions once it is up.** Open is the
-           client's own act, not the core's: it replaces the window with the
-           browser the sessions drive and answers nothing; Done, Not now, the
-           note line and back-to-chat live on the takeover's own bar.
-           Before it opens, the card carries Open, Done and Not now - the
-           session waits with no timeout, so a way out must be reachable. -->
-        {#if surface.phase === 'live' && (ask.request.tab === null || surface.tab === ask.request.tab)}
-          <span class="fo">the browser is open over the window</span>
-        {:else}
-          <!-- **The card's three, as the maintainer asked (2026-10-19):** Open browser,
-               Done and Not now before the takeover; inside it the bar adds
-               the note line and back to chat. -->
-          <button class="btn p" onclick={open}>Open browser</button>
-          <button class="btn" onclick={() => handOff('done', 'dock')}>Done</button>
-          <button class="btn d" onclick={() => handOff('not_now', 'dock')}>Not now</button>
-        {/if}
-      </div>
-    {/if}
-
-    {#if ask.kind === 'terminal_hand_off'}
-      <div class="acts">
-        <!-- The surface carries the person's work once it is up; before then
-             the card carries Open terminal, Done and Not now, because the
-             session waits with no timeout. -->
-        {#if terminalSurface.phase === 'live'}
-          <span class="fo">the terminal is open over the window</span>
-        {:else}
-          <button class="btn p" onclick={openTerminalHandOff}>Open terminal</button>
-          <button class="btn" onclick={() => terminalHandOff('done', 'dock')}>Done</button>
-          <button class="btn d" onclick={() => terminalHandOff('not_now', 'dock')}>Not now</button>
-        {/if}
-      </div>
-    {/if}
-
-    {#if ask.kind === 'document_hand_off'}
-      <div class="acts">
-        <!-- Open routes to the viewer and answers nothing: the parked call
-           releases on the viewer's own done, so the session hears what the
-           reading produced. Not now is the answer. -->
-        <button class="btn p" onclick={openDocument}>Open</button>
-        <button class="btn d" onclick={declineDocument}>Not now</button>
-      </div>
     {/if}
 
     {#if ask.kind === 'settings_write'}

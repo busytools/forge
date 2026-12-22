@@ -1,13 +1,29 @@
 # The browser surface
 
-The server's Chromium, as a full-window takeover under a slim client bar.
-A browser hand-off's **Open** and the slot's browser badge both open it; the
-sessions drive their own tabs while it is closed, and opening one shows the
-tab as they left it. **A hand-off opens by its page's id, not its tab
-number**: a parked ask can outlive the host that minted the number, and the
-successor's first tab takes number 1 again, so a page id is what makes Open
-raise the page the session prepared. The drawing it is held against is
-[web-browser.html](./web-browser.html), beside this page.
+The server's Chromium, as a full-window takeover: the shared hand-off bar at
+the top, the page canvas between, and the docked ask deck at the bottom while
+a hand-off is parked. A browser hand-off's **Open** and the slot's browser
+badge both open it; the sessions drive their own tabs while it is closed, and
+opening one shows the tab as they left it. **A hand-off opens by its page's
+id, not its tab number**: a parked ask can outlive the host that minted the
+number, and the successor's first tab takes number 1 again, so a page id is
+what makes Open raise the page the session prepared. The drawing it is held
+against is [web-browser.html](./web-browser.html), beside this page.
+
+**The takeover wears the shared hand-off shell.** The bar, the deck and the
+dock's card come from `client/src/handoff/` and are shared with the terminal
+surface and the document viewer: the **bar** (`HandoffBar`) is the top row -
+**back to chat**, the kind mark, the title, an optional subtitle and state word,
+and the controls; the **deck** (`HandoffAsk`) is the bottom row while an ask is
+parked - the agent's reason under the `ask` tag, an optional status line, the
+note row with its mic, and the answer row (**Done**, **send feedback** once
+the note has words, and **Not now**), a running take's card (a take is one
+dictation pass) taking the note field's place; the **card** (`HandoffCard`) is the dock's ask card - the kind
+mark, the needs-you tag, the title, the agent's reason, a fixed description of
+what Open does beside that reason, its verbs, and a fold control in its head
+that collapses the card to one bar. The browser takeover draws this shell
+itself: the client page's `TakeoverBar` renders the shared bar and deck over
+the picture, with the composer behind it.
 
 **The browser is the server's.** The server ships its own CEF host - a signed
 `Forge Browser.app` beside forge's machine-local state, not in the client's
@@ -27,15 +43,15 @@ socket; the server relays the newest one to every viewer of that tab. The
 client carries no engine, no driver and no browser profile: it is a viewer.
 
 **Every client is a viewer, and every client draws the same canvas.** The same
-frames, the same bar, the same Take control: the page paints each frame on a
-canvas on the desktop, the phone and the web alike. **The canvas keeps the
-picture's shape**: a wide page in a portrait phone is scaled to fit with the
-takeover's own background above and below it, and taking control lays the
-page out at the phone's shape, so the bands fall away. **A finger drives the
-page the way a mouse does**: a tap is a press and its release, and a
-one-finger swipe is a wheel. **The phone's keyboard follows the page's
-focus, not the tap alone**: the host reports the page's focused node and
-whether it is editable, and the keyboard rises while a text field holds
+frames, the same bar, the same deck and the same Take control: the page paints
+each frame on a canvas on the desktop, the phone and the web alike. **The
+canvas keeps the picture's shape**: a wide page in a portrait phone is scaled
+to fit with the takeover's own background above and below it, and taking
+control lays the page out at the phone's shape, so the bands fall away. **A
+finger drives the page the way a mouse does**: a tap is a press and its
+release, and a one-finger swipe is a wheel. **The phone's keyboard follows the
+page's focus, not the tap alone**: the host reports the page's focused node
+and whether it is editable, and the keyboard rises while a text field holds
 focus and drops when one does not - so a tap on a button, a link or empty
 page raises nothing on its own. **A second tap on a field that
 still holds focus is the way back after a dismiss**, because no focus change
@@ -43,10 +59,10 @@ is coming to raise it again; **a tap that lands elsewhere while a field
 holds focus raises the keyboard for the beat the page's report takes to
 arrive**, which is the only thing that can tell the field from the button.
 Its named keys, inserted text and IME compositions cross as the same key and
-text events every client sends. **The bar wraps on a finger's screen**: a hand-off's row is wider than
-a portrait phone, so the page label takes a line of its own and the actions
-take another, and **Done**, **send feedback** and **Not now** stay reachable
-at 393 and 430 points.
+text events every client sends. **The bar and the deck wrap on a finger's
+screen**: the bar is wider than a portrait phone, so the page label
+takes a line of its own and the controls take another, and **Done**, **send
+feedback** and **Not now** stay reachable at 393 and 430 points.
 **There is one transport on every client.** The desktop app, Android and the
 web page all hold the socket in the page and drive the server's browser over
 it: attach, list, detach, control, navigate, resize, input, audio and the tab
@@ -62,15 +78,15 @@ node any more.
 
 | Region | Shows | Read from |
 |---|---|---|
-| The hand-off's card | `browser hand-off · tab N`; **Open browser**, **Done** and **Not now** before the takeover; while it is up, the card says the browser is open over the window and leaves the actions to the bar. **Words a lowered takeover handed to the chat are named here**, since the composer is behind this card until the ask is answered | the `browser_hand_off` ask, and the page's own surface state |
-| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state; the `Cmd Opt Down` hint and `aria-keyshortcuts` while the page field holds the keyboard (a watcher sees neither), and the arrows' chord titles `(Cmd+[)`/`(Cmd+])` only where the shell answers that its key monitor installed. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
-| The ask on the bar | this seat's parked hand-off: its own words under the bar row; the bar's title names the tab the ask parked on, while its page label names whatever page is in front, a followed window included. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named, or on a person window that page opened** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
-| The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
-| The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab, drawn on the page's canvas on every client |
+| The hand-off's card | one shared hand-off card: the kind mark, `browser hand-off · tab N`, the reason, the description, **Open browser**, **Done** and **Not now**. While the takeover is live on the tab the hand-off named, or when the ask named no tab, its live line replaces the description and the actions: `the browser is open over the window`; a followed person window or another tab keeps the description and the actions. **When the takeover lowers, the note field's words go to the chat's draft and the card names them here once a take has landed in that field - any words typed in the same field go with them**; words typed with no landed take stay in the field and the card names none, since the composer is behind this card until the ask is answered | the `browser_hand_off` ask, and the page's own surface state |
+| The takeover's bar | **back to chat**, the browser mark, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears when the pending ask names no readable tab) - the **page it shows** as the subtitle: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title and no address keeps `tab N · owner`, or `window N · owner` for a person window; an untitled row with an address shows the address after the name); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title; the page's **back** and **forward** arrows; **take control** / **release control** while the surface is live; **try again** while the surface is in its failed state; the `Cmd Opt Down` hint and `aria-keyshortcuts` while the page field holds the keyboard (a watcher sees neither), and the arrows' chord titles `(Cmd+[)`/`(Cmd+])` only where the shell answers that its key monitor installed. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
+| The docked ask deck | this seat's parked hand-off, docked at the bottom of the window: the reason row under the `ask` tag, the opening or refusal line, the note row and its mic, and the answer row - **Done**, **send feedback** once the note has words, and **Not now**. The deck draws for this seat's parked hand-off while this seat's browser surface is up; the title names the tab the ask parked on (`browser hand-off · tab N`, or the bare `browser hand-off` when the pending ask names no readable tab), while the page label names whatever page is in front, a followed window included. **Done and Not now are offered only while the browser surface is up on the tab the hand-off named, or on a person window that tab opened (live, or failed with its host gone), or on any live or failed surface when the pending ask names no readable tab**; **send feedback joins them once the note has words**, and the note row is drawn in every phase. The answer row is hidden while the surface cannot answer, while a take is running and while the mic-open line is up. **An answer crossing draws `sending...` in the deck's line and disables its answer buttons in place until it lands**; a refusal draws its sentence in that line and releases them. **A page raised for another seat is lowered when that seat is left**, and this seat's ask does not ride it | the `browser_hand_off` ask, and the page's own surface state |
+| The note row | a text field (`an optional note for the agent`) and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the deck's mic, or by the push-to-talk key while the browser surface can answer, lands in this field, and a take already running ends on that same key. **The row holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the browser surface. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the field clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the deck does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
+| The surface | the viewed tab's page, filling the window between the bar and the deck: its top follows the bar's height and its bottom the deck's height (`0` when no deck is up), safe-area insets included; no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab, drawn on the page's canvas on every client |
 | The download refusal | on the web, the platform's refusal words when a download carried an error or was dropped before it was read, drawn over the picture until the next download or the takeover's close; on the desktop and Android a refusal is the native alert or dialog `client_save_download` raises (`NSAlert` on macOS, the dialog plugin on Android), and the page draws no line | the platform save's answer on the web, and the native command's dialog on the desktop and Android |
 | The slot's badge | the strip pill for this seat, drawn even with no tab: the person's door, and only a door - the browser icon, a mark, a state word and a go word. States are **off** / **start** (the read landed and found no tab), **reading** / **show** while the tab list has not answered, **the browser could not be read** / **show** with the bad cross when the read was refused, **idle** / **show**, **in use** / **show**, **waiting for you** / **show** (a hand-off waits), **a dialog is waiting** / **show**, and an unknown state drawn as the server's own word / **show**. **There is no hide**: the takeover covers the row, and **back to chat** lowers it. The mark is an idle dot for off, reading, idle and an unknown word; an accent ring in use; a warn dot while it waits (held, or a dialog waiting); and the bad cross for a refused read; the hover names the profile and the connection once the first list answers, adding `closing in Nm` while the host is up (a zero deadline reads `closing now`) - before that it is `the server's browser`, and a refused read's hover carries the server's sentence - and the accessible name carries the state too - `show the browser, waiting for you`, or `start the browser` on a listing with no tab; a press on **start** begins the slot's tab, or reopens the remembered page while the listing still carries it. **No page count, no list**: another session's tab and the person's windows are not pages of the slot | the slot's own status, and the profile's connection |
 | The states | `opening the browser…`, the server's sentence when it failed, the host's own death sentence - `the browser host exited (signal 9; pid 1234); the next call brings it back` - when a host dies under the surface (the cause is a signal or an exit code), and the page's own error page when a load fails | the page's surface state, and the server's failure frame |
-| A refusal | the server's own words: `the tab or window N is not open`, a host or driver sentence when it stopped answering or exited, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the bar's mic pressed and could not open says why above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
+| A refusal | the server's own words: `the tab or window N is not open`, a host or driver sentence when it stopped answering or exited, or - for a hand-off - `the page the hand-off named (X) is gone from profile ...` with the tabs open now, which its **try again** reaches too. **A take the deck's mic pressed and could not open says why in the deck's own line above the note row**: the composer's own notice row is behind the picture while the takeover is up | the attach's answer, the surface's failure frame, and the take's own line |
 
 ## The rules
 
@@ -218,8 +234,10 @@ a role held twice; with a hand-off parked it is `browser hand-off · tab N`,
 the tab the ask named. **The bar moves this surface nowhere**: its page label
 names the one page it shows (`tab N · title`, or `window N · title` for a
 followed popup, and `· title` alone while the bar's title already names that
-tab - a row with no title keeps its name and owner); the surface changes page
-only when a popup follows the opener in, handing back when it closes.
+tab - a row with no title and no address keeps its name and owner, and an
+untitled row with an address shows the address after the name); the surface
+changes page only when a popup follows the opener in, handing back when it
+closes.
 
 **The picture is the server's own frame.** The host paints windowless and
 encodes a WebP still; the server relays the newest frame for the viewed tab
@@ -233,7 +251,8 @@ capture anywhere, so the Screen Recording grant, the picker and its monthly
 re-approval are not part of this surface.
 
 **The page owns the takeover on every client.** It is a fixed overlay over
-the page's own viewport - the bar at the top, the canvas under it - and every
+the page's own viewport - the bar at the top, the canvas under it, and the
+ask deck docked at the bottom while a hand-off is parked - and every
 browser call is a socket message: an attach names the seat and tab and its
 reply says which profile and tab it took, a list is a read of the profile's
 tabs, a lower is a detach, the role is a control message, the arrows are a
@@ -342,28 +361,29 @@ the shell whether its key monitor installed and the shell answers yes
 that refused or never installed the monitor, and the web client, answer no.
 
 **Two panes share one keyboard: the page canvas's hidden field and the
-bar.** Exact Cmd+Option+Up and Cmd+Option+Down move it between them, either
-key landing on the other pane, and the remote page never sees those keys.
-Moving into the page needs a viewer that holds control; a failed surface
-has no field to move to and keeps the keyboard in the bar. **The bar takes
-the DOM focus when the takeover opens and again when the surface fails, unless
-an open modal dialog (the web file prompt, `aria-modal="true"`) holds the
-keyboard; once the prompt closes, focus moves to the failed bar**;
-a fine pointer's click on the canvas or page puts the keyboard back on the
-hidden field, and a fine pointer's surface effect focuses that field as
-soon as this surface holds the role. A coarse pointer's tap raises the
-hidden field only while the page's focused node is editable or unknown;
-a watcher's press, or a tap on a non-editable page, leaves the keyboard
-where it is. A focus that lands in the bar from the page - the push-to-talk
-key's line, a take's landing - takes the keyboard there. With the bar's
-keyboard Tab stays inside it (it wraps at both ends), its buttons take
-Enter and Space, and the note field keeps its own editing keys. **While the
-page field actually holds the keyboard - the surface live, this viewer
-holding control, the hidden field focused and the window focused - the bar
-draws the `Cmd Opt Down` hint and sets `aria-keyshortcuts` to
+takeover's bar-and-deck region.** Exact Cmd+Option+Up and Cmd+Option+Down move
+it between them, either key landing on the other pane, and the remote page
+never sees those keys. Moving into the page needs a viewer that holds
+control; a failed surface has no field to move to and keeps the keyboard in
+the region. **The region takes the DOM focus when the takeover opens and
+again when the surface fails, unless an open modal dialog (the web file
+prompt, `aria-modal="true"`) holds the keyboard; once the prompt closes, focus
+moves to the failed region**; a fine pointer's click on the canvas or page
+puts the keyboard back on the hidden field, and a fine pointer's surface
+effect focuses that field as soon as this surface holds the role. A coarse
+pointer's tap raises the hidden field only while the page's focused node is
+editable or unknown; a watcher's press, or a tap on a non-editable page,
+leaves the keyboard where it is. A focus that lands in the region from the
+page - the push-to-talk key's line, a take's landing - takes the keyboard
+there. With the region's keyboard Tab stays inside the takeover's controls -
+the bar and the deck; it wraps at both ends - its buttons take Enter and
+Space, and the note field keeps its own editing keys. **While the page field
+actually holds the keyboard - the surface live, this viewer holding control,
+the hidden field focused and the window focused - the bar draws the
+`Cmd Opt Down` hint and the region sets `aria-keyshortcuts` to
 `Meta+Alt+ArrowDown Meta+Alt+ArrowUp`**; the pane chords also work from body
 focus while the surface is live and controlled, and a watcher sees no hint.
-Both go while the bar has the keyboard, naming only a move not already
+Both go while the region has the keyboard, naming only a move not already
 made.
 
 **The arrows are the page's own history.** The server reads
@@ -453,26 +473,27 @@ not an automation tell), and its frames are software-rendered (measured at 60
 frames per second at the surface's size; CPU was not profiled).
 
 **A failure is drawn where the person is looking.** The takeover's page area
-carries the server's sentence and the hand-off stays parked. The bar's note
-line is always open. **Done**
-is the only approval, and it takes the note with it when it has words; **Not
-now** defers the ask and takes the note too - the browser is as it was, and
-the agent asks again later if it still needs the person on the page. **send
-feedback** is offered once the note has words, sends them as a prompt and ends
-the park as **feedback**, which the agent reads as "something is off": it
-addresses the note and hands the page off again for another answer. **An
-answer whose note did not leave says so in the bar's own line and ends
-nothing**: the words stay in the field, and the park waits for the retry.
+carries the server's sentence and the hand-off stays parked. The deck's note
+row is always open. **Done** is the only approval, and it takes the note with
+it when it has words; **Not now** defers the ask and takes the note too - the
+browser is as it was, and the agent asks again later if it still needs the
+person on the page. **send feedback** is offered once the note has words, sends
+them as a prompt and ends the park as **feedback**, which the agent reads as
+"something is off": it addresses the note and hands the page off again for
+another answer. **An answer whose note did not leave says so in the deck's
+own line and ends nothing**: the words stay in the field, and the park waits
+for the retry.
 
 **An answer belongs to the page it answers.** The takeover is one seat's page:
 leaving that seat lowers it, so it never sits over a seat whose ask is waiting.
-The bar carries the ask while the page is the asking seat's, and offers Done
+The deck carries the ask while the page is the asking seat's, and offers Done
 and Not now only while that page is up on the tab the hand-off named, or on a
-person window that tab opened (its opener chain reaches it), with send
-feedback once the note has words; a window followed in from a tab the ask did
-not name answers nothing. The note line is drawn in every phase, with the
+person window that tab opened (its opener chain reaches it), or on any live or
+failed surface when the pending ask names no readable tab, with send feedback
+once the note has words; when the pending ask names a tab, a window followed in
+from a tab it did not name answers nothing. The note row is drawn in every phase, with the
 words held. **A failed page stays answerable**: a host that died under a
-parked ask is what the note line is for.
+parked ask is what the note row is for.
 
 **A page's dialog is held until someone answers it.** A `confirm`, an `alert`
 or a `beforeunload` prompt takes the tab it was raised on: every call that
@@ -488,10 +509,13 @@ see why the page ignores input.
 ## The widths
 
 The takeover is the whole window, under a bar that is one row at a mouse's
-width. **A narrow window or a finger's screen gives the page label a line of
-its own and wraps the actions onto another** - a hand-off's row is wider than
-a 393-point phone - so **Done**, **send feedback** and **Not now** keep their
-44px targets and stay on screen; the page area is the rest.
+width, with the ask deck docked at the bottom while a hand-off is parked.
+**A narrow window or a finger's screen gives the page label a line of its own
+and wraps the bar's controls onto another** - the bar is wider than a
+393-point phone - while **the deck wraps its field and actions onto rows of
+their own**, so **Done**, **send feedback** and **Not now** keep their
+44px targets and stay on screen; the canvas is the rest, between the measured
+bar height and deck height.
 
 **The takeover is a layer in the window the person already has**, so the
 title bar and its traffic lights stay where they are and leaving is the

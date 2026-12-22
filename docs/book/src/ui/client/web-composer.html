@@ -554,30 +554,90 @@
   .qrow .pos { margin-left: auto; color: var(--dim); font-family: var(--mono);
     font-size: var(--fs-label); }
 
-  /* ---------- the takeover bar ---------- */
-  .tb { background: var(--s1); border: 1px solid var(--line); border-radius: 12px 12px 0 0;
-    overflow: hidden; }
-  .tb-row { display: flex; align-items: center; gap: 10px; padding: 6px 12px; min-height: 37px; }
-  .tb-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .tb-nav { display: flex; gap: 4px; }
-  .tb-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .tb-btn { border: 1px solid var(--line); border-radius: 8px; padding: 4px 11px;
-    background: var(--s3); color: var(--text); font-family: var(--ui);
-    font-size: var(--fs-data); }
-  .tb-btn.d { color: var(--muted); background: transparent; }
-  .tb-ask { padding: 5px 12px 8px; border-top: 1px solid var(--line); background: var(--s2);
-    color: var(--text); font-size: var(--fs-data); }
-  .tb-note { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-    border-top: 1px solid var(--line); background: var(--s2); }
-  .tb-note .fld { flex: 1; font: inherit; font-size: var(--fs-data); padding: 5px 10px;
-    border: 1px solid var(--line); border-radius: 8px; background: var(--s1); color: var(--text); }
-  .tb-note .mic { flex: none; width: 24px; height: 24px; display: grid; place-items: center;
-    color: var(--dim); }
-  .tb-page { height: 96px; border: 1px solid var(--line); border-top: 0; display: grid;
+  /* ---------- the takeover: the shared hand-off shell (client/src/handoff/) ---------- */
+  .hf { background: var(--s1); border: 1px solid var(--line); border-radius: 12px 12px 0 0;
+    overflow: hidden; display: flex; flex-direction: column; }
+  .hf-bar { display: flex; align-items: center; gap: 10px; padding: 7px 12px;
+    min-height: 44px; background: var(--s1); border-bottom: 1px solid var(--line); flex: none; }
+  .hf-kind { width: 24px; height: 24px; border-radius: 7px; border: 1px solid var(--line);
+    background: var(--s2); display: inline-grid; place-items: center; flex: none;
+    color: var(--muted); }
+  .hf-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-title { font-family: var(--mono); font-size: var(--fs-label); color: var(--text);
+    white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .hf-sub { font-size: 13px; color: var(--muted); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hf-kbd { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono);
+    font-size: 11.5px; color: var(--dim); white-space: nowrap; }
+  .hf-kbd i { font-style: normal; border: 1px solid var(--line); border-radius: 4px;
+    padding: 1px 5px; background: var(--s2); color: var(--muted); }
+  .hf-acts { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none;
+    flex-wrap: wrap; }
+  .hf-nav { display: inline-flex; gap: 4px; }
+  .hf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--ctl); border-radius: 8px; padding: 4px 11px;
+    min-height: 28px; background: var(--s3); color: var(--text);
+    font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
+  .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
+  .hf-btn.ghost { background: transparent; border-color: var(--ctl); color: var(--muted); }
+  .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+    font-weight: 500; }
+  .hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
+  .hf-btn.off { opacity: .45; }
+  .hf-ask { border-top: 1px solid var(--line); background: var(--s2);
+    padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 8px; flex: none; }
+  .hf-reason { display: flex; gap: 8px; align-items: baseline; font-size: var(--fs-data);
+    color: var(--text); line-height: 1.5; }
+  .hf-reason .tag { font-family: var(--mono); font-size: 11px; color: var(--accent);
+    text-transform: uppercase; letter-spacing: .05em; flex: none; }
+  .hf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
+    border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
+    font: inherit; font-size: 13.5px; }
+  .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
+    flex: none; }
+  .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
+    flex-wrap: wrap; }
+  .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
+  .hf-line.bad { color: var(--bad); }
+  .hf-page { height: 96px; border: 1px solid var(--line); border-top: 0; display: grid;
     place-items: center; background: repeating-linear-gradient(45deg, #0a0d15, #0a0d15 10px,
       #0c1019 10px, #0c1019 20px); }
-  .tb-page span { font-family: var(--mono); font-size: 12.5px; color: var(--dim); }
+  .hf-page span { font-family: var(--mono); font-size: 12.5px; color: var(--dim); }
+  /* The phone specimen wraps the shared shell's bar and deck to rows. */
+  .hf-phone .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
+  .hf-phone .hf-title { flex: 1 1 auto; }
+  .hf-phone .hf-sub { flex-basis: 100%; order: 8; }
+  .hf-phone .hf-acts { margin-left: 0; flex-basis: 100%; order: 10; flex-wrap: wrap; }
+  .hf-phone .hf-field { flex-basis: 100%; }
+  .hf-phone .hf-acts-row { margin-left: 0; width: 100%; }
+  .hf-phone .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
+  .hf-phone .hf-bar .hf-btn { flex: none; }
+  .hf-phone .hf-mic { width: 44px; height: 44px; }
+
+  /* ---------- the dock's one shared hand-off card (HandoffCard.svelte) ---------- */
+  .hc { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .hc-head { display: flex; align-items: center; gap: 8px; }
+  .hc-kind { width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--s1); display: inline-grid; place-items: center; color: var(--muted);
+    flex: none; }
+  .hc-kind svg { width: 14px; height: 14px; stroke: currentColor; fill: none;
+    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .hc-tag { font-family: var(--mono); font-size: 11.5px; color: var(--warn);
+    white-space: nowrap; flex: none; }
+  .hc-title { font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .hc-end { margin-left: auto; color: var(--dim); font-size: 12px; flex: none; }
+  .hc-reason { font-size: 15px; line-height: 1.5; color: var(--text); margin: 2px 0 0;
+    overflow-wrap: anywhere; }
+  .hc-note { font-size: 12.5px; line-height: 1.5; color: var(--dim); margin: 0; }
+  .hc-live { font-size: 12.5px; line-height: 1.5; color: var(--muted); margin: 0; }
+  .hc-desc { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0; }
+  .hc-acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
   /* ---------- the phone ---------- */
   .phone { width: 410px; max-width: 100%; }
@@ -2215,13 +2275,20 @@ on the folded bar.</p>
           <span class="div"></span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q">document hand-off</span>
-            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q mono">/tmp/composer-rethink/brief.md</div>
-          <div class="desc">Open reads it in the viewer, where the session asked for comments;
-            the session waits until you finish. Not now tells it you are not reading this one.</div>
-          <div class="acts"><span class="btn p">Open</span><span class="btn d">Not now</span></div>
+          <div class="hc" data-kind="document">
+            <div class="hc-head">
+              <span class="hc-kind"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><line x1="6" y1="8" x2="10" y2="8"/><line x1="6" y1="10.5" x2="10" y2="10.5"/></svg></span>
+              <span class="hc-tag">&#9888; needs you</span>
+              <span class="hc-title">document hand-off &middot; brief.md</span>
+              <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+            </div>
+            <p class="hc-reason">Read the brief and approve it or send it back with what is off.</p>
+            <p class="hc-desc">Open reads it in the viewer, where the session asked for comments;
+              the session waits until you finish. Approve answers without opening; Not now tells it
+              you are not reading this one.</p>
+            <div class="hc-acts"><span class="btn p">Open document</span><span class="btn">Approve</span>
+              <span class="btn d">Not now</span></div>
+          </div>
         </div></div></div>
       </div></div>
     </div>
@@ -2236,21 +2303,134 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q">browser hand-off &middot; tab 3</span>
-            <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
-          <div class="d-q">confirm the staging deploy page shows the new rate-limit chip</div>
-          <div class="desc">Open browser shows the page the session prepared, exactly as it
-            stands. The session waits, with no timeout, for your answer.</div>
-          <div class="acts"><span class="btn p">Open browser</span><span class="btn">Done</span>
-            <span class="btn d">Not now</span></div>
+          <div class="hc" data-kind="browser">
+            <div class="hc-head">
+              <span class="hc-kind"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+              <span class="hc-tag">&#9888; needs you</span>
+              <span class="hc-title">browser hand-off &middot; tab 3</span>
+              <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+            </div>
+            <p class="hc-reason">confirm the staging deploy page shows the new rate-limit chip</p>
+            <p class="hc-desc">Open browser shows the page the session prepared, exactly as it
+              stands. The session waits, with no timeout, for your answer.</p>
+            <div class="hc-acts"><span class="btn p">Open browser</span><span class="btn">Done</span>
+              <span class="btn d">Not now</span></div>
+          </div>
         </div></div></div>
       </div></div>
     </div>
-  </div>
+    <div class="col">
+      <div class="lab">a terminal hand-off <span class="h">193px</span></div>
+        <div class="comp"><div class="surf">
+          <div class="live-row">
+            <span class="live-door att"><svg class="ic"><use href="#i-square-terminal"/></svg>terminal waiting</span>
+            <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+            <span class="div"></span>
+          </div>
+          <div class="slot"><div class="ask-body"><div class="dock">
+            <div class="hc" data-kind="terminal">
+              <div class="hc-head">
+                <span class="hc-kind"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+                <span class="hc-tag">&#9888; needs you</span>
+                <span class="hc-title">terminal hand-off &middot; terminal 1</span>
+                <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+              </div>
+              <p class="hc-reason">sudo needs the account password before the reinstall can run.</p>
+              <p class="hc-desc">Open terminal raises the seat's terminal, exactly as it stands;
+                take control there to type. The session waits, with no timeout, for your answer.</p>
+              <div class="hc-acts"><span class="btn p">Open terminal</span><span class="btn">Done</span>
+                <span class="btn d">Not now</span></div>
+            </div>
+          </div></div></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">a hand-off live over the window <span class="h">143px</span></div>
+        <div class="comp"><div class="surf">
+          <div class="live-row">
+            <span class="live-door att"><svg class="ic"><use href="#i-bell"/></svg>browser waiting</span>
+            <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+            <span class="div"></span>
+            <span class="live-more">+8</span>
+          </div>
+          <div class="slot"><div class="ask-body"><div class="dock">
+            <div class="hc" data-kind="browser">
+              <div class="hc-head">
+                <span class="hc-kind"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+                <span class="hc-tag">&#9888; needs you</span>
+                <span class="hc-title">browser hand-off &middot; tab 3</span>
+                <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+              </div>
+              <p class="hc-reason">confirm the staging deploy page shows the new rate-limit chip</p>
+              <p class="hc-live">the browser is open over the window</p>
+            </div>
+          </div></div></div>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">a terminal hand-off live over the window <span class="h">143px</span></div>
+        <div class="comp"><div class="surf">
+          <div class="live-row">
+            <span class="live-door att"><svg class="ic"><use href="#i-square-terminal"/></svg>terminal waiting</span>
+            <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+            <span class="div"></span>
+          </div>
+          <div class="slot"><div class="ask-body"><div class="dock">
+            <div class="hc" data-kind="terminal">
+              <div class="hc-head">
+                <span class="hc-kind"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5 6.5 8 4.5 9.5"/><line x1="7.5" y1="9.5" x2="11" y2="9.5"/></svg></span>
+                <span class="hc-tag">&#9888; needs you</span>
+                <span class="hc-title">terminal hand-off &middot; terminal 1</span>
+                <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+              </div>
+              <p class="hc-reason">sudo needs the account password before the reinstall can run.</p>
+              <p class="hc-live">the terminal is open over the window</p>
+            </div>
+          </div></div></div>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">a browser hand-off carrying the lowered note <span class="h">143px</span></div>
+        <div class="comp"><div class="surf">
+          <div class="live-row">
+            <span class="live-door att"><svg class="ic"><use href="#i-bell"/></svg>browser waiting</span>
+            <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+            <span class="div"></span>
+          </div>
+          <div class="slot"><div class="ask-body"><div class="dock">
+            <div class="hc" data-kind="browser">
+              <div class="hc-head">
+                <span class="hc-kind"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+                <span class="hc-tag">&#9888; needs you</span>
+                <span class="hc-title">browser hand-off &middot; tab 3</span>
+                <span class="hc-end"><svg class="ic"><use href="#i-down"/></svg></span>
+              </div>
+              <p class="hc-reason">confirm the staging deploy page shows the new rate-limit chip</p>
+              <p class="hc-note">What you said at the bar is in the chat's draft: the rate-limit chip is on the wrong row</p>
+              <p class="hc-desc">Open browser shows the page the session prepared, exactly as it
+                stands. The session waits, with no timeout, for your answer.</p>
+              <div class="hc-acts"><span class="btn p">Open browser</span><span class="btn">Done</span>
+                <span class="btn d">Not now</span></div>
+            </div>
+          </div></div></div>
+        </div></div>
+      </div>
+    </div>
+    <p class="note" style="margin:8px 0 0">One <b>HandoffCard</b> draws all three hand-off kinds: the kind mark,
+    <b>&#9888; needs you</b>, the title (<b>browser hand-off &middot; tab 3</b>, <b>terminal hand-off &middot; terminal 1</b>,
+    <b>document hand-off &middot; brief.md</b>), the agent's <b>reason</b>, the description and the verbs -
+    Open browser / Open terminal / Open document, Done on browser and terminal, <b>Approve</b> on the document, and
+    <b>Not now</b>. Once the terminal surface is live, or the browser surface is live on the tab the hand-off named (or when the ask
+    named no tab), the live line (<b>the terminal is open over the window</b>, <b>the browser is open over the
+    window</b>) replaces the description and the actions; a followed person window or another tab keeps the
+    description and the actions; a lowered browser takeover's note line names the words it handed to the chat's
+    draft. The document ask now carries a
+    reason and may be approved from the card without opening.</p>
   <div class="row">
     <div class="col">
-      <div class="lab">a refusal, on the bar it answers <span class="h">122px</span></div>
+      <div class="lab">a refusal, drawn on the folded bar <span class="h">122px</span></div>
       <div class="comp"><div class="surf">
         <div class="live-row">
           <span class="live-door att"><svg class="ic"><use href="#i-question"/></svg>question <span>1 of 2</span></span>
@@ -2730,35 +2910,104 @@ stands above it; the order the states are read in is the one a reader has to be 
 </div>
 
 <h2>The takeover</h2>
-<p class="note"><b>The composer is behind the page and stays there.</b> Full screen, top bar,
-navigation, the ask and the one text field it already has: the note line. Nothing is added
-below the page.</p>
+<p class="note"><b>The composer is behind the page and stays there.</b> The takeover wears the shared hand-off
+shell: <b>HandoffBar</b> at the top (back to chat, the kind mark, the title, the page label as its subtitle, the
+pane chord hint, the history arrows and take/release control) and <b>HandoffAsk</b> docked at the bottom while an
+ask is parked (the reason, the note row with its mic, <b>Done</b>, <b>send feedback</b> once the note has words,
+and <b>Not now</b>). The canvas sits between the measured bar height and deck height. Nothing else is added below
+the page; with no ask parked, no deck draws.</p>
 <div class="stage">
   <div class="row">
     <div class="col">
-      <div class="lab">with a hand-off riding the top bar <span class="h">bar 116px</span></div>
-      <div class="tb">
-        <div class="tb-row"><span class="tb-nav"><span class="tb-btn d">&#8592;</span><span class="tb-btn d">&#8594;</span></span>
-          <span class="tb-title">browser hand-off &middot; tab 3</span>
-          <span class="tb-acts"><span class="tb-btn">Done</span><span class="tb-btn d">Not now</span></span></div>
-        <div class="tb-ask">confirm the staging deploy page shows the new rate-limit chip</div>
-        <div class="tb-note">
-          <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-          <span class="mic" aria-label="dictate"><svg class="ic"><use href="#i-mic"/></svg></span>
+      <div class="lab">with a hand-off parked: bar on top, deck at the bottom <span class="h">116px + deck</span></div>
+      <div class="hf">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">browser hand-off &middot; tab 3</span>
+          <span class="hf-sub">&middot; the page the session prepared</span>
+          <span class="hf-kbd"><i>Cmd</i><i>Opt</i><i>Down</i> to the bar</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <span class="hf-btn sm ghost" aria-label="back">&#8592;</span>
+              <span class="hf-btn sm ghost off" aria-label="forward">&#8594;</span>
+            </span>
+            <span class="hf-btn">take control</span>
+          </span>
+        </div>
+        <div class="hf-page"><span>the page the session prepared</span></div>
+        <div class="hf-ask">
+          <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
+          <div class="hf-row">
+            <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
         </div>
       </div>
-      <div class="tb-page"><span>the page the session prepared</span></div>
     </div>
     <div class="col">
-      <div class="lab">page up, no hand-off <span class="h">bar 41px</span></div>
-      <div class="tb">
-        <div class="tb-row"><span class="tb-nav"><span class="tb-btn d">&#8592;</span><span class="tb-btn d">&#8594;</span></span>
-          <span class="tb-title">the browser &middot; work</span>
-          <span class="tb-acts"><span class="tb-btn d">back to chat</span></span></div>
+      <div class="lab">page up, no hand-off: the bar alone, no deck <span class="h">bar 41px</span></div>
+      <div class="hf">
+        <div class="hf-bar">
+          <span class="hf-btn d">back to chat</span>
+          <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+          <span class="hf-title">the browser &middot; work</span>
+          <span class="hf-acts">
+            <span class="hf-nav" role="group" aria-label="the page's history">
+              <span class="hf-btn sm ghost" aria-label="back">&#8592;</span>
+              <span class="hf-btn sm ghost off" aria-label="forward">&#8594;</span>
+            </span>
+            <span class="hf-btn">take control</span>
+          </span>
+        </div>
+        <div class="hf-page"><span>the page, opened from the live row's browser chip</span></div>
       </div>
-      <div class="tb-page"><span>the page, opened from the live row's browser chip</span></div>
     </div>
   </div>
+  <div class="row">
+    <div class="col">
+      <div class="lab">a take in the deck: the card takes the field's line, the answers wait</div>
+      <div class="hf">
+        <div class="hf-ask" style="border-top:0">
+          <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
+          <div class="hf-row">
+            <span class="hf-field typed" style="display:flex; align-items:center; gap:10px; font-family:var(--mono); font-size:12px;">0:12 &middot; &#9654; recording &middot; 612 fr &middot; 382.0 KB &middot; 31 KB/s &middot; &#10005;</span>
+            <span class="hf-mic" aria-label="stop dictating"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="col">
+      <div class="lab">an answer that did not leave: the deck's line above the row</div>
+      <div class="hf">
+        <div class="hf-ask" style="border-top:0">
+          <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
+          <div class="hf-line bad">Not sent - the connection is down.</div>
+          <div class="hf-row">
+            <input class="hf-field typed" value="the rate-limit chip is on the wrong row" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="hf-acts-row">
+              <span class="hf-btn p">Done</span>
+              <span class="hf-btn">send feedback</span>
+              <span class="hf-btn d">Not now</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="note" style="margin:8px 0 0">The bar and deck are the same shared components the terminal and
+  document surfaces wear. The note field is the dock's own words row - the same <b>Field</b>, <b>TakeCard</b>
+  and mic - so a take started here is the composer's capture; the take card replaces the field and the action
+  row hides while it runs. A slow open draws <b>opening the microphone...</b> above the row. A refused answer
+  draws <b>Not sent - the connection is down.</b> in the deck's line and keeps the words. Lowering the takeover
+  hands the field's words to the chat's draft and the hand-off's card names them once a take has landed in
+  that field - any words typed in the same field go with them - while words typed with no landed take stay
+  in the field and the card names none; answering clears the field instead.</p>
 </div>
 
 <h2>The two widths</h2>
@@ -2877,19 +3126,35 @@ the key hints stand down; the row clips rather than wrapping.</p>
       </div></div></div></div>
     </div>
     <div class="col">
-      <div class="lab">takeover bar <span class="h">166px</span></div>
+      <div class="lab">takeover bar and deck <span class="h">166px + deck</span></div>
       <div class="phone"><div class="band">
-        <div class="tb">
-          <div class="tb-row"><span class="tb-nav"><span class="tb-btn d">&#8592;</span><span class="tb-btn d">&#8594;</span></span>
-            <span class="tb-title">browser hand-off &middot; tab 3</span>
-            <span class="tb-acts"><span class="tb-btn">Done</span><span class="tb-btn d">Not now</span></span></div>
-          <div class="tb-ask">confirm the staging deploy page shows the new rate-limit chip</div>
-          <div class="tb-note">
-            <input class="fld" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="mic" aria-label="dictate"><svg class="ic"><use href="#i-mic"/></svg></span>
+        <div class="hf hf-phone">
+          <div class="hf-bar">
+            <span class="hf-btn d">back to chat</span>
+            <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><line x1="2" y1="6.5" x2="14" y2="6.5"/></svg></span>
+            <span class="hf-title">browser hand-off &middot; tab 3</span>
+            <span class="hf-sub">&middot; the page the session prepared</span>
+            <span class="hf-acts">
+              <span class="hf-nav" role="group" aria-label="the page's history">
+                <span class="hf-btn sm ghost" aria-label="back">&#8592;</span>
+                <span class="hf-btn sm ghost off" aria-label="forward">&#8594;</span>
+              </span>
+              <span class="hf-btn">take control</span>
+            </span>
+          </div>
+          <div class="hf-page"><span>the page the session prepared</span></div>
+          <div class="hf-ask">
+            <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
+            <div class="hf-row">
+              <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
+              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+              <span class="hf-acts-row">
+                <span class="hf-btn p">Done</span>
+                <span class="hf-btn d">Not now</span>
+              </span>
+            </div>
           </div>
         </div>
-        <div class="tb-page"><span>the page the session prepared</span></div>
       </div></div>
     </div>
   </div>

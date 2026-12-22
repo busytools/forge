@@ -775,8 +775,10 @@
   $effect(() => {
     // **The bar's height moves the page area**: a row that grows over the
     // picture (the control changing hands) must be re-measured, or the page
-    // area keeps the old top and the bar draws over the picture.
+    // area keeps the old top and the bar draws over the picture. The docked
+    // ask deck moves the bottom edge the same way.
     void surface.barHeight;
+    void surface.deckHeight;
     measure();
   });
 
@@ -883,7 +885,12 @@
   });
 </script>
 
-<div class="takeover" data-phase={surface.phase} style:top={`${surface.barHeight}px`}>
+<div
+  class="takeover"
+  data-phase={surface.phase}
+  style:top={`${surface.barHeight}px`}
+  style:bottom={`${surface.deckHeight}px`}
+>
   <div class="takeover-page" bind:this={pageEl} role="region" aria-label="the app's browser">
     {#if surface.phase === 'opening'}
       <p class="surface-tx">opening the browser…</p>

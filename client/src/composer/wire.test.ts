@@ -442,6 +442,49 @@ describe('the terminal hand-off read', () => {
   });
 });
 
+describe('the document hand-off read', () => {
+  /**
+   * **The reason crosses the wire verbatim**: it is the session's own words
+   * for what the reader should do, and the deck and the card draw it as sent.
+   */
+  it('reads the reason a document hand-off carries', () => {
+    const asked = askFrom({
+      kind: 'document_hand_off',
+      request: {
+        id: 'h1',
+        path: '/proj/docs/plan.md',
+        reviewable: true,
+        reason: 'Read the plan and approve it or send it back.',
+      },
+    });
+    expect(asked).toEqual({
+      kind: 'document_hand_off',
+      request: {
+        id: 'h1',
+        path: '/proj/docs/plan.md',
+        reviewable: true,
+        reason: 'Read the plan and approve it or send it back.',
+      },
+    });
+  });
+
+  /**
+   * **An older server sends no reason**: it narrows to empty, so the deck
+   * draws no reason row and the card draws none, the old behaviour rather
+   * than a crash or a placeholder.
+   */
+  it('reads a missing reason as empty, the old-server degrade', () => {
+    const asked = askFrom({
+      kind: 'document_hand_off',
+      request: { id: 'h1', path: '/proj/docs/plan.md', reviewable: true },
+    });
+    expect(asked).toEqual({
+      kind: 'document_hand_off',
+      request: { id: 'h1', path: '/proj/docs/plan.md', reviewable: true, reason: '' },
+    });
+  });
+});
+
 /**
  * **The record's re-hand of a landing nobody sent parses as the landing it
  * is, marked carried** (#1360): the composer reads it off the record with

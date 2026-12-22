@@ -6,12 +6,16 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { repoPath } from '../repo';
 import type { ReviewThreadRecord } from '../session/wire';
 import {
+  DESIGN_STYLE,
   adoptIntoHost,
+  blockHostOf,
   captureAnchor,
   collectTargets,
   placeHtmlThreads,
   resolveHtmlTarget,
   sanitizeDocument,
+  styleSafe,
+  targetForNode,
   wideBlockCandidates,
 } from './html';
 import type { HtmlAnchor, HtmlTarget, SanitizeResult } from './html-types';
@@ -626,7 +630,7 @@ describe('the HTML sanitizer', () => {
     expect(styled.css).toContain('content: "url(http://x)"');
   });
 
-  it('keeps the shipped document template body and style block', () => {
+  it('keeps the shipped document template body with no author CSS', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
@@ -635,22 +639,31 @@ describe('the HTML sanitizer', () => {
     expect(result.refused).toBeNull();
     expect(result.stripped).toBe(false);
     expect(result.reasons).toEqual([]);
+    expect(result.css).toBe('');
     const body = bodyOf(result);
-    expect(body.querySelector('article[data-anchor="document"]')).not.toBeNull();
-    expect(body.querySelector('.tldr table')).not.toBeNull();
-    expect(body.querySelector('figure[data-anchor="diagram"] svg')).not.toBeNull();
-    expect(body.querySelector('figure[data-anchor="data-figure"] table')).not.toBeNull();
-    expect(result.css).not.toBe('');
-    expect(result.css).not.toMatch(/:host/);
+    expect(body.querySelector('article.d-doc[data-anchor="document"]')).not.toBeNull();
+    expect(body.querySelector('.d-tldr .d-facts')).not.toBeNull();
+    expect(body.querySelector('figure[data-anchor="figure"] svg')).not.toBeNull();
+    expect(body.querySelector('table.d-table')).not.toBeNull();
   });
 
-  it('draws template diagram nodes with the muted stroke token', () => {
+  it('keeps the template d-* classes through sanitization', () => {
     const template = readFileSync(
       repoPath('crates/forge-skills/src/skills/forge-document/references/document-template.html'),
       'utf8',
     );
-    const node = /\.diagram \.node \{[\s\S]*?\}/.exec(template)?.[0] ?? '';
-    expect(node).toContain('stroke: var(--doc-muted, #6b6b63);');
+    const body = bodyOf(sanitizeDocument(template, 'html'));
+    for (const selector of [
+      '.d-claim',
+      '.d-callout',
+      '.d-step',
+      '.d-kpi',
+      '.d-node',
+      '.d-table',
+      '.d-code',
+    ]) {
+      expect(body.querySelector(selector), selector).not.toBeNull();
+    }
   });
 
   it('drops the author style block when it targets the host or shadow parts', () => {
@@ -1371,12 +1384,89 @@ describe('the SVG sanitizer corpus', () => {
   });
 });
 
+/**
+ * Splits a stylesheet into the preludes of its qualified rules. At-rule
+ * preludes (`@media` and the like) are skipped, while blocks they wrap are
+ * walked so the qualified rules inside them are still reported.
+ */
+function qualifiedRulePreludes(css: string): string[] {
+  const preludes: string[] = [];
+  let i = 0;
+  const skipTrivia = (): void => {
+    while (i < css.length) {
+      const ch = css[i] ?? '';
+      if (/\s/.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === '/' && css[i + 1] === '*') {
+        const close = css.indexOf('*/', i + 2);
+        i = close === -1 ? css.length : close + 2;
+        continue;
+      }
+      break;
+    }
+  };
+  const readBlock = (nested: boolean): void => {
+    while (i < css.length) {
+      skipTrivia();
+      if (i >= css.length) return;
+      if (css[i] === '}') {
+        i += 1;
+        if (nested) return;
+        continue;
+      }
+      const start = i;
+      while (i < css.length) {
+        const ch = css[i] ?? '';
+        if (ch === '/' && css[i + 1] === '*') {
+          const close = css.indexOf('*/', i + 2);
+          i = close === -1 ? css.length : close + 2;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          const quote = ch;
+          i += 1;
+          while (i < css.length && css[i] !== quote) {
+            if (css[i] === '\\') i += 1;
+            i += 1;
+          }
+          i += 1;
+          continue;
+        }
+        if (ch === '{' || ch === ';' || ch === '}') break;
+        i += 1;
+      }
+      const prelude = css
+        .slice(start, i)
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .trim();
+      if (i >= css.length) return;
+      const delimiter = css[i];
+      if (delimiter === ';') {
+        i += 1;
+        continue;
+      }
+      if (delimiter === '}') {
+        i += 1;
+        if (nested) return;
+        continue;
+      }
+      i += 1;
+      if (prelude !== '' && !prelude.startsWith('@')) preludes.push(prelude);
+      readBlock(true);
+    }
+  };
+  readBlock(false);
+  return preludes;
+}
+
 describe('adopting into a shadow host', () => {
   afterEach(() => {
     document.body.replaceChildren();
   });
 
-  it('injects the app tokens before the author css and imports the content', () => {
+  it('injects the app tokens before the design style and the author css and imports the content', () => {
     const result = sanitizeDocument(
       '<style>.note { color: rgb(1, 2, 3); }</style><p class="note">Hi</p>',
       'html',
@@ -1387,7 +1477,7 @@ describe('adopting into a shadow host', () => {
     if (root === null) throw new Error('expected a shadow root');
 
     const styles = Array.from(root.querySelectorAll('style'));
-    expect(styles.length).toBe(2);
+    expect(styles.length).toBe(3);
     const appCss = styles[0]?.textContent ?? '';
     expect(appCss).toContain('--doc-text: var(--text)');
     expect(appCss).toContain('contain: layout paint;');
@@ -1397,16 +1487,101 @@ describe('adopting into a shadow host', () => {
     expect(appCss).toContain('--doc-bg: var(--s1)');
     expect(appCss).toContain('[data-forge-active]');
     expect(appCss).toMatch(/svg,\s*img,\s*pre,\s*table\s*\{\s*max-width:\s*100%;\s*\}/);
-    expect(styles[1]?.textContent).toBe(result.css);
+    expect(styles[1]?.textContent).toBe(DESIGN_STYLE);
+    expect(styles[2]?.textContent).toBe(result.css);
 
     const paragraph = root.querySelector('p');
     expect(paragraph?.textContent).toBe('Hi');
     expect(paragraph?.ownerDocument).toBe(document);
     const kids = Array.from(root.children);
-    const firstStyle = styles[0];
-    const secondStyle = styles[1];
-    if (firstStyle === undefined || secondStyle === undefined) throw new Error('expected styles');
-    expect(kids.indexOf(firstStyle)).toBeLessThan(kids.indexOf(secondStyle));
+    const appStyle = styles[0];
+    const designStyle = styles[1];
+    const authorStyle = styles[2];
+    if (appStyle === undefined || designStyle === undefined || authorStyle === undefined) {
+      throw new Error('expected styles');
+    }
+    expect(kids.indexOf(appStyle)).toBeLessThan(kids.indexOf(designStyle));
+    expect(kids.indexOf(designStyle)).toBeLessThan(kids.indexOf(authorStyle));
+  });
+
+  it('injects only the app and design styles when there is no author css', () => {
+    const result = sanitizeDocument('<p>Plain</p>', 'html');
+    expect(result.css).toBe('');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+
+    const styles = Array.from(root.querySelectorAll('style'));
+    expect(styles.length).toBe(2);
+    expect(styles[0]?.textContent).toContain('--doc-text: var(--text)');
+    expect(styles[1]?.textContent).toBe(DESIGN_STYLE);
+    const designStyle = styles[1];
+    const paragraph = root.querySelector('p');
+    if (designStyle === undefined || paragraph === null) throw new Error('expected style and p');
+    const kids = Array.from(root.children);
+    expect(kids.indexOf(designStyle)).toBeLessThan(kids.indexOf(paragraph));
+  });
+
+  it('maps the extended design tokens in the app style', () => {
+    const result = sanitizeDocument('<p>Plain</p>', 'html');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const appCss = root.querySelector('style')?.textContent ?? '';
+    for (const token of [
+      '--doc-s2: var(--s2)',
+      '--doc-s3: var(--s3)',
+      '--doc-ctl: var(--ctl)',
+      '--doc-dim: var(--dim)',
+      '--doc-ok: var(--ok)',
+      '--doc-warn: var(--warn)',
+      '--doc-bad: var(--bad)',
+      '--doc-blue: var(--blue)',
+      '--doc-teal: var(--teal)',
+      '--doc-violet: var(--violet)',
+    ]) {
+      expect(appCss, token).toContain(token);
+    }
+  });
+
+  it('scopes every qualified design rule to a d-* class', () => {
+    const preludes = qualifiedRulePreludes(DESIGN_STYLE);
+    // The parser must actually see the sheet: the rules count guards a check
+    // that silently parsed nothing.
+    expect(preludes.length).toBeGreaterThanOrEqual(50);
+    expect(preludes).toContain('.d-tldr, .d-cols');
+    expect(preludes).toContain('.d-kpi .n');
+    for (const prelude of preludes) {
+      expect(prelude, prelude).toMatch(/\.d-[a-z0-9-]/);
+    }
+  });
+
+  it('passes the design style through the author css safety checks', () => {
+    const outcome = styleSafe(DESIGN_STYLE);
+    expect(outcome.reasons).toEqual([]);
+    expect(outcome.css).toBe(DESIGN_STYLE);
+  });
+
+  it('places author css after the design style so an author rule on .d-callout wins', () => {
+    const result = sanitizeDocument(
+      '<style>.d-callout { border-left-color: rgb(1, 2, 3); }</style><div class="d-callout">Note</div>',
+      'html',
+    );
+    expect(result.css).toContain('.d-callout');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const styles = Array.from(root.querySelectorAll('style'));
+    const designIndex = styles.findIndex((style) => style.textContent === DESIGN_STYLE);
+    const authorIndex = styles.findIndex((style) => style.textContent === result.css);
+    if (designIndex === -1 || authorIndex === -1) {
+      throw new Error('expected design and author styles');
+    }
+    expect(designIndex).toBeLessThan(authorIndex);
+    expect(styles[styles.length - 1]?.textContent).toBe(result.css);
   });
 
   it('re-adopts into the same shadow root and replaces its children', () => {
@@ -1972,5 +2147,98 @@ describe('placing HTML threads', () => {
       stale: true,
       why: 'no HTML anchor on this thread',
     });
+  });
+});
+
+describe('the selection target and block host helpers', () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('walks from a selection node up through nested inline elements to its target', () => {
+    const targets = targetsOf(
+      '<article><p data-anchor="p1">Hello <em><strong>world</strong></em></p></article>',
+    );
+    const paragraph = targets.find((target) => target.key === 'p1');
+    expect(paragraph, 'the anchored paragraph is a target').toBeDefined();
+    const strong = paragraph?.element.querySelector('strong') ?? null;
+    const strongText = strong?.firstChild ?? null;
+    expect(strongText, 'the nested inline text exists').not.toBeNull();
+    expect(targetForNode(targets, strongText)).toBe(paragraph);
+    expect(targetForNode(targets, strong)).toBe(paragraph);
+    expect(targetForNode(targets, null)).toBeNull();
+    expect(targetForNode(targets, document.createTextNode('outside'))).toBeNull();
+  });
+
+  it('returns null for a node outside every target', () => {
+    const targets = targetsOf('<article><p data-anchor="p1">One</p><div>loose</div></article>');
+    const paragraph = targets.find((target) => target.key === 'p1');
+    expect(paragraph, 'the anchored paragraph is a target').toBeDefined();
+    const loose = paragraph?.element.parentElement?.querySelector('div')?.firstChild ?? null;
+    expect(loose, 'the loose node exists').not.toBeNull();
+    expect(targetForNode(targets, loose)).toBeNull();
+  });
+
+  it('follows a block to the element the inline spacer follows', () => {
+    const result = sanitizeDocument(
+      '<article><p data-anchor="p1"><span id="inline">one</span></p>' +
+        '<ul><li><a id="anchor-link" href="#x">two</a></li></ul>' +
+        '<table><tbody><tr><td id="cell">three</td></tr></tbody></table></article>',
+      'html',
+    );
+    const body = bodyOf(result);
+    const p = body.querySelector('p');
+    const span = body.querySelector('#inline');
+    const li = body.querySelector('li');
+    const link = body.querySelector('#anchor-link');
+    const cell = body.querySelector('#cell');
+    expect(p).not.toBeNull();
+    expect(span).not.toBeNull();
+    expect(li).not.toBeNull();
+    expect(link).not.toBeNull();
+    expect(cell).not.toBeNull();
+    const ul = body.querySelector('ul');
+    expect(ul, 'the list wrapper exists').not.toBeNull();
+    if (p !== null) expect(blockHostOf(p)).toBe(p);
+    if (span !== null && p !== null) expect(blockHostOf(span)).toBe(p);
+    if (li !== null && ul !== null) expect(blockHostOf(li)).toBe(ul);
+    if (link !== null && ul !== null) expect(blockHostOf(link)).toBe(ul);
+    if (cell !== null) expect(blockHostOf(cell)?.localName).toBe('table');
+  });
+
+  it('uses the enclosing block for an SVG text node', () => {
+    const result = sanitizeDocument(
+      '<article><p>caption</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+        '<g><text data-anchor="n">Flow</text></g></svg></article>',
+      'html',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const text = root.querySelector('text');
+    const article = root.querySelector('article');
+    expect(text).not.toBeNull();
+    expect(article).not.toBeNull();
+    expect(article?.parentElement).toBeNull();
+    if (text !== null && article !== null) expect(blockHostOf(text)).toBe(article);
+  });
+
+  it('uses the top-level SVG root as the block host for a standalone SVG text node', () => {
+    const result = sanitizeDocument(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+        '<g><text data-anchor="n">Flow</text></g></svg>',
+      'svg',
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = adoptIntoHost(host, result);
+    if (root === null) throw new Error('expected a shadow root');
+    const svg = root.querySelector('svg');
+    const text = root.querySelector('text');
+    expect(svg).not.toBeNull();
+    expect(text).not.toBeNull();
+    expect(svg?.parentElement).toBeNull();
+    if (text !== null && svg !== null) expect(blockHostOf(text)).toBe(svg);
   });
 });

@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 62,
+  "version": 63,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v62. v59
+`version` is the protocol the server speaks; this revision is v63. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -205,7 +205,11 @@ cross with `resolution: null` and the client viewer places them against its
 rendered DOM. From v62: the CLI version view is gone - the home snapshot's
 `cli_version` field and the `cli_version_changed` update, with the header's
 `claude` build pair and the rail footer's CLI version line; nothing else
-changes shape.
+changes shape. From v63: the document hand-off ask carries a `reason` - the
+asking session's own words for what the reader should do, on
+`document_hand_off_pending` and each pending-ask read - and
+`documents__hand_off` requires it; `dictate_stream`'s `surface` also accepts
+`terminal`, the seat's terminal page; nothing else changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -1449,9 +1453,9 @@ above, so nothing is opened on the server; the take registers as the message
 is dispatched, so the frame that follows on the same ordered connection
 always finds it. `options` is the axes that client's panel was showing, and
 `surface` names the page whose own capture began the take (`composer`,
-`review`, `files`, `doc`, `share`, `board`), so the record can say which
-page's box the landed words belong to: every reader of the seat sees the
-record's notice, and another page places nothing. A server-side take
+`review`, `files`, `doc`, `share`, `board`, `terminal`), so the record can
+say which page's box the landed words belong to: every reader of the seat
+sees the record's notice, and another page places nothing. A server-side take
 records from forge's machine, and its axes are the session's stored
 overrides.
 

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,9 +36,33 @@ function push(read: unknown): void {
   for (const fn of [...seat.listeners]) fn(read);
 }
 
+/** The pending document ask the route's id matches, as the record carries it. */
+let pendingAsks: unknown[] = [];
+
+function documentAsk(
+  id = 'h-1',
+  reason = 'Read the plan and approve it or send it back with what is off.',
+  path = PATH,
+): unknown {
+  return {
+    kind: 'document_hand_off',
+    request: { id, path, reviewable: true, reason },
+  };
+}
+
+/** Push a seat read carrying the parked document ask. */
+function pushAsk(id = 'h-1', reason?: string, path = PATH): void {
+  pendingAsks = [documentAsk(id, reason, path)];
+  push({
+    wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks },
+    refused: null,
+  });
+  flushSync();
+}
+
 /** The seat's record for the page's take: idle, a take running, or its words. */
 function dictateSeat(composer: unknown): unknown {
-  return { wire: { composer }, refused: null };
+  return { wire: { composer, pending_asks: pendingAsks }, refused: null };
 }
 const DICTATE_IDLE = {
   take: null,
@@ -87,7 +113,9 @@ vi.mock('../composer/mic', () => ({
 }));
 
 import { currentRoute } from '../routes';
+import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
+import { boxed } from '../session/testing/props.svelte';
 import { addDraft, clearDrafts, docScope, draftsFor } from './comments';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
@@ -119,6 +147,7 @@ afterEach(async () => {
   if (app !== null) await unmount(app);
   app = null;
   document.body.innerHTML = '';
+  pendingAsks = [];
   vi.restoreAllMocks();
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
@@ -295,9 +324,10 @@ describe('the cold open', () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
 
     expect(blockTarget('line two'), 'the same door a cold open draws').toBeDefined();
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')).not.toBeNull();
     });
@@ -341,6 +371,7 @@ function drawReviewable(
     },
   });
   flushSync();
+  if (handoff !== null) pushAsk(handoff);
   return fake;
 }
 
@@ -359,6 +390,11 @@ function buttonByText(text: string): HTMLButtonElement {
   );
   if (!(found instanceof HTMLButtonElement)) throw new Error(`no button reads "${text}"`);
   return found;
+}
+
+/** The bar's comments control: its count names the comments on the page. */
+function commentsControl(): HTMLButtonElement | null {
+  return document.querySelector<HTMLButtonElement>('.hf-bar .hf-btn.sm');
 }
 
 describe('the reviewable document', () => {
@@ -573,7 +609,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -611,14 +647,14 @@ describe('the reviewable document', () => {
     const send = buttonByText('send feedback');
     expect(send.disabled, 'the button stays in the tab order').toBe(false);
     expect(
-      document.querySelector('.doc-exit .doc-hint')?.textContent,
+      document.querySelector('.hf-ask .hf-hint')?.textContent,
       'the requirement is visible before the press',
     ).toContain('send feedback needs words');
 
     send.click();
     flushSync();
     expect(
-      document.querySelector('.doc-hint.warn')?.textContent,
+      document.querySelector('.hf-hint.warn')?.textContent,
       'an empty press draws the requirement',
     ).toContain('write what is off');
     expect(
@@ -636,8 +672,8 @@ describe('the reviewable document', () => {
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
 
-    expect(document.querySelector('.doc-hint.warn'), 'words clear the warning').toBeNull();
-    expect(buttonByText('approve').disabled, 'approve never needed them').toBe(false);
+    expect(document.querySelector('.hf-hint.warn'), 'words clear the warning').toBeNull();
+    expect(buttonByText('Approve').disabled, 'approve never needed them').toBe(false);
   });
 
   /**
@@ -819,7 +855,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -1079,7 +1115,7 @@ describe('the reviewable document', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -1207,7 +1243,7 @@ describe('the reviewable document', () => {
     });
 
     expect(document.querySelector('embed'), 'the PDF itself is drawn').not.toBeNull();
-    expect(buttonByText('approve'), 'a PDF answers the parked hand-off').toBeDefined();
+    expect(buttonByText('Approve'), 'a PDF answers the parked hand-off').toBeDefined();
     expect(buttonByText('send feedback'), 'with the explicit other answer').toBeDefined();
     expect(
       document.querySelector('textarea[placeholder="feedback on the document..."]'),
@@ -1235,6 +1271,7 @@ describe('the reviewable document', () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
     expect(document.querySelector('.doc-said')?.textContent, 'the refusal is drawn').toContain(
       'no document at',
     );
@@ -1266,10 +1303,9 @@ describe('the reviewable document', () => {
     );
   });
 
-  /** **The feedback box draws only when it has a job.** A parked call always
-   *  carries it as the answer note; a deep link has no call, so the box is
-   *  the review's description and appears only once a draft needs one. */
-  it('draws the feedback box on a deep link only when there is a review to describe', () => {
+  /** **A deep link has no deck and no feedback box.** Its only door is the
+   *  one done row, which names the drafts it would file. */
+  it('draws no deck or feedback box on a deep link and keeps done (n)', () => {
     const fake = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -1281,10 +1317,18 @@ describe('the reviewable document', () => {
       props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
     });
     flushSync();
+    expect(document.querySelector('.hf-ask'), 'a bare deep link has no deck').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'a bare deep link has no box',
+      'and no feedback box',
     ).toBeNull();
+    expect(buttonByText('done'), 'the done row is drawn').toBeDefined();
+    expect(
+      [...document.querySelectorAll('button')].some(
+        (button) => button.textContent?.trim() === 'done (0)',
+      ),
+      'the done row carries no count without drafts',
+    ).toBe(false);
 
     blockTarget('line two').click();
     flushSync();
@@ -1296,14 +1340,12 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
+    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'a draft gives the description a box',
-    ).not.toBeNull();
-    expect(
-      document.querySelector('.doc-hint'),
-      'a deep link has no send feedback to require words',
+      'and no feedback box after a draft',
     ).toBeNull();
+    expect(buttonByText('done (1)'), 'the done row names the draft').toBeDefined();
   });
 
   /** Nothing to release (a deep link): the one door is still the way back,
@@ -1330,6 +1372,139 @@ describe('the reviewable document', () => {
       { timeout: 3000 },
     );
     expect(fake.sent, 'a viewer with nothing to release sends nothing').toEqual([]);
+  });
+
+  /** **The door opens even when the document never did.** A deep link to a
+   *  missing document has no path to file but still has its way back. */
+  it('draws the done door after a refused deep-link read', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const fake = fakeDoc({ kind: 'refused', why: 'no document at /proj/docs/gone.md' });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
+    });
+    flushSync();
+    expect(document.querySelector('.doc-said')?.textContent).toContain('no document at');
+    const done = document.querySelector<HTMLButtonElement>('.doc-bottom .hf-btn');
+    expect(done, 'the done door draws on a refused read').not.toBeNull();
+    done?.click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+    expect(fake.sent, 'a refused read has nothing to file').toEqual([]);
+  });
+
+  /** **A refused deep-link filing draws its sentence and keeps the drafts.**
+   *  A deep link has no deck to carry the refusal line, so the bottom slot
+   *  states it beside the done row rather than going silent. */
+  it('draws the deep-link filing refusal and keeps the drafts', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: page.connection },
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'a note to file';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { reject: 'the store is not open' };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-bottom .doc-said')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
+    expect(buttonByText('done (1)'), 'the done row still names the draft').toBeDefined();
+    expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+  });
+
+  /** **The deep-link done draws its finish line before it leaves.** The
+   *  confirmation beat is the reader's proof the review landed. */
+  it('draws the deep-link finish line and leaves after its beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: page.connection },
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'a note to file';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('done (1)').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left')?.textContent).toBe('done - review left (R4).');
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute), 'the beat leaves for the seat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('draws the bare deep-link done line before its beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi'),
+      reviewable: false,
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: page.connection },
+    });
+    flushSync();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('done').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left')?.textContent).toBe('done.');
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /** One thread with a landing, for the revision tests below. */
@@ -1682,7 +1857,10 @@ describe('the hand-off answers', () => {
     ).toBeDefined();
 
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-left')?.textContent).toContain('sent back');
+      expect(
+        document.querySelector('.doc-left')?.textContent,
+        'the full finish line names the agent',
+      ).toBe('sent back - the agent has it.');
     });
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
@@ -1713,9 +1891,12 @@ describe('the hand-off answers', () => {
     flushSync();
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+      expect(
+        document.querySelector('.doc-left')?.textContent,
+        'the full finish line names the review and the agent',
+      ).toBe('approved - review left (R4) - the agent has it.');
     });
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
@@ -1745,12 +1926,12 @@ describe('the hand-off answers', () => {
 
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
     page.answerReject = 'the call is gone';
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
-      expect(document.querySelector('.doc-said')?.textContent).toContain('the call is gone');
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
     });
 
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -1767,6 +1948,784 @@ describe('the hand-off answers', () => {
     expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
   });
 
+  /** **A new parked ask starts with no answer state.** A refused answer
+   *  leaves the previous round's refusal and filed review behind; the next
+   *  ask parked in the same viewer must draw neither sentence nor review. */
+  it('resets the answer state when a new ask parks after a refused answer', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    page.answerReject = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .hf-line'),
+      "the new ask draws no sentence from the old one's refusal",
+    ).toBeNull();
+
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+    });
+    const answered = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id: unknown } };
+          },
+      )
+      .at(-1);
+    expect(answered?.id, 'the new ask is answered').toBe('h-2');
+    expect(
+      answered?.answer?.approve?.review_id,
+      "the new ask carries none of the old round's review",
+    ).toBeNull();
+  });
+
+  /** **A new ask's deck is live the moment it parks.** An answer still
+   *  crossing for the old ask has its state reset, so the new ask's answers
+   *  can be pressed at once - and the old press draws no confirmation over it. */
+  it('keeps a new ask answerable when it parks during an answer', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let crossed: () => void = () => {};
+    const crossing = new Promise<void>((resolve) => {
+      crossed = resolve;
+    });
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (
+        typeof command === 'object' &&
+        command !== null &&
+        'answer_document_hand_off' in command
+      ) {
+        crossed();
+        return held.then(() => send(command, seat));
+      }
+      return send(command, seat);
+    };
+
+    buttonByText('Approve').click();
+    await crossing;
+    flushSync();
+    expect(
+      buttonByText('approving...').disabled,
+      'the approval holds the deck while it crosses',
+    ).toBe(true);
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+    expect(buttonByText('Not now').disabled, 'including its Not now').toBe(false);
+
+    release();
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+      ).toBe(true);
+    });
+    flushSync();
+    expect(document.querySelector('.doc-left'), 'the old answer draws no confirmation').toBeNull();
+    expect(buttonByText('Approve').disabled, "and the new ask's deck stays live").toBe(false);
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => (command['answer_document_hand_off'] as { id?: unknown }).id);
+    expect(answers, 'only the ask the press was for is answered').toEqual(['h-1']);
+  });
+
+  /** **A new ask takes the Not now beat with it.** The beat the old ask was
+   *  leaving on is cut: the new ask's answers are live and the old beat
+   *  cannot walk off the new ask. */
+  it('cancels the Not now beat when a new ask parks', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, 'the Not now press holds the answers').toBe(true);
+
+      // Part of the old ask's beat has already run when the new one parks.
+      await vi.advanceTimersByTimeAsync(300);
+      flushSync();
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      flushSync();
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      expect(buttonByText('Not now').disabled, 'including its Not now').toBe(false);
+
+      // The new ask's own Not now starts a beat of its own; the old ask's
+      // beat must not fire inside it and walk the page away early.
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, "the new ask's Not now holds its beat").toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(get(currentRoute), 'the old beat does not walk off the new ask').toMatchObject({
+        name: 'doc',
+      });
+      expect(buttonByText('Not now'), "the new ask's deck is still drawn").toBeDefined();
+      await vi.advanceTimersByTimeAsync(300);
+      flushSync();
+      expect(get(currentRoute), "the new ask's own beat still leaves").toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A continuation from the old ask never answers the new one, while the
+   *  filing the old press already sealed still lands.** An answer still
+   *  crossing when a new ask parks in the same viewer must not resume and
+   *  send the old outcome, note and review under the new ask's id - but the
+   *  drafts went with the review the store holds, so the new ask's press
+   *  files nothing a second time. */
+  it('drops an answer continuation when a new ask parks', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, so its continuation is still crossing when
+    // ask B parks in the same viewer.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'prompt_under' in command,
+        ),
+      ).toBe(true);
+    });
+    flushSync();
+
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => command['answer_document_hand_off']);
+    expect(answers, "ask A's continuation answers nobody").toEqual([]);
+    expect(draftsFor(docScope(PATH)), 'the filed drafts went with the sealed review').toEqual([]);
+    expect(document.querySelector('.doc-draft'), 'and no draft row is left').toBeNull();
+    const nudges = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'prompt_under' in command,
+    );
+    expect(nudges, 'the review-ready line still leaves for the filed review').toHaveLength(1);
+    expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+    expect(buttonByText('Not now').disabled, 'and its other answer too').toBe(false);
+
+    // The new ask's own press answers the new ask, not the one that was left,
+    // and files nothing again: there is no second review to mint.
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+    });
+    const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'submit_review' in command,
+    );
+    expect(submits, 'the new ask submits no second review').toHaveLength(1);
+    const fresh = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id: unknown } };
+          },
+      );
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]?.id, 'the new ask is the one answered').toBe('h-2');
+    expect(
+      fresh[0]?.answer?.approve?.review_id,
+      "and the new ask's press filed nothing",
+    ).toBeNull();
+  });
+
+  /** **A pending answer beat belongs to the ask it was pressed for.** The
+   *  route can hand the viewer another hand-off id whose ask has not parked
+   *  yet, so no new deck resets the beat; the old beat must not walk the
+   *  reader off the new hand-off route. */
+  it('keeps the answer beat from leaving when the route hands another hand-off', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the confirmation beat is running',
+      ).not.toBeNull();
+
+      // The next hand-off is handed to the viewer before its ask parks.
+      props.handoff = 'h-2';
+      flushSync();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the old beat does not walk off the new route').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A refused filing from the old ask never draws over the new deck.**
+   *  The old press's submit can reject after another ask parked; the new
+   *  ask's deck stands with no refusal from the ask that left, and the
+   *  unfiled draft is kept to file again. */
+  it('draws no old filing refusal over a new ask parked during the submit', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, then reject it once ask B has parked.
+    let rejectSubmit: (why: Error) => void = () => {};
+    const held = new Promise<never>((_resolve, reject) => {
+      rejectSubmit = reject;
+    });
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        return held;
+      }
+      return send(command, seat);
+    };
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      blockTarget('line two').click();
+      flushSync();
+      const box = document.querySelector('textarea');
+      if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+      box.value = 'a note to file';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+      buttonByText('comment').click();
+      flushSync();
+
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      flushSync();
+
+      rejectSubmit(new Error('the store is not open'));
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-line'),
+        "the new deck draws none of the old ask's refusal",
+      ).toBeNull();
+      expect(document.body.textContent, 'the old refusal is nowhere on the page').not.toContain(
+        'the store is not open',
+      );
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      expect(document.querySelector('.doc-draft'), 'the unfiled draft is kept').not.toBeNull();
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+        (command) => 'answer_document_hand_off' in command,
+      );
+      expect(answered, 'the old press answers nothing').toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A moved filing's refusal answer never draws over the new deck.** The
+   *  review submit can resolve with a refusal sentence or with no review at
+   *  all after another ask parked; the new ask's deck stands with neither
+   *  line and the old press answers nothing. */
+  it.each([
+    ['a refusal sentence', 'the store refused the review'],
+    ['null', null],
+  ])(
+    'draws no old filing refusal over a new ask when the submit resolves %s',
+    async (_label, body) => {
+      const page = fakeDoc({
+        kind: 'landed',
+        document_kind: 'markdown',
+        bytes: enc('# hi\nline two\nline three'),
+        reviewable: true,
+        content_hash: '42',
+      });
+      const props = boxed({
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+      });
+      app = mount(Document, { target: document.body, props });
+      flushSync();
+      pushAsk('h-1');
+
+      // Hold ask A's review submit, so it resolves after ask B parks.
+      let release: () => void = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let heldDone: Promise<unknown> = Promise.resolve();
+      const send = page.connection.dispatch.bind(page.connection);
+      page.connection.dispatch = (command, seat) => {
+        if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+          heldDone = held.then(() => send(command, seat));
+          return heldDone;
+        }
+        return send(command, seat);
+      };
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        blockTarget('line two').click();
+        flushSync();
+        const box = document.querySelector('textarea');
+        if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+        box.value = 'a note to file';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        flushSync();
+        buttonByText('comment').click();
+        flushSync();
+
+        page.submitAnswer = { body };
+        buttonByText('Approve').click();
+        flushSync();
+
+        props.handoff = 'h-2';
+        pushAsk('h-2', 'a second look at the plan');
+        flushSync();
+
+        release();
+        await heldDone;
+        // The async timer advance drains the microtasks the component's wrapped await defers, so the absence assertion is not vacuous.
+        await vi.advanceTimersByTimeAsync(0);
+        flushSync();
+
+        const submits = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'submit_review' in command,
+        );
+        expect(submits, 'the held promise belonged to a real submit_review dispatch').toHaveLength(
+          1,
+        );
+        expect(
+          document.querySelector('.hf-ask .hf-line'),
+          "the new deck draws none of the old filing's refusal",
+        ).toBeNull();
+        expect(document.body.textContent, 'the old refusal is nowhere on the page').not.toContain(
+          typeof body === 'string' ? body : 'the review could not be filed',
+        );
+        expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+        const answered = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'answer_document_hand_off' in command,
+        );
+        expect(answered, 'the old press answers nothing').toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  /** **A moved filing's review-ready nudge belongs to the seat the press
+   *  started on.** The submit crosses after the route hands the viewer
+   *  another seat and ask; the nudge that leaves for the filed review still
+   *  addresses the pressed seat, not the one on screen now. */
+  it('sends the moved review nudge to the pressed seat', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, recording the seat every dispatch rides.
+    const calls: { command: unknown; seat: unknown }[] = [];
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      calls.push({ command, seat });
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r1', number: 1, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.slot = SLOT2;
+    props.handoff = 'h-2';
+    pushAsk('h-2');
+    flushSync();
+
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'prompt_under' in command,
+        ),
+      ).toBe(true);
+    });
+    flushSync();
+
+    const nudged = calls.find(
+      (call) =>
+        typeof call.command === 'object' && call.command !== null && 'prompt_under' in call.command,
+    );
+    const nudge = nudged?.command as { prompt_under?: { key?: unknown } } | undefined;
+    expect(
+      nudge?.prompt_under?.key,
+      'the nudge addresses the pressed seat, not the new one',
+    ).toEqual(SLOT);
+    expect(nudge?.prompt_under?.key, 'and never the seat now on screen').not.toEqual(SLOT2);
+    expect(nudged?.seat, 'the dispatch seat is the pressed seat too').toEqual(SLOT);
+    expect(nudged?.seat, 'and not the seat now on screen').not.toEqual(SLOT2);
+  });
+
+  /** **An old submit landing does not clear the review a newer ask filed.**
+   *  Ask A's held filing resolves after ask B filed its own review and had
+   *  its answer refused; ask B's retry still names the review it filed. */
+  it("keeps a newer ask's filed review when an old submit lands", async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+
+    // Hold ask A's review submit, so it resolves after ask B has filed and
+    // had its answer refused.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    let submits = 0;
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        submits += 1;
+        if (submits === 1) {
+          heldDone = held.then(() => send(command, seat));
+          return heldDone;
+        }
+      }
+      return send(command, seat);
+    };
+
+    blockTarget('line two').click();
+    flushSync();
+    const first = document.querySelector('textarea');
+    if (!(first instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    first.value = 'a note to file';
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    buttonByText('Approve').click();
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const second = document.querySelector('textarea');
+    if (!(second instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    second.value = 'the second note';
+    second.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r2', number: 2, summary: null, created_at: 'x' } };
+    page.answerRefusal = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r1', number: 1, summary: null, created_at: 'x' } };
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some((command) => {
+          const nudge = command['prompt_under'] as { text?: unknown } | undefined;
+          return typeof nudge?.text === 'string' && nudge.text.includes('Review #1');
+        }),
+        'the moved filing lands and announces Review #1',
+      ).toBe(true);
+    });
+    flushSync();
+
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).filter(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+      ).toHaveLength(2);
+    });
+    const answers = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          command['answer_document_hand_off'] as {
+            id?: unknown;
+            answer?: { approve?: { review_id?: unknown } };
+          },
+      );
+    expect(
+      answers.map((answer) => answer.id),
+      'the newer ask is the only one answered',
+    ).toEqual(['h-2', 'h-2']);
+    expect(
+      answers[1]?.answer?.approve?.review_id,
+      'the retry names the review the newer ask filed',
+    ).toBe('r2');
+  });
+
+  /** **A Done press that crosses a park keeps its leave from the new ask.**
+   *  With nothing to file the Done press still yields once before joining
+   *  its beat; an ask parking in that gap keeps its deck and draws no old
+   *  finish line. */
+  it('drops a Done press when a new ask parks before its leave', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: false,
+      handoff: null as string | null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('done').click();
+      // The ask parks before the Done press's awaited filing resumes.
+      props.handoff = 'h-2';
+      pushAsk('h-2', 'a second look at the plan');
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+
+      expect(document.querySelector('.doc-left'), 'the old done draws no finish line').toBeNull();
+      expect(document.querySelector('.hf-ask'), 'the new ask deck is drawn').not.toBeNull();
+      expect(buttonByText('Approve').disabled, "the new ask's answers are live").toBe(false);
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the old done does not walk off the new ask').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A stale answer is refused where it was pressed.** The answer command
    *  is fire-and-forget, so the socket's own error frame is what says the
    *  call was gone; the page must draw it and stay rather than leave as
@@ -1779,15 +2738,96 @@ describe('the hand-off answers', () => {
     const page = drawReviewable();
     page.answerRefusal = 'that document hand-off is no longer waiting';
 
-    buttonByText('approve').click();
-    await vi.waitFor(() => {
-      expect(document.querySelector('.doc-said')?.textContent).toContain('no longer waiting');
-    });
-    await new Promise((resolve) => setTimeout(resolve, 1400));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          document.querySelector('.hf-ask .hf-line')?.textContent,
+          'the refusal draws where the answer was pressed',
+        ).toContain('no longer waiting');
+      });
 
-    expect(get(currentRoute), 'the viewer stays where the refusal was drawn').toMatchObject({
-      name: 'doc',
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays where the refusal was drawn').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A refusal that lands after the write resolved still draws.** The
+   *  answer command is fire-and-forget, so its dispatch resolves before the
+   *  socket's error frame arrives; the confirmation beat must keep listening
+   *  and withdraw the confirmation when the frame says the call refused. */
+  it('draws a socket refusal that lands after the answer beat starts', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left'), 'the confirmation beat starts').not.toBeNull();
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+      expect(document.querySelector('.doc-left'), 'the confirmation is withdrawn').toBeNull();
+      expect(buttonByText('Approve'), 'the deck draws the parked ask again').toBeDefined();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **Not now waits while an approval is in flight.** Filing the drafts is
+   *  an awaited review submit; Not now meanwhile would answer the call twice
+   *  and leave before the review landed. */
+  it('disables Not now while an approval with drafts is in flight', async () => {
+    const page = drawReviewable();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('Approve').click();
+    flushSync();
+    const notNow = buttonByText('Not now');
+    expect(notNow.disabled, 'Not now is held while the review is filing').toBe(true);
+    notNow.click();
+    flushSync();
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const answers = sent
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map(
+        (command) =>
+          (command['answer_document_hand_off'] as { answer?: unknown } | undefined)?.answer,
+      );
+    expect(answers, 'the call is answered once, with the approval only').toEqual([
+      { approve: { review_id: 'r9', note: null } },
+    ]);
   });
 
   /** **No outcome chosen is no answer**: writing a comment files nothing
@@ -1809,7 +2849,7 @@ describe('the hand-off answers', () => {
       (command) => 'answer_document_hand_off' in command,
     );
     expect(answered, 'the call is still parked').toBeUndefined();
-    expect(buttonByText('approve'), 'both answers are still drawn').toBeDefined();
+    expect(buttonByText('Approve'), 'both answers are still drawn').toBeDefined();
     expect(buttonByText('send feedback')).toBeDefined();
   });
 
@@ -1834,13 +2874,13 @@ describe('the hand-off answers', () => {
     flushSync();
 
     page.submitAnswer = { reject: 'the store is not open' };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     flushSync();
     expect(buttonByText('approving...'), 'the approval is drawn in flight').toBeDefined();
 
     await vi.waitFor(() => {
       expect(
-        document.querySelector('.doc-said')?.textContent,
+        document.querySelector('.hf-ask .hf-line')?.textContent,
         "draws a refused answer in the core's own words",
       ).toContain('the store is not open');
       expect(document.body.textContent, "draws a refused answer in the core's own words").toContain(
@@ -1848,13 +2888,311 @@ describe('the hand-off answers', () => {
       );
     });
     expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
-    expect(buttonByText('approve').disabled, 'approve is live again').toBe(false);
+    expect(buttonByText('Approve').disabled, 'approve is live again').toBe(false);
     expect(buttonByText('send feedback').disabled, 'and so is the other answer').toBe(false);
 
     const answered = (page.sent as Record<string, unknown>[]).find(
       (command) => 'answer_document_hand_off' in command,
     );
     expect(answered, 'a refused review answers nothing - the call stays parked').toBeUndefined();
+  });
+
+  /** **A Not now refused after the ask has gone still says so.** The deck
+   *  leaves with the ask, so the refusal draws in the persistent bottom slot
+   *  and the page stays where the reader pressed. */
+  it('draws the Not now refusal after the ask leaves and stays', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+
+      expect(document.querySelector('.doc-bottom .doc-said')?.textContent).toContain(
+        'no longer waiting',
+      );
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the refusal does not walk off the page').toMatchObject({
+        name: 'doc',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **Not now says it is working.** The press holds the buttons for the
+   *  write and the beat, and the deck's status line names what is happening. */
+  it('draws a working line while Not now is sent', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      const line = document.querySelector('.hf-ask .hf-line');
+      expect(line?.textContent ?? '', 'the deck says the press is working').toContain('sending...');
+      expect(line?.classList.contains('muted'), 'in the quiet working tone').toBe(true);
+      expect(buttonByText('Not now').disabled, 'and the press is held').toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute), 'the notice walks off after its beat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **No deep-link door opens during the Not now beat.** The server can
+   *  drop the ask inside the beat; the viewer is still on its way out and
+   *  must not offer the deep link's done door in the meantime. */
+  it('hides the deep-link done door during the Not now beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+      expect(
+        document.querySelector('.doc-bottom'),
+        'no deep-link done door during the beat',
+      ).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1300);
+      flushSync();
+      expect(get(currentRoute), 'the beat still leaves for the seat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A retried answer owns its own beat.** The beat of a refused press
+   *  must not fire under the next press and walk the page away from it. */
+  it('does not cut a retry short with the previous answer beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the first confirmation beat starts',
+      ).not.toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+      expect(
+        document.querySelector('.doc-left'),
+        'the refusal withdraws the confirmation',
+      ).toBeNull();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+
+      await vi.advanceTimersByTimeAsync(500);
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left')?.textContent, 'the retry confirms').toContain(
+        'approved',
+      );
+
+      // Past the first beat, inside the retry's own.
+      await vi.advanceTimersByTimeAsync(800);
+      flushSync();
+      expect(get(currentRoute), 'the first beat does not fire under the retry').toMatchObject({
+        name: 'doc',
+      });
+      expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
+
+      await vi.advanceTimersByTimeAsync(1200);
+      flushSync();
+      expect(get(currentRoute), "the retry's own beat still lands").toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A refusal sentence belongs to the press that earned it.** An answer
+   *  after a Not now refusal draws its own words instead of the old line. */
+  it("draws the answer's refusal over an earlier Not now refusal", async () => {
+    const page = drawReviewable();
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    page.answerReject = 'the store is not open';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'the Not now refusal is gone',
+    ).not.toContain('Not sent');
+  });
+
+  /** **Not now clears the refusal an earlier answer drew.** A stale answer
+   *  refusal must not reappear under the next press. */
+  it('clears an earlier answer refusal when Not now is pressed', async () => {
+    const page = drawReviewable();
+    page.answerReject = 'the store is not open';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'a note';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.hf-ask .hf-line'), 'the old answer refusal is gone').toBeNull();
+  });
+
+  /** **Not now sends the words that changed.** A refusal keeps the note, and
+   *  editing it before the retry sends the edited words under the answer. */
+  it('sends edited Not now words on a retry', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    const field = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    if (field === null) throw new Error('no feedback box');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    field.value = 'actually, wait for the release';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('Not now').click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+
+    const prompts = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'prompt_under' in command)
+      .map((command) => command['prompt_under']);
+    expect(prompts, 'both notes crossed as prompts').toEqual([
+      expect.objectContaining({ text: 'not this one, wait for the next' }),
+      expect.objectContaining({ text: 'actually, wait for the release' }),
+    ]);
+  });
+
+  /** **A refusal during the confirmation beat keeps the filed review.** The
+   *  drafts left with the filing, so the retry must name the same review id
+   *  rather than telling the agent a review exists with none. */
+  it('keeps the filed review id across a refusal during the beat', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = drawReviewable();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(document.querySelector('.doc-left'), 'the confirmation beat starts').not.toBeNull();
+
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+
+      buttonByText('Approve').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(1400);
+
+      const answers = (page.sent as Record<string, Record<string, unknown>>[])
+        .filter((command) => 'answer_document_hand_off' in command)
+        .map(
+          (command) =>
+            (
+              command['answer_document_hand_off'] as {
+                answer: { approve: { review_id: string | null } };
+              }
+            ).answer.approve.review_id,
+        );
+      expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1886,6 +3224,7 @@ describe("the block's own take", () => {
       },
     });
     flushSync();
+    pushAsk('h-1');
     return page;
   }
 
@@ -1949,14 +3288,14 @@ describe("the block's own take", () => {
     push(dictateSeat(DICTATE_IDLE));
 
     const feedbackMic = (): HTMLButtonElement => {
-      const found = document.querySelector<HTMLButtonElement>('.doc-exit .mic');
+      const found = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
       if (found === null) throw new Error('the feedback box drew no mic');
       return found;
     };
     feedbackMic().click();
     await vi.waitFor(
       () => {
-        expect(document.querySelector('.doc-exit .takeline'), "the take's bar").not.toBeNull();
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
       },
       { timeout: 2000 },
     );
@@ -1967,7 +3306,7 @@ describe("the block's own take", () => {
     feedbackMic().click();
     await vi.waitFor(
       () => {
-        expect(document.querySelector('.doc-exit .takeline'), 'the bar goes').toBeNull();
+        expect(document.querySelector('.hf-ask .tc'), 'the card goes').toBeNull();
       },
       { timeout: 2000 },
     );
@@ -1979,7 +3318,7 @@ describe("the block's own take", () => {
       'the second line reads well',
     );
 
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('approved');
     });
@@ -1990,6 +3329,155 @@ describe("the block's own take", () => {
     expect(answered?.answer?.approve?.note, 'and the note rides the answer').toBe(
       'the second line reads well',
     );
+  });
+
+  /** **The deck's feedback take says its own line.** A refused answer must
+   *  not hold the deck's line through the next take: the opening line and
+   *  the failed open's line both belong to the take the reader just began. */
+  it('draws the feedback take line over a refused answer', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Approve').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the call is gone');
+    });
+
+    let rejectOpen: (why: unknown) => void = () => {};
+    const opened = new Promise<never>((_resolve, reject) => {
+      rejectOpen = reject;
+    });
+    const openSpy = vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the opening line replaces the old refusal',
+      ).toContain('opening the microphone...');
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'and the old refusal is gone',
+    ).not.toContain('the call is gone');
+
+    rejectOpen('the mic is gone');
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed open draws its own line',
+      ).toContain('the mic is gone');
+    });
+
+    // A Not now refusal draws the deck's own line instead of a refused
+    // answer; the next take's opening line must replace that one too.
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the Not now refusal draws its own line',
+      ).toContain('Not sent - the connection is down.');
+    });
+
+    openSpy.mockReturnValue(new Promise<never>(() => {}));
+    const micAgain = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (micAgain === null) throw new Error('the deck drew no mic');
+    micAgain.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the opening line replaces the Not now line',
+      ).toContain('opening the microphone...');
+    });
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'and the Not now line is gone',
+    ).not.toContain('Not sent');
+  });
+
+  /** **The deck's answers wait while its own take runs.** The buttons sit
+   *  beside the one box whose words they would send, so they must not answer
+   *  with words still being spoken. */
+  it('withdraws the deck answers while its feedback take runs', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .hf-acts-row'),
+      'the deck answers stand down while its take runs',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('button')].some(
+        (button) => button.textContent?.trim() === 'Approve',
+      ),
+      'and Approve is not pressable mid-take',
+    ).toBe(false);
+  });
+
+  /** **The deck's opening line is its own take's.** A block composer opening
+   *  its microphone past the delay must not make the parked deck say the
+   *  microphone is opening or drop its answers. */
+  it('keeps the deck answers when a block take opens', async () => {
+    const pending = new Promise<never>(() => {});
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      composeMic().click();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the deck does not borrow the block box opening',
+      ).not.toContain('opening the microphone');
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'and the deck answers stay up',
+      ).not.toBeNull();
+      expect(buttonByText('Approve'), 'with Approve still pressable').toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A block take's line stays with its box.** The deck draws no copy of
+   *  a line that belongs to the block composer's microphone. */
+  it('keeps a block take line out of the deck', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'the block box says why its take failed',
+      ).toContain('the mic is gone');
+    });
+    expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not repeat it').toBeNull();
   });
 
   /**
@@ -2288,6 +3776,79 @@ describe("the block's own take", () => {
       { timeout: 2000 },
     );
   });
+
+  /** **A feedback take goes with the ask it was spoken into.** A new parked
+   *  ask replaces the deck's box, so an unsubmitted capture must not outlive
+   *  it and record into a box nothing draws. */
+  it('cancels a feedback take when the parked ask changes', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    page.sent.length = 0;
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(page.sent, 'a take outlived the ask it was spoken into').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
+  });
+
+  /** **A feedback take goes with the deck.** The ask leaving unmounts the
+   *  deck even while the viewer stays, and the capture must end with it. */
+  it('cancels a feedback take when the deck leaves with the ask', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    page.sent.length = 0;
+
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(page.sent, 'a take outlived the deck it was spoken into').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
+  });
 });
 
 function enc(text: string): Uint8Array {
@@ -2397,6 +3958,7 @@ describe('the HTML and SVG document viewer', () => {
       },
     });
     flushSync();
+    if ((options.handoff ?? null) !== null) pushAsk(options.handoff ?? 'h-1', undefined, path);
     return page;
   }
 
@@ -2446,10 +4008,10 @@ describe('the HTML and SVG document viewer', () => {
         ],
         noNotice: 'clean HTML has no notice',
         absent: [
-          '.doc-html-badge',
-          '.doc-html-rail',
+          '.doc-html-track',
+          '.doc-inline-layer',
           '.doc-html-add',
-          '.doc-html-comments',
+          '.doc-html-pill',
           '.doc-compose',
         ],
       },
@@ -2461,7 +4023,13 @@ describe('the HTML and SVG document viewer', () => {
         notice: ['viewed as a static document; scripts removed'],
         beforeHost: true,
         scriptStripped: true,
-        absent: ['.doc-html-badge', '.doc-html-add'],
+        absent: [
+          '.doc-html-track',
+          '.doc-inline-layer',
+          '.doc-html-add',
+          '.doc-html-pill',
+          '.doc-compose',
+        ],
       },
       {
         name: 'shows a sanitized notice when a script was removed',
@@ -2529,10 +4097,10 @@ describe('the HTML and SVG document viewer', () => {
         text: 'Flow',
         noNotice: 'clean SVG has no notice',
         absent: [
-          '.doc-html-badge',
-          '.doc-html-rail',
+          '.doc-html-track',
+          '.doc-inline-layer',
           '.doc-html-add',
-          '.doc-html-comments',
+          '.doc-html-pill',
           '.doc-compose',
         ],
       },
@@ -2546,10 +4114,10 @@ describe('the HTML and SVG document viewer', () => {
         beforeHost: true,
         stripScript: true,
         absent: [
-          '.doc-html-badge',
-          '.doc-html-rail',
+          '.doc-html-track',
+          '.doc-inline-layer',
           '.doc-html-add',
-          '.doc-html-comments',
+          '.doc-html-pill',
           '.doc-compose',
         ],
       },
@@ -2613,7 +4181,7 @@ describe('the HTML and SVG document viewer', () => {
     );
     expect(document.querySelector('.doc-compose'), 'no composer opens').toBeNull();
     expect(document.querySelector('.doc-html-add')).toBeNull();
-    expect(document.querySelector('.doc-html-rail')).toBeNull();
+    expect(document.querySelector('.doc-html-track')).toBeNull();
   });
 
   it('draws a reviewable HTML document with its targets and comment doors', () => {
@@ -2645,7 +4213,7 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
-    expect(document.querySelector('.doc-html-rail'), 'no empty rail column').toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'no empty track column').toBeNull();
     expect(
       document.querySelector('aside[aria-label="document comments"]'),
       'no empty landmark',
@@ -2672,8 +4240,10 @@ describe('the HTML and SVG document viewer', () => {
     const root = shadowRoot();
     expect(root.querySelectorAll('svg')).toHaveLength(1);
     expect(root.querySelector('text')?.textContent).toBe('Flow');
-    const badge = document.querySelector('.doc-html-badge');
-    expect(badge?.getAttribute('aria-label')).toBe('Comment on Document · text');
+    expect(
+      document.querySelector('.doc-html-add')?.getAttribute('aria-label'),
+      'the margin marker names its target',
+    ).toBe('comment on Document · text');
     expect(document.querySelector('.doc-html-card')?.textContent).toContain('from before');
   });
 
@@ -2724,9 +4294,10 @@ describe('the HTML and SVG document viewer', () => {
     const card = document.querySelector('.doc-html-card');
     expect(card?.textContent).toContain('from before');
     expect(card?.textContent, 'the old ordinal is named').toContain('moved from 1');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(
+      document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
+      'the moved target keeps its margin marker',
+    ).not.toBeNull();
     expect(document.querySelector('.doc-stale'), 'nothing was unplaceable').toBeNull();
   });
 
@@ -2746,6 +4317,10 @@ describe('the HTML and SVG document viewer', () => {
     expect(stale?.textContent).toContain('Same words.');
     expect(stale?.textContent).toContain('matches 2 places');
     expect(document.querySelector('.doc-html-card'), 'neither draws in the rail').toBeNull();
+    expect(
+      commentsControl()?.textContent?.trim(),
+      'the bar count includes both unplaced threads',
+    ).toBe('2 comments');
   });
 
   it('draws the HTML anchor quote for an unplaceable thread with empty context', () => {
@@ -2783,35 +4358,36 @@ describe('the HTML and SVG document viewer', () => {
       { threads: [other, later, earlier], wide: true },
     );
 
-    const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card')];
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card')];
     expect(cards.map((card) => card.textContent ?? '')).toEqual([
       expect.stringContaining('model earlier'),
       expect.stringContaining('model later'),
       expect.stringContaining('support note'),
     ]);
     const supportCard = cards[2];
-    supportCard?.click();
-    flushSync();
     const target = [...shadowRoot().querySelectorAll('p')].find(
       (para) => para.textContent === 'Support is extra.',
     );
-    expect(target?.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
+    if (target === undefined) throw new Error('the support paragraph did not render');
+    const scrolled = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrolled });
+    supportCard?.click();
+    flushSync();
+    expect(target.hasAttribute('data-forge-active'), 'the pressed card marks its target').toBe(
       true,
     );
-    const supportBadge = document.querySelector<HTMLButtonElement>(
-      '.doc-html-badge[data-ordinal="3"]',
-    );
+    expect(scrolled, 'the pressed card scrolls its target into view').toHaveBeenCalledTimes(1);
     expect(
-      supportBadge?.classList.contains('is-active'),
-      'the pressed card activates its badge',
-    ).toBe(true);
-    expect(
-      document.querySelectorAll('.doc-html-badge.is-active'),
-      'only the matching badge is active',
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'the pressed card activates the target marker',
     ).toHaveLength(1);
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('aria-label'),
+      'the active marker is the one for the pressed card',
+    ).toBe('comment on Pricing · p');
   });
 
-  it('names badges for their targets and opens the panel on Enter, Escape closes to the badge', () => {
+  it('names the bar count, opens the panel from it, and Escape closes to the control', () => {
     const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
     mountHtml(
@@ -2827,56 +4403,77 @@ describe('the HTML and SVG document viewer', () => {
       },
     );
 
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(badges.map((badge) => badge.getAttribute('aria-label'))).toEqual([
-      '2 comments on Pricing · p',
-      'Comment on Pricing · p',
+    const markers = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-add')];
+    expect(markers.map((marker) => marker.getAttribute('aria-label'))).toEqual([
+      'comment on Document · h2',
+      'comment on Pricing · p',
+      'comment on Pricing · p',
     ]);
-    expect(badges.map((badge) => badge.textContent?.trim())).toEqual(['1', '2']);
     expect(
-      badges.every((badge) => badge.tagName === 'BUTTON' && badge.tabIndex >= 0),
-      'every badge is a keyboard-reachable button',
+      markers.every((marker) => marker.tagName === 'BUTTON' && marker.tabIndex >= 0),
+      'every marker is a keyboard-reachable button',
     ).toBe(true);
-    const targetOrder = [...shadowRoot().querySelectorAll('[data-anchor]')]
-      .map((target, index) => ({ target, ordinal: index + 1 }))
-      .filter(({ target }) => target.localName === 'p')
-      .map(({ ordinal }) => ordinal);
-    expect(targetOrder, 'the two commented targets sit in document order').toEqual([2, 3]);
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badges exist').toBeNull();
     expect(
-      badges.map((badge) => Number(badge.getAttribute('data-ordinal'))),
-      'badge DOM order follows target document order',
-    ).toEqual(targetOrder);
+      document.querySelector('.doc-inline-layer .doc-html-card'),
+      'narrow cards draw inline under their anchors',
+    ).not.toBeNull();
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    expect(control?.textContent?.trim(), 'the narrow control counts every comment').toBe(
-      '3 comments',
-    );
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar count names every comment').toBe('3 comments');
     control?.click();
     flushSync();
     expect(document.querySelectorAll('.doc-html-panel .doc-html-card')).toHaveLength(3);
+    expect(document.querySelector('.doc-html-panel')?.textContent).toContain('second note');
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).toBeNull();
 
-    badges[0]?.focus();
-    badges[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    control?.click();
     flushSync();
     const panel = document.querySelector('.doc-html-panel');
-    expect(panel, 'Enter on a badge opens the panel').not.toBeNull();
-    expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(2);
-    expect(panel?.textContent).toContain('second note');
+    expect(panel, 'the control opens the panel').not.toBeNull();
+    expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(3);
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'Escape closes the panel').toBeNull();
-    expect(document.activeElement, 'and returns focus to the badge').toBe(badges[0]);
+    expect(document.activeElement, 'and returns focus to the control').toBe(control);
+  });
 
-    badges[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
-    flushSync();
+  it('counts a resolved thread in the bar comment count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [
+        htmlThread('t-open', anchor, { line: 2, text: 'still open' }),
+        htmlThread('t-resolved', anchor, { line: 2, status: 'Resolved', text: 'settled note' }),
+      ],
+    });
+
     expect(
-      document.querySelectorAll('.doc-html-panel .doc-html-card'),
-      'Space opens the badge it is on',
-    ).toHaveLength(1);
+      commentsControl()?.textContent?.trim(),
+      'the bar count includes the resolved thread',
+    ).toBe('2 comments');
+  });
+
+  /** **The comment count stays honest with nothing placeable.** An unplaced
+   *  thread still counts, but with no card to show the count is a plain
+   *  statement rather than a toggle over an absent track. */
+  it('keeps the comment count honest when nothing is placed', () => {
+    const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    mountHtml('<p>Other words.</p>', {
+      threads: [htmlThread('gone', gone)],
+      wide: true,
+    });
+
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the unplaced thread is counted').toBe('1 comment');
+    expect(control?.getAttribute('aria-pressed'), 'with no pressed state').toBeNull();
+    control?.click();
+    flushSync();
+    expect(control?.getAttribute('aria-pressed'), 'a press claims no state').toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'and no margin track draws').toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'nor a narrow panel').toBeNull();
   });
 
   it('measures the wide layout on the content box, not the padded box', () => {
@@ -2898,21 +4495,22 @@ describe('the HTML and SVG document viewer', () => {
       });
       const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
       mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-      expect(document.querySelector('.doc-html-comments'), 'the fallback is wide').toBeNull();
+      expect(document.querySelector('.doc-html-track'), 'the fallback is wide').not.toBeNull();
 
       callbacks.at(-1)?.([{ contentRect: { width: 1090 } } as ResizeObserverEntry]);
       flushSync();
       expect(
-        document.querySelector('.doc-html-comments'),
+        document.querySelector('.doc-html-track'),
         'a content box under 1100 takes the narrow layout',
-      ).not.toBeNull();
+      ).toBeNull();
+      expect(document.querySelector('.doc-inline-layer'), 'and draws cards inline').not.toBeNull();
 
       callbacks.at(-1)?.([{ contentRect: { width: 1100 } } as ResizeObserverEntry]);
       flushSync();
       expect(
-        document.querySelector('.doc-html-comments'),
+        document.querySelector('.doc-html-track'),
         'a content box at 1100 takes the wide layout',
-      ).toBeNull();
+      ).not.toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -2975,32 +4573,35 @@ describe('the HTML and SVG document viewer', () => {
     window.dispatchEvent(new Event('resize'));
     flushSync();
     expect(
-      document.querySelector('.doc-html-comments'),
+      document.querySelector('.doc-html-track'),
       'padding box 1180 minus 96px padding is a 1084px content box',
-    ).not.toBeNull();
+    ).toBeNull();
   });
 
-  it('gives a collapsed resolved marker its ordinal and active state on badge press', () => {
+  it('draws a collapsed resolved marker in the comments list, naming its ordinal', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('t1', anchor, { line: 2, status: 'Resolved' })],
     });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(badge, 'a resolved-only target still has a badge').not.toBeNull();
-    badge?.click();
+    commentsControl()?.click();
     flushSync();
 
     const marker = document.querySelector('.doc-html-panel')?.querySelector('.doc-html-resolved');
     expect(marker, 'the panel draws the collapsed marker').not.toBeNull();
     expect(marker?.getAttribute('data-ordinal')).toBe('2');
-    expect(marker?.classList.contains('is-active'), 'the marker takes the active state').toBe(true);
     expect(marker?.querySelector('.rv-marker')?.textContent).toContain('from before');
+    marker?.querySelector<HTMLButtonElement>('.rv-marker')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel')?.textContent,
+      'opening the marker draws the resolved card',
+    ).toContain('reopen');
   });
 
-  it('reaches an HTML rail card from the keyboard and highlights its target', () => {
+  it('reaches an HTML track card from the keyboard and highlights its target', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
-    const card = document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
     expect(card?.getAttribute('role')).toBe('group');
     expect(card?.getAttribute('tabindex')).toBe('0');
     expect(card?.getAttribute('aria-label')).toBe('Show Pricing · p on the page');
@@ -3019,7 +4620,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(target?.hasAttribute('data-forge-active'), 'Space also activates the card').toBe(true);
   });
 
-  it('acts as a rail on a wide sheet: a badge press highlights its card and opens no panel', () => {
+  it('toggles the margin track from the bar count on a wide sheet', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -3030,13 +4631,23 @@ describe('the HTML and SVG document viewer', () => {
       threads: [htmlThread('t1', anchor, { line: 2 })],
     });
 
-    expect(document.querySelector('.doc-html-comments'), 'no narrow control at wide').toBeNull();
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    badge?.click();
+    expect(document.querySelector('.doc-html-track'), 'the track draws at wide').not.toBeNull();
+    const control = commentsControl();
+    expect(control?.textContent?.trim()).toBe('1 comment');
+    control?.click();
     flushSync();
+    expect(document.querySelector('.doc-html-track'), 'the count hides the track').toBeNull();
+    expect(
+      document.querySelector('.doc-html-layout')?.classList.contains('no-rail'),
+      'the layout takes the one-column state',
+    ).toBe(true);
     expect(document.querySelector('.doc-html-panel'), 'no panel opens at wide').toBeNull();
-    expect(badge?.classList.contains('is-active')).toBe(true);
-    expect(document.querySelector('.doc-html-card')?.classList.contains('is-active')).toBe(true);
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track'),
+      'a second press brings it back',
+    ).not.toBeNull();
   });
 
   it('opens the composer from an anchored element and carries the HTML anchor', () => {
@@ -3079,9 +4690,10 @@ describe('the HTML and SVG document viewer', () => {
       label: 'Pricing · p',
       path: 'article:nth-of-type(1) > p[data-anchor="pricing-model"]',
     });
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(
+      document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
+      'the margin marker remains for the target',
+    ).not.toBeNull();
   });
 
   it('lands dictation in the HTML composer opened from the + door', async () => {
@@ -3140,7 +4752,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     const edit = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
     ].find((button) => button.textContent?.trim() === 'edit');
     if (edit === undefined) throw new Error('the draft drew no edit act');
     edit.click();
@@ -3221,7 +4833,7 @@ describe('the HTML and SVG document viewer', () => {
 
     // Edit the draft's words.
     const edit = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-rail .doc-draft .rv-a'),
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
     ].find((button) => button.textContent?.trim() === 'edit');
     edit?.click();
     flushSync();
@@ -3243,7 +4855,7 @@ describe('the HTML and SVG document viewer', () => {
     // Reply: edit a filed turn and save the same thread back.
     const openCard = (): HTMLElement => {
       const card = [
-        ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card:not(.doc-draft)'),
+        ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card:not(.doc-draft)'),
       ].find((candidate) => candidate.getAttribute('data-ordinal') === '2');
       if (card === undefined) throw new Error('no open thread card');
       return card;
@@ -3277,7 +4889,7 @@ describe('the HTML and SVG document viewer', () => {
     marker?.click();
     flushSync();
     const resolvedCard = [
-      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+      ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card'),
     ].find((candidate) => candidate.textContent?.includes('settled before'));
     [...(resolvedCard?.querySelectorAll<HTMLButtonElement>('.rv-a') ?? [])]
       .find((button) => button.textContent?.trim() === 'reopen')
@@ -3286,7 +4898,7 @@ describe('the HTML and SVG document viewer', () => {
 
     // Delete a thread through its confirm.
     const deleteCard = [
-      ...document.querySelectorAll<HTMLElement>('.doc-html-rail .doc-html-card'),
+      ...document.querySelectorAll<HTMLElement>('.doc-html-track .doc-html-card'),
     ].find((candidate) => candidate.textContent?.includes('to delete'));
     deleteCard
       ?.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')
@@ -3327,7 +4939,7 @@ describe('the HTML and SVG document viewer', () => {
     feedback.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
-    buttonByText('approve').click();
+    buttonByText('Approve').click();
     await vi.waitFor(() => {
       expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
     });
@@ -3386,9 +4998,9 @@ describe('the HTML and SVG document viewer', () => {
     expect(after, 'an unchanged content re-read keeps the same shadow DOM').toBe(before);
     expect(document.querySelector('.doc-draft')?.textContent).toContain('a note');
     expect(
-      document.querySelector('.doc-html-badge'),
-      'the draft keeps its badge after the re-read',
-    ).not.toBeNull();
+      commentsControl()?.textContent?.trim(),
+      'the draft stays counted after the re-read',
+    ).toBe('1 comment');
 
     const revised =
       '<article><h1 data-anchor="title">Pricing</h1>' +
@@ -3643,14 +5255,22 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(badges).toHaveLength(2);
-    badges[0]?.click();
+    const control = commentsControl();
+    expect(control?.textContent?.trim(), 'the bar count names both comments').toBe('2 comments');
+    control?.click();
     flushSync();
     expect(
       document.querySelector('.doc-html-panel')?.textContent,
-      'the panel opens on the model target',
+      'the panel lists both comments',
     ).toContain('model note');
+    const modelCard = document.querySelector<HTMLElement>(
+      '.doc-html-panel .doc-html-card[data-ordinal="2"]',
+    );
+    modelCard?.click();
+    flushSync();
+    expect(modelCard?.classList.contains('is-active'), 'pressing the model card selects it').toBe(
+      true,
+    );
 
     page.emit({
       kind: 'document_read',
@@ -3683,21 +5303,11 @@ describe('the HTML and SVG document viewer', () => {
       introTarget?.hasAttribute('data-forge-active'),
       'the target now holding the old ordinal is not highlighted',
     ).toBe(false);
-    const after = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    expect(
-      after[0]?.classList.contains('is-active'),
-      'the first badge follows the selected model target',
-    ).toBe(true);
-    expect(after[1]?.classList.contains('is-active'), 'and the support badge is not active').toBe(
-      false,
-    );
     const panel = document.querySelector('.doc-html-panel');
-    expect(
-      panel?.querySelectorAll('.doc-html-card'),
-      'the panel keeps its target filtered',
-    ).toHaveLength(1);
-    expect(panel?.textContent, 'and shows the selected target card').toContain('model note');
-    expect(panel?.textContent, 'not the support card').not.toContain('support note');
+    const active = panel?.querySelectorAll('.doc-html-card.is-active') ?? [];
+    expect(active, 'the selected card follows its target').toHaveLength(1);
+    expect(active[0]?.textContent, 'and is the model card').toContain('model note');
+    expect(panel?.textContent, 'the list keeps both comments').toContain('support note');
   });
 
   it('ages a stale HTML placement even though the server resolution is null', () => {
@@ -3781,9 +5391,7 @@ describe('the HTML and SVG document viewer', () => {
       'the existing thread is not mistaken for the draft echo',
     ).toContain('from before');
     expect(document.querySelectorAll('.doc-html-card')).toHaveLength(2);
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      '2 comments on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('2 comments');
   });
 
   it('re-places an HTML draft after a revision moves its anchor', () => {
@@ -3797,11 +5405,9 @@ describe('the HTML and SVG document viewer', () => {
     });
     const page = mountHtml(SAMPLE_HTML, { wide: true });
     const card = (): HTMLElement | null =>
-      document.querySelector<HTMLElement>('.doc-html-rail .doc-html-card.doc-draft');
+      document.querySelector<HTMLElement>('.doc-html-track .doc-html-card.doc-draft');
     expect(card()?.getAttribute('data-ordinal'), 'the draft starts on target 2').toBe('2');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('1 comment');
 
     // The revision inserts a target before the draft's target and drops its
     // data-anchor key; the quote is still unique, so the anchor scoring finds
@@ -3825,9 +5431,7 @@ describe('the HTML and SVG document viewer', () => {
 
     expect(card()?.getAttribute('data-ordinal'), 'the card follows the placed target').toBe('3');
     expect(card()?.textContent, 'and names where it moved from').toContain('moved from 2');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('1 comment');
     expect(document.querySelector('.doc-stale'), 'nothing is unplaceable').toBeNull();
 
     card()?.click();
@@ -3874,7 +5478,11 @@ describe('the HTML and SVG document viewer', () => {
     expect(stale?.textContent, 'with the reason').toContain('text not found');
     expect(stale?.textContent, 'marked outdated').toContain('outdated');
     expect(document.querySelector('.doc-html-badge'), 'no badge for an unplaced draft').toBeNull();
-    expect(document.querySelector('.doc-html-rail .doc-draft'), 'no rail card').toBeNull();
+    expect(document.querySelector('.doc-inline-layer .doc-draft'), 'no inline card').toBeNull();
+    expect(
+      commentsControl()?.textContent?.trim(),
+      'the bar count still names the unplaced draft',
+    ).toBe('1 comment');
   });
 
   it('suppresses a stale or moved HTML draft echo while the drafts draw where they place', () => {
@@ -3907,7 +5515,7 @@ describe('the HTML and SVG document viewer', () => {
       'neither echo draws as a thread card',
     ).toHaveLength(0);
     const railDraft = document.querySelector<HTMLElement>(
-      '.doc-html-rail .doc-html-card.doc-draft',
+      '.doc-html-track .doc-html-card.doc-draft',
     );
     expect(railDraft?.getAttribute('data-ordinal'), 'the moved draft follows its target').toBe('2');
     expect(railDraft?.textContent, 'and names where it moved from').toContain('moved from 1');
@@ -3917,9 +5525,7 @@ describe('the HTML and SVG document viewer', () => {
       'stale words',
     );
     expect(staleSection?.textContent).toContain('text not found');
-    expect(document.querySelector('.doc-html-badge')?.getAttribute('aria-label')).toBe(
-      'Comment on Pricing · p',
-    );
+    expect(commentsControl()?.textContent?.trim()).toBe('2 comments');
     const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
       (command) => 'set_review_thread_status' in command,
     );
@@ -3939,9 +5545,9 @@ describe('the HTML and SVG document viewer', () => {
       'the closed details target earns no + door',
     ).toHaveLength(1);
     expect(
-      document.querySelector('.doc-html-badge'),
-      'and its thread draws no overlay badge',
-    ).toBeNull();
+      document.querySelector('.doc-inline-layer .doc-html-card.doc-html-card-hidden'),
+      'its card draws in the hidden state',
+    ).not.toBeNull();
     const details = shadowRoot().querySelector('details');
     if (details === null) throw new Error('the details did not render');
 
@@ -3952,7 +5558,10 @@ describe('the HTML and SVG document viewer', () => {
         document.querySelectorAll('.doc-html-add'),
         'opening the details re-measures and adds its door',
       ).toHaveLength(2);
-      expect(document.querySelector('.doc-html-badge'), 'and its badge').not.toBeNull();
+      expect(
+        document.querySelector('.doc-html-card.doc-html-card-hidden'),
+        'and its card leaves the hidden state',
+      ).toBeNull();
     });
   });
 
@@ -3963,7 +5572,7 @@ describe('the HTML and SVG document viewer', () => {
         '<p data-anchor="shown">Shown</p></article>',
       { threads: [htmlThread('h1', hidden, { line: 1, text: 'hidden note' })] },
     );
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     expect(control?.textContent?.trim(), 'the count includes the hidden target comment').toBe(
       '1 comment',
     );
@@ -3991,12 +5600,8 @@ describe('the HTML and SVG document viewer', () => {
     expect(scrolled, 'the target scrolls after the reveal').toHaveBeenCalledTimes(1);
     await vi.waitFor(() => {
       expect(
-        document.querySelector('.doc-html-badge'),
-        'the revealed target gains its badge',
-      ).not.toBeNull();
-      expect(
         document.querySelectorAll('.doc-html-add'),
-        'both targets draw their doors',
+        'both targets draw their markers',
       ).toHaveLength(2);
     });
   });
@@ -4187,22 +5792,19 @@ describe('the HTML and SVG document viewer', () => {
     expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
   });
 
-  it('separates the HTML + door and badge centers by at least 24px outside the right edge', () => {
+  it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
     const door = document.querySelector<HTMLButtonElement>(
       '.doc-html-add[aria-label="comment on Pricing · p"]',
     );
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(door, 'the + door draws').not.toBeNull();
-    expect(badge, 'the badge draws').not.toBeNull();
-    expect(door?.style.top, 'the door centers on the target top').toBe('0px');
-    expect(badge?.style.top, 'the badge sits 28px below the door center').toBe('28px');
-    expect(door?.style.left, 'the door starts 4px outside the target right edge').toBe('4px');
-    expect(badge?.style.left, 'the badge starts 4px outside the target right edge').toBe('4px');
+    expect(door, 'the marker draws').not.toBeNull();
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badge draws').toBeNull();
+    expect(door?.style.top, 'the marker centers on the target top').toBe('0px');
+    expect(door?.style.left, 'the marker starts 4px outside the target right edge').toBe('4px');
   });
 
-  it('places the + door and badge outside the right edge of a tall SVG text target', async () => {
+  it('places the + door outside the right edge of a tall SVG text target', async () => {
     const anchor = anchorFor('n', 'Flow', 'Document · text');
     mountHtml(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
@@ -4242,14 +5844,11 @@ describe('the HTML and SVG document viewer', () => {
       const door = document.querySelector<HTMLButtonElement>(
         '.doc-html-add[aria-label="comment on Document · text"]',
       );
-      const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
       expect(door, 'the + door draws').not.toBeNull();
-      expect(badge, 'the badge draws').not.toBeNull();
       expect(door?.style.left, 'the + door sits outside the text right edge').toBe('284px');
-      expect(badge?.style.left, 'the badge sits outside the text right edge').toBe('284px');
       expect(door?.style.top, 'the + door centers on the target top').toBe('20px');
-      expect(badge?.style.top, 'the badge sits 28px below it').toBe('48px');
     });
+    expect(document.querySelector('.doc-html-badge'), 'no numbered badge draws').toBeNull();
   });
 
   it('does not open the composer when the press toggles a details summary', () => {
@@ -4274,6 +5873,40 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  /** **A link inside an HTML target is the link's.** A press on it navigates
+   *  and opens no composer over it; a press on the paragraph itself still
+   *  opens its composer. The sanitizer strips a fragment-only href from an
+   *  anchor, leaving an inert `<a>` that the click guard does not treat as a
+   *  link, so the live link the guard protects is an absolute one. */
+  it('leaves a link inside an HTML target alone', () => {
+    mountHtml('<p data-anchor="p"><a href="https://example.com/x">link</a> words</p>');
+    const link = shadowRoot().querySelector('a');
+    expect(link?.getAttribute('href'), 'the link survives the sanitizer').toBe(
+      'https://example.com/x',
+    );
+    const press = new MouseEvent('click', {
+      bubbles: true,
+      composed: true,
+      cancelable: true,
+    });
+    link?.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'the link press leaves navigation its default').toBe(false);
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the link press opens no composer',
+    ).toBeNull();
+
+    const para = shadowRoot().querySelector('p');
+    expect(para, 'the anchored paragraph rendered').not.toBeNull();
+    para?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'a press on the paragraph opens its composer',
+    ).not.toBeNull();
+  });
+
   it('opens the composer from the + door of a target', () => {
     mountHtml(SAMPLE_HTML);
 
@@ -4295,8 +5928,8 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
-    expect(control, 'the narrow control draws').not.toBeNull();
+    const control = commentsControl();
+    expect(control, 'the bar count draws').not.toBeNull();
     expect(
       control?.closest('.doc-body'),
       'a fixed control outside the body is positioned against the viewport',
@@ -4311,7 +5944,7 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('renders one draft editor in the narrow panel and focuses it', () => {
+  it('draws a narrow card inline and opens the panel from the bar count for its draft editor', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     addDraft(docScope(HTML_PATH), {
       id: 'draft-narrow',
@@ -4322,18 +5955,18 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
-    expect(document.querySelector('.doc-html-rail'), 'no hidden rail at narrow width').toBeNull();
     expect(
-      document.querySelectorAll('.doc-html-card'),
-      'no cards draw while the panel is closed',
-    ).toHaveLength(0);
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+      document.querySelectorAll('.doc-inline-layer .doc-inline-card .doc-html-card'),
+      'narrow cards draw inline under their anchors',
+    ).toHaveLength(1);
+    expect(document.querySelector('.doc-html-panel'), 'the panel is closed').toBeNull();
+    const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
     control?.click();
     flushSync();
     expect(
-      document.querySelectorAll('.doc-html-card'),
-      'the panel draws the card once',
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'the panel lists the card once',
     ).toHaveLength(1);
     const edit = [
       ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
@@ -4350,7 +5983,7 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     const panel = document.querySelector<HTMLElement>('.doc-html-panel');
@@ -4389,9 +6022,9 @@ describe('the HTML and SVG document viewer', () => {
     const page = mountHtml(SAMPLE_HTML, {
       threads: [htmlThread('t-1', anchor, { line: 2 })],
     });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    if (badge === null) throw new Error('no badge');
-    badge.click();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
     flushSync();
     const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
     if (card === null) throw new Error('no panel card');
@@ -4422,8 +6055,8 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
-    expect(document.querySelector('.doc-html-badge'), 'the badge unmounted').toBeNull();
-    expect(document.querySelector('.doc-html-comments'), 'the narrow control unmounted').toBeNull();
+    expect(document.querySelector('.doc-html-card'), 'the card unmounted').toBeNull();
+    expect(commentsControl(), 'the comments control unmounted').toBeNull();
 
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
@@ -4446,8 +6079,9 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const badges = [...document.querySelectorAll<HTMLButtonElement>('.doc-html-badge')];
-    badges[0]?.click();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
     flushSync();
     const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
     if (card === null) throw new Error('no panel card');
@@ -4476,10 +6110,9 @@ describe('the HTML and SVG document viewer', () => {
     });
     flushSync();
     expect(
-      document.querySelectorAll('.doc-html-badge'),
-      'the deleted target badge is gone',
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'the deleted card is gone from the list',
     ).toHaveLength(1);
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
     expect(control?.textContent?.trim(), 'one comment remains').toBe('1 comment');
 
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
@@ -4491,7 +6124,7 @@ describe('the HTML and SVG document viewer', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).not.toBeNull();
     expect((window.history.state as Record<string, unknown> | null)?.['docPanel']).toBe(true);
@@ -4505,7 +6138,7 @@ describe('the HTML and SVG document viewer', () => {
   it('leaves no popstate listener when unmounted with a buried panel entry', async () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     // Another entry at the same address buries the panel entry: the current
     // history state is no longer the panel's, so the viewer cannot step back
@@ -4528,7 +6161,7 @@ describe('the HTML and SVG document viewer', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel')).not.toBeNull();
 
@@ -4541,47 +6174,29 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     expect(document.querySelector('.doc-html-panel'), 'the narrow panel goes away').toBeNull();
-    expect(
-      document.querySelector('.doc-html-comments'),
-      'and the narrow control is hidden',
-    ).toBeNull();
+    expect(document.querySelector('.doc-html-track'), 'and the wide track draws').not.toBeNull();
     expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
-  it('ignores repeated keydown events on a badge so holding does not toggle the panel', () => {
+  it('opens the panel from the bar count and closes it on a second press', () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    const badge = document.querySelector<HTMLButtonElement>('.doc-html-badge');
-    expect(badge).not.toBeNull();
-    badge?.focus();
-
-    badge?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
-    );
-    flushSync();
-    expect(
-      document.querySelector('.doc-html-panel'),
-      'a repeat does not open the panel',
-    ).toBeNull();
-
-    badge?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const control = commentsControl();
+    expect(control).not.toBeNull();
+    control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the first press opens it').not.toBeNull();
-
-    badge?.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true }),
-    );
+    control?.click();
     flushSync();
-    expect(
-      document.querySelector('.doc-html-panel'),
-      'a held key does not close it',
-    ).not.toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the second press closes it').toBeNull();
+    expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
   });
 
-  it('counts one comment in the singular on the narrow control', () => {
+  it('counts one comment in the singular on the bar control', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
   });
 
@@ -4589,7 +6204,7 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
 
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'the control opens the panel').not.toBeNull();
@@ -4605,6 +6220,871 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'and the control gets focus back').toBe(control);
   });
 
+  it('draws the full-window shell, bar and canvas, and back to chat leaves for the seat', () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+
+    const shell = document.querySelector('.doc-shell.doc-page');
+    expect(shell, 'the page is a document shell').not.toBeNull();
+    expect(shell?.getAttribute('data-kind')).toBe('html');
+    expect(shell?.querySelector(':scope > .hf-bar'), 'the shared bar is at the top').not.toBeNull();
+    expect(
+      shell?.querySelector(':scope > .doc-canvas'),
+      'the canvas fills the middle',
+    ).not.toBeNull();
+    expect(shell?.querySelector(':scope > .hf-ask'), 'the deck docks at the bottom').not.toBeNull();
+    const bar = shell?.querySelector('.hf-bar');
+    expect(bar?.querySelector('.hf-title')?.textContent).toBe('document hand-off · spec.html');
+    expect(bar?.querySelector('.hf-sub')?.textContent).toBe(HTML_PATH);
+    const back = [...(bar?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'back to chat',
+    );
+    expect(back, 'back to chat is on the bar').toBeDefined();
+    back?.click();
+    flushSync();
+    expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+  });
+
+  it('draws the deck reason from the matched pending ask', () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    expect(document.querySelector('.hf-ask .hf-reason')?.textContent).toContain(
+      'Read the plan and approve it',
+    );
+    expect(document.querySelector('.hf-ask .hf-btn.p')?.textContent?.trim()).toBe('Approve');
+    expect(buttonByText('send feedback')).toBeDefined();
+    expect(buttonByText('Not now')).toBeDefined();
+
+    pushAsk('h-other');
+    expect(document.querySelector('.hf-ask'), 'an ask for another id draws no deck').toBeNull();
+  });
+
+  it('draws the microphone-opening line after the open outlasts the delay', async () => {
+    const pending = new Promise<never>(() => {});
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mic.click();
+      flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'a quick press flashes nothing',
+      ).not.toContain('opening the microphone');
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'opening the microphone...',
+      );
+      expect(
+        document.querySelector('.hf-ask .hf-line .hf-ring'),
+        'the ring says the open is working',
+      ).not.toBeNull();
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'answers stand down while the microphone opens',
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the deck dictation state when the parked ask changes', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+    const store = {
+      value: {
+        subscribe: (fn: (value: unknown) => void) => {
+          fn({});
+          return () => {};
+        },
+      },
+      snapshot: () => null,
+      updates: () => [],
+      state: () => ({ kind: 'loading' as const }),
+      dropped: () => 0,
+      version: () => null,
+      unexpected: () => [],
+    };
+    page.connection.subscribe = () =>
+      store as unknown as ReturnType<typeof page.connection.subscribe>;
+    page.connection.unsubscribe = () => {};
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain('the mic is gone');
+    });
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'the settings panel opens').not.toBeNull();
+
+    // The ask leaves and another look at the same ask comes back: the
+    // deck's stale line and panel belong to the old ask, not this one.
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask')).toBeNull();
+    pushAsk('h-1');
+    expect(document.querySelector('.hf-ask .pop'), 'the stale panel is gone').toBeNull();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      'the stale line is gone',
+    ).not.toContain('the mic is gone');
+  });
+
+  it('clears the deck note and line when a new parked ask arrives', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'html',
+      bytes: enc(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1', 'the first parked ask', HTML_PATH);
+
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'notes for the first ask';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+
+    // The same viewer is handed a new parked ask: the note and the line
+    // belong to the old one.
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the spec', HTML_PATH);
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      'the old note is cleared',
+    ).toBe('');
+    expect(document.querySelector('.hf-ask .hf-line'), 'the old deck line is gone').toBeNull();
+    expect(document.querySelector('.hf-ask .hf-reason')?.textContent).toContain(
+      'a second look at the spec',
+    );
+  });
+
+  it('hides the reason row when the pending ask carries no reason', () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    pushAsk('h-1', '');
+    expect(document.querySelector('.hf-ask')).not.toBeNull();
+    expect(document.querySelector('.hf-ask .hf-reason')).toBeNull();
+  });
+
+  it('names a deep link by its own title and draws the done row with no deck', () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: HTML_PATH, reviewable: true });
+    mountHtml(SAMPLE_HTML);
+    const bar = document.querySelector('.doc-shell > .hf-bar');
+    expect(bar?.querySelector('.hf-title')?.textContent).toBe('document · spec.html');
+    expect(bar?.querySelector('.hf-sub')?.textContent).toBe(HTML_PATH);
+    expect(document.querySelector('.hf-ask')).toBeNull();
+    expect(document.querySelector('.doc-bottom .hf-btn')?.textContent?.trim()).toBe('done');
+    const back = [...(bar?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent?.trim() === 'back to chat',
+    );
+    expect(back, 'back to chat is on the bar').toBeDefined();
+    back?.click();
+    flushSync();
+    expect(get(currentRoute), 'back to chat leaves for the seat').toEqual({
+      name: 'session',
+      slot: SLOT,
+    });
+  });
+
+  it('sends the note under Not now, answers not_now, and returns to the seat', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('Not now').click();
+    await vi.waitFor(() => expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT }), {
+      timeout: 3000,
+    });
+
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const prompt = sent.find((command) => 'prompt_under' in command)?.['prompt_under'];
+    expect(prompt, 'the note rides as a prompt under the answer').toMatchObject({
+      key: SLOT,
+      text: 'not this one, wait for the next',
+      attachments: [],
+      source: 'you',
+    });
+    const answered = sent.find((command) => 'answer_document_hand_off' in command)?.[
+      'answer_document_hand_off'
+    ];
+    expect(answered).toEqual({ key: SLOT, id: 'h-1', answer: 'not_now' });
+    expect(
+      sent.findIndex((command) => 'prompt_under' in command),
+      'the prompt leaves before the answer',
+    ).toBeLessThan(sent.findIndex((command) => 'answer_document_hand_off' in command));
+  });
+
+  it('draws the refusal and stays when Not now cannot be sent', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'wait for the next one';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    expect(field.value, 'the note stays in the box after the refusal').toBe(
+      'wait for the next one',
+    );
+    expect(document.querySelector('.hf-ask .hf-line')?.classList.contains('bad')).toBe(true);
+    expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+  });
+
+  /** **A Not now retry sends the note once.** The prompt crossed before the
+   *  refused answer; pressing again answers only, keeping the words in the
+   *  field without a second prompt. */
+  it('sends the Not now note once when the answer is retried', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const field = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (field === null) throw new Error('no note field');
+    field.value = 'not this one, wait for the next';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'Not sent - the connection is down.',
+      );
+    });
+    expect(field.value, 'the note stays in the box after the refusal').toBe(
+      'not this one, wait for the next',
+    );
+    buttonByText('Not now').click();
+    await vi.waitFor(
+      () => {
+        expect(get(currentRoute)).toEqual({ name: 'session', slot: SLOT });
+      },
+      { timeout: 3000 },
+    );
+
+    const sent = page.sent as Record<string, Record<string, unknown>>[];
+    const prompts = sent
+      .filter((command) => 'prompt_under' in command)
+      .map((command) => command['prompt_under']);
+    expect(prompts, 'the note crossed as a prompt once').toEqual([
+      expect.objectContaining({ text: 'not this one, wait for the next' }),
+    ]);
+    expect(
+      sent.filter((command) => 'answer_document_hand_off' in command),
+      'both presses answered; only the first carried the prompt',
+    ).toHaveLength(2);
+  });
+
+  /** **The Not now beat keeps listening after the write resolved.** A late
+   *  socket refusal draws its words in the deck, keeps the drafts, and keeps
+   *  the page from walking away as though the answer had landed. */
+  it('draws a socket refusal that lands during the Not now beat', async () => {
+    currentRoute.set({
+      name: 'doc',
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: 'h-1',
+    });
+    const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'a note to keep';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      // Let the write resolve and the pre-navigation beat start before the
+      // refusal lands, as a socket's error frame does.
+      await vi.advanceTimersByTimeAsync(0);
+      page.emit({
+        kind: 'error',
+        what: 'respond_document_hand_off',
+        why: 'that document hand-off is no longer waiting',
+        seat: SLOT,
+      });
+      flushSync();
+
+      expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+        'no longer waiting',
+      );
+      expect(document.querySelector('.doc-draft'), 'the draft stays').not.toBeNull();
+      expect(buttonByText('Not now'), 'the deck keeps the parked ask').toBeDefined();
+      await vi.advanceTimersByTimeAsync(1400);
+      flushSync();
+      expect(get(currentRoute), 'the viewer stays on the refusal').toMatchObject({ name: 'doc' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A selection range inside the shadow root's first match, in viewport terms
+   *  (jsdom drops a shadow-root range from its Selection, so the spy stands in
+   *  for the browser's selection while keeping the real Range). */
+  function selectShadowText(selector: string, start: number, end: number): void {
+    const target = shadowRoot().querySelector(selector)?.firstChild;
+    if (target === null || target === undefined) throw new Error(`no text in ${selector}`);
+    const range = document.createRange();
+    range.setStart(target, start);
+    range.setEnd(target, end);
+    const text = target.textContent ?? '';
+    const sel = {
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: target,
+      anchorOffset: start,
+      focusNode: target,
+      focusOffset: end,
+      toString: () => text.slice(start, end),
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return range;
+      },
+    };
+    vi.spyOn(window, 'getSelection').mockReturnValue(sel as unknown as Selection);
+  }
+
+  it('raises the selection pill above a selection and opens the composer at that target', () => {
+    const page = mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+    selectShadowText('p', 4, 12);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+
+    const pill = document.querySelector<HTMLButtonElement>('.doc-html-pill');
+    expect(pill, 'the pill draws above the selection').not.toBeNull();
+    expect(pill?.textContent?.replace(/\s+/g, ' ').trim()).toBe('+ comment');
+    pill?.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-pill'), 'the pill clears on open').toBeNull();
+    const compose = document.querySelector<HTMLElement>('.doc-html-main > .doc-html-compose');
+    expect(compose, 'the composer renders inside the main column').not.toBeNull();
+    const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
+    expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
+    expect(document.activeElement, 'focus enters the anchor composer').toBe(box);
+    expect(compose?.getAttribute('style'), 'the composer carries its anchor top').toContain('top:');
+
+    if (box !== null) {
+      box.value = 'a note on the selection';
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      flushSync();
+    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    expect(
+      thread?.['anchor'],
+      'the selection draft anchors to its containing target',
+    ).toMatchObject({
+      line: 2,
+      html: { key: 'pricing-model', quote: 'The model bills per seat.' },
+    });
+  });
+
+  it('returns focus to the target marker when a pill-opened composer cancels', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    document.querySelector('.doc-html-host')?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-pill')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose')).not.toBeNull();
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose')).toBeNull();
+    expect(document.activeElement, 'the target marker takes focus back').toBe(
+      document.querySelector('.doc-html-add[data-ordinal="2"]'),
+    );
+  });
+
+  it('does not open the composer on a target press while a selection sits inside it', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    host?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill')).not.toBeNull();
+
+    const p = shadowRoot().querySelector('p');
+    p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the pill owns a selection press, not the target composer',
+    ).toBeNull();
+  });
+
+  it('clears the selection pill on canvas scroll', () => {
+    mountHtml(SAMPLE_HTML);
+    selectShadowText('p', 0, 4);
+    document.querySelector('.doc-html-host')?.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill')).not.toBeNull();
+
+    document.querySelector('.doc-canvas')?.dispatchEvent(new Event('scroll'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'scrolling clears the pill').toBeNull();
+  });
+
+  it('draws no pill for a collapsed selection and clears it on selectionchange', () => {
+    mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+    const collapsed = {
+      rangeCount: 0,
+      isCollapsed: true,
+      anchorNode: null,
+      anchorOffset: 0,
+      focusNode: null,
+      focusOffset: 0,
+      toString: () => '',
+      getRangeAt: () => {
+        throw new Error('a collapsed selection has no range');
+      },
+    };
+    const selection = vi
+      .spyOn(window, 'getSelection')
+      .mockReturnValue(collapsed as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'an empty selection draws no pill').toBeNull();
+
+    selectShadowText('p', 4, 12);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(document.querySelector('.doc-html-pill'), 'a selection raises the pill').not.toBeNull();
+
+    selection.mockReturnValue(collapsed as unknown as Selection);
+    document.dispatchEvent(new Event('selectionchange'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'selectionchange clearing the selection drops the pill',
+    ).toBeNull();
+  });
+
+  it('draws no pill for a selection outside every reviewable target', () => {
+    mountHtml(SAMPLE_HTML);
+    const host = document.querySelector<HTMLElement>('.doc-html-host');
+    if (host === null) throw new Error('no host');
+
+    const outside = document.createElement('p');
+    outside.textContent = 'outside the document';
+    document.body.appendChild(outside);
+    const outsideText = outside.firstChild;
+    if (outsideText === null) throw new Error('no outside text');
+    const outsideRange = document.createRange();
+    outsideRange.setStart(outsideText, 0);
+    outsideRange.setEnd(outsideText, 4);
+    const selection = vi.spyOn(window, 'getSelection').mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: outsideText,
+      anchorOffset: 0,
+      focusNode: outsideText,
+      focusOffset: 4,
+      toString: () => 'outs',
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return outsideRange;
+      },
+    } as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'a selection outside the shadow root draws no pill',
+    ).toBeNull();
+
+    const article = shadowRoot().querySelector('article');
+    if (article === null) throw new Error('no article wrapper');
+    const wrapperRange = document.createRange();
+    wrapperRange.setStart(article, 0);
+    wrapperRange.setEnd(article, 1);
+    selection.mockReturnValue({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: article,
+      anchorOffset: 0,
+      focusNode: article,
+      focusOffset: 1,
+      toString: () => 'PricingThe model bills per seat.',
+      getRangeAt: (index: number) => {
+        if (index !== 0) throw new Error('the selection has one range');
+        return wrapperRange;
+      },
+    } as unknown as Selection);
+    host.dispatchEvent(new Event('pointerup'));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-pill'),
+      'a selection outside any target draws no pill',
+    ).toBeNull();
+  });
+
+  it('disables the comment doors motion under reduced motion', () => {
+    const sheet = readFileSync('src/assets/web.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const blocks = [
+      ...sheet.matchAll(
+        /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,
+      ),
+    ].map((match) => match[1] ?? '');
+    const block = blocks.find(
+      (text) => text.includes('.doc-add') && text.includes('.doc-html-add'),
+    );
+    expect(block, 'a reduced-motion block covers both comment doors').toBeDefined();
+    const rules = [...(block ?? '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
+      selector: match[1] ?? '',
+      body: match[2] ?? '',
+    }));
+    for (const selector of ['.doc-add', '.doc-html-add']) {
+      const rule = rules.find((candidate) =>
+        candidate.selector.split(',').some((part) => part.trim().endsWith(selector)),
+      );
+      expect(rule, `reduced motion covers ${selector}`).toBeDefined();
+      expect(rule?.body ?? '', `${selector} turns its transition off`).toMatch(
+        /transition:\s*none/,
+      );
+    }
+  });
+
+  it('focuses the anchor composer, pads its block host, and returns focus to the marker on cancel', () => {
+    mountHtml(SAMPLE_HTML);
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (door === null) throw new Error('no margin marker');
+    door.click();
+    flushSync();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    expect(document.activeElement, 'focus enters the composer').toBe(box);
+    const pad = shadowRoot().querySelector('.doc-forge-pad');
+    expect(pad, 'a spacer reserves the composer height').not.toBeNull();
+    expect(pad?.previousElementSibling?.localName, 'the spacer follows its block host').toBe('p');
+    expect(pad?.getAttribute('style')).toContain('height:');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'cancel closes the composer').toBeNull();
+    expect(shadowRoot().querySelector('.doc-forge-pad'), 'the spacer goes with it').toBeNull();
+    expect(document.activeElement, 'cancel returns focus to the trigger').toBe(door);
+  });
+
+  it('highlights the card whose anchor opens the composer', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+    const p = shadowRoot().querySelector('p');
+    p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-card')?.classList.contains('is-active'),
+      'opening on the anchor highlights its card',
+    ).toBe(true);
+  });
+
+  it('positions wide track cards by their anchors with collision clamping', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [
+        htmlThread('t1', model, { line: 2, text: 'first note' }),
+        htmlThread('t2', model, { line: 2, text: 'second note' }),
+      ],
+      wide: true,
+    });
+    const track = document.querySelector<HTMLElement>('.doc-html-track');
+    const target = shadowRoot().querySelector('p');
+    if (track === null || target === null) throw new Error('no track or target');
+    const box = (top: number, height: number): DOMRect => ({
+      top,
+      left: 0,
+      width: 100,
+      height,
+      right: 100,
+      bottom: top + height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(track, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(0, 500),
+    });
+    Object.defineProperty(target, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(40, 20),
+    });
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-track-card')];
+    expect(cards, 'both cards draw in the track').toHaveLength(2);
+    expect(cards[0]?.textContent).toContain('first note');
+    expect(cards[1]?.textContent).toContain('second note');
+    for (const card of cards) {
+      Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 50 });
+    }
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(cards[0]?.style.top).toBe('40px');
+      expect(cards[1]?.style.top, 'the second card clamps below the first plus the gap').toBe(
+        '102px',
+      );
+    });
+  });
+
+  it('reserves narrow inline card height with a shadow-root spacer', async () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', model, { line: 2 })] });
+    const cards = [...document.querySelectorAll<HTMLElement>('.doc-inline-card')];
+    expect(cards, 'the card draws inline').toHaveLength(1);
+    Object.defineProperty(cards[0] as HTMLElement, 'offsetHeight', {
+      configurable: true,
+      value: 70,
+    });
+
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(shadowRoot().querySelector('.doc-forge-pad')?.getAttribute('style')).toContain(
+        'height: 82px',
+      );
+    });
+  });
+
+  it('opens the anchor composer without scrolling the canvas to the top', () => {
+    mountHtml(SAMPLE_HTML);
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = shadowRoot().querySelector('p');
+    if (canvas === null || main === null || target === null) throw new Error('no canvas');
+    const box = (top: number, height: number): DOMRect => ({
+      top,
+      left: 0,
+      width: 100,
+      height,
+      right: 100,
+      bottom: top + height,
+      x: 0,
+      y: top,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(main, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(100, 800),
+    });
+    Object.defineProperty(target, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => box(300, 20),
+    });
+    canvas.scrollTop = 420;
+
+    const scrolled: { element: Element; options: unknown; top: string }[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: function (this: Element, options?: ScrollIntoViewOptions): void {
+        scrolled.push({
+          element: this,
+          options,
+          top: this instanceof HTMLElement ? this.style.top : '',
+        });
+      },
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'focus');
+    const realFocus = descriptor?.value as
+      ((this: HTMLElement, options?: FocusOptions) => void) | undefined;
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
+      this: HTMLElement,
+      options?: FocusOptions,
+    ) {
+      // Model the browser's scroll-to-focus: a focus without preventScroll
+      // brings the element into view, which for the unmounted top 0 is the
+      // top of the canvas.
+      if (options?.preventScroll !== true) canvas.scrollTop = 0;
+      realFocus?.call(this, options);
+    });
+    try {
+      document
+        .querySelector<HTMLButtonElement>('.doc-html-add[aria-label="comment on Pricing · p"]')
+        ?.click();
+      flushSync();
+      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      expect(compose, 'the composer opens').not.toBeNull();
+      expect(compose?.style.top, 'the composer carries its anchor top').toBe('228px');
+      expect(focus, 'focus is applied without a scroll').toHaveBeenCalledWith({
+        preventScroll: true,
+      });
+      expect(document.activeElement, 'the composer takes focus').toBe(
+        compose?.querySelector('textarea'),
+      );
+      expect(canvas.scrollTop, 'the canvas stays where the reader left it').toBe(420);
+      expect(scrolled, 'the placed composer is revealed where it sits').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '228px' },
+      ]);
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      focus.mockRestore();
+    }
+  });
+
+  it('ignores a held key on the document comment count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comment count');
+    const first = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    control.dispatchEvent(first);
+    expect(first.defaultPrevented, 'the first press is the native activation').toBe(false);
+    const repeat = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    control.dispatchEvent(repeat);
+    expect(repeat.defaultPrevented, 'a held Enter is not another toggle').toBe(true);
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      repeat: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    control.dispatchEvent(space);
+    expect(space.defaultPrevented, 'a held Space too').toBe(true);
+  });
+
+  it('re-measures the composer spacer when the composer grows', async () => {
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    try {
+      mountHtml(SAMPLE_HTML);
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+      if (door === null) throw new Error('no margin marker');
+      door.click();
+      flushSync();
+
+      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      if (compose === null) throw new Error('no composer');
+      const watched = observers.find((record) => record.target === compose);
+      expect(watched, 'the open composer is observed').toBeDefined();
+      const pad = shadowRoot().querySelector<HTMLElement>('.doc-forge-pad');
+      expect(pad, 'the composer has a spacer').not.toBeNull();
+
+      Object.defineProperty(compose, 'offsetHeight', { configurable: true, value: 180 });
+      watched?.callback(
+        [{ contentRect: { width: 300, height: 180 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      await vi.waitFor(() => {
+        expect(pad?.getAttribute('style'), 'the spacer follows the grown composer').toContain(
+          'height: 192px',
+        );
+      });
+
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+      flushSync();
+      expect(watched?.disconnected, 'closing the composer stops observing it').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('an open narrow panel owns Escape over a take on the seat', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const page = mountHtml(SAMPLE_HTML, {
@@ -4613,7 +7093,7 @@ describe('the HTML and SVG document viewer', () => {
     });
     push(dictateSeat(DICTATE_TAKE));
     flushSync();
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
@@ -4638,7 +7118,7 @@ describe('the HTML and SVG document viewer', () => {
       html: anchor,
     });
     mountHtml(SAMPLE_HTML, { dictation: true });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     const panel = document.querySelector<HTMLElement>('.doc-html-panel');
     expect(panel, 'precondition: panel open').not.toBeNull();
@@ -4704,7 +7184,7 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose .pop'),
       'precondition: dictation settings open',
     ).not.toBeNull();
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
@@ -4742,7 +7222,7 @@ describe('the HTML and SVG document viewer', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    document.querySelector<HTMLButtonElement>('.doc-html-comments')?.click();
+    commentsControl()?.click();
     flushSync();
     const state = history.state as Record<string, unknown>;
     expect(state['base'], 'base state kept').toBe(true);
@@ -4754,7 +7234,7 @@ describe('the HTML and SVG document viewer', () => {
   it('keeps the narrow panel open on a popstate landing on its own entry', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
-    const control = document.querySelector<HTMLButtonElement>('.doc-html-comments');
+    const control = commentsControl();
     control?.click();
     flushSync();
     const panelState = history.state as Record<string, unknown>;

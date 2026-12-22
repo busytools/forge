@@ -8,6 +8,7 @@
   import { drawsSurface, navigateBrowser } from '../browser/link';
   import { closeSurface, openSurface, surface } from '../browser/surface.svelte';
   import { clearControlRefusal, closeTerminal, handOff } from '../terminal/surface.svelte';
+  import { REFUSED_ANSWER } from '../handoff/ask';
   import Icon from '../components/Icon.svelte';
   import { ASK_MARKS } from './ask-mark';
   import { slotOf, subjectKey } from '../protocol';
@@ -281,6 +282,7 @@
       const target = boxes.of(boxKey(untrack(() => slot)));
       lineBox = target;
       target.dictateLine = null;
+      barRefused = null;
       // **The arm is set where the take truly begins** - this page's own
       // capture, at the press - with the notice the record was already showing
       // when it did, which the memory skips rather than spending the arm on.
@@ -625,38 +627,122 @@
 
   /** The hand-off this page last drew, so its ending can be told from its absence. */
   let drawnHandOff: string | null = null;
+  /** The terminal ask currently on the shared store, so a record re-read of
+   *  the same ask keeps its in-flight send and its failure line. */
+  let terminalShown: string | null = null;
+  /** The terminal ask an answer is crossing for, so a second press sends
+   *  nothing and a failure can be retried. */
+  let terminalAnsweredFor: string | null = null;
+  /** The terminal ask and the exact note that already crossed as
+   *  `prompt_under`, so a retry after a failed ending sends only the ending
+   *  while the note still matches; edited words cross as a fresh prompt. */
+  let terminalPromptSent: { id: string; text: string } | null = null;
+
   /**
-   * **The raised terminal's bar carries the answer.** The dock is behind the
-   * surface while it is up, so a parked terminal hand-off with no reachable
-   * Done would hold the session for ever; the bar reads this and draws them.
+   * Answer one terminal hand-off: the note goes as a prompt before the
+   * ending, so the session reads it beside the answer. A failed dispatch
+   * leaves the surface and ask up, the line above the note row, and the
+   * note's words in the terminal's own field. The note crosses once per ask:
+   * a retry after the ending failed sends only the ending.
+   */
+  async function terminalAnswer(
+    id: string,
+    ending: 'done' | 'not_now' | 'feedback',
+    text: string,
+  ): Promise<void> {
+    const current = handOff.current;
+    if (current === null || current.id !== id) return;
+    if (current.sending || terminalAnsweredFor === id) return;
+    const trimmed = text.trim();
+    terminalAnsweredFor = id;
+    current.sending = true;
+    try {
+      const promptSent =
+        terminalPromptSent !== null &&
+        terminalPromptSent.id === id &&
+        terminalPromptSent.text === trimmed;
+      if (trimmed !== '' && !promptSent) {
+        const uuid = mintPromptId();
+        echoes.remember(boxKey(slot), uuid);
+        await connection.dispatch(
+          { prompt_under: { key: slot, text: trimmed, attachments: [], uuid, source: 'you' } },
+          slot,
+        );
+        terminalPromptSent = { id, text: trimmed };
+      }
+      await connection.dispatch(
+        {
+          respond_terminal_hand_off: {
+            key: slot,
+            id,
+            answer: {
+              ending: { type: ending },
+              source: ending === 'feedback' ? 'feedback' : 'takeover',
+            },
+          },
+        },
+        slot,
+      );
+    } catch (error) {
+      if (terminalAnsweredFor === id) terminalAnsweredFor = null;
+      const held = handOff.current;
+      if (held !== null && held.id === id) {
+        held.line = REFUSED_ANSWER;
+        held.sending = false;
+      }
+      report('the answer was not sent', error);
+      return;
+    }
+    // A different ask replaced this one while the answer crossed; the ending
+    // already landed, and only this one's surface comes down.
+    if (handOff.current !== null && handOff.current.id !== id) return;
+    remember(id);
+    void closeTerminal();
+  }
+
+  /**
+   * **The raised terminal's bar and deck carry the answer.** The dock is
+   * behind the surface while it is up, so a parked terminal hand-off with no
+   * reachable answer would hold the session for ever; the surface reads this
+   * and draws the shared bar and deck.
    */
   $effect(() => {
     const held = ask;
     if (held !== null && held.kind === 'terminal_hand_off') {
       const id = held.request.id;
       drawnHandOff = id;
-      handOff.current = {
-        id,
-        reason: held.request.reason,
-        respond: (ending) => {
-          remember(id);
-          try {
-            void connection.dispatch(
-              {
-                respond_terminal_hand_off: {
-                  key: slot,
-                  id,
-                  answer: { ending: { type: ending }, source: 'takeover' },
-                },
-              },
-              slot,
-            );
-          } catch (error) {
-            report('the answer was not sent', error);
-          }
-          void closeTerminal();
-        },
-      };
+      if (terminalShown !== id) {
+        terminalShown = id;
+        terminalAnsweredFor = null;
+        terminalPromptSent = null;
+        handOff.current = {
+          id,
+          reason: held.request.reason,
+          terminal: held.request.terminal,
+          line: null,
+          sending: false,
+          respond: (ending, text = '') => {
+            void terminalAnswer(id, ending, text);
+          },
+        };
+      } else {
+        const current = untrack(() => handOff.current);
+        if (current !== null && current.id === id) {
+          current.reason = held.request.reason;
+          current.terminal = held.request.terminal;
+        } else {
+          handOff.current = {
+            id,
+            reason: held.request.reason,
+            terminal: held.request.terminal,
+            line: null,
+            sending: false,
+            respond: (ending, text = '') => {
+              void terminalAnswer(id, ending, text);
+            },
+          };
+        }
+      }
     } else {
       // **The ask leaving the record is its ending**: whatever the bar drew
       // for it - a take's refusal included - stops being true.
@@ -664,6 +750,9 @@
         drawnHandOff = null;
         clearControlRefusal();
       }
+      terminalShown = null;
+      terminalAnsweredFor = null;
+      terminalPromptSent = null;
       handOff.current = null;
     }
   });
@@ -977,6 +1066,7 @@
     box.feedbackLanded = null;
     box.releaseOwed = null;
     barRefused = null;
+    answeredFor = null;
   });
 
   /**
@@ -1873,11 +1963,18 @@
     const tabbables = (): HTMLElement[] => {
       const at = rootOf();
       if (at === null) return [];
+      // **Only genuinely focusable controls**: an `[href]` selector also
+      // matches the SVG `<use href>` icons inside buttons, and focusing one
+      // is a no-op that stalls the Tab cycle.
       const all = [
-        ...at.querySelectorAll<HTMLElement>(
-          'textarea, input, button, [href], [tabindex]:not([tabindex="-1"])',
-        ),
-      ].filter((el) => !el.hasAttribute('disabled') && el.offsetParent !== null);
+        ...at.querySelectorAll<HTMLElement>('a[href], button, input, textarea, select, [tabindex]'),
+      ].filter(
+        (el) =>
+          el instanceof HTMLElement &&
+          el.tabIndex >= 0 &&
+          !el.hasAttribute('disabled') &&
+          el.offsetParent !== null,
+      );
       // **The field leads whatever else the box holds.** The live row's chips
       // sit above it in the DOM, and a Tab from the page must still come to
       // the box's own keyboard rather than to a strip button.
@@ -2172,7 +2269,11 @@
    * dispatch, and the draft clears only after the await, so two quick presses
    * would send the same words under two uuids.
    */
-  let answeredFor: string | null = null;
+  let answeredFor = $state<string | null>(null);
+
+  /** Whether the parked ask's answer is crossing: the deck draws it as
+   *  working and holds its actions disabled in place. */
+  const takeoverSending = $derived(takeoverAsk !== null && answeredFor === takeoverAsk.request.id);
 
   /** The note goes as a prompt before the ending, so the session reads it beside the answer. */
   async function takeoverAnswerWithText(
@@ -2197,12 +2298,12 @@
     // **Feedback is the words**: an empty one would name a message nobody sent.
     if (ending === 'feedback' && trimmed === '') return;
     answeredFor = answered;
+    barRefused = null;
     if (trimmed !== '') {
       const uuid = mintPromptId();
       // The takeover answer is a send this client made, so it carries the
       // column to the foot like the composer's own press.
       echoes.remember(atKey, uuid);
-      barRefused = null;
       // **The send owns the line until its crossing answers** (row
       // d182ae95): an ask that leaves meanwhile must not carry in-flight
       // words into the chat's draft. The ask's own id, so another send's
@@ -2271,10 +2372,15 @@
           at.releaseOwed = null;
         }
       }
-      if (takeoverAsk === null || takeoverAsk.request.id !== answered) return;
+      if (takeoverAsk === null || takeoverAsk.request.id !== answered) {
+        if (answeredFor === answered) answeredFor = null;
+        return;
+      }
     }
     const sent = await takeoverAnswer(ending);
-    if (!sent) answeredFor = null;
+    if (answeredFor === answered && (!sent || box.answered !== answered)) {
+      answeredFor = null;
+    }
   }
 
   /** Back to chat answers nothing: the hand-off stays parked for the next Open. */
@@ -2393,6 +2499,7 @@
       }}
       {dictation}
       takeline={barRefused !== null ? { tone: 'bad', text: barRefused } : takeoverLine}
+      sending={takeoverSending}
       opening={openingShown}
       field={keepBarField}
       ondismiss={() => {
@@ -2409,7 +2516,6 @@
       onfeedback={barLineHolds
         ? (text: string) => void takeoverAnswerWithText('feedback', text)
         : null}
-      cansend={answering}
       onretry={surface.phase === 'failed' ? takeoverRetry : null}
     />
   {/if}

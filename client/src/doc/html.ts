@@ -316,7 +316,7 @@ function normalizedText(el: Element): string {
   return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
 }
 
-interface CssOutcome {
+export interface CssOutcome {
   css: string;
   reasons: string[];
 }
@@ -854,7 +854,7 @@ const HOST_SELECTOR_PATTERN = /(?:^|[^\w-])::?(?:host-context|host|part|slotted)
  *   `image(` and `src(` function is dropped whatever its target with
  *   `remote fetch blocked`.
  */
-function styleSafe(css: string): CssOutcome {
+export function styleSafe(css: string): CssOutcome {
   const scan = decodedCssScan(css);
   const reasons: string[] = [];
   for (const reason of scan.reasons) addReason(reasons, reason);
@@ -1176,6 +1176,16 @@ const APP_STYLE = `:host {
   --doc-line: var(--line);
   --doc-accent: var(--accent);
   --doc-bg: var(--s1);
+  --doc-s2: var(--s2);
+  --doc-s3: var(--s3);
+  --doc-ctl: var(--ctl);
+  --doc-dim: var(--dim);
+  --doc-ok: var(--ok);
+  --doc-warn: var(--warn);
+  --doc-bad: var(--bad);
+  --doc-blue: var(--blue);
+  --doc-teal: var(--teal);
+  --doc-violet: var(--violet);
   color: var(--doc-text);
   background: var(--doc-bg);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -1195,12 +1205,76 @@ svg, img, pre, table {
 }`;
 
 /**
+ * The viewer's design layer for the d-* vocabulary. Every qualified rule is
+ * scoped to a d-* class, so a document that uses none of the classes renders
+ * exactly as it did before; the layer only maps the classes onto the app
+ * tokens the shadow host exposes. It passes the same style-safety checks as
+ * author CSS.
+ */
+export const DESIGN_STYLE = `.d-doc { color: var(--doc-text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.d-doc h1 { font-size: 29px; line-height: 1.18; font-weight: 500; letter-spacing: -0.015em; margin: 0 0 10px; }
+.d-doc h2 { font-size: 19px; line-height: 1.25; font-weight: 500; margin: 0 0 6px; }
+.d-doc h3 { font-size: 15.5px; font-weight: 500; margin: 18px 0 6px; }
+.d-doc p, .d-doc li { max-width: 72ch; }
+.d-doc p { margin: 0 0 10px; }
+.d-doc a { color: var(--doc-accent); }
+.d-doc code { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.d-doc header { padding-bottom: 16px; border-bottom: 1px solid var(--doc-line); }
+.d-kicker { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--doc-accent); margin: 0 0 8px; }
+.d-lede { font-size: 15.5px; line-height: 1.55; color: var(--doc-muted); margin: 0 0 12px; }
+.d-meta { display: flex; gap: 8px; flex-wrap: wrap; }
+.d-pill { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--doc-line); background: var(--doc-s2); color: var(--doc-muted); }
+.d-pill.on { border-color: var(--doc-accent); color: var(--doc-text); }
+.d-eyebrow { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--doc-dim); margin: 0 0 8px; font-weight: 400; }
+.d-tldr { margin-top: 20px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 22px; padding: 16px 18px; border: 1px solid var(--doc-line); border-left: 3px solid var(--doc-accent); border-radius: 0 10px 10px 0; background: var(--doc-s2); }
+.d-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 13px; align-content: start; margin: 0; }
+.d-facts dt { color: var(--doc-dim); font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+.d-facts dd { margin: 0; }
+.d-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-top: 14px; }
+.d-kpi { display: block; border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); padding: 11px 13px; }
+.d-kpi .n { display: block; font-size: 25px; line-height: 1.1; font-weight: 500; }
+.d-kpi .l { display: block; font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--doc-muted); margin-top: 4px; line-height: 1.4; }
+.d-section { margin-top: 30px; padding-top: 20px; border-top: 1px solid var(--doc-line); }
+.d-claim { color: var(--doc-muted); max-width: 70ch; margin: 0 0 12px; }
+.d-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.d-callout { display: flex; flex-direction: column; gap: 3px; margin: 12px 0; padding: 11px 13px; border: 1px solid var(--doc-line); border-left: 3px solid var(--doc-blue); border-radius: 0 10px 10px 0; background: var(--doc-s2); }
+.d-callout .k { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--doc-blue); }
+.d-callout.warn { border-left-color: var(--doc-warn); }
+.d-callout.warn .k { color: var(--doc-warn); }
+.d-callout.decision { border-left-color: var(--doc-accent); }
+.d-callout.decision .k { color: var(--doc-accent); }
+.d-callout.ok { border-left-color: var(--doc-ok); }
+.d-callout.ok .k { color: var(--doc-ok); }
+.d-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.d-step { border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); padding: 11px 12px; }
+.d-step .n { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; color: var(--doc-accent); }
+.d-step .t { font-weight: 500; margin: 3px 0; }
+.d-step p { font-size: 12.5px; color: var(--doc-muted); margin: 0; line-height: 1.5; }
+.d-table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 6px 0 4px; }
+.d-table th { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--doc-dim); font-weight: 400; text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--doc-line); }
+.d-table td { padding: 8px 9px; border-bottom: 1px solid var(--doc-line); vertical-align: top; line-height: 1.5; }
+.d-figure { margin: 10px 0 12px; padding: 12px; border: 1px solid var(--doc-line); border-radius: 10px; background: var(--doc-s2); }
+.d-figure svg { display: block; width: 100%; height: auto; }
+.d-code { margin: 8px 0 4px; padding: 11px 13px; border: 1px solid var(--doc-line); border-radius: 8px; background: var(--doc-bg); font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.d-tag { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: var(--doc-muted); border: 1px solid var(--doc-line); border-radius: 5px; padding: 0 5px; background: var(--doc-s2); }
+.d-node { fill: var(--doc-bg); stroke: var(--doc-ctl); stroke-width: 1.4; }
+.d-node-a { fill: var(--doc-bg); stroke: var(--doc-accent); stroke-width: 1.4; }
+.d-arrow { fill: none; stroke: var(--doc-dim); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.d-arrow-head { fill: var(--doc-dim); }
+.d-text { fill: var(--doc-text); font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
+.d-label { fill: var(--doc-muted); font-size: 11.5px; }
+@media (max-width: 760px) {
+  .d-tldr, .d-cols { grid-template-columns: minmax(0, 1fr); }
+  .d-kpis, .d-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}`;
+
+/**
  * Renders a sanitized result into the host's open shadow root, reusing the
  * root and replacing its children so every re-read is safe. The app style
- * comes first and the author CSS second, so equal-specificity authored
- * declarations win.
+ * comes first, the design style second and the author CSS third, so
+ * equal-specificity authored declarations win.
  *
- * Both are `<style>` elements built in JS, so a future web CSP would need
+ * All are `<style>` elements built in JS, so a future web CSP would need
  * `style-src 'unsafe-inline'` (or a nonce/hash policy) for this surface.
  */
 export function adoptIntoHost(host: HTMLElement, result: SanitizeResult): ShadowRoot | null {
@@ -1210,6 +1284,9 @@ export function adoptIntoHost(host: HTMLElement, result: SanitizeResult): Shadow
   const appStyle = document.createElement('style');
   appStyle.textContent = APP_STYLE;
   nodes.push(appStyle);
+  const designStyle = document.createElement('style');
+  designStyle.textContent = DESIGN_STYLE;
+  nodes.push(designStyle);
   if (result.css !== '') {
     const authorStyle = document.createElement('style');
     authorStyle.textContent = result.css;
@@ -1325,6 +1402,91 @@ export function collectTargets(root: ParentNode): HtmlTarget[] {
     }
   }
   return targets;
+}
+
+/** The target whose element contains the node (for a selection inside it), or null. */
+export function targetForNode(
+  targets: readonly HtmlTarget[],
+  node: Node | null,
+): HtmlTarget | null {
+  let el: Element | null =
+    node === null
+      ? null
+      : node.nodeType === Node.TEXT_NODE
+        ? node.parentElement
+        : node instanceof Element
+          ? node
+          : null;
+  while (el !== null) {
+    const hit = targets.find((target) => target.element === el);
+    if (hit !== undefined) return hit;
+    el = el.parentElement;
+  }
+  return null;
+}
+
+const BLOCK_FLOW = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'blockquote',
+  'pre',
+  'figcaption',
+  'dt',
+  'dd',
+  'figure',
+  'table',
+  'ul',
+  'ol',
+  'dl',
+  'section',
+  'article',
+  'div',
+  'header',
+  'footer',
+  'aside',
+  'main',
+  'details',
+]);
+const RESTRICTED_PARENT = new Set([
+  'tr',
+  'tbody',
+  'thead',
+  'tfoot',
+  'table',
+  'ul',
+  'ol',
+  'dl',
+  'colgroup',
+  'svg',
+  'p',
+]);
+
+/** The block-level element the narrow inline note spacer follows. */
+export function blockHostOf(el: Element): Element {
+  let cur: Element | null = el;
+  let top: Element | null = null;
+  while (cur !== null) {
+    const parent: Element | null = cur.parentElement;
+    const tag = cur.localName.toLowerCase();
+    if (
+      BLOCK_FLOW.has(tag) &&
+      (parent === null || !RESTRICTED_PARENT.has(parent.localName.toLowerCase()))
+    ) {
+      return cur;
+    }
+    top = cur;
+    cur = parent;
+  }
+  // A shadow-root content root has no parentElement; a standalone SVG root
+  // is not in BLOCK_FLOW but the spacer still lands in HTML flow after it.
+  if (top !== null && top.localName.toLowerCase() === 'svg') return top;
+  return el;
 }
 
 function streamOf(targets: readonly HtmlTarget[]): string {

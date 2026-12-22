@@ -622,10 +622,18 @@ pub mod wire;
 /// update under the existing skew notice. `baselines/socket/62/` is the
 /// record a v62 server emits.
 ///
+/// **v63 adds `reason` to the document hand-off ask.** A v62 client ignores
+/// the field and draws the card exactly as before; a v63 client against a
+/// v62 server reads no reason and draws no reason row, the old behaviour. The
+/// field is additive, but `document_hand_off_pending` is a sampled shape in
+/// the recorded socket contract, so the record moves to 63 rather than
+/// editing the v62 record in place. `baselines/socket/63/` is the record a
+/// v63 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

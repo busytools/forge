@@ -377,6 +377,7 @@
       mark={settings.mark}
       notice={sessionNotice}
       noticeSpoken={sessionNoticeSpoken}
+      dictation={dictate}
     >
       {#snippet conversation(props)}
         <Chat {...props} />

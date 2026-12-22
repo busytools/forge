@@ -854,15 +854,20 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "The document's path, relative to the working directory or to the seat's project documents directory, or absolute under one of the project's `document_roots` or that documents directory."
+          "description": "The document's path, relative to the working directory or the project's documents directory, or absolute under one of the project's `document_roots` or the project's documents directory."
         },
         "reviewable": {
           "type": "boolean",
-          "description": "Ask the reader for a review of this document. A document a client can read offers its review either way; a PDF always opens read-only."
+          "description": "Ask the reader for a review of this document. Whether the page draws comment targets is the viewer's rule, not this flag: Markdown, text, HTML and SVG documents draw comment targets and carry comments, whoever opened them, a deep link included, so the flag does not gate that; a PDF opens read-only; any other kind, such as `.rs` or `.toml`, opens by name only, with no comment targets, and the flag is accepted but no review can be filed on one. The flag only records the request on the pending ask, where the reader's card says the session asked for comments, and the review the reader files arrives under the document's own scope. Passing `reviewable: true` for a PDF is refused at the hand-off, before any ask, with \"a PDF opens read-only; it cannot be handed reviewable\"."
+        },
+        "reason": {
+          "type": "string",
+          "description": "What the person should do with it, in your own words - shown verbatim while they decide."
         }
       },
       "required": [
-        "path"
+        "path",
+        "reason"
       ],
       "additionalProperties": false
     }

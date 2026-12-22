@@ -2161,7 +2161,7 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
 
 /// **Every document kind carries the opening TLDR table.** The brief and
 /// decision journal skeletons keep theirs beside the kinds that carry a
-/// diagram, so the Step 3 opening rule holds across the whole set.
+/// diagram, so the Step 4 opening rule holds across the whole set.
 #[test]
 fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     let document = body("forge-document").expect("forge-document ships SKILL.md");
@@ -2196,7 +2196,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         "forge-document drops the undefined session-context term",
     );
 
-    let first_screen = step_section(document, "Step 3").expect("forge-document has Step 3");
+    let first_screen = step_section(document, "Step 4").expect("forge-document has Step 4");
     for (token, why) in [
         ("Every document except", "the opening TLDR rule's scope"),
         ("plain-text note", "a plain-text note is exempt from the TLDR block"),
@@ -2214,7 +2214,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         assert!(first_screen.contains(token), "forge-document drops '{token}' ({why})");
     }
 
-    let anchors = step_section(document, "Step 4").expect("forge-document has Step 4");
+    let anchors = step_section(document, "Step 5").expect("forge-document has Step 5");
     for (token, why) in [
         ("`data-anchor=\"<stable-slug>\"`", "the anchor attribute placeholder"),
         ("on every section, paragraph, list item, figure, table", "the anchored element set"),
@@ -2227,7 +2227,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
         assert!(anchors.contains(token), "forge-document drops '{token}' ({why})");
     }
 
-    let skeletons = step_section(document, "Step 5").expect("forge-document has Step 5");
+    let skeletons = step_section(document, "Step 6").expect("forge-document has Step 6");
     for (token, why) in [
         ("Brief: TLDR table", "the brief skeleton opens with its TLDR table"),
         ("Decision journal: TLDR table", "the decision journal opens with its TLDR table"),
@@ -2299,7 +2299,7 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     ] {
         assert!(document.contains(token), "forge-document drops '{token}' ({why})");
     }
-    let visual = step_section(document, "Step 6").expect("forge-document has Step 6");
+    let visual = step_section(document, "Step 7").expect("forge-document has Step 7");
     for (token, why) in [
         ("a diagram for any flow", "the diagram trigger"),
         ("state machine, schema or architecture", "the diagram's subject set"),

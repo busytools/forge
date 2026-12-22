@@ -1793,6 +1793,7 @@ mod tests {
                 id: uuid::Uuid::new_v4(),
                 path: "/proj/docs/plan.md".to_owned(),
                 reviewable: true,
+                reason: "approve the plan before I cut it".to_owned(),
             },
             SessionUpdate::DocumentHandOffResolved {
                 key: seat.clone(),

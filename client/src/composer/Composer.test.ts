@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hideBrowser, onModifier, onModifierChord, showBrowser } from '../browser/link';
 import { openSurface, selectTab, surface } from '../browser/surface.svelte';
 import { repoPath } from '../repo';
-import { surface as terminalSurface } from '../terminal/surface.svelte';
+import { handOff, surface as terminalSurface } from '../terminal/surface.svelte';
 // One frame shared with forge-server's decode test, so the dock's literal and
 // the Rust decoder cannot drift into different nesting.
 import vaultAnswerFrames from './vault-answer-frames.json';
@@ -618,32 +618,34 @@ function options(): HTMLElement[] {
 
 /** A held post's verb, or a permission's action: both are buttons, not rows. */
 function action(label: string): HTMLElement {
-  const found = [...document.querySelectorAll('.dock .acts button')].find((button) =>
-    button.textContent?.trim().startsWith(label),
+  const found = [...document.querySelectorAll('.dock .acts button, .dock .hc-acts button')].find(
+    (button) => button.textContent?.trim().startsWith(label),
   );
   if (!(found instanceof HTMLElement)) throw new Error(`the dock drew no ${label}`);
   return found;
 }
 
 /** A button on the takeover's bar, which the composer draws outside the dock. */
-function barAction(label: string): HTMLElement {
-  const found = [...document.querySelectorAll('.takeover-bar .tb-btn')].find((button) =>
-    button.textContent?.trim().startsWith(label),
+function barAction(label: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll<HTMLButtonElement>('.takeover-region .hf-btn')].find(
+    (button) => button.textContent?.trim().startsWith(label),
   );
-  if (!(found instanceof HTMLElement)) throw new Error(`the takeover bar drew no ${label}`);
+  if (!(found instanceof HTMLButtonElement)) {
+    throw new Error(`the takeover bar drew no ${label}`);
+  }
   return found;
 }
 
 /** Every label the takeover's bar is drawing, which is what a person can act on. */
 function barButtons(): string[] {
-  return [...document.querySelectorAll('.takeover-bar .tb-btn')].map(
+  return [...document.querySelectorAll('.takeover-region .hf-btn')].map(
     (button) => button.textContent?.trim() ?? '',
   );
 }
 
 /** What the takeover's bar itself is saying - never the chat drawn behind it. */
 function barText(): string {
-  return document.querySelector('.takeover-bar')?.textContent ?? '';
+  return document.querySelector('.takeover-region')?.textContent ?? '';
 }
 
 /** The dock's own words row, which a prompt's card draws in place of the box. */
@@ -676,7 +678,7 @@ function dockPreview(message = 'the dock drew no preview region'): HTMLElement {
 
 /** The takeover bar's mic, which is the bar's own dictation door. */
 function barMic(): HTMLElement {
-  const found = document.querySelector('.takeover-bar .mic');
+  const found = document.querySelector('.takeover-region .mic');
   if (!(found instanceof HTMLElement)) throw new Error('the bar drew no mic');
   return found;
 }
@@ -690,7 +692,7 @@ function sendBackMic(): HTMLElement {
 
 /** The takeover bar's note line. */
 function barNote(message = 'the bar drew no note line'): HTMLTextAreaElement {
-  const found = document.querySelector('.takeover-bar textarea');
+  const found = document.querySelector('.takeover-region textarea');
   if (!(found instanceof HTMLTextAreaElement)) throw new Error(message);
   return found;
 }
@@ -1842,7 +1844,7 @@ describe('the box', () => {
     const active = document.activeElement;
     expect(
       active instanceof HTMLElement &&
-        document.querySelector('.takeover-bar')?.contains(active) === true,
+        document.querySelector('.takeover-region')?.contains(active) === true,
       'the takeover owns the keyboard while it is up',
     ).toBe(true);
     expect(document.activeElement, 'and the box behind it does not').not.toBe(field());
@@ -1914,6 +1916,68 @@ describe('the box', () => {
       ).toBe(true);
       expect(at, 'off the field, onto one of its controls').not.toBe(field());
       outside.remove();
+    } finally {
+      if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
+    }
+  });
+
+  /**
+   * **An icon's SVG `<use>` is not a tab stop.** The ask chip on the live row
+   * carries an icon whose `<use href>` matched the old `[href]` selector, and
+   * focusing an SVG use is a no-op, so forward Tab stalled on `document
+   * waiting` and the dock card's own doors were unreachable.
+   */
+  it('walks the dock card doors instead of stalling on an SVG use node', () => {
+    open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+    const sheet = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.parentElement;
+      },
+    });
+    try {
+      const chip = document.querySelector<HTMLButtonElement>('.comp .live-door[data-ask]');
+      if (!(chip instanceof HTMLButtonElement)) throw new Error('the ask chip was not drawn');
+      expect(chip.textContent, 'the chip names the waiting document').toContain('document waiting');
+      expect(
+        chip.querySelector('svg use[href]'),
+        'precondition: the chip icon carries an SVG use href',
+      ).not.toBeNull();
+      chip.focus();
+      flushSync();
+      expect(document.activeElement, 'precondition: the chip holds focus').toBe(chip);
+
+      const visited: string[] = [];
+      let wrapped = false;
+      for (let steps = 0; steps < 24; steps += 1) {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            code: 'Tab',
+            key: 'Tab',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        flushSync();
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement)) {
+          throw new Error('Tab left focus off an element');
+        }
+        if (active === chip) {
+          wrapped = true;
+          break;
+        }
+        const label =
+          active.textContent?.trim() || active.getAttribute('aria-label') || active.title || '';
+        visited.push(label);
+      }
+      expect(wrapped, 'Tab cycles back to the ask chip').toBe(true);
+      expect(visited, 'the dock card doors are reachable by forward Tab').toContain(
+        'Open document',
+      );
+      expect(visited, 'and so is Approve').toContain('Approve');
+      expect(visited, 'and so is Not now').toContain('Not now');
     } finally {
       if (sheet !== undefined) Object.defineProperty(HTMLElement.prototype, 'offsetParent', sheet);
     }
@@ -10699,7 +10763,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(hideBrowser, "and the lower is the shell's").toHaveBeenCalled();
-    expect(document.querySelector('.takeover-bar'), 'no bar stands over this seat').toBeNull();
+    expect(document.querySelector('.takeover-region'), 'no bar stands over this seat').toBeNull();
     expect(drawn(), 'the ask is drawn where the person is looking').toContain(
       'The sign-in page is showing a CAPTCHA.',
     );
@@ -10722,7 +10786,7 @@ describe('the dock', () => {
     );
     flushSync();
     expect(
-      document.querySelector('.takeover-bar'),
+      document.querySelector('.takeover-region'),
       'and no bar stands over the seat moved to',
     ).toBeNull();
     expect(drawn(), 'the seat moved to draws its own ask').toContain(
@@ -10856,7 +10920,7 @@ describe('the dock', () => {
     flushSync();
 
     const shown = (): string =>
-      document.querySelector('.takeover-bar .tb-shown')?.textContent?.trim() ?? '';
+      document.querySelector('.takeover-region .hf-sub')?.textContent?.trim() ?? '';
     expect(shown(), "the ask's own tab follows the title's `tab 2` alone").toBe('· Vault sign-in');
     expect(barButtons(), 'the ask tab itself answers').toContain('Done');
 
@@ -10875,9 +10939,11 @@ describe('the dock', () => {
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(
-      document.querySelector('.takeover-bar .sendb'),
+      [...document.querySelectorAll('.takeover-region .hf-acts-row button')].some(
+        (button) => button.textContent?.trim() === 'send feedback',
+      ),
       'the note can be sent from the followed window',
-    ).not.toBeNull();
+    ).toBe(true);
     expect(barButtons(), 'and the bar offers the feedback door').toContain('send feedback');
 
     // A page unrelated to the ask's tab answers nothing.
@@ -10885,7 +10951,7 @@ describe('the dock', () => {
     flushSync();
     expect(barButtons(), 'an unrelated page refuses the answers').not.toContain('Done');
     expect(barButtons(), 'and offers no send either').not.toContain('send feedback');
-    expect(document.querySelector('.takeover-bar .sendb'), 'nor the line send').toBeNull();
+    expect(document.querySelector('.takeover-region .hf-acts-row'), 'nor the line send').toBeNull();
   });
 
   /** **A page that failed is still the ask's page.** The host dying under a
@@ -10936,18 +11002,32 @@ describe('the dock', () => {
     });
     flushSync();
 
-    const field = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     expect(field, 'the bar keeps its note line').not.toBeNull();
     expect(field?.value, "and the take's words land in it").toBe('the words');
   });
 
-  it('draws the document hand-off with its path and both verbs', () => {
-    open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+  it('draws the document hand-off with its reason, title and verbs', () => {
+    open({
+      record: record({
+        pending_asks: [
+          documentHandOffAsk({ reason: 'Read the plan and leave comments on the rollout.' }),
+        ],
+      }),
+    });
 
     expect(drawn()).toContain('needs you');
-    expect(drawn()).toContain('document hand-off');
-    expect(drawn(), "the document's own address, in full").toContain('/proj/docs/plan.md');
-    expect(drawn(), 'Open and the decline are both reachable').toContain('Open');
+    expect(drawn(), 'the title names the document by its last segment').toContain(
+      'document hand-off · plan.md',
+    );
+    expect(drawn(), "the reason is the session's own words, in full").toContain(
+      'Read the plan and leave comments on the rollout.',
+    );
+    expect(drawn(), 'the description says what Open and Approve do').toContain(
+      'Approve answers without opening',
+    );
+    expect(drawn(), 'Open names the document').toContain('Open document');
+    expect(drawn(), 'the approve is reachable').toContain('Approve');
     expect(drawn()).toContain('Not now');
   });
 
@@ -10974,7 +11054,7 @@ describe('the dock', () => {
   it('opens the document without answering the parked call', () => {
     const harness = open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
 
-    action('Open').click();
+    action('Open document').click();
     flushSync();
 
     expect(commands(harness), 'opening is not the answer').toEqual([]);
@@ -11164,6 +11244,226 @@ describe('the dock', () => {
     ).toEqual(['prompt_under', 'respond_browser_hand_off']);
   });
 
+  /// **Closing the takeover while the prompt crosses does not leave its
+  /// answer stuck.** The ending never went out, so reopening the same ask
+  /// from the dock card must not see `sending...` and refuse every press.
+  it('clears the sending state when the takeover closes while the prompt crosses', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releasePrompt = (): void => {};
+    let promptCrossed: () => void = () => {};
+    const promptDone = new Promise<void>((resolve) => {
+      promptCrossed = resolve;
+    });
+    let heldPrompt = false;
+    shared.connection.dispatch = (command, slot) => {
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!heldPrompt && isPrompt) {
+        heldPrompt = true;
+        return new Promise<void>((resolve) => {
+          releasePrompt = () => {
+            void original(command, slot).then(() => {
+              resolve();
+              promptCrossed();
+            });
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    field.value = 'the submit button did nothing';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    barAction('Done').click();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent,
+      'precondition: the answer crosses',
+    ).toContain('sending...');
+
+    barAction('back to chat').click();
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the takeover closed while the prompt crossed').toBe('closed'),
+    );
+    releasePrompt();
+    await promptDone;
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the prompt crossed and the ending was not sent',
+      ).toEqual(['prompt_under']),
+    );
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent ?? '',
+      'the reopened deck does not think the old answer is still crossing',
+    ).not.toContain('sending...');
+    const done = barAction('Done');
+    expect(done.disabled, 'and its doors are live again').toBe(false);
+    done.click();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the reopened deck answers the ask',
+      ).toEqual(['prompt_under', 'respond_browser_hand_off']),
+    );
+  });
+
+  /// **A success that leaves the ask parked does not strand its deck.** The
+  /// ending crossed after the takeover closed, so no answer mark was set and
+  /// the ask stayed parked; reopening it must not see `sending...` and refuse
+  /// every press.
+  it('clears the sending state when a successful ending crosses a closed takeover', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releaseEnding = (): void => {};
+    let endingCrossed: () => void = () => {};
+    const endingDone = new Promise<void>((resolve) => {
+      endingCrossed = resolve;
+    });
+    let heldEnding = false;
+    shared.connection.dispatch = (command, slot) => {
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (!heldEnding && kind === 'respond_browser_hand_off') {
+        heldEnding = true;
+        return new Promise<void>((resolve) => {
+          releaseEnding = () => {
+            void original(command, slot).then(() => {
+              resolve();
+              endingCrossed();
+            });
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    barAction('Done').click();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent,
+      'precondition: the answer crosses',
+    ).toContain('sending...');
+
+    barAction('back to chat').click();
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the takeover closed while the ending crossed').toBe('closed'),
+    );
+    releaseEnding();
+    await endingDone;
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the ending crossed',
+      ).toEqual(['respond_browser_hand_off']),
+    );
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    expect(
+      document.querySelector('.takeover-region .hf-line')?.textContent ?? '',
+      'the reopened deck does not think the old answer is still crossing',
+    ).not.toContain('sending...');
+    const done = barAction('Done');
+    expect(done.disabled, 'and its doors are live again').toBe(false);
+    done.click();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the reopened deck answers the ask',
+      ).toEqual(['respond_browser_hand_off', 'respond_browser_hand_off']),
+    );
+  });
+
+  /// **The press is drawn as working while the ending crosses.** The deck
+  /// says `sending...` and holds its actions disabled in place, moving focus
+  /// off the doomed door to its note field rather than letting it fall to the
+  /// page body.
+  it('draws sending and disables the deck actions while Done crosses', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let releasePrompt = (): void => undefined;
+    let heldPrompt = false;
+    shared.connection.dispatch = (command, slot) => {
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!heldPrompt && isPrompt) {
+        heldPrompt = true;
+        return new Promise((resolve) => {
+          releasePrompt = () => {
+            void original(command, slot).then(resolve);
+          };
+        });
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note line');
+    field.value = 'the submit button did nothing';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const done = barAction('Done');
+    done.focus();
+    done.click();
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.textContent, 'the press says it is working').toContain('sending...');
+    expect(line?.classList.contains('muted'), 'in the working tone').toBe(true);
+    expect(barAction('Done'), 'the pressed door stays mounted').toBe(done);
+    expect(document.activeElement, 'focus moves off the disabled door to the note field').toBe(
+      field,
+    );
+    expect(barAction('Done').disabled, 'Done is disabled in place').toBe(true);
+    expect(barAction('Not now').disabled, 'and Not now with it').toBe(true);
+    expect(barAction('send feedback').disabled, 'and the feedback door').toBe(true);
+
+    releasePrompt();
+    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(surface.phase, 'the answer resolves and lowers the page').toBe('closed'),
+    );
+  });
+
+  /// **A refused answer releases the deck's actions.** The sending state is
+  /// cleared on failure, so the doors are live again for a retry.
+  it('releases the deck actions when the answer is refused', async () => {
+    const shared = wire();
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }) }, shared);
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    shared.down = true;
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'the refusal is drawn').toContain('Not sent - the connection is down.'),
+    );
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.classList.contains('bad'), 'the refusal carries its tone').toBe(true);
+    expect(barAction('Done').disabled, 'Done is live again').toBe(false);
+    expect(barAction('Not now').disabled, 'and Not now with it').toBe(false);
+  });
+
   /// **A note of spaces is no note**: the feedback ending is not offered and
   /// Enter sends nothing, so the session is never told to read an empty line.
   it('answers nothing when the note is only spaces', async () => {
@@ -11328,7 +11628,7 @@ describe('the dock', () => {
     // The take ends while the page is opening, and its words come back.
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are on the line while the retry opens the page',
     ).toBe('the words');
     expect(barButtons(), 'a line that cannot answer offers no ending').not.toContain(
@@ -11433,10 +11733,7 @@ describe('the dock', () => {
     ];
     for (const { name, show, words } of cases) {
       await show();
-      expect(
-        document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
-        `${name}: ${words}`,
-      ).toBe('the words');
+      expect(barNote().value, `${name}: ${words}`).toBe('the words');
       expect(barButtons(), `${name}: and the line offers no ending it cannot honour`).not.toContain(
         'send feedback',
       );
@@ -11486,7 +11783,7 @@ describe('the dock', () => {
     flushSync();
     flushSync();
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the line is empty: the words went to the chat',
     ).toBe('');
 
@@ -11506,7 +11803,7 @@ describe('the dock', () => {
     const harness = await failedPageTaking();
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words are on the line',
     ).toBe('the words');
 
@@ -11590,7 +11887,7 @@ describe('the dock', () => {
     flushSync();
 
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       "the words are still on the seat's line",
     ).toBe('the words');
   });
@@ -12418,7 +12715,7 @@ describe("the takeover bar's note line", () => {
 
     landBarTake(harness);
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'the words land where the key was pressed',
     ).toBe('the words');
   });
@@ -12497,7 +12794,7 @@ describe("the takeover bar's note line", () => {
       [],
     );
     expect(
-      document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea')?.value,
+      document.querySelector<HTMLTextAreaElement>('.takeover-region textarea')?.value,
       'and the words stay on the line, to be sent again',
     ).toBe('the words');
 
@@ -12534,10 +12831,10 @@ describe("the takeover bar's note line", () => {
     }
 
     expect(
-      document.querySelector('.tb-feedback .tc'),
+      document.querySelector('.hf-ask .tc'),
       'the page holds a take, so the bar draws its row',
     ).not.toBeNull();
-    expect(document.querySelector('.tb-field'), 'and the field it replaces is gone').toBeNull();
+    expect(document.querySelector('.hf-field'), 'and the field it replaces is gone').toBeNull();
   });
 
   /** **A take that will not open says so where it was pressed.** The bar's
@@ -12562,7 +12859,7 @@ describe("the takeover bar's note line", () => {
     }
 
     expect(
-      document.querySelector('.takeover-bar')?.textContent,
+      document.querySelector('.takeover-region')?.textContent,
       'the bar names the refusal where the press was made',
     ).toContain('the microphone was refused');
     // **The reader's own typing dismisses the line**, as it does the
@@ -12572,9 +12869,48 @@ describe("the takeover bar's note line", () => {
     field.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
     expect(
-      document.querySelector('.takeover-bar')?.textContent,
+      document.querySelector('.takeover-region')?.textContent,
       'and a line typed away does not keep drawing',
     ).not.toContain('the microphone was refused');
+  });
+
+  /// **A new take clears the bar's old answer refusal.** A refused answer's
+  /// line must not outrank the take's own opening or failure line.
+  it('clears an answer refusal when the bar take starts', async () => {
+    const shared = wire();
+    open({ record: record({ pending_asks: [browserHandOffAsk()] }), dictation: true }, shared);
+
+    action('Open browser').click();
+    await raised();
+    flushSync();
+    shared.down = true;
+    barAction('Done').click();
+    await vi.waitFor(() =>
+      expect(barText(), 'precondition: the answer refusal is drawn').toContain(
+        'Not sent - the connection is down.',
+      ),
+    );
+    flushSync();
+    shared.down = false;
+
+    const button = document.querySelector('.takeover-region .mic');
+    if (!(button instanceof HTMLElement)) throw new Error('the bar drew no mic');
+    mic.held.refuse = true;
+    try {
+      button.click();
+      await opened();
+    } finally {
+      mic.held.refuse = false;
+    }
+    flushSync();
+
+    const line = document.querySelector('.takeover-region .hf-line');
+    expect(line?.textContent, 'the take failure replaces the stale answer refusal').toContain(
+      'the microphone was refused',
+    );
+    expect(line?.textContent, 'and the stale refusal is gone').not.toContain(
+      'Not sent - the connection is down.',
+    );
   });
 
   /** **The open itself is the bar's to say.** The card comes from this page's
@@ -12606,18 +12942,18 @@ describe("the takeover bar's note line", () => {
       vi.advanceTimersByTime(179);
       flushSync();
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'an open inside the 180ms wait is the press itself, not a state to flash',
       ).not.toContain('opening the microphone');
 
       vi.advanceTimersByTime(1);
       flushSync();
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'the band the composer draws is behind the picture, so this row says it',
       ).toContain('opening the microphone');
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'and no card claims a take that does not exist yet',
       ).toBeNull();
 
@@ -12627,11 +12963,11 @@ describe("the takeover bar's note line", () => {
         { dictate_stream: { key: SLOT } },
       ]);
       expect(
-        document.querySelector('.takeover-bar')?.textContent,
+        document.querySelector('.takeover-region')?.textContent,
         'and the line goes with it',
       ).not.toContain('opening the microphone');
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'the card replaces the line rather than leaving the row empty',
       ).not.toBeNull();
     } finally {
@@ -12658,7 +12994,7 @@ describe("the takeover bar's note line", () => {
       action('Open browser').click();
       await opened();
       expect(
-        document.querySelector('.takeover-bar textarea'),
+        document.querySelector('.takeover-region textarea'),
         'precondition: the note line is drawn',
       ).not.toBeNull();
       (document.activeElement as HTMLElement | null)?.blur();
@@ -12669,7 +13005,7 @@ describe("the takeover bar's note line", () => {
       key('ControlRight', 'keydown');
       await opened();
 
-      const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+      const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
       expect(
         line,
         'the press opens the bar line, rather than landing where nothing types',
@@ -12708,11 +13044,11 @@ describe("the takeover bar's note line", () => {
       flushSync();
       await startBarTake();
       expect(
-        document.querySelector('.tb-feedback .tc'),
+        document.querySelector('.hf-ask .tc'),
         'precondition: the card replaces the line',
       ).not.toBeNull();
       expect(
-        document.querySelector('.takeover-bar textarea'),
+        document.querySelector('.takeover-region textarea'),
         'precondition: no field holds the caret',
       ).toBeNull();
       (document.activeElement as HTMLElement | null)?.blur();
@@ -12790,7 +13126,7 @@ describe("the takeover bar's note line", () => {
 
     expect(commands(harness), 'the press opens no take under a page with no controls').toEqual([]);
     expect(
-      document.querySelector('.takeover-bar textarea'),
+      document.querySelector('.takeover-region textarea'),
       'the note line stays drawn, but no take begins under a page with no controls',
     ).not.toBeNull();
 
@@ -12822,7 +13158,7 @@ describe("the takeover bar's note line", () => {
       { dictate_stream: { key: SLOT } },
     ]);
     expect(
-      document.querySelector('.tb-feedback .tc'),
+      document.querySelector('.hf-ask .tc'),
       'and the bar draws the take it opened for',
     ).not.toBeNull();
   });
@@ -12960,13 +13296,13 @@ describe("the takeover bar's note line", () => {
     // with the field by then, or the later clear finds nothing to drive it.
     await opened();
     expect(
-      document.querySelector('.takeover-bar textarea'),
+      document.querySelector('.takeover-region textarea'),
       'the card still holds the line while the record transcribes',
     ).toBeNull();
     expect(
       document.activeElement,
       'and the keyboard is in the bar the takeover owns, not the field the card replaced',
-    ).toBe(document.querySelector('.takeover-bar'));
+    ).toBe(document.querySelector('.takeover-region'));
 
     // The record clears a flush later: the field returns with the words.
     harness.page.record = record({
@@ -12979,7 +13315,7 @@ describe("the takeover bar's note line", () => {
     });
     flushSync();
 
-    const line = document.querySelector<HTMLTextAreaElement>('.takeover-bar textarea');
+    const line = document.querySelector<HTMLTextAreaElement>('.takeover-region textarea');
     expect(line, "the line's field returns with the take's words").not.toBeNull();
     expect(line?.value, 'and it holds what was dictated').toBe('the words');
     await vi.waitFor(() =>
@@ -15873,5 +16209,184 @@ describe('the images a draft carries', () => {
     expect(drawn(), 'and the line promises no retry of words that do not exist').toContain(
       'The image stays in the box; there are no words for the pile to retry.',
     );
+  });
+});
+
+/**
+ * The terminal hand-off's answer path: the parked ask's deck sends its note
+ * as a prompt before the ending, and a failure leaves the surface and ask up
+ * with the refusal line above the note row.
+ */
+describe('the terminal hand-off answer', () => {
+  const commands = (harness: { sent: { command: Record<string, unknown> }[] }) =>
+    harness.sent.map((entry) => entry.command);
+
+  it('sends the note as prompt_under before the feedback ending and closes the surface', async () => {
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) });
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    terminalSurface.phase = 'live';
+    current.respond('feedback', '  the sudo prompt is waiting  ');
+
+    await vi.waitFor(() => expect(commands(harness)).toHaveLength(2));
+    const [prompt, answer] = commands(harness);
+    const under = prompt?.['prompt_under'] as Record<string, unknown>;
+    expect(under['key']).toEqual(SLOT);
+    expect(under['text']).toBe('the sudo prompt is waiting');
+    expect(under['attachments']).toEqual([]);
+    expect(under['source']).toBe('you');
+    expect(
+      echoes.owns(boxKey(SLOT), under['uuid'] as string),
+      'the note is a send this client made',
+    ).toBe(true);
+    expect(answer).toEqual({
+      respond_terminal_hand_off: {
+        key: SLOT,
+        id: '0192e1c0-0000-7000-8000-0000000000ee',
+        answer: { ending: { type: 'feedback' }, source: 'feedback' },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(terminalSurface.phase, 'the surface closes with the answer').toBe('closed'),
+    );
+  });
+
+  it('keeps the ask answerable after a failed dispatch and sends on retry', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    shared.down = true;
+    current.respond('feedback', 'the sudo prompt is waiting');
+
+    await vi.waitFor(() =>
+      expect(handOff.current?.line, 'the refusal line is drawn').toEqual({
+        tone: 'bad',
+        text: 'Not sent - the connection is down.',
+      }),
+    );
+    expect(handOff.current?.sending, 'the failed send is no longer in flight').toBe(false);
+    expect(handOff.current?.id, 'the ask stays parked').toBe(
+      '0192e1c0-0000-7000-8000-0000000000ee',
+    );
+    expect(commands(harness), 'nothing reached the wire').toEqual([]);
+
+    shared.down = false;
+    current.respond('feedback', 'the sudo prompt is waiting');
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the retry sends the words and then the ending',
+      ).toEqual(['prompt_under', 'respond_terminal_hand_off']),
+    );
+  });
+
+  it('sends edited words as a fresh prompt on retry after a failed ending', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    let refuseEnding = true;
+    shared.connection.dispatch = (command, at) => {
+      const kind = typeof command === 'object' && command !== null ? Object.keys(command)[0] : null;
+      if (refuseEnding && kind === 'respond_terminal_hand_off') {
+        refuseEnding = false;
+        return Promise.reject(new Error('the connection is down'));
+      }
+      return original(command, at);
+    };
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    current.respond('feedback', 'the sudo prompt is waiting');
+    await vi.waitFor(() =>
+      expect(handOff.current?.line?.text, 'the ending refusal is drawn').toBe(
+        'Not sent - the connection is down.',
+      ),
+    );
+    expect(
+      commands(harness).map((command) => Object.keys(command)[0]),
+      'the first prompt crossed before the ending failed',
+    ).toEqual(['prompt_under']);
+
+    current.respond('feedback', 'the sudo prompt is gone now');
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'the edited words cross as a fresh prompt before the ending',
+      ).toEqual(['prompt_under', 'prompt_under', 'respond_terminal_hand_off']),
+    );
+    const prompts = commands(harness).filter((command) => 'prompt_under' in command);
+    expect(
+      (prompts[1]?.['prompt_under'] as Record<string, unknown>)['text'],
+      'the second prompt carries the edited words',
+    ).toBe('the sudo prompt is gone now');
+  });
+
+  it('sends one answer while the first crosses, across a record re-read', async () => {
+    const shared = wire();
+    const original = shared.connection.dispatch;
+    const held = { release: (): void => {} };
+    const gate = new Promise<void>((resolve) => {
+      held.release = () => resolve();
+    });
+    let gated = false;
+    let sent = 0;
+    shared.connection.dispatch = (command, slot) => {
+      sent += 1;
+      const isPrompt = typeof command === 'object' && command !== null && 'prompt_under' in command;
+      if (!gated && isPrompt) {
+        gated = true;
+        return gate.then(() => original(command, slot));
+      }
+      return original(command, slot);
+    };
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+
+    current.respond('feedback', 'the sudo prompt is waiting');
+    current.respond('feedback', 'the sudo prompt is waiting');
+    flushSync();
+    expect(sent, 'a second press starts no second send').toBe(1);
+    expect(handOff.current?.sending, 'the answer is crossing').toBe(true);
+
+    // The record re-reads the same ask as a new object while the prompt crosses.
+    harness.page.record = record({ pending_asks: [terminalHandOffAsk()] });
+    flushSync();
+    expect(handOff.current?.sending, 'the re-read keeps the crossing send').toBe(true);
+    expect(sent, 'and starts nothing new').toBe(1);
+
+    held.release();
+    await vi.waitFor(() =>
+      expect(
+        commands(harness).map((command) => Object.keys(command)[0]),
+        'one prompt and one ending, not two of each',
+      ).toEqual(['prompt_under', 'respond_terminal_hand_off']),
+    );
+    expect(sent, 'exactly two dispatches: the prompt and the ending').toBe(2);
+  });
+
+  it('starts another ask clear and drops the store when the ask leaves', async () => {
+    const shared = wire();
+    const harness = open({ record: record({ pending_asks: [terminalHandOffAsk()] }) }, shared);
+    const current = handOff.current;
+    if (current === null) throw new Error('the composer parked no terminal hand-off');
+    shared.down = true;
+    current.respond('done');
+    await vi.waitFor(() =>
+      expect(handOff.current?.line?.text, 'precondition: the refusal is drawn').toBe(
+        'Not sent - the connection is down.',
+      ),
+    );
+
+    shared.down = false;
+    harness.page.record = record({ pending_asks: [terminalHandOffAsk({ id: 'a-new-ask' })] });
+    flushSync();
+    expect(handOff.current?.id, 'the store follows the new ask').toBe('a-new-ask');
+    expect(handOff.current?.line, 'whose line starts clear').toBeNull();
+    expect(handOff.current?.sending, 'and whose send is idle').toBe(false);
+
+    harness.page.record = record();
+    flushSync();
+    expect(handOff.current, 'the ask leaving clears the store').toBeNull();
   });
 });

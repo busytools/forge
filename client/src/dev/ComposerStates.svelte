@@ -571,6 +571,7 @@
       id: '0192e1c0-0000-7000-8000-0000000000dd',
       path: '/tmp/composer-rethink/brief.md',
       reviewable: true,
+      reason: 'read the brief and answer the three open questions',
     },
   };
 

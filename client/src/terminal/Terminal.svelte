@@ -7,6 +7,29 @@
   import '@xterm/xterm/css/xterm.css';
 
   import { withoutPromptState } from '../platform/prompt-state';
+  import HandoffAsk from '../handoff/HandoffAsk.svelte';
+  import HandoffBar from '../handoff/HandoffBar.svelte';
+  import { handoffTitle, type HandoffLine, type HandoffTone } from '../handoff/ask';
+  import { boxKey } from '../composer/box.svelte';
+  import { axesFor, deviceFor, rememberAxes, rememberDevice } from '../composer/dictation';
+  import {
+    abandonOnDestroy,
+    Dictation,
+    OPEN_DRAWN_MS,
+    openCapture,
+    takeCounts,
+    takePhase,
+    takeSilenceLine,
+    type TakeLine,
+  } from '../composer/dictate.svelte';
+  import DictationPanel from '../composer/DictationPanel.svelte';
+  import { Landing } from '../composer/landing';
+  import { joined } from '../composer/view';
+  import { composerFrom } from '../composer/wire';
+  import { watchSession, type SessionRead } from '../session/live';
+  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
+  import type { Connection } from '../socket';
+  import type { SessionSlot } from '../wire/types';
   import { terminalRecord } from './record.svelte';
   import { terminalLink } from './link';
   import {
@@ -25,13 +48,23 @@
   } from './surface.svelte';
 
   /**
-   * The raised terminal: a full-window layer under a slim bar, the browser
-   * takeover's sibling.
+   * The raised terminal: a full-window layer under the shared hand-off bar,
+   * the browser takeover's sibling.
    *
    * **xterm.js draws; the server owns the screen.** The attach's `terminal_view`
    * is a VT repaint, the output frames are the shell's own bytes, and the
    * keystrokes go back as bytes. Nothing here interprets a command.
    */
+  let {
+    connection,
+    seat,
+    dictation = false,
+  }: {
+    connection: Connection;
+    seat: SessionSlot;
+    dictation?: boolean;
+  } = $props();
+
   let host = $state<HTMLElement | null>(null);
   let term: Xterm | null = null;
   let phase = $state<TerminalPhase>('opening');
@@ -88,20 +121,198 @@
     }),
   );
 
+  /** The state word's tone, in the shared bar's vocabulary. */
+  const stateTone = $derived.by((): HandoffTone => {
+    if (phase === 'failed') return 'bad';
+    if (controlling()) return 'accent';
+    if (summary?.held === true) return 'warn';
+    return 'muted';
+  });
+
+  /** The shell's own name and the directory, as the bar spells them. */
+  const where = $derived.by((): string | null => {
+    const held = summary;
+    if (held === null) return null;
+    return `${held.shell.split('/').pop() ?? 'shell'} · ${held.cwd}`;
+  });
+
   /** The title the bar spells: the id, the shell and its cwd, once the attach names them. */
   const title = $derived.by((): string => {
-    const held = summary;
     const name = surface.id === null ? 'terminal' : `terminal ${surface.id}`;
-    if (held === null) return name;
-    const shell = held.shell.split('/').pop() ?? 'shell';
-    return `${name} · ${shell} · ${held.cwd}`;
+    return where === null ? name : `${name} · ${where}`;
   });
+
+  /** The bar names a parked ask and keeps the shell and directory beneath it. */
+  const barTitle = $derived.by((): string => {
+    const parked = handOff.current;
+    if (parked === null) return title;
+    return handoffTitle(
+      'terminal',
+      parked.terminal === null ? null : `terminal ${parked.terminal}`,
+    );
+  });
+  const barSubtitle = $derived(handOff.current === null ? null : where);
 
   /**
    * Whether this client may type: the controller, or the hand-off's door
    * while nobody has claimed it.
    */
   const typing = $derived(mayType());
+
+  /**
+   * The seat's own record, read as an observer: the take's phase and the
+   * notice a landing arrives on are the record's, and this surface reads one
+   * for exactly that - the words a take leaves reach the deck only through it.
+   */
+  let session = $state<SessionRead>({ wire: null, refused: null, review: false });
+  $effect(() => {
+    return watchSession(connection, seat, false).subscribe(($next) => {
+      session = $next;
+    });
+  });
+  const composer = $derived(composerFrom(session.wire?.composer));
+
+  /** The line a take this surface could not start left behind, drawn in the
+   *  deck's own line slot. */
+  let dictateLine = $state<TakeLine | null>(null);
+  const landing = new Landing('terminal');
+  /** The deck's note, and what began the running take that is filling it. */
+  let takeIn = $state<'notes' | null>(null);
+  let notes = $state('');
+  let pressedNotes = $state(false);
+  let notesField = $state<HTMLElement | null>(null);
+
+  /**
+   * The axes and input this seat dictates with, held the way the composer's
+   * page holds its own and written back to this machine's storage.
+   */
+  let axesEdit = $state<DictateAxes | null>(null);
+  let deviceEdit = $state<string | null>(null);
+  const seatKey = $derived(boxKey(seat));
+  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
+  const axes = $derived(axesEdit ?? axesFor(seatKey, defaults));
+  const device = $derived(deviceEdit ?? deviceFor(seatKey));
+
+  function setAxes(next: DictateAxes): void {
+    axesEdit = next;
+    rememberAxes(seatKey, next);
+  }
+
+  function setDevice(next: string | null): void {
+    deviceEdit = next;
+    rememberDevice(seatKey, next);
+  }
+
+  /** The take the deck's mic drives, over the composer's own modules. */
+  const dictate = new Dictation({
+    connection: () => connection,
+    seat: () => seat,
+    surface: 'terminal',
+    shown: () => composer.take !== null,
+    options: () => axesFor(boxKey(seat), defaults),
+    device: () => deviceFor(boxKey(seat)),
+    capture: openCapture,
+    onStart: () => {
+      takeIn = 'notes';
+      dictateLine = null;
+      if (handOff.current !== null) handOff.current.line = null;
+      landing.arm(boxKey(seat), composer.notice);
+    },
+    onDropped: () => landing.drop(),
+    onLine: (line) => {
+      if (takeIn !== 'notes') return;
+      dictateLine = line;
+      landing.drop();
+    },
+    onRefused: (line) => {
+      if (takeIn !== 'notes') return;
+      dictateLine = line;
+    },
+  });
+  // **A surface that goes abandons its own take**: the layer unmounts when
+  // the terminal lowers, and a recording take it owned would strand.
+  abandonOnDestroy(() => dictate);
+
+  /** Whether the microphone's open has outlasted {@link OPEN_DRAWN_MS}, the
+   *  composer's own delay: an open that lands inside it is the press itself,
+   *  so a quick press flashes nothing and the deck draws the wait after it. */
+  let openingShown = $state(false);
+  $effect(() => {
+    if (!dictate.opening) {
+      openingShown = false;
+      return;
+    }
+    const at = setTimeout(() => {
+      openingShown = true;
+    }, OPEN_DRAWN_MS);
+    return () => {
+      clearTimeout(at);
+    };
+  });
+
+  const rowPhase = $derived(takePhase(dictate, composer.take, seat));
+  const rowWire = $derived(takeCounts(dictate, seat));
+  const rowSilent = $derived(takeSilenceLine(dictate, seat)?.text ?? null);
+  /** What the deck's take card is doing: only a take this deck began, never
+   *  this surface's own `phase` (which is never null). */
+  const deckPhase = $derived(takeIn === 'notes' ? rowPhase : null);
+  /** Whether the deck's own microphone open has outlasted the delay. */
+  const deckOpening = $derived(takeIn === 'notes' && openingShown);
+  /** Whether the deck may answer: no take, no open in flight and no answer
+   *  already crossing. */
+  const answers = $derived(
+    handOff.current !== null && !handOff.current.sending && deckPhase === null && !deckOpening,
+  );
+
+  /** The answer's working line while it crosses, its refusal first, then the
+   *  take's line, in the deck's tone vocabulary. */
+  const deckLine = $derived.by((): HandoffLine | null => {
+    if (handOff.current?.sending === true) return { tone: 'muted', text: 'sending...' };
+    const refused = handOff.current?.line ?? null;
+    if (refused !== null) return refused;
+    if (takeIn !== 'notes' || dictateLine === null) return null;
+    return { tone: dictateLine.tone === 'bad' ? 'bad' : 'muted', text: dictateLine.text };
+  });
+
+  /** A landed take puts its words at the end of the deck's note, once. */
+  $effect(() => {
+    const words = landing.place(boxKey(seat), composer.notice, composer.take?.generation ?? null);
+    if (words === null) return;
+    landing.placed(composer.notice);
+    if (handOff.current === null) return;
+    notes = joined(notes, words);
+    notesField?.focus();
+  });
+
+  /** The deck starts blank for each ask: notes, arm, take and dictation state
+   *  go with it, so a failed take or open panel does not carry over. */
+  let askId: string | null = null;
+  $effect(() => {
+    const id = handOff.current?.id ?? null;
+    if (id === askId) return;
+    askId = id;
+    // **A take the deck began goes with its ask.** The reset below returns
+    // the deck to a plain field; a capture left running would have no stop
+    // control and stream until the server's cap. A submitted take is the
+    // reader's and is left to land.
+    if (takeIn === 'notes') {
+      const live = dictate.take;
+      if (dictate.opening || (live !== null && !live.submitted)) dictate.act('cancel');
+    }
+    notes = '';
+    landing.drop();
+    takeIn = null;
+    dictateLine = null;
+    pressedNotes = false;
+    dictate.panel = false;
+  });
+
+  /** The deck's note field, handed over on mount and given back on teardown;
+   *  a stable callback, so the field's own effect does not re-run on every
+   *  render. */
+  function keepNotesField(el: HTMLElement | null): void {
+    notesField = el;
+  }
 
   function send(bytes: Uint8Array): void {
     // **The person's input is the hand-off's or their own control.** Outside
@@ -334,68 +545,19 @@
 </script>
 
 <div class="tn" role="dialog" aria-modal="true" aria-label="the seat's terminal">
-  <!-- **The browser takeover's bar, not a terminal-shaped one.** The same
-       `tb-` dress and the same doors: back to chat, the title, the state in
-       words, take or release control, and the parked ask's Done and Not now.
-       A person who has used the browser surface has used this one. -->
-  <header class="tn-bar tb-row">
-    <button type="button" class="tb-btn d" onclick={lower} aria-label="back to chat">
-      back to chat
-    </button>
-    <span class="tb-title" {title}>{title}</span>
-    <span
-      class="tn-state"
-      role="status"
-      class:bad={phase === 'failed'}
-      class:held={summary?.held ?? false}
-      class:mine={controlling()}
-    >
-      {stateLine}
-    </span>
-    <span class="tb-acts">
-      {#if phase === 'live'}
-        <!-- **The person takes the keyboard explicitly**, during a hand-off
-             too: the ask raises the surface as a viewer, and this press is
-             what lets them type. The agent's own call takes it back. **The
-             press is drawn** while the server answers, and a refusal lands
-             in the state line. -->
-        <button
-          type="button"
-          class="tb-btn tn-control"
-          aria-pressed={controlling()}
-          disabled={surface.control_pending !== null}
-          onclick={() => controlTerminal(!controlling())}
-        >
-          {surface.control_pending === true
-            ? 'taking control...'
-            : surface.control_pending === false
-              ? 'releasing...'
-              : controlling()
-                ? 'release control'
-                : 'take control'}
-        </button>
-      {/if}
-      {#if handOff.current !== null}
-        <!-- **The parked ask's answer lives here while the surface is up**:
-             the dock is behind this layer, and a hand-off with no reachable
-             Done would hold the session for ever. -->
-        <button type="button" class="tb-btn" onclick={() => handOff.current?.respond('done')}>
-          Done
-        </button>
-        <button type="button" class="tb-btn d" onclick={() => handOff.current?.respond('not_now')}>
-          Not now
-        </button>
-      {/if}
-    </span>
-  </header>
-  {#if handOff.current !== null}
-    <!-- **The ask is on the raised bar too**: the dock is behind this
-         surface, and the person needs the reason for the typing they are
-         about to do. -->
-    <div class="tb-ask">
-      {handOff.current.reason}
-    </div>
-  {/if}
+  <!-- **The shared hand-off bar, not a terminal-shaped one.** The same bar
+       the browser takeover draws: back to chat, kind mark, title, subtitle
+       and the state in words; the parked ask's answers live in the shared
+       deck below. -->
+  <HandoffBar
+    kind="terminal"
+    title={barTitle}
+    subtitle={barSubtitle}
+    state={{ text: stateLine, tone: stateTone }}
+    stateClass="tn-state"
+    onback={lower}
+    {controls}
+  />
 
   {#if phase === 'failed'}
     <div class="tn-state-page" role="status">
@@ -446,7 +608,95 @@
       <button type="button" disabled={!typing} onclick={() => key('~')}>~</button>
     </div>
   {/if}
+
+  {#if handOff.current !== null}
+    <!-- **The ask's deck sits on the raised layer**: the dock is behind it,
+         so the reason and the answers are here while the ask is parked. -->
+    <HandoffAsk
+      reason={handOff.current.reason}
+      bind:notes
+      {dictation}
+      {dictate}
+      take={composer.take}
+      phase={deckPhase}
+      wire={rowWire}
+      silent={rowSilent}
+      opening={deckOpening}
+      line={deckLine}
+      placeholder="an optional note for the agent"
+      holdable={true}
+      onpress={() => {
+        pressedNotes = true;
+      }}
+      onhold={() => {
+        pressedNotes = true;
+      }}
+      panel={dictationPanel}
+      onabandon={() => {
+        landing.drop();
+        dictate.act('cancel');
+      }}
+      ondismiss={() => {
+        dictateLine = null;
+      }}
+      {answers}
+      primaryLabel="Done"
+      onprimary={(text: string) => handOff.current?.respond('done', text)}
+      onfeedback={(text: string) => {
+        if (text !== '') handOff.current?.respond('feedback', text);
+      }}
+      onnotnow={(text: string) => handOff.current?.respond('not_now', text)}
+      onenter={() => {
+        if (answers && notes.trim() !== '') handOff.current?.respond('feedback', notes);
+      }}
+      field={keepNotesField}
+    />
+  {/if}
 </div>
+
+{#snippet controls()}
+  {#if phase === 'live'}
+    <!-- **The person takes the keyboard explicitly**, during a hand-off
+         too: the ask raises the surface as a viewer, and this press is
+         what lets them type. The agent's own call takes it back. **The
+         press is drawn** while the server answers, and a refusal lands
+         in the state line. -->
+    <button
+      type="button"
+      class="hf-btn tn-control"
+      aria-pressed={controlling()}
+      disabled={surface.control_pending !== null}
+      onclick={() => controlTerminal(!controlling())}
+    >
+      {surface.control_pending === true
+        ? 'taking control...'
+        : surface.control_pending === false
+          ? 'releasing...'
+          : controlling()
+            ? 'release control'
+            : 'take control'}
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet dictationPanel()}
+  {#if dictate.panel && pressedNotes}
+    <DictationPanel
+      {connection}
+      {axes}
+      {defaults}
+      bind={composer.bind}
+      mode={composer.mode}
+      {device}
+      onaxes={setAxes}
+      ondevice={setDevice}
+      onclose={() => {
+        dictate.panel = false;
+        notesField?.focus();
+      }}
+    />
+  {/if}
+{/snippet}
 
 <style>
   .tn {
@@ -457,36 +707,10 @@
     flex-direction: column;
     background: var(--bg);
   }
-  /* The bar's own dress is the browser takeover's (`tb-row`/`tb-btn` in
-     web.css); this carries only what is the terminal's - the full-window
-     layer's background and the state line in words. */
-  .tn-bar {
-    border-bottom: 1px solid var(--line);
-    background: var(--s1);
-    color: var(--text);
-  }
-  /* **A fixed slot, so taking or giving up the keyboard does not reflow the
-     bar**: 238px is the widest routine state (`another client has the
-     keyboard`); a refusal longer than that widens it for its own sentence. */
-  .tn-state {
-    color: var(--muted);
-    font-size: 12.5px;
-    white-space: nowrap;
-    min-width: 238px;
-  }
   /* The same bytes, whichever way the role points: `release control` is the
      wider label, so the acts keep one width through a take and a release. */
   .tn-control {
     min-width: 153px;
-  }
-  .tn-state.held {
-    color: var(--warn);
-  }
-  .tn-state.mine {
-    color: var(--accent);
-  }
-  .tn-state.bad {
-    color: var(--bad);
   }
   .tn-body {
     position: relative;
