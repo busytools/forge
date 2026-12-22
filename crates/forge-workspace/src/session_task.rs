@@ -201,9 +201,10 @@ impl SessionTask {
             None => (Vec::new(), None),
         };
         // The project's declared model names the session: it is what
-        // forge stamped into the CLI's model slots and what every
-        // model-name surface must show, rather than the id the CLI
-        // resolved on its own.
+        // forge put in the launch settings' `model` and stamped as
+        // `CLAUDE_CODE_SUBAGENT_MODEL`, and what every model-name
+        // surface must show, rather than the id the engine resolved on its
+        // own.
         let current_model = match canonical_model {
             Some(model) => forge_primitives::CurrentModel {
                 requested_id: Some(model.clone()),

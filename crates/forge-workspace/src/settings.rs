@@ -118,6 +118,7 @@ const DICTATE_STYLINGS: &[&str] = &["casual", "semi_casual", "semi_formal", "for
 const DICTATE_STRUCTURES: &[&str] = &["prose", "lists"];
 const DICTATE_CONTEXTS: &[&str] = &["general", "email"];
 const PROVIDERS: &[&str] = &["anthropic", "codex", "openrouter", "zai"];
+const EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 const fn named(spec: EditSpec, group: &'static str) -> EditSpec {
     EditSpec {
@@ -224,7 +225,12 @@ fn edit_spec(path: &str) -> EditSpec {
         "dictate.structure" => choice(DICTATE_STRUCTURES),
         "dictate.context" => choice(DICTATE_CONTEXTS),
         // models, handoff, documents, usage, gateway
-        "models.*.auto_compact_window" => named(NUMBER, "model"),
+        "models.*.auto_compact_window"
+        | "models.*.max_output_tokens"
+        | "models.*.max_context_tokens"
+        | "models.*.max_thinking_tokens" => named(NUMBER, "model"),
+        "models.*.effort" => named(choice(EFFORT_LEVELS), "model"),
+        "models.*.disable_thinking" => named(BOOLEAN, "model"),
         "models.*.provider.quantizations" | "models.*.provider.order" => named(LIST, "model"),
         "models.*.provider.allow_fallbacks" | "models.*.provider.require_parameters" => {
             named(BOOLEAN, "model")
@@ -1384,6 +1390,101 @@ const MODEL_KEYS: &[ConfigKey] = &[
         },
     },
     ConfigKey {
+        path: "models.*.max_output_tokens",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.max_output_tokens");
+                    match config.models[name].max_output_tokens {
+                        Some(value) => number(path, value),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
+    },
+    ConfigKey {
+        path: "models.*.max_context_tokens",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.max_context_tokens");
+                    match config.models[name].max_context_tokens {
+                        Some(value) => number(path, value),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
+    },
+    ConfigKey {
+        path: "models.*.effort",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.effort");
+                    match config.models[name].effort.as_deref() {
+                        Some(effort) => text(path, effort),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
+    },
+    ConfigKey {
+        path: "models.*.max_thinking_tokens",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.max_thinking_tokens");
+                    match config.models[name].max_thinking_tokens {
+                        Some(value) => number(path, value),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
+    },
+    ConfigKey {
+        path: "models.*.disable_thinking",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.disable_thinking");
+                    match config.models[name].disable_thinking {
+                        Some(value) => flag(path, value),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
+    },
+    ConfigKey {
         path: "models.*.provider.sort",
         area: "models",
         class: EffectClass::Live,
@@ -2285,6 +2386,11 @@ workspace = "Test Slack"
 
 [models."glm-5.3-flash"]
 auto_compact_window = 1024
+max_output_tokens = 32000
+max_context_tokens = 200000
+effort = "high"
+max_thinking_tokens = 16000
+disable_thinking = false
 
 [models."glm-5.3-flash".provider]
 sort = "price"
@@ -2537,7 +2643,15 @@ models = ["m"]
 
         assert_eq!(
             models.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["auto_compact_window", "provider"],
+            [
+                "auto_compact_window",
+                "disable_thinking",
+                "effort",
+                "max_context_tokens",
+                "max_output_tokens",
+                "max_thinking_tokens",
+                "provider",
+            ],
             "the model table's fields moved",
         );
 
@@ -2550,6 +2664,11 @@ models = ["m"]
                 "accounts" => accepted.extend(account_names_from(&accounts)),
                 "models" => {
                     accepted.insert("models.*.auto_compact_window".to_owned());
+                    accepted.insert("models.*.max_output_tokens".to_owned());
+                    accepted.insert("models.*.max_context_tokens".to_owned());
+                    accepted.insert("models.*.effort".to_owned());
+                    accepted.insert("models.*.max_thinking_tokens".to_owned());
+                    accepted.insert("models.*.disable_thinking".to_owned());
                     accepted.extend(provider_routing_names(
                         &model_provider_routing,
                         "models.*.provider.",
@@ -2842,6 +2961,102 @@ models = ["m"]
         );
     }
 
+    /// **The [models] spawn parameters are one addressable surface with
+    /// five keys beside auto_compact_window.** The index lists every
+    /// pattern, settings__get resolves a concrete path to the table's own
+    /// value and edit control, and a changed value is reported next-session.
+    #[test]
+    fn the_model_parameter_catalogue_carries_the_five_keys() {
+        let config = load(EVERY_KEY);
+        let document = document(&config);
+        let text = index_text(&config, &document, "TestOrg", "proj");
+        for pattern in [
+            "models.*.max_output_tokens",
+            "models.*.max_context_tokens",
+            "models.*.effort",
+            "models.*.max_thinking_tokens",
+            "models.*.disable_thinking",
+        ] {
+            assert!(
+                text.lines().any(|line| line.trim_start().starts_with(&format!("{pattern}  "))),
+                "{pattern} is missing from the index: {text}",
+            );
+        }
+
+        let output = target(&document, "models.glm-5.3-flash.max_output_tokens")
+            .expect("the max_output_tokens row");
+        assert_eq!(output.pattern, "models.*.max_output_tokens");
+        assert_eq!(output.current, json!(32000));
+        assert_eq!(output.edit.kind, EditKind::Number);
+        assert_eq!(output.edit.group, Some("model".to_owned()));
+        assert_eq!(output.class, EffectClass::NextSession);
+
+        let context = target(&document, "models.glm-5.3-flash.max_context_tokens")
+            .expect("the max_context_tokens row");
+        assert_eq!(context.pattern, "models.*.max_context_tokens");
+        assert_eq!(context.current, json!(200_000));
+        assert_eq!(context.edit.kind, EditKind::Number);
+        assert_eq!(context.edit.group, Some("model".to_owned()));
+        assert_eq!(context.class, EffectClass::NextSession);
+
+        let effort = target(&document, "models.glm-5.3-flash.effort").expect("effort row");
+        assert_eq!(effort.pattern, "models.*.effort");
+        assert_eq!(effort.current, json!("high"));
+        assert_eq!(effort.edit.kind, EditKind::Enum);
+        assert_eq!(
+            effort.edit.allowed,
+            vec![
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+                "xhigh".to_owned(),
+                "max".to_owned(),
+            ],
+        );
+        assert_eq!(effort.edit.group, Some("model".to_owned()));
+        assert_eq!(effort.class, EffectClass::NextSession);
+
+        let thinking = target(&document, "models.glm-5.3-flash.max_thinking_tokens")
+            .expect("max_thinking_tokens row");
+        assert_eq!(thinking.pattern, "models.*.max_thinking_tokens");
+        assert_eq!(thinking.current, json!(16000));
+        assert_eq!(thinking.edit.kind, EditKind::Number);
+        assert_eq!(thinking.edit.group, Some("model".to_owned()));
+        assert_eq!(thinking.class, EffectClass::NextSession);
+
+        let disable = target(&document, "models.glm-5.3-flash.disable_thinking")
+            .expect("disable_thinking row");
+        assert_eq!(disable.pattern, "models.*.disable_thinking");
+        assert_eq!(disable.current, json!(false));
+        assert_eq!(disable.edit.kind, EditKind::Bool);
+        assert_eq!(disable.edit.group, Some("model".to_owned()));
+        assert_eq!(disable.class, EffectClass::NextSession);
+
+        // An empty model table yields rows for the model with every key
+        // carrying the `not set` placeholder; the index reads unset.
+        let unset_config = load(TWO_PROJECTS);
+        let unset_document = super::document(&unset_config);
+        for path in [
+            "models.claude-sonnet-5.max_output_tokens",
+            "models.claude-sonnet-5.max_context_tokens",
+            "models.claude-sonnet-5.effort",
+            "models.claude-sonnet-5.max_thinking_tokens",
+            "models.claude-sonnet-5.disable_thinking",
+        ] {
+            assert_eq!(
+                target(&unset_document, path).expect("row").current,
+                json!("not set"),
+                "{path} carries the not-set placeholder",
+            );
+        }
+        let unset_text = index_text(&unset_config, &unset_document, "Acme", "one");
+        let line = unset_text
+            .lines()
+            .find(|line| line.trim_start().starts_with("models.*.max_output_tokens  "))
+            .expect("the pattern is listed");
+        assert!(line.contains("unset"), "the unset placeholder is not a setting: {line}");
+    }
+
     /// **Two orgs keep their own headers.** The org's own rows carry no
     /// project segment, so without an org match they would fall into one
     /// unlabelled group and interleave.
@@ -2935,6 +3150,30 @@ models = ["m"]
                 engine.as_stored(),
             );
         }
+    }
+
+    /// The document's effort choices are the canonical levels, each parsing
+    /// and round-tripping to its own spelling; the hand-written `forge.toml`
+    /// also accepts `extra_high` as a load-only alias for `xhigh` that is not
+    /// among the choices.
+    #[test]
+    fn the_effort_choices_are_canonical_and_extra_high_is_a_load_alias() {
+        use forge_primitives::EffortLevel;
+        for value in EFFORT_LEVELS {
+            let level = EffortLevel::from_stored(value).unwrap_or_else(|| {
+                panic!("the document offers '{value}' and the loader must accept it")
+            });
+            assert_eq!(level.as_stored(), *value, "'{value}' round-trips to its own spelling");
+        }
+        assert_eq!(
+            EffortLevel::from_stored("extra_high"),
+            Some(EffortLevel::Xhigh),
+            "the load accepts extra_high as an alias for xhigh",
+        );
+        assert!(
+            !EFFORT_LEVELS.contains(&"extra_high"),
+            "the catalogue offers the five canonical levels only",
+        );
     }
 
     /// The engine rows carry each level's own value - a project shows what

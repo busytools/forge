@@ -119,11 +119,11 @@ pub fn always_thinking_enabled(document: &Value) -> bool {
     read_bool(document, &["alwaysThinkingEnabled"]).ok().flatten().unwrap_or(false)
 }
 
-/// The model a session launches on. Forge defaults to `opus` when none is
-/// stored; the CLI's own default is `sonnet`, so without this every fresh
-/// forge session would launch on sonnet.
+/// The model a session launches on, when the user settings document
+/// names one. Forge stamps the project's configured model over this at
+/// spawn; with none stored, no `model` key is carried.
 pub fn model(document: &Value) -> Option<String> {
-    read_string(document, &["model"]).ok().flatten().or_else(|| Some("opus".to_owned()))
+    read_string(document, &["model"]).ok().flatten()
 }
 
 /// Forge defaults to `max` effort when none is stored.
@@ -291,25 +291,30 @@ mod tests {
         assert_eq!(settings["terminalProgressBarEnabled"], json!(false));
     }
 
-    /// Forge's own defaults, which are not the CLI's: a document that says
-    /// nothing still launches on opus, `auto` and max effort.
+    /// Forge's own defaults for permissions (auto) and effort (max); with
+    /// nothing stored the model key is absent, leaving the engine default.
     #[test]
-    fn nothing_stored_still_carries_forges_defaults() {
+    fn nothing_stored_carries_forges_defaults_and_no_model() {
         let (user, local, preferences) = (empty(), empty(), empty());
 
         let launch = session_launch_settings(&documents(&user, &local, &preferences));
 
         assert_eq!(launch.language, None);
         let settings = settings_of(&launch);
-        assert_eq!(settings["model"], json!("opus"));
+        assert!(
+            settings.get("model").is_none(),
+            "no stored model carries no model key: {settings}"
+        );
         assert_eq!(settings["permissions"]["defaultMode"], json!("auto"));
         assert_eq!(settings["effortLevel"], json!("max"));
     }
 
     /// A stored value the launch cannot use reads as the default rather
-    /// than travelling to the CLI: a launch never fails on a bad document.
+    /// than travelling to the CLI; an unreadable model leaves no model key,
+    /// so the engine default stands and a launch never fails on a bad
+    /// document.
     #[test]
-    fn an_unreadable_value_reads_as_the_default() {
+    fn an_unreadable_value_leaves_no_model_and_forges_other_defaults() {
         let user = json!({
             "model": true,
             "effortLevel": "brisk",
@@ -320,7 +325,10 @@ mod tests {
         let launch = session_launch_settings(&documents(&user, &local, &empty()));
 
         let settings = settings_of(&launch);
-        assert_eq!(settings["model"], json!("opus"));
+        assert!(
+            settings.get("model").is_none(),
+            "an unreadable stored model carries no model key: {settings}"
+        );
         assert_eq!(settings["effortLevel"], json!("max"));
         assert_eq!(settings["permissions"]["defaultMode"], json!("auto"));
         assert_eq!(settings["outputStyle"], json!("Default"));

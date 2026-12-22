@@ -359,20 +359,20 @@ mod dictate_tests;
 #[cfg(any(test, feature = "testing"))]
 pub(crate) mod testing;
 
-/// The CLI's model-slot variables: the project's `model` key is
-/// stamped into all of them at spawn, so one model serves the main
-/// loop, subagents and background slots alike.
-const MODEL_SLOT_VARIABLES: [&str; 5] = [
-    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL",
-    "ANTHROPIC_DEFAULT_SONNET_MODEL",
-    "ANTHROPIC_SMALL_FAST_MODEL",
-    "CLAUDE_CODE_SUBAGENT_MODEL",
-];
+/// The engine's subagent model variable: the project's `model` key is
+/// stamped here at spawn, so subagents run the project's model. The
+/// main model reaches the engine as the launch settings' `model`.
+const SUBAGENT_MODEL_VARIABLE: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
 
-/// The env the CLI takes its auto-compaction window from: the `[models]`
-/// table's `auto_compact_window` is stamped here for the project's model.
+/// The env variables the engine reads a model's `[models]` parameters
+/// from, stamped for the project's model, each skipped when an env layer
+/// already names that variable.
 const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+const MAX_OUTPUT_TOKENS_ENV: &str = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
+const MAX_CONTEXT_TOKENS_ENV: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
+const EFFORT_LEVEL_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
+const MAX_THINKING_TOKENS_ENV: &str = "MAX_THINKING_TOKENS";
+const DISABLE_THINKING_ENV: &str = "CLAUDE_CODE_DISABLE_THINKING";
 
 /// A project's walk blocked by a rotation cooldown, as the walk's own
 /// `BudgetExhausted` reports it.
@@ -4153,30 +4153,12 @@ impl Workspace {
                 .into_map(),
             None => merged_env,
         };
-        // The project's model fills the CLI's model slots: one model
-        // for everything the CLI does - main, subagents, background
-        // slots. A /model change re-seats the primary immediately; the
-        // slots follow on the next respawn.
         if let Some(model) = project.model.as_ref() {
-            for var in MODEL_SLOT_VARIABLES {
-                session_env.insert((*var).to_owned(), model.clone());
-            }
-            // And the parameters the model's `[models]` table carries,
-            // for the same reason the slots do: they describe this model,
-            // so they follow the project's pin. An env layer that already
-            // names the key is the user's own word on it and wins.
-            let config = self.config_arc();
-            if let Some(window) =
-                config.models.get(model).and_then(|parameters| parameters.auto_compact_window)
-                && !session_env.contains_key(AUTO_COMPACT_WINDOW_ENV)
-            {
-                session_env.insert(AUTO_COMPACT_WINDOW_ENV.to_owned(), window.to_string());
+            session_env.insert(SUBAGENT_MODEL_VARIABLE.to_owned(), model.clone());
+            if let Some(parameters) = config.models.get(model) {
+                stamp_model_parameters(parameters, &mut session_env);
             }
         }
-        // Telling the CLI the project's model is what stops the
-        // caller's pin - forge defaults it to the literal "opus" - from
-        // resolving through an account's alias mapping into a model the
-        // project never declared.
         apply_project_model(Some(&project), &mut settings);
 
         // Hoist DomainSession creation to BEFORE Agent::spawn. A caller
@@ -5612,7 +5594,7 @@ impl Workspace {
     }
 
     /// Stamp a respawn's gateway registration for a child that runs
-    /// under `session_id`: the four gateway-owned keys ride
+    /// under `session_id`: the non-empty gateway-owned keys ride
     /// `launch_settings` as overrides, the binding moves to that
     /// segment, and the one it replaces is dropped. The pool entry
     /// records the same id, so `bound_account_for` reads the binding the
@@ -13337,6 +13319,37 @@ fn session_env_for(
     crate::config::session_env(project, account_env)
 }
 
+/// Stamp the `[models]` table's parameters onto the spawn env for the
+/// project's model. An env layer that already names a variable is the
+/// user's own word on it and wins.
+fn stamp_model_parameters(
+    parameters: &crate::config::ModelSettings,
+    env: &mut std::collections::HashMap<String, String>,
+) {
+    let numeric = [
+        (AUTO_COMPACT_WINDOW_ENV, parameters.auto_compact_window),
+        (MAX_OUTPUT_TOKENS_ENV, parameters.max_output_tokens),
+        (MAX_CONTEXT_TOKENS_ENV, parameters.max_context_tokens),
+        (MAX_THINKING_TOKENS_ENV, parameters.max_thinking_tokens),
+    ];
+    for (key, value) in numeric {
+        if let Some(value) = value
+            && !env.contains_key(key)
+        {
+            env.insert(key.to_owned(), value.to_string());
+        }
+    }
+    if let Some(effort) =
+        parameters.effort.as_deref().and_then(forge_primitives::EffortLevel::from_stored)
+        && !env.contains_key(EFFORT_LEVEL_ENV)
+    {
+        env.insert(EFFORT_LEVEL_ENV.to_owned(), effort.as_stored().to_owned());
+    }
+    if parameters.disable_thinking == Some(true) && !env.contains_key(DISABLE_THINKING_ENV) {
+        env.insert(DISABLE_THINKING_ENV.to_owned(), "1".to_owned());
+    }
+}
+
 /// Stamp the project's `permission_mode` into the launch settings'
 /// `permissions.defaultMode`. A spawn that resolved to no project
 /// stamps nothing, so the launcher's session default applies.
@@ -13351,8 +13364,8 @@ fn apply_project_permission_mode(
 
 /// Stamp the project's canonical `model` into the launch settings, which
 /// is how the session's model reaches the CLI. A project that declares
-/// no model stamps nothing, so the caller's pin (forge defaults it to
-/// the literal "opus") stands.
+/// no model stamps nothing, so the caller's launch settings (including
+/// any stored model, if present) are left untouched.
 fn apply_project_model(
     project: Option<&crate::config::LoadedProject>,
     settings: &mut SessionLaunchSettings,
@@ -20994,6 +21007,42 @@ provider = "anthropic"
         );
     }
 
+    /// A cold spawn of a project that declares a model pins that canonical
+    /// model into the launch settings document the child receives.
+    #[tokio::test]
+    async fn a_fresh_spawn_pins_the_project_model_into_the_launch_settings() {
+        let dir = make_workspace_dir_declaring_model();
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        workspace.gateway_ready.store(true, std::sync::atomic::Ordering::Release);
+        workspace.seed_test_ready_account("OpenRouter-TM");
+        workspace.seed_test_ready_account("Personal");
+        let (handle, mut agent_rx) = Workspace::testing_stub_handle();
+        workspace.install_test_spawn_handle(handle);
+
+        let _spawned = workspace
+            .get_agent_handle(
+                SessionTarget::Default,
+                SessionLaunchSettings::default(),
+                &crate::protocol::SpawnRole::Orchestrator,
+            )
+            .expect("the cold spawn launches");
+
+        let Some(forge_primitives::AgentCommand::NewSession { launch_settings, .. }) =
+            agent_rx.try_recv().ok()
+        else {
+            panic!("a cold spawn reaches the child with a NewSession command");
+        };
+        let model = launch_settings
+            .get("settings")
+            .and_then(|settings| settings.get("model"))
+            .and_then(serde_json::Value::as_str);
+        assert_eq!(
+            model,
+            Some("deepseek-v4.1-flash"),
+            "the fresh spawn pins the project's configured model into the launch settings document",
+        );
+    }
+
     #[tokio::test]
     async fn a_fresh_spawn_stamps_the_gateway_base_url_and_dummy_credential() {
         let dir = make_workspace_dir_with_two_accounts();
@@ -21019,9 +21068,14 @@ provider = "anthropic"
             "the base URL names the listener and the three routing segments: {base}",
         );
         assert_eq!(
-            env.get("CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
             Some(forge_gateway::binding::DUMMY_CREDENTIAL),
             "the child's credential variable carries the dummy, not the real token",
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_OAUTH_TOKEN").map(String::as_str),
+            Some(""),
+            "the OAuth variable is stamped empty so no inherited value reaches the child",
         );
         assert_eq!(
             env.get("ANTHROPIC_API_KEY").map(String::as_str),
@@ -21042,6 +21096,240 @@ provider = "anthropic"
             Some(AccountKey("Stargate".to_owned())),
             "the spawn registered the session with the gateway",
         );
+    }
+
+    /// The `[models]` table's parameters stamp the project model's env
+    /// keys on a cold spawn, and an unset `disable_thinking` stamps
+    /// nothing.
+    #[tokio::test]
+    async fn a_models_table_stamps_its_parameters_onto_the_spawn_env() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."claude-sonnet-5"]
+auto_compact_window = 983040
+max_output_tokens = 32000
+max_context_tokens = 200000
+effort = "extra_high"
+max_thinking_tokens = 16000
+"#,
+        )
+        .expect("write config");
+        let workspace =
+            std::sync::Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        workspace.seed_test_gateway_ready(true);
+        workspace.seed_test_ready_account("Stargate");
+        let handle = workspace
+            .get_agent_handle(
+                SessionTarget::Default,
+                SessionLaunchSettings::default(),
+                &crate::protocol::SpawnRole::Orchestrator,
+            )
+            .expect("spawn");
+        let env = handle.env();
+        for (key, expected) in [
+            ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "983040"),
+            ("CLAUDE_CODE_MAX_OUTPUT_TOKENS", "32000"),
+            ("CLAUDE_CODE_MAX_CONTEXT_TOKENS", "200000"),
+            ("CLAUDE_CODE_EFFORT_LEVEL", "xhigh"),
+            ("MAX_THINKING_TOKENS", "16000"),
+        ] {
+            assert_eq!(
+                env.get(key).map(String::as_str),
+                Some(expected),
+                "{key} carries the models table value",
+            );
+        }
+        assert_eq!(
+            env.get("CLAUDE_CODE_DISABLE_THINKING"),
+            None,
+            "an unset disable_thinking stamps nothing",
+        );
+    }
+
+    /// An env layer's value for a `[models]` knob's env key wins over the
+    /// table, and `disable_thinking = true` stamps `1`.
+    #[tokio::test]
+    async fn a_models_parameter_yields_to_an_env_layer_and_disable_thinking_stamps() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[orgs.projects.env]
+CLAUDE_CODE_MAX_OUTPUT_TOKENS = "1111"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."claude-sonnet-5"]
+max_output_tokens = 32000
+disable_thinking = true
+"#,
+        )
+        .expect("write config");
+        let workspace =
+            std::sync::Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        workspace.seed_test_gateway_ready(true);
+        workspace.seed_test_ready_account("Stargate");
+        let handle = workspace
+            .get_agent_handle(
+                SessionTarget::Default,
+                SessionLaunchSettings::default(),
+                &crate::protocol::SpawnRole::Orchestrator,
+            )
+            .expect("spawn");
+        let env = handle.env();
+        assert_eq!(
+            env.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS").map(String::as_str),
+            Some("1111"),
+            "the env layer wins over the table",
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_DISABLE_THINKING").map(String::as_str),
+            Some("1"),
+            "disable_thinking = true stamps 1",
+        );
+    }
+
+    /// An env layer naming the effort and thinking variables wins over the
+    /// `[models]` table's `effort` and `disable_thinking = true`.
+    #[tokio::test]
+    async fn effort_and_disable_thinking_yield_to_an_env_layer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[orgs.projects.env]
+CLAUDE_CODE_EFFORT_LEVEL = "low"
+CLAUDE_CODE_DISABLE_THINKING = "0"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."claude-sonnet-5"]
+effort = "high"
+disable_thinking = true
+"#,
+        )
+        .expect("write config");
+        let workspace =
+            std::sync::Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        workspace.seed_test_gateway_ready(true);
+        workspace.seed_test_ready_account("Stargate");
+        let handle = workspace
+            .get_agent_handle(
+                SessionTarget::Default,
+                SessionLaunchSettings::default(),
+                &crate::protocol::SpawnRole::Orchestrator,
+            )
+            .expect("spawn");
+        let env = handle.env();
+        assert_eq!(
+            env.get("CLAUDE_CODE_EFFORT_LEVEL").map(String::as_str),
+            Some("low"),
+            "the env layer wins over the table effort",
+        );
+        assert_eq!(
+            env.get("CLAUDE_CODE_DISABLE_THINKING").map(String::as_str),
+            Some("0"),
+            "the env layer wins over disable_thinking = true",
+        );
+    }
+
+    /// A table's `disable_thinking = false` stamps no variable onto the
+    /// spawned child.
+    #[tokio::test]
+    async fn disable_thinking_false_stamps_no_variable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            forge_toml_path(dir.path()),
+            r#"
+[[orgs]]
+name = "Default"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."claude-sonnet-5"]
+disable_thinking = false
+"#,
+        )
+        .expect("write config");
+        let workspace =
+            std::sync::Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+        workspace.seed_test_gateway_ready(true);
+        workspace.seed_test_ready_account("Stargate");
+        let handle = workspace
+            .get_agent_handle(
+                SessionTarget::Default,
+                SessionLaunchSettings::default(),
+                &crate::protocol::SpawnRole::Orchestrator,
+            )
+            .expect("spawn");
+        let env = handle.env();
+        for var in [
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+            "CLAUDE_CODE_EFFORT_LEVEL",
+            "MAX_THINKING_TOKENS",
+            "CLAUDE_CODE_DISABLE_THINKING",
+        ] {
+            assert_eq!(
+                env.get(var),
+                None,
+                "{var} is absent when the table sets disable_thinking = false",
+            );
+        }
     }
 
     #[tokio::test]
@@ -21822,12 +22110,17 @@ provider = "anthropic"
             None,
             "and the segment the new session left behind is dropped",
         );
-        // The overrides carry ONLY the four gateway-owned keys. Carrying
-        // the whole env would let a key declared in both layers revert
-        // to its account value on respawn.
+        // The overrides carry only the non-empty gateway-owned keys, so
+        // the empty shadows stay in the bridge env map. Carrying the
+        // whole env would let a key declared in both layers revert to
+        // its account value on respawn.
         let overrides =
             new.get("env_overrides").and_then(|e| e.as_object()).expect("env overrides present");
-        assert_eq!(overrides.len(), 4, "exactly the four gateway-owned keys");
+        assert_eq!(
+            overrides.len(),
+            3,
+            "only the non-empty gateway-owned keys are respawn overrides"
+        );
     }
 
     /// `/new` and `/resume` re-spawn on the already-pooled handle, where
@@ -30109,10 +30402,15 @@ mod git_scan_cwd_tests {
         dir
     }
 
-    /// A project `model` fills the CLI's model slots: all five slot
-    /// variables carry that one model on the spawned child.
+    /// A project model fills the engine's subagent model slot:
+    /// CLAUDE_CODE_SUBAGENT_MODEL carries it and is the only model-slot
+    /// variable stamped; the four other model-slot variables
+    /// (ANTHROPIC_DEFAULT_HAIKU_MODEL, ANTHROPIC_DEFAULT_OPUS_MODEL,
+    /// ANTHROPIC_DEFAULT_SONNET_MODEL and ANTHROPIC_SMALL_FAST_MODEL) are
+    /// absent. The model table sets no parameter, so none of the six
+    /// model-parameter knobs is stamped either.
     #[tokio::test]
-    async fn a_project_model_fills_the_cli_model_slots() {
+    async fn a_project_model_fills_only_the_subagent_model_slot() {
         let dir = tempfile::tempdir().expect("tempdir");
         write_forge_toml(
             dir.path(),
@@ -30134,11 +30432,31 @@ mod git_scan_cwd_tests {
             )
             .expect("spawn");
         let env = handle.env();
-        for var in MODEL_SLOT_VARIABLES {
+        assert_eq!(
+            env.get("CLAUDE_CODE_SUBAGENT_MODEL").map(String::as_str),
+            Some("claude-sonnet-5"),
+            "the subagent model slot carries the project model",
+        );
+        for var in [
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            "ANTHROPIC_DEFAULT_OPUS_MODEL",
+            "ANTHROPIC_DEFAULT_SONNET_MODEL",
+            "ANTHROPIC_SMALL_FAST_MODEL",
+        ] {
+            assert_eq!(env.get(var), None, "{var} is absent from the spawn env");
+        }
+        for var in [
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+            "CLAUDE_CODE_EFFORT_LEVEL",
+            "MAX_THINKING_TOKENS",
+            "CLAUDE_CODE_DISABLE_THINKING",
+        ] {
             assert_eq!(
-                env.get(var).map(String::as_str),
-                Some("claude-sonnet-5"),
-                "{var} carries the project model",
+                env.get(var),
+                None,
+                "{var} is absent when the model table sets no parameter",
             );
         }
     }
