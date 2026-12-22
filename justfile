@@ -1467,7 +1467,10 @@ release-guards version:
     # relies on is pinned explicitly instead - the known-hosts file host-key
     # verification reads, strict checking, and the two identities the push
     # pair uses (still unlocked through the agent or a tty passphrase).
-    @GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
+    # The ssh half also ignores the user's ssh config's IdentityAgent, so it
+    # defaults SSH_AUTH_SOCK to $HOME/.ssh/agent.sock when the caller's shell
+    # carries none and that socket exists; an explicit SSH_AUTH_SOCK wins.
+    @if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "${HOME:-}/.ssh/agent.sock" ]; then SSH_AUTH_SOCK="${HOME:-}/.ssh/agent.sock"; export SSH_AUTH_SOCK; fi; GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch --quiet origin main
     @if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then \
         echo "[ERROR] local main is not origin/main - fast-forward before releasing (HEAD $(git rev-parse --short HEAD), origin/main $(git rev-parse --short origin/main))" >&2; \
         exit 1; \
@@ -1480,7 +1483,7 @@ release-guards version:
     # check sees a version already released from anywhere. Exit 2 is "no
     # matching ref" (the good case); 0 means the version is out; any other
     # exit is the read failing and is named as itself.
-    @rc=0; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "refs/tags/v{{version}}" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 0 ]; then echo "[ERROR] tag v{{version}} is already on origin - the version is released; bump it" >&2; exit 1; fi; if [ "$rc" -ne 2 ]; then echo "[ERROR] the remote tag read failed (exit $rc); check the ssh agent holds the release identity" >&2; exit 1; fi
+    @if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "${HOME:-}/.ssh/agent.sock" ]; then SSH_AUTH_SOCK="${HOME:-}/.ssh/agent.sock"; export SSH_AUTH_SOCK; fi; rc=0; GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 ls-remote --exit-code --tags origin "refs/tags/v{{version}}" >/dev/null 2>&1 || rc=$?; if [ "$rc" -eq 0 ]; then echo "[ERROR] tag v{{version}} is already on origin - the version is released; bump it" >&2; exit 1; fi; if [ "$rc" -ne 2 ]; then echo "[ERROR] the remote tag read failed (exit $rc); check the ssh agent holds the release identity" >&2; exit 1; fi
     # Pin this checkout's origin, HEAD and git config before anything else
     # touches it: every later compare reads from here, not from the writable
     # config or a repointed remote. The pin is
@@ -1831,6 +1834,12 @@ release-post-eval:
 release-push-guard version:
     #!/usr/bin/env bash
     set -euo pipefail
+    # This recipe's ssh ignores the user's ssh config (-F /dev/null), which
+    # normally supplies IdentityAgent; default SSH_AUTH_SOCK to the agent
+    # socket when the caller's shell carries none and the socket exists.
+    if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "${HOME:-}/.ssh/agent.sock" ]; then
+        export SSH_AUTH_SOCK="${HOME:-}/.ssh/agent.sock"
+    fi
     "{{just_executable()}}" --justfile "{{justfile()}}" release-anchor push {{version}}
     if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -F /dev/null -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -o GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o IdentityFile="$HOME/.ssh/id_ed25519_github" -o IdentityFile="$HOME/.ssh/id_ed25519_github_mini" -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2' git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 push --atomic --follow-tags origin main; then
         echo "[ERROR] the push failed; the anchor had passed, so this is the transport or the credential - check the ssh agent holds the release identity" >&2
@@ -1886,6 +1895,12 @@ release version: (release-guards version) check-release check-feature-configs re
 publish version:
     #!/usr/bin/env bash
     set -euo pipefail
+    # This recipe's ssh ignores the user's ssh config (-F /dev/null), which
+    # normally supplies IdentityAgent; default SSH_AUTH_SOCK to the agent
+    # socket when the caller's shell carries none and the socket exists.
+    if [ -z "${SSH_AUTH_SOCK:-}" ] && [ -S "${HOME:-}/.ssh/agent.sock" ]; then
+        export SSH_AUTH_SOCK="${HOME:-}/.ssh/agent.sock"
+    fi
 
     tag_error=$(mktemp "${TMPDIR:-/tmp}/forge-publish-tag.XXXXXX")
     trap 'rm -f "$tag_error"' EXIT
