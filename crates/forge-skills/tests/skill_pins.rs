@@ -229,26 +229,30 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
 
 /// **The board sweep's Thread caller rule.** A thread may advance its own
 /// row's waits through the sweep by messaging the orchestrator for an
-/// orchestrator wait or a look, and for a user ask past its waiting period
-/// it asks the user directly and records the answer; it acts only on rows it
-/// owns, never attests a user look, never closes an epic, and stops at the
-/// Thread caller rule while the orchestrator runs the full sweep.
+/// orchestrator wait or a look, and for a needed-now ask its orchestrator
+/// minted on its row and told it to ask, or a user ask past its waiting
+/// period whose default initiates the direct ask, it asks the user directly
+/// and records the answer; it acts only on rows it owns, never attests a
+/// user look, never closes an epic, and stops at the Thread caller rule
+/// while the orchestrator runs the full sweep.
 #[test]
 fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
         "Threads also use it to advance their own row's waits by messaging the orchestrator.",
-        "For a user ask past its waiting period whose default initiates the direct ask, a \
-         thread asks the user directly and records the answer with `tasks__answer`",
+        "For a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
+         ask past its waiting period whose default initiates the direct ask, a thread asks the \
+         user directly and records the answer with `tasks__answer`",
         "## Thread caller",
         "acts only on rows it owns",
         "never attests a user look",
         "never closes an epic",
         "The orchestrator runs the full sweep",
         "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
-        "for a user ask past its waiting period whose default initiates the direct ask (or \
-         when the drive names an acknowledgement as forgotten) it puts the question to the \
-         user directly with `AskUserQuestion`, records the answer on the row itself with \
+        "for a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
+         ask past its waiting period whose default initiates the direct ask (or when the \
+         drive names an acknowledgement as forgotten), it puts the question to the user \
+         directly with `AskUserQuestion`, records the answer on the row itself with \
          `tasks__answer`, and messages its orchestrator the outcome with \
          `agents__send_message`",
     ] {

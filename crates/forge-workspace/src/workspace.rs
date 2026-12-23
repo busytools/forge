@@ -493,8 +493,9 @@ comment, a review reply, a Slack post, a published draft - is held for the user'
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
-kept when parked; a parked look stays exempt past its due, never runs a default, \
-and is never asked directly); while the period runs an unparked, unsnoozed \
+kept when parked), except a thread's four direct cases, which the thread asks \
+directly in its own chat; a parked look stays exempt past its due, never runs a \
+default, and is never asked directly; while the period runs an unparked, unsnoozed \
 ask is re-surfaced with `tasks__raise`, and once the period passes (parked or \
 not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
@@ -507,10 +508,11 @@ holds; a row whose holding thread is gone - failed or despawned; a sleeping thre
 nudged at its next start and is not gone - or an ask on an unowned row - a row with no \
 owner, never a row that was never minted, which `tasks__wait` refuses until taken - is \
 taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
-it; an ask \
-you need answered now is minted with `tasks__wait` first, then goes to the user \
-directly with `AskUserQuestion` and its answer is recorded on the row with \
-`tasks__answer`.";
+it; an ask you need answered now is minted with `tasks__wait` first: on a row you hold \
+you ask it directly at once with `AskUserQuestion` and record its answer on the row \
+with `tasks__answer`, while on a thread's row you mint it and tell the holding thread \
+to ask, and that thread asks directly at once, records the answer on the row itself \
+with `tasks__answer`, and messages you the outcome with `agents__send_message`.";
 
 /// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
@@ -25924,11 +25926,24 @@ mod thread_respawn_tests {
         );
         assert!(
             ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
-                "an ask you need answered now is minted with `tasks__wait` first, then goes to \
-                 the user directly with `AskUserQuestion` and its answer is recorded on the row \
-                 with `tasks__answer`"
+                "An ask the user must answer is raised as a wait on the task board with its \
+                 waiting period (its `due`, kept when parked), except a thread's four direct \
+                 cases, which the thread asks directly in its own chat; a parked look stays \
+                 exempt past its due, never runs a default, and is never asked directly"
             ),
-            "the preamble mints the row before a needed-now direct ask",
+            "the preamble names the thread's direct-case carve-out and the parked look's \
+             exemption",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "an ask you need answered now is minted with `tasks__wait` first: on a row you \
+                 hold you ask it directly at once with `AskUserQuestion` and record its answer \
+                 on the row with `tasks__answer`, while on a thread's row you mint it and tell \
+                 the holding thread to ask, and that thread asks directly at once, records the \
+                 answer on the row itself with `tasks__answer`, and messages you the outcome \
+                 with `agents__send_message`"
+            ),
+            "the preamble mints the row before a needed-now direct ask and names the asker",
         );
         assert!(
             ORCHESTRATOR_DELEGATION_PREAMBLE.contains(

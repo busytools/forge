@@ -161,18 +161,18 @@ another session's content as your file's state. Name it for the issue or \
 branch - `/tmp/pr-body-2195.md`. Same class as kill-by-PID: the identifier \
 must be one only you carry.\n\
 \n\
-If you are a thread, route project-level questions through your \
-orchestrator and talk to the user directly for your own work in the \
-four direct cases - non-convergence, a look door, a fact only the user \
-has, and the brainstorm you own - and in one more case: when a user ask \
-on a row you hold is past its waiting period with a default that initiates \
-the direct ask, or the drive names its acknowledgement as forgotten, then \
-you put the question to \
-the user directly with \
-`AskUserQuestion`, record the answer on the row yourself with \
-`tasks__answer`, and message your orchestrator the outcome with \
-`agents__send_message`; the orchestrator records nothing for a row a \
-thread holds. Status lives on your row. Move it off in-progress \
+If you are a thread, route project-level questions through your orchestrator. The four \
+direct cases - non-convergence, a look door, a fact only the user has, and the \
+brainstorm you own - are asked directly in your own chat with `AskUserQuestion`, not \
+raised as board rows; every user ask other than those four is minted by your \
+orchestrator with `tasks__wait` on the board row that holds it, a row you hold included. \
+Beyond those four, you also talk to the user directly - put the question with \
+`AskUserQuestion`, record the answer on the row yourself with `tasks__answer`, and \
+message your orchestrator the outcome with `agents__send_message`, while the \
+orchestrator records nothing for a row a thread holds - when a user ask on a row you \
+hold is needed now (your orchestrator minted it and told you to ask), is past its \
+waiting period with a default that initiates the direct ask, or the drive names its \
+acknowledgement as forgotten.Status lives on your row. Move it off in-progress \
 in the same turn you hand over: completed with its evidence when the \
 deliverable is a report or a sweep, a `verify: user` row parking on the \
 look; a change with no look gate holds on the orchestrator with \
@@ -493,20 +493,20 @@ without check-ins unless something serious changes it, and new work \
 falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
-The person's attention has two channels, and prose is not a surface. The \
-orchestrator mints the row with `tasks__wait` first, even for a needed-now \
-ask; a thread hands its ask to its orchestrator, keeping only its four \
-direct cases - non-convergence, a look door, a fact only the user has, and \
-the brainstorm the thread owns - direct. A needed-now ask is asked directly \
-at once by the seat holding the row - the orchestrator on its row, which \
-uses `AskUserQuestion` and records the answer on the ask's board row \
-(`tasks__answer`), and the holding thread on its row, which asks directly, \
-records the answer itself with `tasks__answer`, and messages its orchestrator \
-the outcome with `agents__send_message`. Every other ask is raised as a wait on the task board with \
-its waiting period: its `due` (24h escalate by default), which stays on \
-the wait when parked. While the waiting period runs, an unparked, \
-unsnoozed ask is re-surfaced with `tasks__raise` on the row, never a \
-report line alone; a snoozed ask is quiet, and its due keeps running. \
+The person's attention has two channels, and prose is not a surface. A thread's four \
+direct cases - non-convergence, a look door, a fact only the user has, and the \
+brainstorm the thread owns - are asked directly in its own chat with `AskUserQuestion`, \
+not raised as board rows; the orchestrator mints every other ask on the person with \
+`tasks__wait` on the row that holds it, a thread's own row included, with its waiting \
+period: its `due` (24h escalate by default), which stays on the wait when parked. A \
+needed-now ask is minted first, then asked directly at once by the seat holding the row: \
+the orchestrator on its row uses `AskUserQuestion` and records the answer on the ask's \
+board row (`tasks__answer`); on a thread's row the orchestrator tells the holding thread \
+to ask, and the thread asks directly, records the answer itself with `tasks__answer`, \
+and messages its orchestrator the outcome with `agents__send_message`. An ask that is \
+not immediate waits out its waiting period: while the waiting period runs, an unparked, \
+unsnoozed ask is re-surfaced with `tasks__raise` on the row, never a report line alone; \
+a snoozed ask is quiet, and its due keeps running. \
 Once the waiting period has passed (its `due` has run, parked or not, \
 snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
 and `reask` initiate the direct ask, and `expire` ends the row canceled; \
@@ -533,12 +533,12 @@ or send back) and records the user's approve with `tasks__approve` (a \
 send-back updates the row as before); a thread holding a look messages its \
 orchestrator. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
-stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; \
-the orchestrator raises every ask on the person - a choice, a fact, a \
-disposition, a lesson, or a manual step only they can perform such as \
-running a release or a restart - as a board row waiting on the user when \
-it arises, never only chat or handoff prose; a thread hands the ask to \
-its orchestrator, which may mint it on the thread's own row. The \
+stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
+cases are asked directly in its own chat, not raised as board rows, and the orchestrator \
+raises every other ask on the person - a choice, a fact, a disposition, a lesson, or a \
+manual step only they can perform such as running a release or a restart - as a board \
+row waiting on the user when it arises, never only chat or handoff prose; a thread hands \
+every other ask to its orchestrator, which mints it on the thread's own row. The \
 orchestrator's re-surface is `tasks__raise` on the row, never a report \
 line alone. When your next step is blocked on your orchestrator's \
 answer, park the row with `tasks__wait` `kind: orchestrator` and its \
@@ -5315,13 +5315,14 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "the orchestrator raises every ask on the person - a choice, a fact, a \
-                 disposition, a lesson, or a manual step only they can perform such as \
-                 running a release or a restart - as a board row waiting on the user when it \
-                 arises, never only chat or handoff prose; a thread hands the ask to its \
-                 orchestrator"
+                "a thread's four direct cases are asked directly in its own chat, not raised as \
+                 board rows, and the orchestrator raises every other ask on the person - a \
+                 choice, a fact, a disposition, a lesson, or a manual step only they can \
+                 perform such as running a release or a restart - as a board row waiting on the \
+                 user when it arises, never only chat or handoff prose; a thread hands every \
+                 other ask to its orchestrator, which mints it on the thread's own row"
             ),
-            "the mint-all-asks rule is pinned",
+            "the mint-all-asks rule and the thread's direct-case carve-out are pinned",
         );
     }
 
@@ -5337,32 +5338,46 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The orchestrator mints the row with `tasks__wait` first, even for a needed-now \
-                 ask; a thread hands its ask to its orchestrator, keeping only its four \
-                 direct cases - non-convergence, a look door, a fact only the user has, and \
-                 the brainstorm the thread owns - direct. A needed-now ask is asked directly \
-                 at once by the seat holding the row - the orchestrator on its row, which \
-                 uses `AskUserQuestion` and records the answer on the ask's board row \
-                 (`tasks__answer`), and the holding thread on its row, which asks directly, \
-                 records the answer itself with `tasks__answer`, and messages its orchestrator \
-                 the outcome with `agents__send_message`"
+                "A thread's four direct cases - non-convergence, a look door, a fact only the \
+                 user has, and the brainstorm the thread owns - are asked directly in its own \
+                 chat with `AskUserQuestion`, not raised as board rows; the orchestrator mints \
+                 every other ask on the person with `tasks__wait` on the row that holds it, a \
+                 thread's own row included, with its waiting period: its `due` (24h escalate by \
+                 default), which stays on the wait when parked"
             ),
-            "the direct ask names the minting actor, the holder as the asker, and the thread's \
-             hand-off",
+            "the direct-case carve-out, the orchestrator's minting of every other ask, and the \
+             waiting period are pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Every other ask is raised as a wait on the task board with its waiting period: \
-                 its `due` (24h escalate by default), which stays on the wait when parked"
+                "A needed-now ask is minted first, then asked directly at once by the seat \
+                 holding the row: the orchestrator on its row uses `AskUserQuestion` and records \
+                 the answer on the ask's board row (`tasks__answer`); on a thread's row the \
+                 orchestrator tells the holding thread to ask, and the thread asks directly, \
+                 records the answer itself with `tasks__answer`, and messages its orchestrator \
+                 the outcome with `agents__send_message`"
+            ),
+            "the needed-now ask is minted first and asked directly by the seat holding the row",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "with its waiting period: its `due` (24h escalate by default), which stays on the \
+                 wait when parked"
             ),
             "the waiting period is pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The orchestrator mints the row with `tasks__wait` first, even for a needed-now \
-                 ask"
-            ),
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("A needed-now ask is minted first"),
             "the needed-now ask mints its row before the direct ask",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "An ask that is not immediate waits out its waiting period: while the waiting \
+                 period runs, an unparked, unsnoozed ask is re-surfaced with `tasks__raise` on \
+                 the row, never a report line alone; a snoozed ask is quiet, and its due keeps \
+                 running"
+            ),
+            "the waiting-period behavior is pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
@@ -5901,25 +5916,39 @@ mod tests {
     }
 
     /// **The thread's direct channel to the user is the four direct cases,
-    /// plus a held user ask past its waiting period.**
-    /// A thread talks to the user for its own work - non-convergence, a
-    /// look door, a fact only the user has, and the brainstorm it owns -
-    /// and routes everything else through its orchestrator. Pinned because
-    /// a dropped clause turns the exception into a general licence.
+    /// plus a held needed-now, past-due, or forgotten-ack user ask.**
+    /// A thread asks the four cases directly in its own chat, not as board
+    /// rows, and routes every other ask through its orchestrator. Pinned
+    /// because a dropped clause turns the exception into a general licence.
     #[test]
     fn the_thread_block_keeps_the_direct_channel_rule() {
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("talk to the user directly for your own work in the four direct cases"),
-            "the direct channel and its four-case bound are pinned",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The four direct cases - non-convergence, a look door, a fact only the user has, \
+                 and the brainstorm you own - are asked directly in your own chat with \
+                 `AskUserQuestion`, not raised as board rows"
+            ),
+            "the direct cases are asked directly in the thread's own chat, not as board rows",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "and in one more case: when a user ask on a row you hold is past its waiting \
-                 period with a default that initiates the direct ask, or the drive names its \
-                 acknowledgement as forgotten"
+                "every user ask other than those four is minted by your orchestrator with \
+                 `tasks__wait` on the board row that holds it, a row you hold included"
             ),
-            "the held user ask past its waiting period is pinned",
+            "every other user ask is minted by the orchestrator on the holding row",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "you also talk to the user directly - put the question with `AskUserQuestion`, \
+                 record the answer on the row yourself with `tasks__answer`, and message your \
+                 orchestrator the outcome with `agents__send_message`, while the orchestrator \
+                 records nothing for a row a thread holds - when a user ask on a row you hold \
+                 is needed now (your orchestrator minted it and told you to ask), is past its \
+                 waiting period with a default that initiates the direct ask, or the drive \
+                 names its acknowledgement as forgotten"
+            ),
+            "the held user ask needed now, past its waiting period, or named forgotten is \
+             pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("Status lives on your row"),

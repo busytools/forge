@@ -710,7 +710,8 @@ fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
 fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [
         "Only you mint a `verify: user` gate or a `kind: user` wait",
-        "a thread hands the ask to you instead",
+        "a thread hands every user ask other than its four direct cases to you instead, and \
+         asks those four directly in its own chat with `AskUserQuestion`, not as board rows",
         "You mint a user wait on any owned row, a thread's own row included. The holder is \
          the session that owns the row: the orchestrator when it owns the row, otherwise the \
          row's thread. The definition covers asks, not looks: a look stays yours to attest, \
@@ -1936,13 +1937,16 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),
         (
-            "Every ask on the person becomes a board row waiting on the user the moment it \
-             arises - a choice, a fact, a disposition, a lesson, or a manual step only they \
-             can perform such as running a release or restarting forge; a manual step is a \
-             `clarification` whose question states the step (record their answer with \
-             `tasks__answer` and complete the row) or a `decision` with its options. A chat \
-             line or a handoff note is never where an ask lives.",
-            "the mint-all-asks rule, manual steps included",
+            "Every ask on the person other than a thread's four direct cases becomes a board \
+             row waiting on the user the moment it arises - a choice, a fact, a disposition, a \
+             lesson, or a manual step only they can perform such as running a release or \
+             restarting forge; a manual step is a `clarification` whose question states the \
+             step (record their answer with `tasks__answer` and complete the row) or a \
+             `decision` with its options. A chat line or a handoff note is never where an ask \
+             lives; a thread's four direct cases are put directly with `AskUserQuestion` in \
+             its own chat, and every other ask lives on its board row.",
+            "the mint-all-asks rule, manual steps included, with the thread's direct-case \
+             carve-out",
         ),
         (
             "**The waiting period drives the board**: every user ask on any row - yours or a \
@@ -1963,14 +1967,19 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the accountability rule",
         ),
         (
-            "When the wait is the user's, the thread hands the ask to you",
-            "the thread hands a user ask over",
+            "When the user ask is not one of the thread's four direct cases - which it asks \
+             directly in its own chat, not on the board - the thread hands it to you, and you \
+             mint it on the board row with its waiting period first - the thread's own row \
+             included",
+            "the thread hands a user ask over and the orchestrator mints every ask other than \
+             the direct cases",
         ),
         (
-            "A needed-now ask is asked directly at once by the seat holding the row: the \
-             orchestrator on its row, which records the answer with `tasks__answer`, and the \
-             holding thread on its row, which asks directly, records the answer itself with \
-             `tasks__answer`, and messages you the outcome with `agents__send_message`",
+            "A needed-now ask is minted first: on a row you hold you ask it directly at once \
+             and record the answer with `tasks__answer`; on a thread's row you mint it and \
+             tell the holding thread to ask it, and that thread asks directly at once, records \
+             the answer itself with `tasks__answer`, and messages you the outcome with \
+             `agents__send_message`",
             "a needed-now ask is minted first and asked directly by the row's holder",
         ),
         (

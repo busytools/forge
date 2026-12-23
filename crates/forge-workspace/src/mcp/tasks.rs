@@ -1538,9 +1538,12 @@ impl Tool for Wait {
          answer is a manual step only the person can perform (running a release, restarting \
          forge) is raised the same way: a `clarification` whose question states the step \
          (record their answer with `tasks__answer` and complete the row), or a `decision` with \
-         its options. Every ask on the person is minted here as a board row waiting on the \
-         user, with its waiting period: its `due` (24h escalate by default), which stays on \
-         the wait when parked. While the waiting period runs the row sits on the board, an \
+         its options. Every ask on the person other than a thread's four direct cases - \
+         non-convergence, a look door, a fact only the user has, and the brainstorm it owns, \
+         which the thread asks directly in its own chat - is minted here as a board row \
+         waiting on the user, with its waiting period: its `due` (24h escalate by default), \
+         which stays on the wait when parked. \
+         While the waiting period runs the row sits on the board, an \
          unparked, unsnoozed ask is re-surfaced at each board sweep - at session start, on a \
          drive nudge, and on demand - with `tasks__raise`, and an ask whose answer a \
          recommendation can carry proceeds on the recommendation; once the waiting period has \
@@ -1586,16 +1589,17 @@ impl Tool for Wait {
          `tasks__approve` records the look and completes the row. A user wait is the \
          at-convenience channel: an orchestrator who can continue but wants the person's \
          answer puts the ask on a board row rather than in prose, because prose is not a \
-         surface. **Urgency picks the channel**: the orchestrator mints the row here with \
-         `tasks__wait` first, even for an ask needed now; a thread hands its ask to its \
-         orchestrator (its own four direct cases stay direct). A needed-now ask is asked \
-         directly at once by the seat holding the row - the orchestrator on its row, which \
-         records the answer with `tasks__answer`, and the holding thread on its row, which \
-         asks directly, records the answer itself with `tasks__answer`, and messages its \
-         orchestrator the outcome with `agents__send_message` - while an ask that is not \
-         immediate waits out its waiting period, and once the period passes its default runs: \
-         `escalate` and `reask` mean its holding seat asks directly, and `expire` ends it \
-         canceled. A direct ask parks the whole session: crons, peer messages and thread \
+         surface. **Urgency picks the channel**: a thread's four direct cases are asked \
+         directly in its own chat, not minted here; every other user ask is minted by the \
+         orchestrator here with `tasks__wait` first, even for an ask needed now. A needed-now \
+         ask is asked directly at once by the seat holding the row - the orchestrator on its \
+         row, which records the answer with `tasks__answer`; on a thread's row the orchestrator \
+         tells the holding thread to ask, and the thread asks directly, records the answer \
+         itself with `tasks__answer`, and messages its orchestrator the outcome with \
+         `agents__send_message` - while an ask that is not immediate waits out its waiting \
+         period, and once the period passes its default runs: `escalate` and `reask` mean the \
+         seat holding the row asks directly, and `expire` ends it canceled. A direct ask parks \
+         the whole session: crons, peer messages and thread \
          reports queue behind it, so use a direct ask on your own schedule only when the \
          answer changes what this turn does and nothing else can run; once the wait's waiting \
          period has passed (its `due` has run, parked or not, snoozed or not) and the ask is \
@@ -1627,14 +1631,17 @@ impl Tool for Wait {
          refused; a non-empty `on` is refused on any other wait kind. A blocked \
          row is never a parking spot: put it in waiting here and take up ready work; a \
          thread holds exactly one row it is actively acting on. (`parked: true` is the \
-         orchestrator's recorded deferral, not this move.) Only the \
-         orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
+         orchestrator's recorded deferral, not this move.) Only the orchestrator raises a user \
+         ask as a board row: a thread that believes the call is the person's hands it to its \
          orchestrator, which mints it on the board row with `tasks__wait` - a thread's own row \
-         included; the holding thread records any answer to an ask whenever the user gives it, \
-         and once the waiting period passes unanswered with a default that initiates the direct \
-         ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten - it \
-         puts the question to the user directly and records the answer with `tasks__answer`, \
-         while an `expire` default ends the row canceled; a look stays the orchestrator's to \
+         included; a thread's four direct cases are asked directly in its own chat, not raised \
+         as board rows. The holding thread records any answer to an ask whenever the user \
+         gives it; it asks directly on a needed-now ask its orchestrator minted on its row and \
+         told it to ask, and once the waiting period passes unanswered with a default that \
+         initiates the direct ask (`escalate` or `reask`) - or the drive names the \
+         acknowledgement as forgotten - it puts the question to the user directly and records \
+         the answer with `tasks__answer`, while an `expire` default ends the row canceled; \
+         a look stays the orchestrator's to \
          attest, and a thread holding a look messages its orchestrator. A wait on the user that has gone \
          moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
@@ -2063,10 +2070,12 @@ impl Tool for Answer {
          caller is the orchestrator or the thread holding the row: the orchestrator may \
          record any ask in its project; the workflow leaves a live thread's row to the \
          holding thread, which records any answer to an ask here whenever the user gives it, \
-         and once the waiting period passes unanswered with a default that initiates the direct \
-         ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten - \
-         asks the person directly and messages its orchestrator the outcome with \
-         `agents__send_message`; an `expire` default ends the row canceled. The orchestrator takes a row whose holding thread is gone \
+         asks the person directly on a needed-now ask its orchestrator minted on its row and \
+         told it to ask, and asks the person directly once the waiting period passes \
+         unanswered with a default that initiates the direct ask (`escalate` or `reask`) - or \
+         the drive names the acknowledgement as forgotten - and messages its orchestrator the \
+         outcome with `agents__send_message`; an `expire` default ends the row canceled. The \
+         orchestrator takes a row whose holding thread is gone \
          - failed or despawned; a sleeping thread is nudged at its next start and is not \
          gone - or an ask on an unowned row - a row with no owner, never a row that was \
          never minted, which `tasks__wait` refuses until taken - with `tasks__update` \
@@ -3974,8 +3983,10 @@ mod tests {
             );
         }
         for clause in [
-            "Every ask on the person is minted here as a board row waiting on the user, with \
-             its waiting period",
+            "Every ask on the person other than a thread's four direct cases - non-convergence, \
+             a look door, a fact only the user has, and the brainstorm it owns, which the \
+             thread asks directly in its own chat - is minted here as a board row waiting on \
+             the user, with its waiting period",
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
             "once the waiting period has passed (its `due` has passed) and the ask is still \
@@ -6077,9 +6088,12 @@ mod tests {
             "the orchestrator may record any ask in its project",
             "the workflow leaves a live thread's row to the holding thread",
             "records any answer to an ask here whenever the user gives it",
-            "once the waiting period passes unanswered with a default that initiates the direct \
-             ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten \
-             - asks the person directly",
+            "asks the person directly on a needed-now ask its orchestrator minted on its row and \
+             told it to ask",
+            "asks the person directly once the waiting period passes unanswered with a default \
+             that initiates the direct ask (`escalate` or `reask`) - or the drive names the \
+             acknowledgement as forgotten - and messages its orchestrator the outcome with \
+             `agents__send_message`",
             "an `expire` default ends the row canceled",
             "The orchestrator takes a row whose holding thread is gone - failed or despawned; a \
              sleeping thread is nudged at its next start and is not gone - or an ask on an \
@@ -6394,19 +6408,21 @@ mod tests {
             assert!(detail_text.contains(clause), "the detail line owes {clause:?}: {detail_text}");
         }
         for clause in [
-            "Every ask on the person is minted here as a board row waiting on the user, with \
-             its waiting period: its `due` (24h escalate by default), which stays on the wait \
-             when parked",
-            "**Urgency picks the channel**: the orchestrator mints the row here with \
-             `tasks__wait` first, even for an ask needed now; a thread hands its ask to its \
-             orchestrator (its own four direct cases stay direct). A needed-now ask is asked \
-             directly at once by the seat holding the row - the orchestrator on its row, which \
-             records the answer with `tasks__answer`, and the holding thread on its row, which \
-             asks directly, records the answer itself with `tasks__answer`, and messages its \
-             orchestrator the outcome with `agents__send_message` - while an ask that is not \
-             immediate waits out its waiting period, and once the period passes its default \
-             runs: `escalate` and `reask` mean its holding seat asks directly, and `expire` \
-             ends it canceled",
+            "Every ask on the person other than a thread's four direct cases - non-convergence, \
+             a look door, a fact only the user has, and the brainstorm it owns, which the \
+             thread asks directly in its own chat - is minted here as a board row waiting on \
+             the user, with its waiting period: its `due` (24h escalate by default), which \
+             stays on the wait when parked",
+            "**Urgency picks the channel**: a thread's four direct cases are asked directly in \
+             its own chat, not minted here; every other user ask is minted by the orchestrator \
+             here with `tasks__wait` first, even for an ask needed now. A needed-now ask is \
+             asked directly at once by the seat holding the row - the orchestrator on its row, \
+             which records the answer with `tasks__answer`; on a thread's row the orchestrator \
+             tells the holding thread to ask, and the thread asks directly, records the answer \
+             itself with `tasks__answer`, and messages its orchestrator the outcome with \
+             `agents__send_message` - while an ask that is not immediate waits out its waiting \
+             period, and once the period passes its default runs: `escalate` and `reask` mean \
+             the seat holding the row asks directly, and `expire` ends it canceled",
             "A direct ask parks the whole session: crons, peer messages and thread reports \
              queue behind it, so use a direct ask on your own schedule only when the answer \
              changes what this turn does and nothing else can run",
@@ -6449,13 +6465,19 @@ mod tests {
             "a thread that believes the call is the person's hands it to its orchestrator",
             "a thread that believes the call is the person's hands it to its orchestrator, \
              which mints it on the board row with `tasks__wait` - a thread's own row included; \
-             the holding thread records any answer to an ask whenever the user gives it, and \
-             once the waiting period passes unanswered with a default that initiates the \
-             direct ask (`escalate` or `reask`) - or the drive names the acknowledgement as \
-             forgotten - it puts the question to the user directly and records the answer with \
-             `tasks__answer`, while an `expire` default ends the row canceled; a look stays \
-             the orchestrator's to attest, and a thread holding a look messages its \
-             orchestrator",
+             a thread's four direct cases are asked directly in its own chat, not raised as \
+             board rows. The holding thread records any answer to an ask whenever the user \
+             gives it; it asks directly on a needed-now ask its orchestrator minted on its row \
+             and told it to ask, and once the waiting period passes unanswered with a default \
+             that initiates the direct ask (`escalate` or `reask`) - or the drive names the \
+             acknowledgement as forgotten - it puts the question to the user directly and \
+             records the answer with `tasks__answer`, while an `expire` default ends the row \
+             canceled; a look stays the orchestrator's to attest, and a thread holding a look \
+             messages its orchestrator",
+            "a thread's four direct cases are asked directly in its own chat, not raised as \
+             board rows",
+            "it asks directly on a needed-now ask its orchestrator minted on its row and told \
+             it to ask",
             "The row must be yours - the orchestrator may put a user ask (`kind: user`) on \
              any owned row in its project, a thread's row included, and the row stays its \
              owner's",
