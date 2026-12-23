@@ -12,11 +12,17 @@
 # gate is off in CI and under FORGE_NO_CHECK_CACHE=1.
 set -u
 
-# The repo is wherever this script lives (scripts/..); the recipe may be run
-# from a just --working-directory fixture, so take the root from $0 and move
-# there before npm resolves `--prefix client`.
+# The recipe's working directory decides the tree when it holds
+# client/package.json (a just --working-directory fixture tests its own tree);
+# otherwise fall back to this script's repo root.
 here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/.." && pwd)
+cwd=$PWD
+if [ -f "$cwd/client/package.json" ]; then
+  repo=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null) || true
+  [ -n "$repo" ] || repo=$cwd
+else
+  repo=$(cd "$here/.." && pwd)
+fi
 cd "$repo" || exit 2
 
 ci_active() { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }

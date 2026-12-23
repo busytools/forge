@@ -47,14 +47,28 @@ class ClientDepsTest(unittest.TestCase):
         self.cache.mkdir()
 
         # A stub npm: it answers `--version` and `ci` the way the toolchain
-        # does, records every call, and otherwise answers the way the
+        # does, records every call and its PWD, fails if it is run in the real
+        # repo or outside the fixture, and otherwise answers the way the
         # toolchain does when the install is absent - 127.
         self.log = self.root / "npm.log"
+        self.pwd_log = self.root / "npm.pwd.log"
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
         npm = bin_dir / "npm"
+        scratch_root = str(self.root.resolve())
+        real_repo = str(Path(__file__).resolve().parent.parent)
         npm.write_text(
             "#!/usr/bin/env bash\n"
+            "here=$(pwd -P)\n"
+            f'printf \'%s %s\\n\' "$here" "$*" >> "{self.pwd_log}"\n'
+            f'if [ "$here" = "{real_repo}" ]; then\n'
+            '  echo "npm ran in the real repo instead of the fixture" >&2\n'
+            "  exit 99\n"
+            "fi\n"
+            'case "$here" in\n'
+            f'  "{scratch_root}"|"{scratch_root}"/*) ;;\n'
+            '  *) echo "npm ran outside the fixture: $here" >&2; exit 98 ;;\n'
+            "esac\n"
             f'echo "$*" >> "{self.log}"\n'
             'if [ "$*" = "--version" ]; then\n'
             "  echo 10.0.0\n"
@@ -164,19 +178,43 @@ class ClientDepsTest(unittest.TestCase):
         os.utime(self.lock, (lock_time, lock_time))
 
     def test_each_client_step_installs_the_deps_a_fresh_worktree_lacks(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
         for name in CLIENT_STEPS:
             with self.subTest(step=name):
                 shutil.rmtree(self.node_modules, ignore_errors=True)
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.cache.mkdir()
                 self.log.unlink(missing_ok=True)
 
                 result = self.step(name)
 
                 self.assertEqual(result.returncode, 0, result.stderr)
+                calls = [call for call in self.calls() if call != "--version"]
                 self.assertEqual(
-                    self.calls()[0],
+                    calls[0],
                     "--prefix client ci",
                     "the step ran before the install it needs",
                 )
+
+    def test_client_test_recipe_runs_npm_in_the_fixture(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        self.log.unlink(missing_ok=True)
+        self.pwd_log.unlink(missing_ok=True)
+
+        result = self.step("client-test")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fixture = str(self.root.resolve())
+        pwd_lines = self.pwd_log.read_text().splitlines()
+        self.assertTrue(pwd_lines, "stub npm recorded no working directory")
+        for line in pwd_lines:
+            self.assertEqual(line.split(" ", 1)[0], fixture, line)
+        test_calls = [
+            line
+            for line in pwd_lines
+            if line.endswith(" --prefix client run test")
+        ]
+        self.assertEqual(len(test_calls), 1, pwd_lines)
 
     def test_a_stale_install_is_replaced(self) -> None:
         # Keyed on absence alone, a worktree whose lockfile moved under it

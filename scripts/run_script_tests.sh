@@ -18,11 +18,12 @@
 set -u
 
 [ "$#" -gt 0 ] || { echo "run_script_tests.sh: name at least one suite" >&2; exit 2; }
-[ -d scripts ] && [ -f justfile ] || { echo "run_script_tests.sh: run from the repo root" >&2; exit 2; }
-tests=("$@")
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
+cd "$repo" || exit 2
+[ -d scripts ] && [ -f justfile ] || { echo "run_script_tests.sh: run from the repo root" >&2; exit 2; }
+tests=("$@")
 
 ci_active() { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }
 gate_on() { ! ci_active && [ -z "${FORGE_NO_CHECK_CACHE:-}" ]; }

@@ -475,6 +475,35 @@ class RunScriptTestsTest(unittest.TestCase):
         time.sleep(2.3)
         self.assertNotIn("fake_slow end", self.log_lines(), "suite child survived")
 
+    def test_15_runs_from_script_repo_ignoring_cwd(self) -> None:
+        other = self.scratch / "other"
+        (other / "scripts").mkdir(parents=True)
+        (other / "justfile").write_text("default:\n    echo other\n")
+        (other / "scripts" / "fake_ok.py").write_text(
+            "import os\n"
+            'with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:\n'
+            '    f.write("other\\n")\n'
+        )
+        for cwd in (self.scratch, other):
+            with self.subTest(cwd=str(cwd)):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.cache, ignore_errors=True)
+                result = subprocess.run(
+                    [
+                        str(self.root / "scripts" / "run_script_tests.sh"),
+                        "fake_ok",
+                    ],
+                    cwd=str(cwd),
+                    env=self.env(),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode, 0, result.stdout + result.stderr
+                )
+                self.assertEqual(self.log_lines(), ["fake_ok"])
+                self.assertEqual(len(self.markers()), 1)
+
     def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
         result = self.run_suites(
             "fake_fail", "fake_ok", extra={"FORGE_NO_CHECK_CACHE": "1"}
@@ -520,6 +549,9 @@ class RunClientTestGateTest(unittest.TestCase):
         scripts.mkdir(parents=True)
         (self.root / "client" / "src").mkdir(parents=True)
         (self.root / "justfile").write_text("default:\n    echo ok\n")
+        (self.root / "client" / "package.json").write_text(
+            '{"name": "fixture"}\n'
+        )
         (self.root / "client" / "package-lock.json").write_text(
             '{"lockfileVersion": 3}\n'
         )
