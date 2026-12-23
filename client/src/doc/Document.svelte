@@ -1284,19 +1284,27 @@
     return text.trim().replace(/\s+/g, ' ').toLowerCase();
   }
 
-  /** The row in this version holding a markdown/text take's line: the row
-   *  whose line at the taken number or whose span carries the taken text,
-   *  else the row whose span covers the taken line. */
+  /** The row in this version holding a markdown/text take's line. A row
+   *  whose span carries the captured line's normalized text is preferred:
+   *  the row covering the taken line first, else the carrying row nearest
+   *  that line (lowest row on a tie); a line whose text moved away falls back
+   *  to the row covering the taken line. */
   function findTakeRow(takenLine: number, takenText: string | null): DocRow | null {
     const rowAt = rows.find((row) => takenLine >= row.line && takenLine <= row.end) ?? null;
     const wanted = takenText === null ? '' : normalizedSource(takenText);
-    if (wanted !== '') {
-      const carrying = rows.find((row) =>
-        lines.slice(row.line - 1, row.end).some((held) => normalizedSource(held.text) === wanted),
-      );
-      if (carrying !== undefined) return carrying;
-    }
-    return rowAt;
+    if (wanted === '') return rowAt;
+    const carries = (row: DocRow): boolean =>
+      lines.slice(row.line - 1, row.end).some((held) => normalizedSource(held.text) === wanted);
+    if (rowAt !== null && carries(rowAt)) return rowAt;
+    const carrying = rows.filter(carries);
+    if (carrying.length === 0) return rowAt;
+    const distance = (row: DocRow): number =>
+      takenLine < row.line ? row.line - takenLine : takenLine > row.end ? takenLine - row.end : 0;
+    return carrying.reduce((best, row) => {
+      const gap = distance(row);
+      const bestGap = distance(best);
+      return gap < bestGap || (gap === bestGap && row.line < best.line) ? row : best;
+    });
   }
 
   /**

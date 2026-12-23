@@ -3660,6 +3660,83 @@ describe("the block's own take", () => {
     return found;
   }
 
+  /** A viewer on a custom document with dictation on, for takes in a
+   *  document shape the shared fixture does not draw. */
+  function drawTakeDoc(
+    bytes: string,
+    kind: 'markdown' | 'text' = 'markdown',
+  ): ReturnType<typeof fakeDoc> {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: kind,
+      bytes: enc(bytes),
+      reviewable: true,
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    return page;
+  }
+
+  /** Begin a take in the open markdown box and let the record show it running. */
+  async function startComposerTake(): Promise<void> {
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+  }
+
+  /** Release the take to the server, which transcribes it. */
+  function submitComposerTake(): void {
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+  }
+
+  /** Close the open markdown box without ending its submitted take. */
+  function cancelComposer(): void {
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the box drew no cancel');
+    cancel.click();
+    flushSync();
+  }
+
+  /** Land the submitted take's words on the seat. */
+  function landWords(): void {
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+  }
+
+  /** The op thread a submit of the open box wrote, if any. */
+  function filedThread(
+    page: ReturnType<typeof fakeDoc>,
+  ): { anchor: Record<string, unknown>; comments: { text: string }[] } | undefined {
+    return (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      { anchor: Record<string, unknown>; comments: { text: string }[] } | undefined;
+  }
+
   it('lands the words in the box that was open, with the bar taking its line', async () => {
     const page = drawWithDictation();
     push(dictateSeat(DICTATE_IDLE));
@@ -5332,6 +5409,158 @@ describe("the block's own take", () => {
       'line two',
     );
     expect(opened?.textContent, 'not under the inserted row').not.toContain('inserted paragraph');
+  });
+
+  /** **A repeated line lands on the row that was taken, not the first row
+   *  that happens to carry the same words.** */
+  it('lands a text take on its own repeated line, not the first match', async () => {
+    const page = drawTakeDoc('alpha\nalpha', 'text');
+    const target = [...document.querySelectorAll<HTMLButtonElement>('button.doc-add')].find(
+      (button) => button.getAttribute('aria-label') === 'comment on line 2',
+    );
+    if (target === undefined) throw new Error('no line 2 target');
+    target.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.getAttribute('aria-label'), 'the box reopens on line 2').toBe(
+          'comment on line 2',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const rows = [...document.querySelectorAll('.doc-block')];
+    expect(rows[1]?.classList.contains('target'), 'the second row holds the box').toBe(true);
+    expect(rows[0]?.classList.contains('target'), 'the first repeated row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      path: PATH,
+      side: 'New',
+      line: 2,
+      context: ['alpha'],
+      base_ref: `doc:${PATH}`,
+    });
+  });
+
+  /** **A repeated fence lands on the later row it was taken on.** Both
+   *  blocks share the fence opener's text; the row covering the taken line
+   *  wins over the first row carrying it. */
+  it('lands a repeated fenced block take on the later block', async () => {
+    const page = drawTakeDoc('```ts\nlet a = 1;\n```\n\n```ts\nlet a = 1;\n```');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no fenced blocks');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after.at(-1)?.classList.contains('target'), 'the later block holds the box').toBe(true);
+    expect(after[0]?.classList.contains('target'), 'the first block does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      line: 5,
+      context: ['```ts', 'let a = 1;', '```'],
+    });
+  });
+
+  /** **A row covering the taken line wins on normalized text.** Its case and
+   *  spacing differ from the captured line, while an earlier row carries the
+   *  exact words; the composer stays on the row it was opened on. */
+  it('keeps a take on the row covering its line when the normalized text matches', async () => {
+    const page = drawTakeDoc('# hi\n\nFirst   line\n\nfirst line');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraph blocks');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after.at(-1)?.classList.contains('target'), 'the later row holds the box').toBe(true);
+    expect(after[1]?.classList.contains('target'), 'the earlier repeated row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['first line'] });
+  });
+
+  /** **When the taken row no longer carries the words, the nearest row
+   *  carrying them takes the box** - not the first one in the document. */
+  it('lands a repeated-row take on the carrying row nearest its taken line', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline two\n\nline two');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraphs');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline two\n\nchanged'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after[2]?.classList.contains('target'), 'the nearest carrying row holds the box').toBe(
+      true,
+    );
+    expect(after[1]?.classList.contains('target'), 'the first carrying row does not').toBe(false);
+    expect(after[3]?.classList.contains('target'), 'the changed row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['line two'] });
   });
 
   /** **A feedback take goes with the ask it was spoken into.** A new parked
