@@ -3712,6 +3712,42 @@ describe("the block's own take", () => {
     );
   });
 
+  it('opens and closes the deep-link dictation panel on a held mic', () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      vi.advanceTimersByTime(451);
+      flushSync();
+      mic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+      flushSync();
+      expect(
+        document.querySelector('.doc-bottom .pop'),
+        'the panel opens on a hold',
+      ).not.toBeNull();
+
+      const close = document.querySelector<HTMLButtonElement>(
+        '.doc-bottom .pop button[aria-label="close dictation settings"]',
+      );
+      if (close === null) throw new Error('the panel drew no close button');
+      close.click();
+      flushSync();
+
+      expect(document.querySelector('.doc-bottom .pop'), 'the panel closes').toBeNull();
+      const feedback = document.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="feedback on the document..."]',
+      );
+      expect(document.activeElement, 'focus returns to the feedback box').toBe(feedback);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */
