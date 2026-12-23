@@ -73,6 +73,20 @@ still boots them, so that one runs alone. When
 `sccache` is on `PATH`, the recipes export `RUSTC_WRAPPER=sccache` so
 compiled objects are shared across worktrees and branches; without it they
 build normally.
+
+On macOS the cargo recipes seed a worktree's target from a content-keyed
+template under `/private/tmp/forge-cache` (override with
+`FORGE_CHECK_CACHE`; separate targets and keys for the root workspace and
+the shell crate), reusing dependencies and native build-script output while
+every workspace crate rebuilds from the worktree; `just check-cache-status`
+shows it and `just check-cache-gc` reclaims dead targets and stays under
+`FORGE_CHECK_CACHE_MAX_GB` (default 25). `just script-tests` and
+`just client-test` reuse a green result only while their exact inputs are
+unchanged (`FORGE_NO_CHECK_CACHE=1` forces a run); none of this applies in
+CI. With several worktrees building at once, export `CARGO_BUILD_JOBS=4`
+and `CMAKE_BUILD_PARALLEL_LEVEL=4` before running checks in parallel to
+share the cores instead of oversubscribing them.
+
 `just check-feature-configs` compiles the two server configurations nothing
 else builds - the release one `just install` and `install.sh` produce, with
 the test-only features off, the host executable included, and `testing`

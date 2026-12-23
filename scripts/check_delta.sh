@@ -24,6 +24,10 @@ if [ "${#packages[@]}" -eq 0 ]; then
     exit 1
 fi
 
+if [ -x "$(dirname "$justfile")/scripts/check_cache.sh" ]; then
+    eval "$("$(dirname "$justfile")/scripts/check_cache.sh" shell-env)"
+fi
+
 verdict=""
 
 on_exit() {
@@ -89,6 +93,8 @@ for package in "${packages[@]}"; do
             ;;
     esac
 done
+
+"$(dirname "$justfile")/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}" || true
 
 verdict="[OK] $label: all green (${packages[*]})"
 echo "$verdict"

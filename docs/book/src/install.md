@@ -115,8 +115,9 @@ manifest's, the client-dependency bootstrap's, the client-quit script's,
 the main-checkout preflight's, the check-group orchestrator's, the book's
 client-page word-count test's, the client-wasm check's,
 the browser-stack patch's, the browser-host focus test's, the
-client-entitlement read-back's, the updater signature read-back's and the
-client notarisation script's), the
+client-entitlement read-back's, the updater signature read-back's, the
+client notarisation script's, the check
+cache's and the script-test runner's), the
 Rust workspace
 (`cargo clippy --all-targets --workspace -- -D warnings`
 once per feature set, with and without `--all-features`,
@@ -148,6 +149,32 @@ step or running on a machine that should not carry the groups together.
 When `sccache` is on `PATH`, `just` exports `RUSTC_WRAPPER=sccache`, so
 compiled objects are shared across worktrees and branches; without it the
 recipes build normally. It is never required.
+
+On macOS, the cargo recipes seed a fresh worktree's target directory from a
+content-keyed template under `/private/tmp/forge-cache` (override with
+`FORGE_CHECK_CACHE`): dependencies and native build-script output are
+reused, while every workspace crate and vendor patch is rebuilt from the
+worktree. The root workspace and the shell crate have separate targets
+(`w/<hash>/target` and `w/<hash>/shell/target`) and keys. The first cold
+build on a machine promotes its target to the template. `eval "$(just
+shell-env)"` exports the same `CARGO_TARGET_DIR` and `RUSTFLAGS` for raw
+cargo commands. `just check-cache-status` shows the cache and
+`just check-cache-gc` reclaims dead worktree targets and templates no live
+seed references; `FORGE_CHECK_CACHE_MAX_GB` (default 25) caps it and gc
+exits non-zero naming what still holds the cache over the cap (live
+worktree targets are never removed). `just script-tests` runs the suites in
+parallel and reuses an all-pass result only while its exact inputs
+(scripts/**, justfile, Cargo.toml, the git_command source, the two
+forge-browser focus sources, the ui-word-count script and the tool
+versions) are unchanged; `just client-test` reuses a green result the same
+way, keyed on the whole tree, HEAD, lockfile, platform and tool versions;
+`FORGE_NO_CHECK_CACHE=1` forces a run. None of this applies in CI. The
+client's ESLint, Prettier and tsc steps cache under
+`client/node_modules/.cache`, and a fresh worktree's `client/node_modules`
+is cloned from a lockfile-keyed template when one exists, falling back to
+`npm ci`. With several worktrees building at once, export
+`CARGO_BUILD_JOBS=4` and `CMAKE_BUILD_PARALLEL_LEVEL=4` before running
+checks in parallel to share the cores instead of oversubscribing them.
 
 The gate for a pull request is CI; run these two commands locally when you
 want the same set before pushing. No thread runs them - the recipes take no

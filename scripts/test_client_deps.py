@@ -17,10 +17,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 JUSTFILE = Path(__file__).resolve().parent.parent / "justfile"
+CLIENT_DEPS = Path(__file__).resolve().parent / "client_deps.sh"
 
 # The client steps `just check` runs, each of which needs the install.
 CLIENT_STEPS = ("client-format", "client-lint", "client-typecheck", "client-test")
@@ -40,9 +42,11 @@ class ClientDepsTest(unittest.TestCase):
         self.lock = self.client / "package-lock.json"
         self.lock.write_text("{}")
         self.node_modules = self.client / "node_modules"
+        self.cache = self.root / "cache"
+        self.cache.mkdir()
 
-        # A stub npm: it answers `ci` by creating the directory the real one
-        # would, records every call, and otherwise answers the way the
+        # A stub npm: it answers `--version` and `ci` the way the toolchain
+        # does, records every call, and otherwise answers the way the
         # toolchain does when the install is absent - 127.
         self.log = self.root / "npm.log"
         bin_dir = self.root / "bin"
@@ -51,8 +55,12 @@ class ClientDepsTest(unittest.TestCase):
         npm.write_text(
             "#!/usr/bin/env bash\n"
             f'echo "$*" >> "{self.log}"\n'
+            'if [ "$*" = "--version" ]; then\n'
+            "  echo 10.0.0\n"
+            "  exit 0\n"
+            "fi\n"
             'if [ "$*" = "--prefix client ci" ]; then\n'
-            f'  mkdir -p "{self.node_modules}"\n'
+            "  mkdir -p client/node_modules\n"
             "  exit 0\n"
             "fi\n"
             f'if [ ! -d "{self.node_modules}" ]; then\n'
@@ -61,7 +69,14 @@ class ClientDepsTest(unittest.TestCase):
             "fi\n"
         )
         npm.chmod(0o755)
-        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        env = {
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "FORGE_CHECK_CACHE": str(self.cache),
+        }
+        for name in ("CI", "GITHUB_ACTIONS", "FORGE_NO_CHECK_CACHE"):
+            env.pop(name, None)
+        self.env = env
 
     def step(self, name: str) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(
@@ -105,6 +120,23 @@ class ClientDepsTest(unittest.TestCase):
 
     def calls(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def run_deps(self, root: "Path | None" = None) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            [str(CLIENT_DEPS)],
+            cwd=str(root or self.root),
+            capture_output=True,
+            text=True,
+            env=self.env,
+        )
+
+    def write_manifest(self, root: Path, lock_text: str) -> Path:
+        client = root / "client"
+        client.mkdir(parents=True, exist_ok=True)
+        (client / "package.json").write_text('{"name": "fixture"}\n')
+        lock = client / "package-lock.json"
+        lock.write_text(lock_text)
+        return lock
 
     def install(self, node_modules_time: int, lock_time: int) -> None:
         self.node_modules.mkdir()
@@ -167,6 +199,90 @@ class ClientDepsTest(unittest.TestCase):
             self.calls(),
             "the release install was skipped on a tree the mtime key reads as current",
         )
+
+    @unittest.skipUnless(sys.platform == "darwin", "templates are macOS-only")
+    def test_template_promotes_and_clones(self) -> None:
+        lock_text = '{"lockfileVersion": 3, "n": 1}\n'
+        self.write_manifest(self.root, lock_text)
+        self.log.unlink(missing_ok=True)
+
+        first = self.run_deps()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("--prefix client ci", self.calls())
+        key = (self.node_modules / ".forge-deps-key").read_text().strip()
+        templates = [
+            p
+            for p in (self.cache / "nm").iterdir()
+            if p.is_dir() and not p.name.startswith(".")
+        ]
+        self.assertEqual(len(templates), 1)
+        self.assertEqual(templates[0].name, key)
+        self.assertEqual(
+            (templates[0] / ".forge-deps-key").read_text().strip(), key
+        )
+
+        shutil.rmtree(self.node_modules)
+        self.log.unlink(missing_ok=True)
+        second = self.run_deps()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn("--prefix client ci", self.calls())
+        self.assertEqual(
+            (self.node_modules / ".forge-deps-key").read_text().strip(), key
+        )
+
+        other = self.root / "other"
+        other_lock = self.write_manifest(other, lock_text)
+        self.log.unlink(missing_ok=True)
+        clone = self.run_deps(other)
+        self.assertEqual(clone.returncode, 0, clone.stderr)
+        self.assertNotIn("--prefix client ci", self.calls())
+        other_marker = other / "client" / "node_modules" / ".forge-deps-key"
+        self.assertEqual(other_marker.read_text().strip(), key)
+
+        other_lock.write_text('{"lockfileVersion": 3, "n": 2}\n')
+        now = time.time()
+        os.utime(other_lock, (now + 5, now + 5))
+        self.log.unlink(missing_ok=True)
+        changed = self.run_deps(other)
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertIn("--prefix client ci", self.calls())
+        new_key = other_marker.read_text().strip()
+        self.assertNotEqual(new_key, key)
+        templates = [
+            p
+            for p in (self.cache / "nm").iterdir()
+            if p.is_dir() and not p.name.startswith(".")
+        ]
+        self.assertEqual(len(templates), 2)
+        self.assertEqual(
+            {
+                p.name: (p / ".forge-deps-key").read_text().strip()
+                for p in templates
+            },
+            {key: key, new_key: new_key},
+        )
+
+    def test_fallback_runs_npm_ci(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        self.log.unlink(missing_ok=True)
+
+        first = self.run_deps()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.calls().count("--prefix client ci"), 1)
+        self.assertTrue(self.node_modules.is_dir())
+
+        self.log.unlink(missing_ok=True)
+        second = self.run_deps()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertNotIn("--prefix client ci", self.calls())
+
+        self.lock.write_text('{"lockfileVersion": 3, "n": 2}\n')
+        now = time.time()
+        os.utime(self.lock, (now + 5, now + 5))
+        self.log.unlink(missing_ok=True)
+        third = self.run_deps()
+        self.assertEqual(third.returncode, 0, third.stderr)
+        self.assertEqual(self.calls().count("--prefix client ci"), 1)
 
 
 if __name__ == "__main__":
