@@ -16,7 +16,8 @@
 //!   and count the rest, an unparked, unsnoozed wait on the user is named,
 //!   any user ask is named once its `due` passes (parked or not, snoozed or
 //!   not), an unparked, unsnoozed look is named whether or not its period
-//!   has passed, a parked or snoozed look is never named, any other parked
+//!   has passed, a parked look is never named, and a snoozed look is not
+//!   named while its snooze holds, any other parked
 //!   wait is skipped, a dependency wait on a blocker whose chain ends on a
 //!   user wait is skipped while the row is still named for its other
 //!   blockers, and an orchestrator-answer fact carries no holder);
@@ -32,11 +33,14 @@
 //! with `tasks__wait` `kind: user` - and say why for any that stays. Every
 //! unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and
 //! every user ask past its waiting period (parked or not, snoozed or not)
-//! whose default is `escalate` or `reask`, or with a forgotten acknowledgement
-//! when the ask is not parked (or is past its due), quiet under an active
-//! snooze until the snooze lapses or its due passes, whichever comes first,
-//! has its holding seat put the question to the user directly with
-//! `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you
+//! whose default is `escalate` or `reask`, or whose acknowledgement the drive
+//! names as forgotten while the ask is not parked (or is past its due), quiet
+//! under an active snooze until the snooze lapses or its due passes, whichever
+//! comes first - except a policy-settled ask (an ask whose teaching `class` a
+//! project policy note already settles), which is not escalated unless its
+//! due default initiated the direct ask - has its holding seat put the
+//! question to the user directly with `AskUserQuestion` and record the answer
+//! on the row (`tasks__answer`) - you
 //! when you hold the row; a thread holding it asks and records itself and
 //! messages you the outcome, and you record nothing for a row a thread holds -
 //! never merely annotated: a re-surface is `tasks__raise` on the row, never a
@@ -46,7 +50,8 @@
 //! re-raises it at its next sweep or says why it stays, and once the ask is
 //! past its waiting period with a default that initiates the direct ask, or
 //! the drive names its acknowledgement as forgotten, the holding seat asks the
-//! user directly. A parked user ask stays exempt only until its `due` passes,
+//! user directly, except a policy-settled ask unless its due default initiated
+//! the direct ask. A parked user ask stays exempt only until its `due` passes,
 //! never past it; a parked look stays exempt past its due and never runs a
 //! default; an unparked look's due default still runs (`escalate`/`reask`
 //! send the orchestrator a message and spend or re-arm the deadline; `expire`
@@ -695,9 +700,10 @@ impl Workspace {
     /// stated kind is left to the board. The facts name up to [`DRIVE_NAMES`]
     /// subjects of each kind and count the rest; an unparked, unsnoozed wait
     /// on the user is named, any user ask is named once its `due` passes
-    /// (parked or not, snoozed or not), a parked or snoozed look is never
-    /// named, and any other parked wait is skipped; a dependency wait on a
-    /// blocker whose chain ends on a user wait is skipped; the row is still
+    /// (parked or not, snoozed or not), a parked look is never named, and a
+    /// snoozed look is not named while its snooze holds; any other parked
+    /// wait is skipped; a dependency wait on a blocker whose chain ends on a
+    /// user wait is skipped; the row is still
     /// named for its other blockers, and an orchestrator-answer fact carries
     /// no holder. `initiated` names
     /// the rows whose due default initiated a direct ask on this pass, so a
