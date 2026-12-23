@@ -15,19 +15,29 @@ default:
 # target from a content-keyed template, reuses exact-input results and
 # reclaims what is dead; nothing in it runs in CI.
 shell-env:
-    @{{justfile_directory()}}/scripts/check_cache.sh shell-env
+    @"{{justfile_directory()}}/scripts/check_cache.sh" shell-env
 
 target-dir:
-    @{{justfile_directory()}}/scripts/check_cache.sh target-dir
+    @"{{justfile_directory()}}/scripts/check_cache.sh" target-dir
 
 seed-target:
-    @{{justfile_directory()}}/scripts/check_cache.sh seed
+    @"{{justfile_directory()}}/scripts/check_cache.sh" seed
 
 check-cache-status:
-    @{{justfile_directory()}}/scripts/check_cache.sh status
+    @"{{justfile_directory()}}/scripts/check_cache.sh" status
 
 check-cache-gc *args:
-    @{{justfile_directory()}}/scripts/check_cache.sh gc {{args}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{quote(args)}}
+    case "${1:-}" in
+        "") exec "{{justfile_directory()}}/scripts/check_cache.sh" gc ;;
+        --dry-run) exec "{{justfile_directory()}}/scripts/check_cache.sh" gc --dry-run ;;
+        *)
+            echo "usage: just check-cache-gc [--dry-run]" >&2
+            exit 2
+            ;;
+    esac
 
 # Format check (no writes).
 fmt-check:
@@ -58,7 +68,7 @@ ui-word-count:
 script-tests:
     #!/usr/bin/env bash
     set -euo pipefail
-    exec {{justfile_directory()}}/scripts/run_script_tests.sh \
+    exec "{{justfile_directory()}}/scripts/run_script_tests.sh" \
         test_update_manifest test_client_deps test_quit_running_client \
         test_require_main test_release_ssh test_check_groups \
         test_ui_word_count test_check_client_wasm test_browser_stack_patch \
@@ -89,10 +99,10 @@ fmt:
 clippy:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo clippy --all-targets --workspace -- -D warnings
     RUSTFLAGS="-D warnings" cargo clippy --all-targets --workspace --all-features -- -D warnings
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `RUSTFLAGS=-D warnings` mirrors CI; without it the test-target
 # compile is less strict than CI and an unused-import in a test mod
@@ -102,9 +112,9 @@ clippy:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-sdk
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Mirrors CI's `cargo nextest run --workspace --all-features` so feature-
 # gated test mods that CI runs aren't silently skipped locally, EXCEPT the
@@ -119,7 +129,7 @@ test:
 test-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run --workspace --all-features \
         -E 'not (binary(veto_live) or binary(input_live) or binary(frame_roundtrip) or binary(record_live) or binary(audio_live) or binary(download_live) or binary(file_live) or binary(click_live) or binary(host_bundle) or binary(reap_live) or binary(tabs_live) or binary(popup_live) or binary(browser_service) or binary(browser_custom_live) or binary(surface_parity_live) or binary(autofill_live) or binary(webauthn_live) or binary(opener_bridge_live) or binary(dialog_live) or binary(focus_live))'
     # One built binary must start beside the staged transcribe libraries: a
@@ -132,7 +142,7 @@ test-all:
         [ -x "$binary" ] || { echo "test-all: no built forge at $binary to smoke the staged libraries"; exit 1; }; \
         env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$binary" --version > /dev/null; \
     fi
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `cargo nextest run` executes no doctest and `cargo check --all-targets`
 # builds none, so without this step the Rust fences under `crates/*/src/`
@@ -152,9 +162,9 @@ test-all:
 doctest:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo test --doc --workspace --all-features
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `RUSTFLAGS=-D warnings` mirrors CI's workflow-level env (#257).
 #
@@ -162,9 +172,9 @@ doctest:
 conformance:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The orchestrator/thread rename gate (spec 03 section 7). The identifier
 # greps are hard gates; the whole-word remainder prints for review against the
@@ -186,10 +196,10 @@ rename-sweep:
 conformance-record-socket:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness --test socket_replay \
         --no-tests=fail --run-ignored ignored-only write_the_socket_records
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Runs the 15-clip fixture corpus through the whole dictation pipeline and
 # rewrites `crates/forge-dictate-bench/bench/<machine>.toml`. Commit the result:
@@ -388,9 +398,9 @@ engine-parity-control *check:
 doc:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTDOCFLAGS="-D warnings" RUSTFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --document-private-items
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Deliberately not part of `check`: the only errors it finds are ones
 # dev cannot see (`cfg(debug_assertions)`, and anything reachable only
@@ -406,9 +416,9 @@ doc:
 check-release:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo check --release --workspace --all-targets --all-features
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The shell's own rustfmt check. client/src-tauri is a workspace root of its
 # own, so neither `fmt-check` above nor CI's root `cargo fmt --check` reaches
@@ -426,7 +436,7 @@ client-tauri-fmt:
 # A Rust-only change pays them too, roughly half a minute on a gate that
 # already runs for minutes.
 client-deps:
-    @{{justfile_directory()}}/scripts/client_deps.sh
+    @"{{justfile_directory()}}/scripts/client_deps.sh"
 
 # The install the release recipes build against: `npm ci` unconditionally, so
 # the bundle is always built from the lockfile. The mtime key above can read a
@@ -447,7 +457,7 @@ client-typecheck: client-deps
     npm --prefix client run typecheck -- --incremental --tsBuildInfoFile node_modules/.cache/tsc.tsbuildinfo
 
 client-test: client-deps
-    @{{justfile_directory()}}/scripts/run_client_test.sh
+    @"{{justfile_directory()}}/scripts/run_client_test.sh"
 
 # The shell crate's clippy, warnings denied. The crate is a workspace root of
 # its own, so `just clippy`'s two invocations never reach it; this step holds
@@ -464,9 +474,9 @@ client-test: client-deps
 client-tauri-clippy:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env shell)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo clippy --manifest-path client/src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The shell crate's own tests: the crate is its own workspace root, so the
 # workspace's `test-all` never reaches them, and this is the step that puts
@@ -486,9 +496,9 @@ client-tauri-clippy:
 client-tauri-test:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env shell)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo nextest run --manifest-path client/src-tauri/Cargo.toml --all-features
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Compile the desktop shell in the configuration that ships. This is the routine
 # gate for anything under client/src-tauri/, and it is quiet.
@@ -582,9 +592,9 @@ client-android-warnings:
     #!/usr/bin/env bash
     set -euo pipefail
     rustup target add aarch64-linux-android
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env shell)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo check --manifest-path client/src-tauri/Cargo.toml --target aarch64-linux-android
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The Android half's own gate. The shell crate is its own workspace root
 # and the Kotlin lives in the Gradle project; the WARNINGS half of the
@@ -1235,13 +1245,13 @@ client-preview:
 check-feature-configs:
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$({{justfile_directory()}}/scripts/check_cache.sh shell-env)"
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo check --locked --release -p forge-server --bin forge
     # The host executable `install.sh` builds on its own, in the configuration
     # the server's build never reaches.
     RUSTFLAGS="-D warnings" cargo check --locked --release -p forge-browser --bin forge-browser
     RUSTFLAGS="-D warnings" cargo check --locked -p forge-server --features testing
-    {{justfile_directory()}}/scripts/check_cache.sh promote "${CARGO_TARGET_DIR:-}"
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The gate's steps, in the order a verdict reports them, and the four
 # independent groups `check` runs concurrently. Every step belongs to
