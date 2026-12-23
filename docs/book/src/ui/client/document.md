@@ -140,10 +140,10 @@ an agent never proceeds on feedback. The viewer draws no link to forge's
 task board: the answer itself drives the loop, and the agent raises the next
 hand-off after every feedback.
 
-**The answer is matched by seat AND document.** A client holding two seats
-can have two viewers' reads in flight; the answer names both back, and a
-page that matched only on the path would draw one seat's document in the
-other's viewer.
+**The read's answer is matched by seat AND document.** A client holding two
+seats can have two viewers' reads in flight; the `document_read` answer
+names both back, and a page that matched only on the path would draw one
+seat's document in the other's viewer.
 
 **Every refusal is its own sentence.** The server is the one place that
 knows why a read did not happen, so the client draws its `why` rather than
