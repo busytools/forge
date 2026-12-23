@@ -5722,9 +5722,10 @@ describe("the block's own take", () => {
     });
   });
 
-  /** **A row covering the taken line wins on normalized text.** Its case and
-   *  spacing differ from the captured line, while an earlier row carries the
-   *  exact words; the composer stays on the row it was opened on. */
+  /** **A row covering the taken line wins on normalized text:** an earlier
+   *  row differs from the captured line in case and spacing, while the row
+   *  covering the taken line carries the exact words; the composer stays on
+   *  the row it was opened on. */
   it('keeps a take on the row covering its line when the normalized text matches', async () => {
     const page = drawTakeDoc('# hi\n\nFirst   line\n\nfirst line');
     const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
