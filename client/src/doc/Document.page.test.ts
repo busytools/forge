@@ -1701,25 +1701,6 @@ describe('the reviewable document', () => {
   });
 
   /**
-   * **A rewritten block still holds its thread at its recorded position.**
-   * When no rendered row matches the captured lines, the row containing the
-   * recorded line takes the thread, not a stale mark: an edit to the block
-   * keeps the comment on it.
-   */
-  it('places a rewritten block at its recorded position', () => {
-    revision([placedThread('d9', 2, { state: 'outdated', reason: 'gone' }, ['^ old line'])]);
-
-    const note = document.querySelector('.doc-note:not(.doc-quoted)');
-    expect(note?.textContent, 'the thread stays where it was written').toContain('from before');
-    expect(note?.textContent, 'no longer marked for what happened to it').not.toContain('outdated');
-    expect(
-      blockTarget('line two').nextElementSibling?.classList.contains('doc-note'),
-      'the thread draws under the paragraph row',
-    ).toBe(true);
-    expect(document.querySelector('.doc-stale'), 'still not the bottom section').toBeNull();
-  });
-
-  /**
    * **An agent edit keeps the thread on its block.** The captured wording is
    * gone, so no row matches by content and the positional fallback holds the
    * recorded line: the thread draws at that block with the reply, not marked
