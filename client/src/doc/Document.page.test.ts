@@ -4103,6 +4103,91 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **A seat read after a route hand-off change does not cancel an answer in
+   *  flight.** The route effect reads the previous ask's pending state
+   *  untracked, so a fresh record does not re-run it, bump the ask generation
+   *  and drop the press; the Approve still dispatches and draws its finish
+   *  line. */
+  it('answers an in-flight press when a seat read lands after a route handoff change', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-probe',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pendingAsks = [documentAsk('h-probe'), documentAsk('h-other')];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    // Hand the route to the other parked ask: the route effect reads the
+    // previous ask's pending state here and must hold no dependency on the
+    // seat record that a later read would re-run it on.
+    props.handoff = 'h-other';
+    flushSync();
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+
+    buttonByText('Approve').click();
+    flushSync();
+
+    // A seat read lands while the review is still filing.
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+        'the deck answered',
+      ).toBe(true);
+      expect(document.querySelector('.doc-left')?.textContent, 'the finish line draws').toContain(
+        'approved - review left (R4) - the agent has it.',
+      );
+    });
+  });
+
   /** **A panel belongs to the box that opened it.** A feedback mic pressed
    *  once and its panel closed must leave no flag behind that closes an edit
    *  box's settings panel when the parked ask later resets. */
