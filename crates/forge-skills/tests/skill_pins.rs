@@ -2422,6 +2422,21 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
     }
 }
 
+/// **Every skill that routes a document through `documents__hand_off` names
+/// the required `reason` argument beside it.** The hand-off is composed
+/// from the instruction, so a skill that drops the reason ships a document
+/// instruction missing what the person should do with it.
+#[test]
+fn the_hand_off_skills_name_the_required_reason() {
+    for skill in ["forge-thread", "forge-brainstorming", "forge-ui-research"] {
+        let text = body(skill).unwrap_or_else(|| panic!("{skill} ships SKILL.md"));
+        assert!(
+            text.contains("`reason`: what the person should do with it"),
+            "{skill} drops the required reason: {text}",
+        );
+    }
+}
+
 /// **The document template ships beside its skill and the skill names it.**
 /// A session told to start from `references/document-template.html` finds
 /// the installed file at that relative path; the template itself is one

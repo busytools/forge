@@ -92,7 +92,7 @@ Deliver a handoff prompt instead of the report when the user's request points to
 
 If the request doesn't point there, deliver the report and don't add a handoff.
 
-**Make it a markdown artifact.** Save the prompt to `.md` under the project documents directory at `reports/YYYY-MM-DD-<slug>-prompt.md` and hand it off with `documents__hand_off` (or give the user the path when only a local note is wanted). The artifact contains only the prompt, because the user copies all of it and pastes it themselves. Don't start the other agent, and don't repeat the prompt in chat.
+**Make it a markdown artifact.** Save the prompt to `.md` under the project documents directory at `reports/YYYY-MM-DD-<slug>-prompt.md` and hand it off with `documents__hand_off` and `reason`: what the person should do with it (or give the user the path when only a local note is wanted). The artifact contains only the prompt, because the user copies all of it and pastes it themselves. Don't start the other agent, and don't repeat the prompt in chat.
 
 **Write it for a highly capable agent you trust.** It's as good as you are, it just wasn't here. Give it what it can't find out alone, and leave the rest to its judgment:
 

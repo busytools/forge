@@ -220,6 +220,10 @@ fn orchestrator_charter_hands_the_users_review_a_document() {
         "the review returns to the hander, never the orchestrator by default: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER.contains("`reason`: what the person should do with it"),
+        "the required reason is named: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
 }
 
 /// The bundled charter ships to every install, so it must not name
@@ -2047,6 +2051,7 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
              documents directory)",
             "the thread places and hands off its own document by relative path",
         ),
+        ("and `reason`: what the person should do with it", "the required reason is named"),
         (
             "a document under a configured `document_roots` entry is equally accepted",
             "a configured root stays an accepted home",

@@ -92,7 +92,7 @@ briefs/, brainstorms/, specs/, plans/, reports/, decisions/, mockups/ - as \
 `<kind>/YYYY-MM-DD-<slug>.html` (plain-text notes under reports/ stay `.md`: the \
 UI-research prompt and the portfolio ledger), follow `forge-document` for format and \
 skeleton, and hand a reviewable document off with its path relative to that directory or \
-its absolute path under it.";
+its absolute path under it, and `reason`: what the person should do with it.";
 
 /// Append-text advertising the durable-cron tools upfront so every
 /// forge session knows it can schedule work rather than discovering the
@@ -275,7 +275,8 @@ lands.\n\
 \n\
 When you produce a spec, plan or design document the user is meant to \
 review, deliver it through `documents__hand_off` with `reviewable: \
-true`. That route carries documents - HTML (static, self-contained), SVG, \
+true` and `reason`: what the person should do with it. That route carries \
+documents - HTML (static, self-contained), SVG, \
 Markdown, PDF and plain text; an interactive page - an HTML mockup you \
 drive, a live app, or a PNG - is raised in the browser instead, with \
 `browser_hand_off` on the tab it landed on, never pushed through the document \
@@ -283,8 +284,9 @@ hand-off. The document opens in their own viewer, \
 and the review they leave comes \
 back to this session, and the hand-off answer names \
 the scope for it. A thread's own work reaches the user directly \
-through a hand-off - `documents__hand_off` for a reviewable document, \
-`browser_hand_off` for an interactive page or a PNG - or a spoken update to a seat \
+through a hand-off - `documents__hand_off` for a reviewable document (with \
+`reason`: what the person should do with it), `browser_hand_off` for an \
+interactive page or a PNG - or a spoken update to a seat \
 the person chose to listen to: hand the document off, then tell your \
 orchestrator it is waiting. A path in chat is not a hand-off, and neither is a \
 link. Any \
@@ -4229,7 +4231,7 @@ mod tests {
                  (plain-text notes under reports/ stay `.md`: the UI-research prompt and the \
                  portfolio ledger), follow `forge-document` for format and skeleton, and hand \
                  a reviewable document off with its path relative to that directory or its \
-                 absolute path under it."
+                 absolute path under it, and `reason`: what the person should do with it."
             ),
             "the directory sentence carries the layout and the hand-off path form: {out}",
         );
@@ -5758,11 +5760,17 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "A thread's own work reaches the user directly through a hand-off - \
-                 `documents__hand_off` for a reviewable document, `browser_hand_off` for an \
-                 interactive page or a PNG - or a spoken update to a seat the person chose to \
-                 listen to: hand the document off, then tell your orchestrator it is waiting"
+                 `documents__hand_off` for a reviewable document (with `reason`: what the \
+                 person should do with it), `browser_hand_off` for an interactive page or a \
+                 PNG - or a spoken update to a seat the person chose to listen to: hand the \
+                 document off, then tell your orchestrator it is waiting"
             ),
             "both output tools are named so neither can be dropped silently",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("`reason`: what the person should do with it"),
+            "the hand-off's required reason is named",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
