@@ -6502,8 +6502,6 @@ mod tests {
             "A user wait that the orchestrator has not parked (`parked: true`, its recorded \
              deferral) and the person has not snoozed (`snooze`, their own deferral until it \
              passes) carries its recommendation in one word in `detail` when one exists",
-            "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
-             demand - with `tasks__raise`",
             "once the wait's waiting period has passed (its `due` has run, parked or not, \
              snoozed or not) and the ask is still unanswered, its default runs - `expire` \
              ends the row canceled, and for an ask `escalate` and `reask` make the direct ask \
