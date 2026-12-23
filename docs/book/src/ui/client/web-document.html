@@ -228,9 +228,12 @@
       .doc-bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px;
         border-top: 1px solid var(--line); background: var(--s2); flex: none; }
       .doc-bottom.doc-deep { flex-direction: column; align-items: stretch; }
-      .doc-bottom.doc-deep .rv-finishacts { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+      .doc-bottom.doc-deep .rv-finishacts { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; justify-content: flex-start; }
       .doc-bottom.doc-deep .line { width: 100%; }
-      .doc-bottom.doc-deep .hf-field { flex: none; width: 100%; box-sizing: border-box; }
+      .doc-bottom.doc-deep .rv-txarea { width: 100%; box-sizing: border-box; background: var(--s1);
+        color: var(--text); border: 1px solid var(--ctl); border-radius: 7px;
+        font-family: var(--ui); font-size: var(--fs-base); padding: 6px 8px; resize: vertical; }
+      .rv-finishacts .mic { margin-left: auto; }
       .doc-left { color: var(--ok); font-family: var(--ui); font-size: var(--fs-base);
         margin: 0; padding: 10px 12px; border-top: 1px solid var(--line);
         background: var(--s2); flex: none; }
@@ -1138,7 +1141,7 @@
               <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
             </div>
             <div class="doc-canvas"><article class="doc-body doc-blocks"><div class="doc-block prose"><div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div></div></article></div>
-            <div class="doc-bottom doc-deep"><div class="line"><textarea class="hf-field typed" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea></div><div class="rv-finishacts"><button class="hf-btn p">done (2)</button><span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span></div></div>
+            <div class="doc-bottom doc-deep"><div class="line"><textarea class="rv-txarea" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea></div><div class="rv-finishacts"><button class="hf-btn p">done (2)</button><span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span></div></div>
           </div>
           <p class="tnote">a deep link has no call to answer and no send feedback: its bottom slot stacks the feedback
             box (with its take card while a take runs) above the one done row naming the drafts it would file (done (2);
