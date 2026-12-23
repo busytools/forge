@@ -399,6 +399,10 @@ describe('the document comment helpers', () => {
       '> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
     const quotedFenceContentMoved =
       'new intro line\nanother new line\n> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
+    const nestedQuotedFencesBefore =
+      '# alpha\n\n> > ```ts\n> > const a = 1;\n> > const a2 = 2;\n> > ```\n\nprose\n\n> > ```ts\n> > let b = 1;\n> > ```\n';
+    const nestedQuotedFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n> > ```ts\n> > const a = 1;\n> > const a2 = 2;\n> > ```\n\nprose\n\n> > ```ts\n> > let b = 1;\n> > ```\n';
     const cases: Case[] = [
       {
         name: 'the moved first same-language fence',
@@ -441,6 +445,13 @@ describe('the document comment helpers', () => {
         anchorLine: 1,
         after: quotedFenceContentMoved,
         expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'the moved first nested blockquote-quoted fence',
+        before: nestedQuotedFencesBefore,
+        anchorLine: 3,
+        after: nestedQuotedFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
       },
       {
         name: 'a fence with a blank first code line scores its first non-blank line',
