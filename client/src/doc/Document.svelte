@@ -807,6 +807,9 @@
   /** The route hand-off id the feedback take was spoken into, so neither its
    *  card nor its landed words ever reach another ask's box. */
   let takeAsk = $state<string | null>(null);
+  /** Whether a feedback take just landed in the deck's box, so its status
+   *  line (a truncated take's warning) outlives the take's binding. */
+  let feedbackLanded = $state(false);
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
@@ -948,6 +951,7 @@
       // with the take rather than masking its opening and failure lines.
       if (takeIn === 'feedback') {
         deckLine = null;
+        feedbackLanded = false;
         if (finishState.kind === 'refused') finishState = { kind: 'idle' };
       }
       // The arm this take's landing waits on, set at the press, on the seat
@@ -1122,6 +1126,7 @@
       // The words belong to the ask they were spoken into: once the route
       // moved on, the binding is dropped without filling the new box.
       if (!sameAsk) return;
+      feedbackLanded = true;
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
       // The landing is the take's end: nothing is left on its way back, so
@@ -1390,7 +1395,7 @@
         ? { tone: 'muted', text: 'sending...' }
         : finishState.kind === 'refused'
           ? { tone: 'bad', text: finishState.why }
-          : takeIn === 'feedback'
+          : takeIn === 'feedback' || (takeIn === null && feedbackLanded)
             ? handoffLine(blockLine)
             : null),
   );
@@ -1483,6 +1488,7 @@
         // A comment or edit panel is not the deck's to close.
         if (deckPanel) dictate.panel = false;
         deckLine = null;
+        feedbackLanded = false;
         forgetFiledReview(previous);
       }
       return;
@@ -1500,6 +1506,7 @@
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
+    feedbackLanded = false;
     finishState = { kind: 'idle' };
     pendingAnswer = null;
     filedReview = null;

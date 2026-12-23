@@ -4326,6 +4326,50 @@ describe("the block's own take", () => {
     expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not repeat it').toBeNull();
   });
 
+  /** **A truncated feedback landing keeps its warning.** The landing ends the
+   *  box's binding and fills its note, but the deck's line still says what the
+   *  take lost until another box takes the floor or the ask resets. */
+  it('keeps the truncated feedback warning after the take lands', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the second line reads well',
+          truncated: true,
+          generation: 1,
+        },
+      }),
+    );
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      'the landed words fill the deck note',
+    ).toBe('the second line reads well');
+    const warn = document.querySelector('.hf-ask .hf-line.warn');
+    expect(warn?.textContent, 'the truncated take still warns in the deck').toContain(TRUNCATED);
+  });
+
   /**
    * **The seat's carried words are the composer's to place, not this page's**
    * (#1360), even after this page has had a take of its own: the guard reads
