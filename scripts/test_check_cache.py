@@ -13,6 +13,7 @@ status run on every host.
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import stat
@@ -1403,6 +1404,71 @@ class CheckCacheTest(unittest.TestCase):
         self.assertEqual(ws_lines[0], "export FORGE_CHECK_CACHE_WS=shell")
         if sys.platform == "darwin":
             self.assertRegex(ws_lines[1], r"^export CARGO_TARGET_DIR=.*/shell/target$")
+
+    def test_18_fingerprint_temp_removed_on_signal(self) -> None:
+        tmp = self.scratch / "fp-tmp"
+        tmp.mkdir()
+        shim_dir = self.scratch / "fp-shim"
+        shim_dir.mkdir()
+        ready = self.scratch / "fp-ready"
+        pidfile = self.scratch / "fp-git-pid"
+        real_git = shutil.which("git") or "/usr/bin/git"
+        shim = shim_dir / "git"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "hash-object" ]; then\n'
+            f"  echo $$ > {shlex.quote(str(pidfile))}\n"
+            f"  : > {shlex.quote(str(ready))}\n"
+            "  sleep 30\n"
+            "  exit 0\n"
+            "fi\n"
+            f'exec {shlex.quote(real_git)} "$@"\n'
+        )
+        shim.chmod(0o755)
+        env = self.make_env()
+        env["TMPDIR"] = str(tmp)
+        env["PATH"] = f"{shim_dir}:{env.get('PATH', '')}"
+        proc = subprocess.Popen(
+            [str(SCRIPT), "fingerprint"],
+            cwd=str(self.root),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            while (
+                not ready.exists()
+                and proc.poll() is None
+                and time.monotonic() < deadline
+            ):
+                time.sleep(0.02)
+            self.assertTrue(ready.exists(), "git shim never reached hash-object")
+            self.assertTrue(
+                any(p.name.startswith("forge-fp.") for p in tmp.iterdir()),
+                "fingerprint created no temp file in TMPDIR",
+            )
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.communicate(timeout=5)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if proc.poll() is None:
+                try:
+                    proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            if pidfile.exists():
+                try:
+                    os.kill(int(pidfile.read_text().strip()), signal.SIGKILL)
+                except (ProcessLookupError, ValueError):
+                    pass
+        leftovers = sorted(p.name for p in tmp.iterdir())
+        self.assertEqual(leftovers, [], f"fingerprint temp survived: {leftovers}")
 
 
 if __name__ == "__main__":

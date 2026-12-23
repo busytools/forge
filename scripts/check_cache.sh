@@ -27,6 +27,15 @@ set -u
 # nothing this script creates there may be readable by another user.
 umask 077
 
+# A fingerprint temp file must not survive an interrupt.
+FP_TMP_FILE=""
+cleanup_fp_tmp() {
+  if [ -n "${FP_TMP_FILE:-}" ]; then rm -f "$FP_TMP_FILE"; FP_TMP_FILE=""; fi
+}
+trap cleanup_fp_tmp EXIT
+trap 'cleanup_fp_tmp; exit 130' INT
+trap 'cleanup_fp_tmp; exit 143' TERM
+
 SCHEME="v2"
 
 # Every converted cargo recipe compiles with RUSTFLAGS="-D warnings", CI's
@@ -122,6 +131,7 @@ fingerprint() {
   local top list out
   top=$(repo_top) || return 1
   list=$(mktemp "${TMPDIR:-/tmp}/forge-fp.XXXXXX") || return 1
+  FP_TMP_FILE="$list"
   out=$(
     set -o pipefail
     cd "$top" || exit 1
@@ -158,8 +168,9 @@ with open(os.fsencode(out), "wb") as f:
         f.write(path + b"\n")
 PY
     git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin || exit 1
-  ) || { rm -f "$list"; return 1; }
+  ) || { rm -f "$list"; FP_TMP_FILE=""; return 1; }
   rm -f "$list"
+  FP_TMP_FILE=""
   printf '%s\n' "$out"
   return 0
 }
