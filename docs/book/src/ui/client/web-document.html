@@ -583,11 +583,11 @@
           bar's count it lists every card in document order (a thread before a draft at the same target), with the
           sheet head's count on the left and <b>close</b> on the right, the resolved marker collapsed and drafts
           carrying their drafted chip; a block or marker press instead opens the sheet filtered to that target's
-          cards with the composer at its top. Escape and hardware Back all close it and return focus to the opener
-          - the block's margin marker for a block press, the marker for a marker press, and the bar's comment
-          count or the focusable shell when a pill press's pill is gone - Escape closing the composer first when
-          one sits at the top; the composer cancel returns focus to the block's margin marker (a block or pill
-          press) or the marker itself (a marker press). The sheet is pushed onto
+          cards with the composer at its top. Escape and hardware Back all close it and return focus to the block's
+          margin marker for a block press, the marker itself for a marker press, or - for a pill press, whose pill
+          is gone with the selection - the bar's comment count or the focusable shell - Escape closing the composer
+          first when one sits at the top; the composer cancel returns focus to the block's margin marker (a block
+          or pill press) or the marker itself (a marker press). The sheet is pushed onto
           history so Back closes it.</div>
       </div>
 
@@ -798,7 +798,7 @@
 
       <h2>4. The comment flow</h2>
       <div class="tile">
-        <div class="tcap"><b>the composer at the anchor</b> - a floating card in the document body's coordinates, 8px below the target and clamped inside the body; focus enters and returns to the block's margin marker on cancel (a block or pill press), or the marker itself (a marker press)</div>
+        <div class="tcap"><b>the composer at the anchor</b> - a floating card in the document body's coordinates, 8px below the target and clamped inside the body; focus enters on open and returns on cancel to the block's margin marker (a block or pill press) or the marker itself (a marker press)</div>
         <div class="mini-doc doc-html-body" id="compose-demo">
           <div class="doc-html-host">
             <div class="d-doc">
