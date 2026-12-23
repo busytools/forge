@@ -1959,6 +1959,58 @@ describe('the reviewable document', () => {
     ).toBeNull();
   });
 
+  /** **A refused reread leaves the open markdown composer and its draft
+   *  alone.** The reader's words survive the refusal and the composer
+   *  re-resolves onto the row the recovery revision moved them to. */
+  it('keeps an open markdown composer and its draft across a refused reread', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'error',
+      what: 'document_read',
+      why: 'the file is gone',
+      seat: SLOT,
+    });
+    flushSync();
+    expect(document.querySelector('.doc-said')?.textContent, 'the refusal draws').toContain(
+      'the file is gone',
+    );
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer re-resolves onto the moved row',
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+      'the typed draft survived the refusal',
+    ).toBe('a draft on line two');
+  });
+
   /**
    * **The comment words render as the chat does.** A comment is markdown
    * wherever it is read: the review page's turns go through the chat's own
@@ -5731,6 +5783,105 @@ describe("the block's own take", () => {
     expect(thread?.comments[0]?.text).toBe('the second line reads well');
   });
 
+  /** **A re-hand's reading gap leaves the markdown composer, its draft and a
+   *  live take alone.** The read resets to reading before the re-handed
+   *  document lands, and the box re-resolves on the landed revision with the
+   *  draft still in it. */
+  it('keeps a markdown composer, its draft and its live take across a re-hand reading gap', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    await startComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is running',
+    ).not.toBeNull();
+
+    // A re-hand carries a new id: the read goes back to reading before it
+    // lands, and the composer is not open on an empty document meanwhile.
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    expect(page.sent, 'the reading gap did not cancel the live take').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer re-resolves onto the moved row',
+    ).toBe(true);
+    expect(blockTarget('inserted paragraph').classList.contains('target')).toBe(false);
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs after the re-hand',
+    ).not.toBeNull();
+
+    submitComposerTake();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the draft survived the gap and the words landed after it',
+        ).toBe('a draft on line two the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
@@ -8043,6 +8194,48 @@ describe('the HTML and SVG document viewer', () => {
     } finally {
       back.mockRestore();
     }
+  });
+
+  /** **A refused read leaves the HTML composer's draft to recover with the
+   *  document.** Nothing closes it to come back empty: the composer reopens
+   *  on the same block with the reader's words. */
+  it('keeps an HTML composer draft across a refused read and reopens it on recovery', () => {
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the refusal draws no composer').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(field?.getAttribute('aria-label'), 'the composer reopens on the same block').toBe(
+      'comment on Pricing · p',
+    );
+    expect(field?.value, 'with the draft intact').toBe('a draft on pricing');
   });
 
   it('leaves no composer and no take state when a revision removed the taken target', async () => {

@@ -593,9 +593,12 @@
    *  was opened on.** A content revision re-resolves its row by the captured
    *  line text, moves the box and any take binding onto the row that holds
    *  it, and closes the box - cancelling an unsubmitted take - when no row
-   *  resolves. Every write is guarded so the effect converges. */
+   *  resolves. Every write is guarded so the effect converges. A read that
+   *  is not a landed markdown or text document leaves the box and its take
+   *  alone, so a reading gap or a refusal cannot close either; the effect
+   *  re-resolves when the rows return. */
   $effect(() => {
-    if (htmlKind !== null) return;
+    if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
     const at = composing;
     if (at === null) return;
     void rows;
