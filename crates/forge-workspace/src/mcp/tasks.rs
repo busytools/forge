@@ -1511,7 +1511,9 @@ impl Tool for Wait {
     }
 
     fn description(&self) -> &'static str {
-        "Put one of YOUR rows into waiting and state what it waits on. `kind` is user (the \
+        "Put a row you hold into waiting and state what it waits on - the orchestrator may put \
+         a `kind: user` ask on any owned row in its project, a thread's row included; a thread \
+         never waits another seat's row. `kind` is user (the \
          person), dependency (one or more other tasks: put their ids in the `on` array; the \
          row waits for all of them and the last to end or be deleted clears the wait and \
          returns the row to pending), resource \
@@ -6380,6 +6382,9 @@ mod tests {
             );
         }
         for clause in [
+            "Put a row you hold into waiting and state what it waits on",
+            "the orchestrator may put a `kind: user` ask on any owned row in its project, a \
+             thread's row included; a thread never waits another seat's row",
             "Only the orchestrator raises a user ask",
             "a thread that believes the call is the person's hands it to its orchestrator",
         ] {
