@@ -1200,9 +1200,17 @@ svg, img, pre, table {
   max-width: 100%;
 }
 [data-forge-active] {
-  outline: 2px solid var(--doc-accent);
-  outline-offset: 2px;
-}`;
+  background-color: var(--doc-s2) !important;
+  box-shadow: 0 0 0 4px var(--doc-s2) !important;
+  border-radius: 8px;
+}
+[data-forge-active]:is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) {
+  background-color: var(--doc-s3) !important;
+  box-shadow: 0 0 0 4px var(--doc-s3) !important;
+}
+[data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
+svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }
+:is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3); }`;
 
 /**
  * The viewer's design layer for the d-* vocabulary. Every qualified rule is
@@ -1297,6 +1305,128 @@ export function adoptIntoHost(host: HTMLElement, result: SanitizeResult): Shadow
   }
   root.replaceChildren(...nodes);
   return root;
+}
+
+/** A 2D affine matrix in SVG order: x' = a*x + c*y + e, y' = b*x + d*y + f. */
+export interface Matrix2D {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+export interface BandRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface Box2D {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function multiplyMatrix(left: Matrix2D, right: Matrix2D): Matrix2D {
+  return {
+    a: left.a * right.a + left.c * right.b,
+    b: left.b * right.a + left.d * right.b,
+    c: left.a * right.c + left.c * right.d,
+    d: left.b * right.c + left.d * right.d,
+    e: left.a * right.e + left.c * right.f + left.e,
+    f: left.b * right.e + left.d * right.f + left.f,
+  };
+}
+
+function invertMatrix(m: Matrix2D): Matrix2D | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (det === 0 || !Number.isFinite(det)) return null;
+  const a = m.d / det;
+  const b = -m.b / det;
+  const c = -m.c / det;
+  const d = m.a / det;
+  return { a, b, c, d, e: -(a * m.e + c * m.f), f: -(b * m.e + d * m.f) };
+}
+
+function matrixOf(element: Element): Matrix2D | null {
+  const svg = element as Element & { getCTM?: () => Matrix2D | DOMMatrix | null };
+  if (typeof svg.getCTM !== 'function') return null;
+  const m = svg.getCTM();
+  if (m === null || m === undefined) return null;
+  return { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f };
+}
+
+/**
+ * Maps a target's bbox through its element-to-root matrix and pads the
+ * axis-aligned result; padding stays in root space so a scaled target keeps
+ * the same visual band width.
+ */
+export function bandRectFor(box: Box2D, elementToRoot: Matrix2D, pad = 8): BandRect {
+  const corners = [
+    [box.x, box.y],
+    [box.x + box.width, box.y],
+    [box.x, box.y + box.height],
+    [box.x + box.width, box.y + box.height],
+  ].map(([x, y]) => ({
+    x: elementToRoot.a * (x ?? 0) + elementToRoot.c * (y ?? 0) + elementToRoot.e,
+    y: elementToRoot.b * (x ?? 0) + elementToRoot.d * (y ?? 0) + elementToRoot.f,
+  }));
+  const xs = corners.map((p) => p.x);
+  const ys = corners.map((p) => p.y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  return {
+    x: minX - pad,
+    y: minY - pad,
+    width: Math.max(...xs) - minX + 2 * pad,
+    height: Math.max(...ys) - minY + 2 * pad,
+  };
+}
+
+/**
+ * Draws the neutral band behind an SVG target: clears every existing band
+ * under `root`, then inserts one rounded rect as the first child of the
+ * outermost root `<svg>` (the target itself when it is that root) so it
+ * paints behind the target. A non-SVG target, missing or throwing geometry,
+ * or a zero-size bbox draws nothing.
+ */
+export function markSvgBand(root: ParentNode, target: Element | null): void {
+  for (const old of root.querySelectorAll('[data-forge-band]')) old.remove();
+  if (target === null || !(target instanceof SVGElement)) return;
+  let svg: SVGSVGElement | null = target instanceof SVGSVGElement ? target : target.ownerSVGElement;
+  while (svg !== null && svg.ownerSVGElement !== null) svg = svg.ownerSVGElement;
+  if (svg === null) return;
+  const boxed = target as SVGElement & { getBBox?: () => Box2D };
+  if (typeof boxed.getBBox !== 'function') return;
+  let box: Box2D;
+  try {
+    box = boxed.getBBox();
+  } catch {
+    return;
+  }
+  if (box.width === 0 && box.height === 0) return;
+  let elementToRoot: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  if (target !== svg) {
+    const rootCtm = matrixOf(svg);
+    const elementCtm = matrixOf(target);
+    if (rootCtm === null || elementCtm === null) return;
+    const inverse = invertMatrix(rootCtm);
+    if (inverse === null) return;
+    elementToRoot = multiplyMatrix(inverse, elementCtm);
+  }
+  const rect = bandRectFor(box, elementToRoot, 8);
+  const node = svg.ownerDocument.createElementNS(SVG_NS, 'rect');
+  node.setAttribute('data-forge-band', '');
+  node.setAttribute('x', String(rect.x));
+  node.setAttribute('y', String(rect.y));
+  node.setAttribute('width', String(rect.width));
+  node.setAttribute('height', String(rect.height));
+  node.setAttribute('rx', '10');
+  svg.insertBefore(node, svg.firstChild);
 }
 
 /**

@@ -8,9 +8,11 @@ import type { ReviewThreadRecord } from '../session/wire';
 import {
   DESIGN_STYLE,
   adoptIntoHost,
+  bandRectFor,
   blockHostOf,
   captureAnchor,
   collectTargets,
+  markSvgBand,
   placeHtmlThreads,
   resolveHtmlTarget,
   sanitizeDocument,
@@ -18,6 +20,7 @@ import {
   targetForNode,
   wideBlockCandidates,
 } from './html';
+import type { BandRect, Matrix2D } from './html';
 import type { HtmlAnchor, HtmlTarget, SanitizeResult } from './html-types';
 
 function docOf(result: SanitizeResult): Document {
@@ -1486,6 +1489,17 @@ describe('adopting into a shadow host', () => {
     expect(appCss).toContain('--doc-accent: var(--accent)');
     expect(appCss).toContain('--doc-bg: var(--s1)');
     expect(appCss).toContain('[data-forge-active]');
+    expect(appCss).toContain('background-color: var(--doc-s2) !important');
+    expect(appCss).toContain('box-shadow: 0 0 0 4px var(--doc-s2) !important');
+    expect(appCss).toContain('border-radius: 8px');
+    expect(appCss).toContain('background-color: var(--doc-s3) !important');
+    expect(appCss).toContain('box-shadow: 0 0 0 4px var(--doc-s3) !important');
+    expect(appCss).toContain('[data-forge-active]:is(tr, td, th) { box-shadow: none !important; }');
+    expect(appCss).toContain(
+      'svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }',
+    );
+    expect(appCss).toContain('svg [data-forge-band] { fill: var(--doc-s3); }');
+    expect(appCss).not.toContain('outline: 2px solid var(--doc-accent)');
     expect(appCss).toMatch(/svg,\s*img,\s*pre,\s*table\s*\{\s*max-width:\s*100%;\s*\}/);
     expect(styles[1]?.textContent).toBe(DESIGN_STYLE);
     expect(styles[2]?.textContent).toBe(result.css);
@@ -1644,6 +1658,157 @@ describe('adopting into a shadow host', () => {
     if (root2 === null) throw new Error('expected a shadow root');
     expect(root2.querySelector('svg')).not.toBeNull();
     expect(wideBlockCandidates(root2)).toEqual([]);
+  });
+});
+
+interface StubBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface StubMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+const BAND_BOX: StubBox = { x: 10, y: 20, width: 100, height: 40 };
+const SCALE_2: StubMatrix = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+
+function stubBox(element: Element, box: StubBox): void {
+  Object.defineProperty(element, 'getBBox', { value: () => box, configurable: true });
+}
+
+function stubCtm(element: Element, matrix: StubMatrix | null): void {
+  Object.defineProperty(element, 'getCTM', { value: () => matrix, configurable: true });
+}
+
+function svgFixture(): { root: HTMLDivElement; svg: SVGSVGElement } {
+  const root = document.createElement('div');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  root.appendChild(svg);
+  return { root, svg };
+}
+
+function expectBand(svg: Element, expected: BandRect): void {
+  const band = svg.firstElementChild;
+  expect(svg.firstChild).toBe(band);
+  expect(band?.namespaceURI).toBe('http://www.w3.org/2000/svg');
+  expect(band?.localName).toBe('rect');
+  expect(band?.getAttribute('data-forge-band')).toBe('');
+  expect(band?.getAttribute('x')).toBe(String(expected.x));
+  expect(band?.getAttribute('y')).toBe(String(expected.y));
+  expect(band?.getAttribute('width')).toBe(String(expected.width));
+  expect(band?.getAttribute('height')).toBe(String(expected.height));
+  expect(band?.getAttribute('rx')).toBe('10');
+}
+
+describe('the SVG highlight band', () => {
+  it('maps a target bbox through its element-to-root matrix into a band rect', () => {
+    const cases: { name: string; matrix: Matrix2D; expected: BandRect }[] = [
+      {
+        name: 'identity',
+        matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+        expected: { x: 2, y: 12, width: 116, height: 56 },
+      },
+      {
+        name: 'scale 0.5',
+        matrix: { a: 0.5, b: 0, c: 0, d: 0.5, e: 0, f: 0 },
+        expected: { x: -3, y: 2, width: 66, height: 36 },
+      },
+      {
+        name: 'translate 20,30',
+        matrix: { a: 1, b: 0, c: 0, d: 1, e: 20, f: 30 },
+        expected: { x: 22, y: 42, width: 116, height: 56 },
+      },
+    ];
+    for (const { name, matrix, expected } of cases) {
+      expect(bandRectFor(BAND_BOX, matrix, 8), name).toEqual(expected);
+    }
+  });
+
+  it('inserts the SVG band as the first child and removes it on clear', () => {
+    // (a) text under a scaled root whose CTM equals the root's: identity map.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      stubBox(text, BAND_BOX);
+      markSvgBand(root, text);
+      expectBand(svg, { x: 2, y: 12, width: 116, height: 56 });
+    }
+
+    // (b) target CTM differs from the root CTM: elementToRoot is scale 0.5.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, { a: 4, b: 0, c: 0, d: 4, e: 0, f: 0 });
+      stubCtm(text, SCALE_2);
+      stubBox(text, BAND_BOX);
+      markSvgBand(root, text);
+      expectBand(svg, { x: -3, y: 2, width: 66, height: 36 });
+    }
+
+    // (c) the outermost root svg itself is the target: identity, first child.
+    {
+      const { root, svg } = svgFixture();
+      const child = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      svg.appendChild(child);
+      stubCtm(svg, SCALE_2);
+      stubBox(svg, BAND_BOX);
+      markSvgBand(root, svg);
+      expectBand(svg, { x: 2, y: 12, width: 116, height: 56 });
+      expect(svg.children[1]).toBe(child);
+    }
+
+    // (d) a nested svg target lands on the outermost root svg.
+    {
+      const { root, svg } = svgFixture();
+      const nested = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.appendChild(nested);
+      stubCtm(svg, { a: 4, b: 0, c: 0, d: 4, e: 0, f: 0 });
+      stubCtm(nested, SCALE_2);
+      stubBox(nested, BAND_BOX);
+      markSvgBand(root, nested);
+      expectBand(svg, { x: -3, y: 2, width: 66, height: 36 });
+      expect(nested.querySelector('[data-forge-band]')).toBeNull();
+    }
+
+    // (e) a zero-bbox target (closed details) draws nothing.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      stubBox(text, { x: 0, y: 0, width: 0, height: 0 });
+      markSvgBand(root, text);
+      expect(root.querySelector('[data-forge-band]')).toBeNull();
+      expect(svg.firstElementChild).toBe(text);
+    }
+
+    // (f) clearing with a null target removes the band.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      stubBox(text, BAND_BOX);
+      markSvgBand(root, text);
+      expect(root.querySelector('[data-forge-band]')).not.toBeNull();
+      markSvgBand(root, null);
+      expect(root.querySelector('[data-forge-band]')).toBeNull();
+      expect(svg.firstElementChild).toBe(text);
+    }
   });
 });
 
