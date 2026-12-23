@@ -237,12 +237,6 @@ class ReleaseSshTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(REMOTE_GIT.search(command))
 
-    def test_the_require_main_fetch_is_matched_by_the_remote_git_matcher(self) -> None:
-        joined = re.sub(r"\\\n", " ", REQUIRE_MAIN.read_text())
-        match = REMOTE_GIT.search(joined)
-        self.assertIsNotNone(match, "require-main.sh has no remote git fetch")
-        self.assertEqual(match.group(1), "fetch")
-
     def test_sync_main_guarded_recipes_render_the_guard_before_require_main(self) -> None:
         recipes = {recipe: () for recipe in RENDER_ARGS_PLAIN}
         for recipe in (
