@@ -6176,39 +6176,51 @@ describe("the block's own take", () => {
     ).toBe(outside);
   });
 
-  /** **A same-row target switch at landing leaves no caret request behind.**
-   *  The landing replaces a line-target box on the same row (no remount), and
-   *  the existing field is focused directly; after the reader moves focus
-   *  outside, a later row move does not steal it back into the moved box. */
-  it('does not steal focus on a later row move after a same-row landing switched the target', async () => {
-    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+  /** **A same-row landing that arrives while the take card replaces the
+   *  field arms no caret request.** The landing replaces the line-target box
+   *  on the same row with the take's block target while the field is
+   *  unmounted; when the card ends and the field returns, the reader's focus
+   *  outside stays outside. */
+  it('does not steal focus when a same-row landing returns the box after the take card ends', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
     blockTarget('line two').click();
     flushSync();
     await startComposerTake();
     submitComposerTake();
-    push(dictateSeat(DICTATE_IDLE));
-    flushSync();
-    await vi.waitFor(
-      () => {
-        expect(
-          document.querySelector('.doc-compose textarea'),
-          'the field returns while the notice is still on its way',
-        ).not.toBeNull();
-      },
-      { timeout: 2000 },
-    );
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the submitted take is still running',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the take card replaces the field',
+    ).toBeNull();
+
     const add = blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add');
     if (add === null) throw new Error('the row drew no line target');
     add.click();
     flushSync();
     expect(
-      document
-        .querySelector<HTMLTextAreaElement>('.doc-compose textarea')
-        ?.getAttribute('aria-label'),
-      'precondition: the same row switched to its line target',
-    ).toBe('comment on line 3');
-    const beforeLanding = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the same-row switch did not bring the field back under the card',
+    ).toBeNull();
+
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
     landWords();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the take card still replaces the field when the landing arrives',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is still running at the landing',
+    ).not.toBeNull();
+
     await vi.waitFor(
       () => {
         const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
@@ -6220,37 +6232,8 @@ describe("the block's own take", () => {
       { timeout: 2000 },
     );
     expect(
-      document.querySelector('.doc-compose textarea'),
-      'precondition: the same-row target switch did not remount the field',
-    ).toBe(beforeLanding);
-
-    const outside = blockTarget('hi');
-    outside.focus();
-    flushSync();
-    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
-
-    page.emit({
-      kind: 'document_read',
-      session: SLOT,
-      path: PATH,
-      document_kind: 'markdown',
-      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
-      reviewable: true,
-      content_hash: '43',
-      threads: [],
-      reviews: [],
-    });
-    flushSync();
-    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
-    expect(moved, 'the composer followed the moved row').not.toBeNull();
-    expect(moved, 'the field remounted on the moved row').not.toBe(beforeLanding);
-    expect(
-      document.querySelector('.doc-block.target')?.textContent,
-      'the box sits on the row that now holds the taken line',
-    ).toContain('line two');
-    expect(
       document.activeElement,
-      'the moved field does not take a caret the reader left outside',
+      'the returned field does not take a caret the reader left outside',
     ).toBe(outside);
   });
 
