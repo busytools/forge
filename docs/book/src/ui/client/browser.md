@@ -222,9 +222,10 @@ holding it it belongs to the tab's longest-watching viewer** - so a page
 still lays its own view out while it is the only one watching, and a
 second watcher never moves the page under the first. **The browser resize
 tool follows the same rule**: an agent's `browser_resize` resizes the
-profile's window only while no viewer is attached; while someone watches
-or controls a tab of that profile the call is refused and the window
-stays where it stands. **The role's layout is remembered**: each
+profile's window only while no viewer is attached and no recording is
+running; while someone watches or controls a tab of that profile or a
+recording runs, the call is refused and the window stays where it stands.
+**The role's layout is remembered**: each
 attached viewer's last requested surface is kept, so a take lays the
 taker's surface out at once when it has one, while releasing the role or
 a viewer leaving puts the new owner's own surface back when that viewer

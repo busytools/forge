@@ -56,7 +56,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser_resize",
-            description: "Resize the browser window. The window follows the browser a person has attached, so the call is refused while someone is watching or controlling the profile; with nobody viewing it the window is resized to this size.",
+            description: "Resize the browser window. The window follows the browser a person has attached, so the call is refused while someone is watching or controlling the profile, and it is refused while a recording is running; with nobody viewing it and no recording running, the window is resized to this size.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
