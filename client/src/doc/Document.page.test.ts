@@ -11539,10 +11539,10 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
     const active = document.activeElement;
     expect(active, 'focus does not fall to the page body').not.toBe(document.body);
-    const deck = document.querySelector('.hf-ask');
+    const panel = document.querySelector('.hf-ask .pop');
     expect(
-      active instanceof Element && deck !== null && deck.contains(active),
-      'focus lands inside the recovered deck',
+      active instanceof Element && panel !== null && panel.contains(active),
+      'focus lands inside the recovered deck panel',
     ).toBe(true);
   });
 
