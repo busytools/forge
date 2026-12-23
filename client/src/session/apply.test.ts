@@ -1320,6 +1320,22 @@ describe('applyUpdate', () => {
         filedReviewFor('d-late'),
         'a late note does not resurrect a forgotten review',
       ).toBeNull();
+
+      // The late note was dropped, not stored behind the tombstone: evicting
+      // the tombstone past the cap must not resurface it.
+      for (let at = 0; at < 70; at += 1) forgetFiledReview(`d-forget-${String(at)}`);
+      expect(
+        filedReviewFor('d-late'),
+        'a late note resurfaces once its tombstone is evicted',
+      ).toBeNull();
+
+      // The forgotten set is bounded: after the cap, the oldest tombstone is
+      // evicted and a note under that id lands again.
+      noteFiledReview('d-forget-0', { reviewId: 'r11', number: 6 });
+      expect(
+        filedReviewFor('d-forget-0'),
+        'the forgotten set grew past its cap and kept blocking an old id',
+      ).toEqual({ reviewId: 'r11', number: 6 });
     });
 
     it('forgets only the document hand-offs a whole record drops', () => {
