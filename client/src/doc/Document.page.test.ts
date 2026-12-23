@@ -10086,9 +10086,35 @@ describe('the HTML and SVG document viewer', () => {
 
   it('closes an open composer when the layout flips between wide and narrow', async () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
-    const cases: { name: string; fromWide: boolean; width: number }[] = [
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    const cases: { name: string; fromWide: boolean; width: number; via?: 'observer' }[] = [
       { name: 'wide to narrow', fromWide: true, width: 1024 },
       { name: 'narrow to wide', fromWide: false, width: 1600 },
+      {
+        name: 'wide to narrow via the body observer',
+        fromWide: true,
+        width: 1024,
+        via: 'observer',
+      },
     ];
     try {
       for (const c of cases) {
@@ -10116,19 +10142,42 @@ describe('the HTML and SVG document viewer', () => {
           document.querySelector('.doc-html-compose'),
           `${c.name}: composer open`,
         ).not.toBeNull();
+        const target = shadowRoot().querySelector('p');
+        if (target === null) throw new Error(`${c.name}: no target`);
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the target starts marked`,
+        ).toBe(true);
 
-        Object.defineProperty(window, 'innerWidth', {
-          configurable: true,
-          writable: true,
-          value: c.width,
-        });
-        window.dispatchEvent(new Event('resize'));
+        if (c.via === 'observer') {
+          const body = document.querySelector<HTMLElement>('.doc-html-body');
+          if (body === null) throw new Error(`${c.name}: no body`);
+          const record = observers
+            .filter((entry) => entry.target === body && !entry.disconnected)
+            .at(-1);
+          if (record === undefined) throw new Error(`${c.name}: no body observer`);
+          record.callback(
+            [{ contentRect: { width: c.width } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+        } else {
+          Object.defineProperty(window, 'innerWidth', {
+            configurable: true,
+            writable: true,
+            value: c.width,
+          });
+          window.dispatchEvent(new Event('resize'));
+        }
         flushSync();
 
         expect(
           document.querySelector('.doc-html-compose'),
           `${c.name}: composer closed`,
         ).toBeNull();
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the target loses its mark`,
+        ).toBe(false);
         expect(
           document.querySelector('.doc-html-panel'),
           `${c.name}: no sheet stays open`,
@@ -10139,9 +10188,25 @@ describe('the HTML and SVG document viewer', () => {
             `${c.name}: the wide track draws`,
           ).not.toBeNull();
         }
+
+        // One more press opens the composer again in the layout's own home.
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+        flushSync();
+        if (c.width >= 1100) {
+          expect(
+            document.querySelector('.doc-html-overlay > .doc-html-compose'),
+            `${c.name}: the press opens the overlay composer`,
+          ).not.toBeNull();
+        } else {
+          expect(
+            document.querySelector('.doc-html-panel .doc-html-compose'),
+            `${c.name}: the press opens the sheet composer`,
+          ).not.toBeNull();
+        }
       }
     } finally {
       back.mockRestore();
+      vi.unstubAllGlobals();
     }
   });
 
