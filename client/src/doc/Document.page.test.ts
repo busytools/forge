@@ -3918,11 +3918,17 @@ describe("the block's own take", () => {
       reviewable: true,
       content_hash: '42',
     });
-    const props = boxed({
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
       slot: SLOT,
       path: PATH,
       reviewable: true,
-      handoff: 'h-route-leave' as string | null,
+      handoff: 'h-route-leave',
       connection: page.connection,
     });
     app = mount(Document, { target: document.body, props });
