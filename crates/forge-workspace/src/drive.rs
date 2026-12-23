@@ -60,13 +60,14 @@
 //! drive's nudge and no thread is nudged for it while its snooze holds.
 //!
 //! A live thread holding a wait on the orchestrator's answer, on an unparked,
-//! unsnoozed look or on a stale park is nudged directly, in a turn of its own,
-//! to message its orchestrator rather than sit idle - a waiting state is
-//! never a resting state. A thread holding a user ask inside its waiting
-//! period is not nudged for the period alone; a forgotten acknowledgement
-//! with no active snooze nudges it (except a policy-settled class, which is
-//! not reached unless its due default initiated the direct ask), while a
-//! parked ask is skipped until its due passes and an active snooze quiets it
+//! unsnoozed look or on an unparked, unsnoozed stale park is nudged directly,
+//! in a turn of its own, to message its orchestrator rather than sit idle - a
+//! waiting state is never a resting state. A thread holding a user ask inside
+//! its waiting period is not nudged for the period alone; a forgotten
+//! acknowledgement with no active snooze nudges it (except a policy-settled
+//! class, which is not reached unless its due default initiated the direct
+//! ask), while a parked ask is skipped until its due passes and an active
+//! snooze quiets it
 //! until the snooze lapses or its due passes, whichever comes first; once
 //! the period
 //! passes unanswered (parked or not, snoozed or not) with a default that
@@ -285,7 +286,8 @@ struct ResourceWait {
 
 /// Why a live thread is reached out to: its row waits on the orchestrator's
 /// answer, on the user's ask past its waiting period or with a forgotten
-/// acknowledgement, on the user's look, or on a stale park.
+/// acknowledgement, on the user's look, or on an unparked, unsnoozed stale
+/// park.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReachOutKind {
     OrchestratorAnswer,
@@ -296,7 +298,8 @@ enum ReachOutKind {
 
 /// One live thread's waiting row that it should reach out about: a wait on
 /// the orchestrator's answer, on the user's ask past its waiting period or
-/// with a forgotten acknowledgement, on the user's look, or on a stale park.
+/// with a forgotten acknowledgement, on the user's look, or on an unparked,
+/// unsnoozed stale park.
 /// A waiting state is never a resting state - the holder either asks the user
 /// directly or messages its orchestrator rather than sitting idle.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -924,8 +927,9 @@ impl Workspace {
     /// ask, or whose acknowledgement the drive names as forgotten, is told to
     /// put the question to the user directly, record the answer on its own
     /// row, and message its orchestrator the outcome; a thread holding an
-    /// orchestrator answer wait, an unparked, unsnoozed look or a stale park reaches its
-    /// orchestrator with its own tools rather than sitting idle. A thread is
+    /// orchestrator answer wait, an unparked, unsnoozed look or an unparked,
+    /// unsnoozed stale park reaches its orchestrator with its own tools rather
+    /// than sitting idle. A thread is
     /// only reached for the message-orchestrator kinds when its orchestrator
     /// can receive the message - with no pooled orchestrator session those
     /// turns would be wasted, so that project's thread clocks wait for the
