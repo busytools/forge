@@ -4948,13 +4948,15 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
-        ws.seed_test_task(ask(
+        let mut row = ask(
             "t-1",
             forge_primitives::tasks::AskKind::Clarification,
             Some(deadline(500, DefaultIfIgnored::Reask)),
             None,
             None,
-        ));
+        );
+        row.version = 3;
+        ws.seed_test_task(row);
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 2, "the reask lands, and the drive names the wait");
