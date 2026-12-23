@@ -116,13 +116,17 @@ arrive: an open document page on that seat keeps the deck it last held until
 the reader leaves or reloads, while the waiter-drop case above still draws the
 `done` row; a seat with no page draws nothing.
 
-**The dock's Approve files drafts too.** When unsent comments wait for the
-document's scope, Approve files them as one round first, clears them, sends
-the review-ready line and answers with the review id; with none waiting it
-answers with no review id. While the round files the card draws `filing your
-comments...` in place of the card's description and actions; a refused
-filing keeps the drafts and draws its sentence on the dock, and a retry
-after a refused answer names the review the first press filed.
+**The dock's Approve files drafts too.** The document's scope is the scope
+the viewer recorded for that hand-off when it opened from the ask, else a
+match on the ask's path: the exact `doc:<path>` scope, else the one scope
+whose path ends with the ask path. When unsent comments wait for that scope,
+Approve files them as one round first, clears them, sends the review-ready
+line and answers with the review id; when none wait, or when no scope
+matches or more than one does, it files nothing and answers with no review
+id. While the round files the card draws `filing your comments...` in place
+of the card's description and actions and the dock's Esc does nothing; a
+refused filing keeps the drafts and draws its sentence on the dock, and a
+retry after a refused answer names the review the first press filed.
 
 **The loop lives in the text the agent reads.** The `documents__hand_off`
 tool description and the session's system prompt both state it: feedback
