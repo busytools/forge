@@ -2532,6 +2532,37 @@ mod tests {
         assert!(text.contains("\"subject t-2\" (look)"), "{text}");
     }
 
+    /// **An unparked, unsnoozed look past its due is named in the waiting
+    /// set.** A look is named whether or not its period has passed, while
+    /// its due default never becomes a due-initiated direct ask.
+    #[test]
+    fn an_unparked_look_past_its_due_is_named_in_the_waiting_set() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(deadline(500, DefaultIfIgnored::Escalate)),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+
+        let claims = ws.claims_on(&orchestrator(), epoch(1_000), &HashSet::new());
+        assert_eq!(claims.waiting_on_user.len(), 1, "{:?}", claims.waiting_on_user);
+        assert!(claims.waiting_on_user[0].look, "{:?}", claims.waiting_on_user);
+    }
+
     /// **A snoozed user wait is quiet.** The person's deferral is not a claim
     /// on the orchestrator: the drive leaves it until the snooze passes.
     #[test]
