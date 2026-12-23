@@ -4779,6 +4779,66 @@ describe("the block's own take", () => {
       { timeout: 2000 },
     );
   });
+
+  /** **A submitted feedback take belongs to the ask it was spoken into.**
+   *  When the route and deck move to the next ask while A's take is still
+   *  transcribing, neither its card nor its landed words reach B's box. */
+  it('drops a submitted feedback take when the route moves to another ask', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    // Finish the take so it is submitted and still transcribing when B parks.
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "ask A's transcribing card is not drawn under B's deck",
+    ).toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      "ask A's landed words do not fill B's feedback box",
+    ).toBe('');
+  });
 });
 
 function enc(text: string): Uint8Array {

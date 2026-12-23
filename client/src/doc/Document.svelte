@@ -804,6 +804,9 @@
    *  was - a line comment must not come back as a section comment. */
   let takeLine = $state<number | null>(null);
   let takeTarget = $state<'block' | 'line'>('block');
+  /** The route hand-off id the feedback take was spoken into, so neither its
+   *  card nor its landed words ever reach another ask's box. */
+  let takeAsk = $state<string | null>(null);
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
@@ -936,6 +939,7 @@
       // The take belongs to the box the press came from, which is the open
       // one: the mic is drawn only inside a box.
       takeIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : (composing?.row ?? null);
+      takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
       takeTarget = composing?.target ?? 'block';
       dictateLine = null;
@@ -1112,11 +1116,16 @@
       return;
     }
     if (takeIn === 'feedback') {
+      const sameAsk = takeAsk === handoff;
+      takeIn = null;
+      takeAsk = null;
+      // The words belong to the ask they were spoken into: once the route
+      // moved on, the binding is dropped without filling the new box.
+      if (!sameAsk) return;
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
       // The landing is the take's end: nothing is left on its way back, so
       // the box's binding clears with it.
-      takeIn = null;
       return;
     }
     // The words were submitted: a box closed or moved between the release
@@ -1267,7 +1276,10 @@
         landing.drop();
         dictate.act('cancel');
         // The abandoned take has nothing landing, so its binding goes.
-        if (takeIn === 'feedback') takeIn = null;
+        if (takeIn === 'feedback') {
+          takeIn = null;
+          takeAsk = null;
+        }
         return;
       }
       if (dictate.panel) {
@@ -1459,8 +1471,13 @@
         cancelFeedbackTake();
         // Only the deck's own take goes: a submitted feedback take keeps its
         // binding so its words reach the box, and a row or edit take is not
-        // the deck's to clear.
-        if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
+        // the deck's to clear. The deep link's box is the same ask context
+        // only while the route still names the ask the take was spoken into;
+        // a take from another route is dropped with its binding.
+        if (takeIn === 'feedback' && (!feedbackTakeToLand() || takeAsk !== handoff)) {
+          takeIn = null;
+          takeAsk = null;
+        }
         const deckPanel = pressedFeedback && dictate.panel;
         pressedFeedback = false;
         // A comment or edit panel is not the deck's to close.
@@ -1473,7 +1490,13 @@
     askGeneration += 1;
     cancelBeat();
     cancelFeedbackTake();
-    if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
+    // A submitted feedback take outlives the reset only for the ask it was
+    // spoken into; another ask's take is dropped with its binding rather
+    // than drawn or landed in the new box.
+    if (takeIn === 'feedback' && (takeAsk !== id || !feedbackTakeToLand())) {
+      takeIn = null;
+      takeAsk = null;
+    }
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
@@ -3318,7 +3341,10 @@
       onabandon={() => {
         landing.drop();
         dictate.act('cancel');
-        if (takeIn === 'feedback') takeIn = null;
+        if (takeIn === 'feedback') {
+          takeIn = null;
+          takeAsk = null;
+        }
       }}
       ondismiss={() => {
         deckLine = null;
@@ -3363,7 +3389,10 @@
               oncancel={() => {
                 landing.drop();
                 dictate.act('cancel');
-                if (takeIn === 'feedback') takeIn = null;
+                if (takeIn === 'feedback') {
+                  takeIn = null;
+                  takeAsk = null;
+                }
               }}
               spread
               silent={rowSilent}
