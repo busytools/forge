@@ -606,6 +606,15 @@
    *  when the rows return. */
   $effect(() => {
     if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
+    // An HTML/SVG composer's state cannot belong to a markdown/text read
+    // (a same-path kind change): treat it as foreign rather than re-homing
+    // its ordinal onto one of this document's rows.
+    if (composingHtml !== null) {
+      untrack(() => {
+        resetDocumentState();
+      });
+      return;
+    }
     const at = composing;
     if (at === null) return;
     void rows;
@@ -1374,6 +1383,56 @@
     takeLineText = null;
     takeAsk = null;
   }
+
+  /** **Composer state belongs to one document.** A route address change
+   *  reuses this instance for another document, so every bit of composer and
+   *  composer-take state captured on the old rows, blocks or sheet is dropped
+   *  rather than re-homed onto the new document. A feedback or edit take
+   *  belongs to the deck or the thread cards and keeps its binding and panel. */
+  function resetDocumentState(): void {
+    if (typeof takeIn === 'number') {
+      const live = dictate.take;
+      if (dictate.opening || (live !== null && !live.submitted)) {
+        landing.drop();
+        dictate.act('cancel');
+      }
+      forgetTake();
+    }
+    composing = null;
+    composingLineText = null;
+    composingHtml = null;
+    composingAnchor = null;
+    composerTrigger = null;
+    commentText = '';
+    selectedOrdinal = null;
+    revealPending = false;
+    focusComposerPending = false;
+    panelOpen = false;
+    panelOrdinal = null;
+    panelClosing = false;
+    panelToken = null;
+    setLiveDocPanelToken(null);
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
+    hoverOrdinal = null;
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+  }
+
+  /** The document address this instance is showing. A re-hand changes only
+   *  `handoff`, not the path or the seat, so it does not reset the state. */
+  let docAddress: string | null = null;
+  $effect(() => {
+    const address = `${slot.org}\u0000${slot.project}\u0000${slot.label}\u0000${path}`;
+    if (docAddress === null) {
+      docAddress = address;
+      return;
+    }
+    if (docAddress === address) return;
+    docAddress = address;
+    untrack(() => {
+      resetDocumentState();
+    });
+  });
 
   function normalizedSource(text: string): string {
     return text.trim().replace(/\s+/g, ' ').toLowerCase();

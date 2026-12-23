@@ -9163,9 +9163,16 @@ describe('the HTML and SVG document viewer', () => {
     if (door === null) throw new Error('no marker on A');
     door.click();
     flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
     expect(
       document.querySelector('.doc-html-overlay > .doc-html-compose'),
-      'precondition: the HTML composer is open',
+      'precondition: the HTML composer is open with its draft',
     ).not.toBeNull();
 
     props.path = PATH;
@@ -9175,7 +9182,7 @@ describe('the HTML and SVG document viewer', () => {
       session: SLOT,
       path: PATH,
       document_kind: 'markdown',
-      bytes: btoa('# hi'),
+      bytes: btoa('# hi\n\nline two\n\nline three'),
       reviewable: true,
       content_hash: '43',
       threads: [],
@@ -9184,8 +9191,20 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       document.querySelector('.doc-compose'),
-      'the markdown row does not hold the HTML composer',
+      'no markdown row holds the HTML composer',
     ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no markdown row is marked as its target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach any markdown composer',
+    ).toBe(false);
 
     props.path = HTML_PATH;
     flushSync();
@@ -9203,8 +9222,213 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       document.querySelector('.doc-html-compose'),
-      'no empty composer reopens on the HTML read',
+      'no composer reopens on the HTML read',
     ).toBeNull();
+  });
+
+  it('clears an HTML composer state when a text document replaces the document', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/notes.txt';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/notes.txt',
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line\ntext line two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no text row holds the HTML composer',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach a text composer',
+    ).toBe(false);
+  });
+
+  it('does not carry a markdown composer draft onto another document at the same line', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: '/proj/docs/a.md',
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/a.md',
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the markdown composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the new document carries no composer at the old line',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row of the new document is marked as the composer target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on line two'),
+      ),
+      'the old document draft is gone',
+    ).toBe(false);
+  });
+
+  it('closes the narrow sheet when the route moves to another document', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet is open',
+    ).not.toBeNull();
+
+    props.path = '/proj/docs/other.html';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/other.html',
+      document_kind: 'html',
+      bytes: btoa('<article><p>Other.</p></article>'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the sheet does not open on the new document',
+    ).toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'and no composer is drawn').toBeNull();
   });
 
   it('leaves no composer and no take state when a revision removed the taken target', async () => {
