@@ -4342,6 +4342,43 @@ describe("the block's own take", () => {
     ).not.toBeNull();
   });
 
+  /** **A block submit keeps the deck's open feedback panel.** The deck's
+   *  settings panel is anchored to the deck, so a block comment submit closes
+   *  only the composer's own panel; the feedback press keeps the deck's. */
+  it('keeps the deck feedback panel open when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "submitting the block comment closed the deck's panel",
+    ).not.toBeNull();
+  });
+
   it('keeps focus off the page body when the panel loses its deep-link box', () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));
@@ -6281,6 +6318,68 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
     expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+  });
+
+  /** **An HTML comment submit closes the composer's own panel, not an edit
+   *  box's.** Only the composer that owns the panel may close it; an edit
+   *  box's settings panel stays open with its box. */
+  it('keeps the edit box panel open when the HTML composer submits a comment', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-html-keep-panel',
+      line: 2,
+      text: 'an existing note',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target, 'the anchored paragraph rendered').toBeDefined();
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const editMic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (editMic === null) throw new Error('the edit box drew no mic');
+    editMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'per workspace?';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
+    if (comment === null) throw new Error('the HTML composer drew no comment button');
+    comment.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-compose'), 'the HTML composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "submitting the HTML comment closed the edit box's panel",
+    ).not.toBeNull();
   });
 
   it('lands dictation in the HTML composer opened from the + door', async () => {
