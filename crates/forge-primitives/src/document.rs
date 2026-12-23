@@ -39,12 +39,12 @@ pub struct DocumentHandOffAsk {
 pub enum DocumentHandOffEnding {
     /// The reader approved the document and the agent may proceed.
     /// `review_id` names the review the document's filing produced under
-    /// the document's scope - the viewer's finish or the dock card's
-    /// Approve with unsent comments, a retry after a refused answer
-    /// included even though the first press cleared the drafts; it is null
-    /// when no draft was waiting and no earlier press already filed one for
-    /// this hand-off, or when the dock found no single scope for the
-    /// comments so nothing was filed. `note` is the reader's own words,
+    /// the document's scope - the viewer's Approve or send feedback, or the
+    /// dock card's Approve with unsent comments, a retry after a refused
+    /// answer included even though the first press cleared the drafts; it is
+    /// null when no draft was waiting and no earlier press already filed
+    /// one for this hand-off, or when the dock found no single scope for
+    /// the comments so nothing was filed. `note` is the reader's own words,
     /// carried verbatim.
     Approve { review_id: Option<String>, note: Option<String> },
     /// The reader sent feedback. The document is to be revised and handed
