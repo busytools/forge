@@ -290,9 +290,10 @@ inside one of, the `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`,
 dropped on `tr`, `td` and `th`), with an SVG `rect[data-forge-band]` filled
 from the same doc tokens. The viewer also writes the band as an inline
 `!important` declaration on the marked HTML target, so an author stylesheet
-cannot hide it. The design style follows, then author CSS, which wins
-everywhere the viewer does not write an `!important` declaration (the band
-is inline `!important`, so an author rule cannot hide it). Every style is a `<style>` element built in the
+cannot hide it. The design style follows, then author CSS, so an author rule
+of equal or greater specificity wins wherever the viewer does not write an
+`!important` declaration (the band is inline `!important`, so an author rule
+cannot hide it). Every style is a `<style>` element built in the
 client, so any CSP over this page must allow `style-src 'unsafe-inline'` for
 it.
 
@@ -302,7 +303,7 @@ layer's selectors are class-only - every selector names a `.d-` class, with no
 bare element selector, no `url(`, no `@import`, no host selector and no
 backslash - so a document using none of the classes is unaffected by it, and
 the layer passes the same style-safety checks as author CSS. Author CSS
-follows it and still wins.
+follows it and wins at equal or greater specificity.
 
 The vocabulary, every class styled from the theme tokens with zero author CSS:
 
@@ -322,7 +323,8 @@ this vocabulary with no author CSS: a content section (not the header band or
 the TLDR block) opens with a one-line `d-claim`, carries at least one
 structured block (`d-kpis`, `d-callout`, `d-steps`, `d-cols`, `d-table`,
 `d-figure` or `d-code`), and its prose paragraphs run two sentences or fewer.
-An author stylesheet is optional and still wins where it is set.
+An author stylesheet is optional and wins at equal or greater specificity
+where it is set.
 
 **An HTML or SVG comment anchors to an element, by a stable key and a quote
 fallback.** Every section, paragraph, list item, figure, table and SVG `<g>`

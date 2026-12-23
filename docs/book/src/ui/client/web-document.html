@@ -672,7 +672,7 @@
                         <p class="d-claim" data-anchor="spec-look-claim">The viewer ships a component layer between its base style and the author's CSS, so an HTML document is designed with a class name and zero author CSS.</p>
                         <div class="d-cols">
                           <div>
-                            <p data-anchor="spec-look-p">The design layer styles a small vocabulary with the app's tokens. Author CSS follows it and still wins.</p>
+                            <p data-anchor="spec-look-p">The design layer styles a small vocabulary with the app's tokens. Author CSS follows it and wins at equal or greater specificity.</p>
                             <div class="d-callout info" data-anchor="spec-look-callout">
                               <span class="k">tokens</span>
                               <p>The design layer reads <span class="d-tag">--doc-text</span>, <span class="d-tag">--doc-muted</span>, <span class="d-tag">--doc-line</span>, <span class="d-tag">--doc-accent</span>, <span class="d-tag">--doc-bg</span> and the extended set: s2, s3, ctl, dim, ok, warn, bad, blue, teal, violet. A second theme re-skins every document for free.</p>
@@ -1236,13 +1236,13 @@
 
       <h2>7. The d-* vocabulary, and zero author CSS</h2>
       <div class="tile">
-        <div class="tcap"><b>the viewer-shipped classes</b> - DESIGN_STYLE maps every class onto the theme tokens; a document using none renders exactly as before, and author CSS follows and wins</div>
+        <div class="tcap"><b>the viewer-shipped classes</b> - DESIGN_STYLE maps every class onto the theme tokens; a document using none renders exactly as before, and author CSS follows and wins at equal or greater specificity</div>
         <div class="doc-html-host" style="padding:12px 14px; border:1px solid var(--line); border-radius:10px">
           <article class="d-doc">
             <div class="d-kpis" style="margin-top:0">
               <div class="d-kpi"><span class="n">1</span><span class="l">stylesheet order: app style</span></div>
               <div class="d-kpi"><span class="n">2</span><span class="l">then DESIGN_STYLE</span></div>
-              <div class="d-kpi"><span class="n">3</span><span class="l">then the author's CSS, which wins</span></div>
+              <div class="d-kpi"><span class="n">3</span><span class="l">then the author's CSS, which wins at equal or greater specificity</span></div>
             </div>
             <div class="d-callout info"><span class="k">info</span><p>The default callout: a blue left edge and its key in the same tone.</p></div>
             <div class="d-callout warn"><span class="k">warn</span><p>The warn variant: a warn left edge and key.</p></div>
