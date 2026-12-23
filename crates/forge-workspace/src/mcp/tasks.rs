@@ -366,8 +366,8 @@ impl Tool for Create {
          `status` defaults to pending. A row whose deliverable IS the user's own read or \
          decision - a report the user asked to read, a verdict the user asked to give - is \
          minted `verify: \"user\"` explicitly: it ends parked on the user, and the board's \
-         approve is what completes it. Only the orchestrator mints this gate; a thread hands the ask \
-         to its orchestrator instead. The gate is minted on the row that owes the look; an \
+         approve is what completes it. Only the orchestrator mints this gate; a thread asks its \
+         orchestrator for it instead. The gate is minted on the row that owes the look; an \
          epic's `verify: \"user\"` governs the epic's own completion, and a child never \
          inherits it - a child that owes no look completes on its own terms. `reserved: \
          \"user\"` reserves the pick for the user: the drive leaves it, it never reads \
@@ -601,8 +601,9 @@ impl Tool for Update {
          only from the orchestrator's seat, or by the user's own approve, and only the orchestrator may \
          restate that evidence block; a row waiting on a user ask keeps its owner: only the \
          project orchestrator may change it - it takes over a gone holder's row or an unowned \
-         row with `owner: \"orchestrator\"` - and an update from any other seat naming \
-         another owner on such a row is refused; a thread asks its \
+         row with `owner: \"orchestrator\"`, and may otherwise reassign it to another owner - \
+         and an update from any other seat naming another owner on such a row is refused; a \
+         thread asks its \
          orchestrator to complete the row, or to restate the claim with the artifact. A row \
          waiting on the user's own look cannot be completed here: the board's approve completes \
          it, and a cancel of a row waiting on the user is the withdraw door once the ask has \
@@ -630,8 +631,8 @@ impl Tool for Update {
          `verify: \"user\"` \
          may be set here by the orchestrator, but not taken away: a row carrying `user` keeps that \
          gate until the user's approve, so clearing it is refused rather than taken as a way \
-         around the look. Only the orchestrator mints this gate; a thread hands the ask to its orchestrator \
-         instead. \
+         around the look. Only the orchestrator mints this gate; a thread asks its orchestrator for \
+         it instead. \
          The gate is minted on the row, never inherited from its epic, so reparenting changes \
          no gate. A task is \
          named by its full id or any unique prefix of one; an exact id wins over any longer id \
@@ -697,9 +698,10 @@ impl Tool for Update {
                     "description": "The label of the session now holding the task. A row \
                                     waiting on a user ask keeps its owner: only the project \
                                     orchestrator may change it - it takes over a gone holder's \
-                                    row or an unowned row with `owner: \"orchestrator\"` - and \
-                                    an update from any other seat naming another owner on such \
-                                    a row is refused.",
+                                    row or an unowned row with `owner: \"orchestrator\"`, and \
+                                    may otherwise reassign it to another owner - and an update \
+                                    from any other seat naming another owner on such a row is \
+                                    refused.",
                 },
                 "parent": {
                     "type": "string",
@@ -4311,7 +4313,7 @@ mod tests {
         }
         assert!(
             description.contains(
-                "Only the orchestrator mints this gate; a thread hands the ask to its orchestrator instead"
+                "Only the orchestrator mints this gate; a thread asks its orchestrator for it instead"
             ),
             "the update description keeps the gate with the orchestrator: {description}",
         );
@@ -4327,8 +4329,9 @@ mod tests {
         );
         let owner_rule = "row waiting on a user ask keeps its owner: only the project \
                           orchestrator may change it - it takes over a gone holder's row or \
-                          an unowned row with `owner: \"orchestrator\"` - and an update from \
-                          any other seat naming another owner on such a row is refused";
+                          an unowned row with `owner: \"orchestrator\"`, and may otherwise \
+                          reassign it to another owner - and an update from any other seat \
+                          naming another owner on such a row is refused";
         assert!(
             description.contains(owner_rule),
             "the update description states the user-ask owner rule: {description}",
@@ -4410,7 +4413,7 @@ mod tests {
              asked to read, a verdict the user asked to give - is minted `verify: \"user\"` \
              explicitly: it ends parked on the user, and the board's approve is what completes \
              it",
-            "Only the orchestrator mints this gate; a thread hands the ask to its orchestrator instead",
+            "Only the orchestrator mints this gate; a thread asks its orchestrator for it instead",
             "an epic's `verify: \"user\"` governs the epic's own completion, and a child never \
              inherits it",
             "a child that owes no look completes on its own terms",
