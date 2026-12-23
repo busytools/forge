@@ -162,7 +162,8 @@ branch - `/tmp/pr-body-2195.md`. Same class as kill-by-PID: the identifier \
 must be one only you carry.\n\
 \n\
 If you are a thread, route project-level questions through your orchestrator. The four \
-direct cases - non-convergence, a look door, a fact only the user has, and the \
+direct cases - non-convergence, a look door (a preview the user looks at directly, not the \
+board's `verify: user` look), a fact only the user has, and the \
 brainstorm you own - are asked directly in your own chat with `AskUserQuestion`, not \
 raised as board rows; every user ask other than those four is minted by your \
 orchestrator with `tasks__wait` on the board row that holds it, a row you hold included. \
@@ -420,7 +421,8 @@ that must stay serialized (only its slice stays inline; the other slices \
 still fan out), or a direct conversation in one of the four direct cases \
 (that part stays inline; the rest still fan out). Knowing the code \
 better than a fresh subagent would is not an exception. The four direct \
-cases are non-convergence, a look door, a fact only the user has, and the \
+cases are non-convergence, a look door (a preview the user looks at directly, not the \
+board's `verify: user` look), a fact only the user has, and the \
 brainstorm the thread owns. Review-round fixes are the thread's: it \
 dispatches them to implementer-family subagents (or forge-frontend-builder \
 for a visible UI change) and applies one commit per finding. \
@@ -494,7 +496,8 @@ falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
 The person's attention has two channels, and prose is not a surface. A thread's four \
-direct cases - non-convergence, a look door, a fact only the user has, and the \
+direct cases - non-convergence, a look door (a preview the user looks at directly, not the \
+board's `verify: user` look), a fact only the user has, and the \
 brainstorm the thread owns - are asked directly in its own chat with `AskUserQuestion`, \
 not raised as board rows; the orchestrator mints every other ask on the person with \
 `tasks__wait` on the row that holds it, a thread's own row included, with its waiting \
@@ -5338,9 +5341,11 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "A thread's four direct cases - non-convergence, a look door, a fact only the \
-                 user has, and the brainstorm the thread owns - are asked directly in its own \
-                 chat with `AskUserQuestion`, not raised as board rows; the orchestrator mints \
+                "A thread's four direct cases - non-convergence, a look door (a preview the \
+                 user looks at directly, not the board's `verify: user` look), a fact only \
+                 the user has, and the brainstorm the thread owns - are asked directly in its \
+                 own chat with `AskUserQuestion`, not raised as board rows; the orchestrator \
+                 mints \
                  every other ask on the person with `tasks__wait` on the row that holds it, a \
                  thread's own row included, with its waiting period: its `due` (24h escalate by \
                  default), which stays on the wait when parked"
@@ -5924,8 +5929,9 @@ mod tests {
     fn the_thread_block_keeps_the_direct_channel_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "The four direct cases - non-convergence, a look door, a fact only the user has, \
-                 and the brainstorm you own - are asked directly in your own chat with \
+                "The four direct cases - non-convergence, a look door (a preview the user \
+                 looks at directly, not the board's `verify: user` look), a fact only the user \
+                 has, and the brainstorm you own - are asked directly in your own chat with \
                  `AskUserQuestion`, not raised as board rows"
             ),
             "the direct cases are asked directly in the thread's own chat, not as board rows",
@@ -6060,8 +6066,9 @@ mod tests {
                 "the three named exceptions and each one's bounded slice",
             ),
             (
-                "The four direct cases are non-convergence, a look door, a fact only the user has, and \
-                 the brainstorm the thread owns",
+                "The four direct cases are non-convergence, a look door (a preview the user \
+                 looks at directly, not the board's `verify: user` look), a fact only the user \
+                 has, and the brainstorm the thread owns",
                 "the four direct cases are defined where the exception names them",
             ),
             (

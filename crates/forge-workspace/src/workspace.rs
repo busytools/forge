@@ -480,7 +480,8 @@ edited inline only when one of three exceptions is named - a tool a slice's \
 subagent lacks, a shared file that must stay serialized, or a direct \
 conversation in one of the four direct cases - and only the affected slice \
 stays inline; the other slices still fan out. The four direct cases are \
-non-convergence, a look door, a fact only the user has, and the brainstorm \
+non-convergence, a look door (a preview the user looks at directly, not the board's \
+`verify: user` look), a fact only the user has, and the brainstorm \
 the thread owns. Review-round fixes are the thread's, dispatched to the \
 implementer family (or forge-frontend-builder for a visible UI change) with \
 one commit per finding. Every dispatch names a \
@@ -25795,8 +25796,9 @@ mod thread_respawn_tests {
                 "the bounded inline exceptions",
             ),
             (
-                "The four direct cases are non-convergence, a look door, a fact only the user \
-                 has, and the brainstorm the thread owns",
+                "The four direct cases are non-convergence, a look door (a preview the user \
+                 looks at directly, not the board's `verify: user` look), a fact only the \
+                 user has, and the brainstorm the thread owns",
                 "the four direct cases are defined where the exception names them",
             ),
             (

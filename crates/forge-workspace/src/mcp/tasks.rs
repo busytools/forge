@@ -1542,7 +1542,8 @@ impl Tool for Wait {
          forge) is raised the same way: a `clarification` whose question states the step \
          (record their answer with `tasks__answer` and complete the row), or a `decision` with \
          its options. Every ask on the person other than a thread's four direct cases - \
-         non-convergence, a look door, a fact only the user has, and the brainstorm it owns, \
+         non-convergence, a look door (a preview the user looks at directly, not the board's \
+         `verify: user` look), a fact only the user has, and the brainstorm it owns, \
          which the thread asks directly in its own chat - is minted here as a board row \
          waiting on the user, with its waiting period: its `due` (24h escalate by default), \
          which stays on the wait when parked. \
@@ -3987,9 +3988,10 @@ mod tests {
         }
         for clause in [
             "Every ask on the person other than a thread's four direct cases - non-convergence, \
-             a look door, a fact only the user has, and the brainstorm it owns, which the \
-             thread asks directly in its own chat - is minted here as a board row waiting on \
-             the user, with its waiting period",
+             a look door (a preview the user looks at directly, not the board's \
+             `verify: user` look), a fact only the user has, and the brainstorm it owns, \
+             which the thread asks directly in its own chat - is minted here as a board row \
+             waiting on the user, with its waiting period",
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
             "once the waiting period has passed (its `due` has passed) and the ask is still \
@@ -6412,10 +6414,11 @@ mod tests {
         }
         for clause in [
             "Every ask on the person other than a thread's four direct cases - non-convergence, \
-             a look door, a fact only the user has, and the brainstorm it owns, which the \
-             thread asks directly in its own chat - is minted here as a board row waiting on \
-             the user, with its waiting period: its `due` (24h escalate by default), which \
-             stays on the wait when parked",
+             a look door (a preview the user looks at directly, not the board's \
+             `verify: user` look), a fact only the user has, and the brainstorm it owns, \
+             which the thread asks directly in its own chat - is minted here as a board row \
+             waiting on the user, with its waiting period: its `due` (24h escalate by \
+             default), which stays on the wait when parked",
             "**Urgency picks the channel**: a thread's four direct cases are asked directly in \
              its own chat, not minted here; every other user ask is minted by the orchestrator \
              here with `tasks__wait` first, even for an ask needed now. A needed-now ask is \
