@@ -1535,10 +1535,11 @@
    */
   $effect(() => {
     // **A composer take needs the landed read to resolve its target; edit
-    // and feedback takes place without one.** A read that is not landed has
-    // no row holding a composer take or target to place into, so its notice
-    // waits for the landed read; `held.state` and `takeIn` are read so the
-    // effect re-runs when either changes.
+    // and feedback takes place without one.** A read that is not landed holds
+    // no row for the take and no target to resolve against (a markdown/text
+    // reading state still draws one placeholder row, which never holds the
+    // take), so the notice waits for the landed read; `held.state` and
+    // `takeIn` are read so the effect re-runs when either changes.
     const readState = held.state;
     const take = takeIn;
     if (readState !== 'landed' && take !== 'edit' && take !== 'feedback') return;

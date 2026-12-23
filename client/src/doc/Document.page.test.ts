@@ -6330,8 +6330,8 @@ describe("the block's own take", () => {
 
   /** **A landing that arrives while the read is in a re-hand's reading gap
    *  waits for the landed read.** The arm is not spent and the take is not
-   *  forgotten on the reading state's empty rows: the words settle on the
-   *  row the landed revision holds for the take. */
+   *  forgotten on a reading state that holds no row for it: the words settle
+   *  on the row the landed revision holds for the take. */
   it('reopens a markdown take on its row when its notice lands before the re-handed read', async () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
