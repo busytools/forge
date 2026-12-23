@@ -220,9 +220,9 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v63. A server older than the protocol that added either message
-would answer it as a message it does not know, booked as described under
-`subscribe` below.
+around this v63. A server that predates either message would answer it as a
+message it does not know, and with no ask echoed the client attributes the
+refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
