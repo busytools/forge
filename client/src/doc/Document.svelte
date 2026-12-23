@@ -1016,9 +1016,9 @@
   /** **A wide composer takes the caret on a deliberate open or target
    *  switch, never on a revision re-resolution.** The field's mount focus
    *  runs once, so a switch would otherwise leave focus on the marker that
-   *  was pressed; narrow keeps its panel effect above. A revision replaces
-   *  the target object even when the same block re-resolves, so focus
-   *  already on a control outside the composer stays where it is. */
+   *  was pressed; narrow keeps its panel effect above. A revision
+   *  re-resolves the target without setting `focusComposerPending`, so this
+   *  effect never focuses the textarea and focus stays wherever it was. */
   $effect(() => {
     const pending = focusComposerPending;
     const at = composingHtml;
