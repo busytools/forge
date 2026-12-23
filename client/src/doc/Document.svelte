@@ -666,10 +666,11 @@
    *  take's binding follows its own row by identity only: a foreign composer
    *  opened at the take's stale ordinal leaves the take alone, and a take on
    *  a row whose line is edited in place keeps its captured text in step.
-   *  Every write is guarded so the effect converges. A read that is not a
-   *  landed markdown or text document leaves the box and its take alone, so a
-   *  reading gap or a refusal cannot close either; the effect re-resolves
-   *  when the rows return. */
+   *  Every write is guarded so the effect converges. A reading gap or a
+   *  refusal leaves the box and its take alone, so it cannot close either;
+   *  the effect re-resolves when the rows return, and a landed change to
+   *  another document kind resets the box and take through
+   *  `resetDocumentState`. */
   $effect(() => {
     if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
     const at = composing;
