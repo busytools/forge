@@ -1986,9 +1986,10 @@ export function connect(
    */
   function claimVaultEnrolment(enrolment: string, purpose: string): void {
     claimedEnrolment = { enrolment, purpose };
-    // **A greeting decides, not the open.** The claim is sent from the
-    // greeting when a claim is already held, and a claim made while the
-    // connection is open but ungreeted waits for that greeting.
+    // **No claim goes to a peer that has not greeted.** The greeting is the
+    // server's first frame, and its handler owns the send for a held claim;
+    // a claim made while the connection is open but ungreeted waits for that
+    // greeting.
     if (!isOpen() || !greeted) return;
     sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
   }
