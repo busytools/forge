@@ -583,8 +583,11 @@
           bar's count it lists every card in document order (a thread before a draft at the same target), with the
           sheet head's count on the left and <b>close</b> on the right, the resolved marker collapsed and drafts
           carrying their drafted chip; a block or marker press instead opens the sheet filtered to that target's
-          cards with the composer at its top. Escape and hardware Back all close it and return focus to the control
-          that opened it, Escape closing the composer first when one sits at the top; the sheet is pushed onto
+          cards with the composer at its top. Escape and hardware Back all close it and return focus to the opener
+          - the block's margin marker for a block press, the marker for a marker press, and the bar's comment
+          count or the focusable shell when a pill press's pill is gone - Escape closing the composer first when
+          one sits at the top; the composer cancel returns focus to the block's margin marker (a block or pill
+          press) or the marker itself (a marker press). The sheet is pushed onto
           history so Back closes it.</div>
       </div>
 
@@ -795,7 +798,7 @@
 
       <h2>4. The comment flow</h2>
       <div class="tile">
-        <div class="tcap"><b>the composer at the anchor</b> - a floating card in the document body's coordinates, 8px below the target and clamped inside the body; focus enters and returns to the trigger on cancel</div>
+        <div class="tcap"><b>the composer at the anchor</b> - a floating card in the document body's coordinates, 8px below the target and clamped inside the body; focus enters and returns to the block's margin marker on cancel (a block or pill press), or the marker itself (a marker press)</div>
         <div class="mini-doc doc-html-body" id="compose-demo">
           <div class="doc-html-host">
             <div class="d-doc">
@@ -826,7 +829,7 @@
           and right edges are the main column's content-box edges, it spans the column's width, and
           it re-clamps when it grows; once placed, the canvas scrolls only enough to bring it into view (a nearest
           reveal), so switching targets positions from the new target and never scrolls against a stale top. Escape
-          closes the composer, clears its mark and returns focus to the trigger. A press
+          closes the composer, clears its mark and returns focus to the block's margin marker (a block or pill press) or the marker itself (a marker press). A press
           on a link with an href is the link's and a press on a summary toggles its disclosure; neither opens the
           composer. A press on a target while a selection sits in it is the pill's and leaves any composer as it
           was - shut when none was open; a selection made while another block's composer is open raises its pill
