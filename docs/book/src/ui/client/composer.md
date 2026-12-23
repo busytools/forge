@@ -177,8 +177,9 @@ card names none. Each card's answer verb - **Done** on browser and terminal,
 **Approve** on the document files any unsent comments on the document as one
 round first, showing `filing your comments...` in place of the card's
 description and actions while it files, and answers with the review the
-filing returned; with no comments waiting it answers with no review id
-unless an earlier press filed one for this hand-off, which the retry names. Once
+filing returned; with no comments waiting, or no single drafts-bearing scope
+for them, it answers with no review id unless an earlier press filed one for
+this hand-off, which the retry names. Once
 the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
 (back to chat, the kind mark, the title, the page label as its subtitle, and
