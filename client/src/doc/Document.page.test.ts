@@ -5606,6 +5606,37 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A landed take that reopens a closed box takes the caret.** The field
+   *  the reopened box mounts takes focus with the landed words, even though
+   *  focus was elsewhere when the notice arrived. */
+  it('focuses the reopened markdown box when a closed-box take lands', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the reopened box holds the landed words').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+  });
+
   /** **A press on another line is another box.** The take goes with the
    *  exact target it began on, not merely the row: the hover target is live
    *  while it runs, and words aimed at line 2 must not land in line 1's
