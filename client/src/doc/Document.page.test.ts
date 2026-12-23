@@ -3989,6 +3989,51 @@ describe("the block's own take", () => {
     ).toBeNull();
   });
 
+  /** **A route hand-off change does not forget a still-parked ask.** A
+   *  popstate to another doc URL reuses the component; the previous id's
+   *  review must stay while its ask is still in the seat's pending asks, so
+   *  the dock retry or a reopened viewer still names it. */
+  it('keeps the filed review when the route hand-off changes while its ask is still parked', () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-route-stays',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pendingAsks = [documentAsk('h-route-stays')];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+    noteFiledReview('h-route-stays', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-route-stays'), 'precondition: the review is on record').not.toBeNull();
+    try {
+      props.handoff = null;
+      flushSync();
+
+      expect(
+        filedReviewFor('h-route-stays'),
+        'the still-parked ask lost its filed review on a route change',
+      ).not.toBeNull();
+    } finally {
+      forgetFiledReview('h-route-stays');
+    }
+  });
+
   /** **A panel belongs to the box that opened it.** A feedback mic pressed
    *  once and its panel closed must leave no flag behind that closes an edit
    *  box's settings panel when the parked ask later resets. */

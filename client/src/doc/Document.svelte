@@ -27,7 +27,7 @@
    * one feedback box, which is also the review's description - so the agent
    * hears the reading's result and never reads a bare done as approval.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
   import { report, type Connection } from '../socket';
@@ -1457,10 +1457,23 @@
     };
   });
 
+  /** Whether the seat's pending asks still hold the document hand-off `id`.
+   *  Read untracked so a pending-asks change never re-runs an ask-tracking
+   *  effect. */
+  function docAskPending(id: string): boolean {
+    const asks = untrack(() => session.wire?.pending_asks ?? []);
+    for (const raw of asks) {
+      const ask = askFrom(raw);
+      if (ask?.kind === 'document_hand_off' && ask.request.id === id) return true;
+    }
+    return false;
+  }
+
   /** The route's hand-off id is the ask every press belongs to: another id
    *  (null included) moves the ask even before its call is parked, so an
    *  answer continuation or beat still crossing for the old one drops. A
-   *  left route also forgets the review filed under its hand-off id. */
+   *  left route forgets the review filed under its hand-off id once that ask
+   *  is no longer parked; one still in the seat's pending asks keeps it. */
   let lastRouteHandoff: string | null = null;
   $effect(() => {
     const id = handoff;
@@ -1469,7 +1482,7 @@
     if (id === lastRouteHandoff) return;
     const previous = lastRouteHandoff;
     lastRouteHandoff = id;
-    if (previous !== null) forgetFiledReview(previous);
+    if (previous !== null && !docAskPending(previous)) forgetFiledReview(previous);
   });
 
   $effect(() => {
@@ -1495,9 +1508,9 @@
         if (deckPanel) dictate.panel = false;
         deckLine = null;
         feedbackLanded = false;
-        // A refused seat read is not the ask leaving: the fresh read
-        // re-delivers the ask, so its filed review stays on record.
-        if (session.refused === null) forgetFiledReview(previous);
+        // A refused seat read is not the ask leaving, and an ask the seat
+        // still lists is not gone either: its filed review stays on record.
+        if (session.refused === null && !docAskPending(previous)) forgetFiledReview(previous);
       }
       return;
     }
