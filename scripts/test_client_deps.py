@@ -12,6 +12,7 @@ current, and a release must not bundle what the tree happens to hold.
 Stdlib only, like the unicode gate: python3 is already a check dependency.
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -121,14 +122,33 @@ class ClientDepsTest(unittest.TestCase):
     def calls(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
-    def run_deps(self, root: "Path | None" = None) -> "subprocess.CompletedProcess[str]":
+    def run_deps(
+        self, root: "Path | None" = None, timeout: "float | None" = None
+    ) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(
             [str(CLIENT_DEPS)],
             cwd=str(root or self.root),
             capture_output=True,
             text=True,
             env=self.env,
+            timeout=timeout,
         )
+
+    def install_lock_path(self, root: Path) -> Path:
+        top = subprocess.run(
+            [
+                "bash",
+                "-c",
+                "top=$(git rev-parse --show-toplevel 2>/dev/null) || "
+                'top=$PWD; printf "%s" "$top"',
+            ],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        digest = hashlib.sha256(top.encode()).hexdigest()[:12]
+        return self.cache / ".locks" / f"deps-{digest}"
 
     def write_manifest(self, root: Path, lock_text: str) -> Path:
         client = root / "client"
@@ -309,6 +329,64 @@ class ClientDepsTest(unittest.TestCase):
             "a package.json-only edit kept the stale install",
         )
         self.assertNotEqual(marker.read_text().strip(), old_key)
+
+    def test_regular_file_at_install_lock_returns_quickly(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        lock = self.install_lock_path(self.root)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("not a lock directory\n")
+        self.log.unlink(missing_ok=True)
+
+        started = time.monotonic()
+        result = self.run_deps(timeout=20)
+        elapsed = time.monotonic() - started
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(elapsed, 5.0, f"lock file polled for {elapsed:.2f}s")
+        self.assertIn("--prefix client ci", self.calls())
+        self.assertTrue(lock.is_file())
+
+    def test_stale_empty_pid_lock_is_reclaimed(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        lock = self.install_lock_path(self.root)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.mkdir()
+        old = time.time() - 60
+        os.utime(lock, (old, old))
+        self.log.unlink(missing_ok=True)
+
+        result = self.run_deps(timeout=20)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--prefix client ci", self.calls())
+        self.assertFalse(lock.exists(), "reclaimed lock was not released")
+        self.assertEqual(list(lock.parent.glob(lock.name + ".stale.*")), [])
+
+    def test_dead_owner_lock_is_reclaimed(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        lock = self.install_lock_path(self.root)
+        lock.mkdir(parents=True, exist_ok=True)
+        (lock / "pid").write_text("999999\n")
+        self.log.unlink(missing_ok=True)
+
+        result = self.run_deps(timeout=20)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--prefix client ci", self.calls())
+        self.assertFalse(lock.exists(), "reclaimed lock was not released")
+        self.assertEqual(list(lock.parent.glob(lock.name + ".stale.*")), [])
+
+    def test_unusable_cache_root_runs_npm_ci_without_locks(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        shutil.rmtree(self.cache)
+        self.cache.write_text("not a cache directory\n")
+        self.log.unlink(missing_ok=True)
+
+        result = self.run_deps(timeout=20)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--prefix client ci", self.calls())
+        self.assertTrue(self.cache.is_file())
 
 
 if __name__ == "__main__":

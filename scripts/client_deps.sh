@@ -29,13 +29,51 @@ sha256() {
   else shasum -a 256 | cut -d' ' -f1; fi
 }
 
+LOCK_GRACE_SECONDS=5
+file_mtime() {
+  local out
+  out=$(stat -c '%Y' "$1" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+  out=$(stat -f '%m' "$1" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+  return 1
+}
+
 lock_acquire() {
-  local dir="$1" i=0 owner
+  local dir="$1" i=0 owner again mtime now moved stale_name
   while ! mkdir "$dir" 2>/dev/null; do
+    if [ ! -d "$dir" ] || [ -L "$dir" ]; then return 1; fi
     owner=$(cat "$dir/pid" 2>/dev/null || true)
-    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
-      find "$dir" -depth -delete 2>/dev/null || true
-      continue
+    if [ -n "$owner" ]; then
+      if ! kill -0 "$owner" 2>/dev/null; then
+        again=$(cat "$dir/pid" 2>/dev/null || true)
+        if [ "$again" = "$owner" ]; then
+          stale_name="$dir.stale.$$"
+          if mv "$dir" "$stale_name" 2>/dev/null; then
+            moved=$(cat "$stale_name/pid" 2>/dev/null || true)
+            if [ "$moved" = "$owner" ]; then
+              find "$stale_name" -depth -delete 2>/dev/null || true
+              continue
+            fi
+            mv "$stale_name" "$dir" 2>/dev/null || true
+          fi
+        fi
+      fi
+    else
+      mtime=$(file_mtime "$dir")
+      now=$(date +%s)
+      if [ -n "$mtime" ] && [ $((now - mtime)) -ge "$LOCK_GRACE_SECONDS" ]; then
+        again=$(cat "$dir/pid" 2>/dev/null || true)
+        if [ -z "$again" ]; then
+          stale_name="$dir.stale.$$"
+          if mv "$dir" "$stale_name" 2>/dev/null; then
+            moved=$(cat "$stale_name/pid" 2>/dev/null || true)
+            if [ -z "$moved" ]; then
+              find "$stale_name" -depth -delete 2>/dev/null || true
+              continue
+            fi
+            mv "$stale_name" "$dir" 2>/dev/null || true
+          fi
+        fi
+      fi
     fi
     i=$((i + 1))
     [ "$i" -ge 600 ] && return 1
