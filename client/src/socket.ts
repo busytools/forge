@@ -1365,13 +1365,10 @@ export function connect(
       }
       case 'error':
         if (message.what === 'subscribe' || message.what === 'client_message') {
-          // **An unknown subject comes back as `client_message`**, because the
-          // server could not read the frame that named it; with no ask echoed
-          // the refused subscription is the oldest one still waiting.
-          //
-          // **`client_message` also answers a frame the server cannot read**,
-          // and with no ask echoed the oldest waiting subscribe takes it.
-          // Nothing here can tell the frames apart from the error alone.
+          // **`client_message` answers both an unknown subject and a frame
+          // the server cannot decode or does not know**; with no ask echoed
+          // the oldest waiting subscribe takes it, and nothing here can tell
+          // the cases apart from the error alone.
           //
           // **The answer is matched by the ask id the error echoes.** A
           // subscribe error without one is reported and ignored; only a
