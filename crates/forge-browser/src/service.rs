@@ -8124,7 +8124,9 @@ fn device_pixels(css: u32, scale: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::server_guards::{install_tab_new_host, text_of};
+    use super::server_guards::{
+        install_host_with_pid, install_tab_new_host, spawn_live_stub, text_of,
+    };
     use super::{
         BrowserService, Call, ChooserAnswer, ChooserFuture, ChooserLedger, DeadDriverOutcome,
         DeadHost, DeadPageOutcome, DeferredTabEvent, Driven, HostEnd, Profile, State,
@@ -12488,6 +12490,61 @@ mod tests {
         );
     }
 
+    /// **Closing a tab or ending the host forgets the remembered surfaces
+    /// through the service's own paths**: the service's close forgets the
+    /// closed tab's entry and keeps its sibling's, a host-reported close
+    /// forgets the tab it names, and ending the host clears the map.
+    #[tokio::test]
+    async fn closing_a_tab_and_ending_the_host_clear_the_remembered_surfaces() {
+        let (dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, seat.clone(), "T2", "", "about:blank").expect("the sibling tab");
+            tabs.adopt(1, seat.clone(), "T1", "", "about:blank").expect("the seat's tab");
+        }
+        {
+            let mut layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            layouts.entry(1).or_default().insert(7, (1000, 700, 1.0));
+            layouts.entry(2).or_default().insert(9, (800, 600, 1.0));
+        }
+        // A live stand-in host, so the close sends its line and the end can
+        // really stop the process.
+        let stub = dir.path().join("live-host.sh");
+        write_exec(&stub, "#!/bin/sh\nexec sleep 30\n");
+        let (pid, port) = spawn_live_stub(&stub, &profile, dir.path());
+        let (_, ring) = install_host_with_pid(&profile, dir.path(), pid, port).await;
+        profile.up.store(true, Ordering::Release);
+
+        service.call(&seat, "browser_close", json!({})).await.expect("the close answers");
+        {
+            let layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(!layouts.contains_key(&1), "closing a tab forgets its remembered surfaces");
+            assert!(layouts.contains_key(&2), "and its sibling keeps its own");
+        }
+
+        let generation = profile.host_generation.load(Ordering::Acquire);
+        profile.finish_closed_tab(2, generation).await;
+        assert!(
+            profile.layouts.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+            "a host-reported close forgets that tab's remembered surfaces",
+        );
+
+        {
+            let mut layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            layouts.entry(1).or_default().insert(7, (1000, 700, 1.0));
+            layouts.entry(2).or_default().insert(9, (800, 600, 1.0));
+        }
+        service.call(&seat, "browser_end_host", json!({})).await.expect("the host ends on request");
+        assert!(
+            profile.layouts.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+            "a dead host clears every remembered surface",
+        );
+        assert!(!crate::spawn::alive(pid), "the host process is really gone");
+        crate::osr::Ring::unlink(&ring);
+    }
+
     /// **Two orgs share nothing**: their wire ids differ (what a frame is
     /// keyed by), their cache roots differ, and one profile's frame never
     /// reaches the other's stream.
@@ -16810,7 +16867,7 @@ mod server_guards {
 
     /// A host standing on the profile with the pid the test names, so an
     /// exited process can stand in for a host that had already gone.
-    async fn install_host_with_pid(
+    pub(crate) async fn install_host_with_pid(
         profile: &Arc<Profile>,
         dir: &std::path::Path,
         pid: u32,
@@ -16881,7 +16938,7 @@ mod server_guards {
 
     /// Spawn a stand-in host that stays running, so a test can show an end
     /// really kills a child rather than taking a liveness check's word for it.
-    fn spawn_live_stub(
+    pub(crate) fn spawn_live_stub(
         exe: &std::path::Path,
         profile: &Arc<Profile>,
         dir: &std::path::Path,
