@@ -583,8 +583,11 @@
     if (held.reviewable !== true) return;
     const mark = markOrdinal;
     for (const target of htmlTargets) {
-      if (target.ordinal === mark) target.element.setAttribute('data-forge-active', '');
-      else target.element.removeAttribute('data-forge-active');
+      if (target.ordinal === mark && target.element instanceof HTMLElement) {
+        target.element.setAttribute('data-forge-active', '');
+      } else {
+        target.element.removeAttribute('data-forge-active');
+      }
     }
     const marked = htmlTargets.find((target) => target.ordinal === mark) ?? null;
     markSvgBand(htmlShadow ?? document, marked === null ? null : marked.element);

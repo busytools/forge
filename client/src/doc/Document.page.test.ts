@@ -7891,6 +7891,33 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  it('marks an SVG target without painting the SVG element box', () => {
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" id="root" data-anchor="root">' +
+        '<text x="5" y="20">Flow</text></svg>',
+      { kind: 'svg', path: SVG_PATH, wide: true },
+    );
+    const root = shadowRoot();
+    const svg = root.querySelector('svg');
+    if (svg === null) throw new Error('the SVG root did not render');
+    Object.defineProperty(svg, 'getBBox', {
+      configurable: true,
+      value: () => ({ x: 0, y: 0, width: 100, height: 40 }),
+    });
+
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+    if (door === null) throw new Error('the SVG root drew no marker');
+    door.click();
+    flushSync();
+    expect(svg.hasAttribute('data-forge-active'), 'the SVG element takes no active attribute').toBe(
+      false,
+    );
+    expect(root.querySelectorAll('[data-forge-active]'), 'no element is marked').toHaveLength(0);
+    const band = svg.firstElementChild;
+    expect(band?.localName, 'the band rect draws behind the SVG target').toBe('rect');
+    expect(band?.hasAttribute('data-forge-band'), 'the band is marked').toBe(true);
+  });
+
   it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
