@@ -1135,8 +1135,12 @@ class CheckCacheTest(unittest.TestCase):
             f"out={a_target}/debug/build/textcrate\n"
         )
         (bin_out / "bin.dat").write_bytes(b"\0" + str(a_target).encode() + b"\0")
-        os.chmod(bin_out / "bin.dat", 0o600)
+        # CMake writes some build-tree files read-only; relocation must
+        # rewrite them and restore their original mode and mtime.
+        os.chmod(text_out / "info.txt", 0o444)
+        os.chmod(bin_out / "bin.dat", 0o444)
         os.utime(bin_out / "bin.dat", (946684800, 946684800))
+        os.utime(text_out / "info.txt", (946684800, 946684800))
         old_fp_run = a_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef"
         old_fp_run.mkdir(parents=True)
         (old_fp_run / "run").write_text("stale\n")
@@ -1171,7 +1175,9 @@ class CheckCacheTest(unittest.TestCase):
             len(str(a_target)),
             "same-cache-root targets must have equal byte length",
         )
-        self.assert_ok(self.invoke("seed", cwd=tree_b, cache=cache), "seed tree B")
+        seed = self.invoke("seed", cwd=tree_b, cache=cache)
+        self.assert_ok(seed, "seed tree B")
+        self.assertEqual(seed.stderr, "", "seed printed to stderr")
         self.assertTrue((b_target / ".forge-seed-key").is_file(), "tree B not seeded")
         self.assertTrue((tmpl / ".forge-template-src").is_file())
         for meta in (
@@ -1192,6 +1198,16 @@ class CheckCacheTest(unittest.TestCase):
         info = b_target / text_rel
         self.assertTrue(info.is_file(), "text reference file missing")
         self.assertIn(str(b_target), info.read_text())
+        self.assertEqual(
+            stat.S_IMODE(info.stat().st_mode),
+            0o444,
+            "text reference mode changed",
+        )
+        self.assertEqual(
+            int(info.stat().st_mtime),
+            946684800,
+            "text reference mtime changed",
+        )
         bin_file = (
             b_target
             / "debug"
@@ -1209,7 +1225,7 @@ class CheckCacheTest(unittest.TestCase):
         )
         self.assertEqual(
             stat.S_IMODE(bin_file.stat().st_mode),
-            0o600,
+            0o444,
             "binary reference mode changed",
         )
         self.assertEqual(

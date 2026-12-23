@@ -575,14 +575,21 @@ def rewrite(rel, old):
         )
         sys.exit(2)
     st = os.stat(path)
+    mode = stat.S_IMODE(st.st_mode)
     with open(path, "rb") as f:
         data = f.read()
     updated = data.replace(old, new)
     if updated != data:
-        with open(path, "wb") as f:
-            f.write(updated)
-        os.chmod(path, stat.S_IMODE(st.st_mode))
-        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        # CMake writes some build-tree files read-only; grant owner write for
+        # the rewrite and restore the original mode and times afterwards.
+        if not mode & stat.S_IWUSR:
+            os.chmod(path, mode | stat.S_IWUSR)
+        try:
+            with open(path, "wb") as f:
+                f.write(updated)
+        finally:
+            os.chmod(path, mode)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
     with open(path, "rb") as f:
         if old in f.read():
             sys.stderr.write(
@@ -591,42 +598,51 @@ def rewrite(rel, old):
             sys.exit(2)
 
 
-src_file = os.path.join(tmpl, ".forge-template-src")
-if os.path.islink(src_file) or not os.path.isfile(src_file):
-    sys.stderr.write(
-        "check_cache: template %s has no .forge-template-src metadata\n" % tmpl
-    )
-    sys.exit(2)
-with open(src_file, "rb") as f:
-    old = f.read().rstrip(b"\n")
-if not old:
-    sys.stderr.write(
-        "check_cache: template %s has empty .forge-template-src metadata\n" % tmpl
-    )
-    sys.exit(2)
+def relocate():
+    src_file = os.path.join(tmpl, ".forge-template-src")
+    if os.path.islink(src_file) or not os.path.isfile(src_file):
+        sys.stderr.write(
+            "check_cache: template %s has no .forge-template-src metadata\n" % tmpl
+        )
+        sys.exit(2)
+    with open(src_file, "rb") as f:
+        old = f.read().rstrip(b"\n")
+    if not old:
+        sys.stderr.write(
+            "check_cache: template %s has empty .forge-template-src metadata\n" % tmpl
+        )
+        sys.exit(2)
 
-if old != new:
-    for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
-        rewrite(rel, old)
-    binrefs = os.path.join(tmpl, ".forge-template-binrefs")
-    if (
-        len(old) == len(new)
-        and not os.path.islink(binrefs)
-        and os.path.isfile(binrefs)
-    ):
-        for line in read_lines(binrefs):
-            crate, sep, rel = line.partition(b"\t")
-            if not sep or not crate or not rel:
-                sys.stderr.write(
-                    "check_cache: malformed template binary reference %r\n" % line
-                )
-                sys.exit(2)
+    if old != new:
+        for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
             rewrite(rel, old)
+        binrefs = os.path.join(tmpl, ".forge-template-binrefs")
+        if (
+            len(old) == len(new)
+            and not os.path.islink(binrefs)
+            and os.path.isfile(binrefs)
+        ):
+            for line in read_lines(binrefs):
+                crate, sep, rel = line.partition(b"\t")
+                if not sep or not crate or not rel:
+                    sys.stderr.write(
+                        "check_cache: malformed template binary reference %r\n" % line
+                    )
+                    sys.exit(2)
+                rewrite(rel, old)
 
-for name in meta:
-    path = os.path.join(target, name)
-    if os.path.lexists(path):
-        os.unlink(path)
+    for name in meta:
+        path = os.path.join(target, name)
+        if os.path.lexists(path):
+            os.unlink(path)
+
+
+try:
+    relocate()
+except Exception as exc:
+    detail = str(exc).replace("\n", " ") or exc.__class__.__name__
+    sys.stderr.write("check_cache: template relocation failed: %s\n" % detail)
+    sys.exit(2)
 PY
 }
 
