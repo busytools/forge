@@ -50,7 +50,7 @@ vi.mock('../composer/mic', () => ({
 
 import { currentRoute } from '../routes';
 import { boxed } from '../session/testing/props.svelte';
-import { clearDrafts, docScope, draftsFor, scopeForHandoff } from './comments';
+import { addDraft, clearDrafts, docScope, draftsFor, scopeForHandoff } from './comments';
 import { fakeDoc, SLOT } from './testing';
 import Document from './Document.svelte';
 import Dock from '../composer/Dock.svelte';
@@ -708,5 +708,129 @@ describe('the dock approve files the viewer drafts', () => {
       variants().filter((name) => name === 'submit_review'),
       'the landed filing is not sent again',
     ).toHaveLength(1);
+  });
+
+  it('lets a filed review stand and answers neither ask when another ask parks mid-filing', async () => {
+    const draftId = await openAndDraft('h-a', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    approveAction().click();
+    flushSync();
+
+    ask = {
+      kind: 'document_hand_off',
+      request: {
+        id: 'h-b',
+        path: PATH,
+        reviewable: true,
+        reason: 'Read the next document.',
+      },
+    };
+    props.ask = ask;
+    props.answered = false;
+    flushSync();
+
+    release();
+    await vi.waitFor(() => {
+      expect(variants(), 'the filing landed').toContain('prompt_under');
+    });
+    await vi.waitFor(() => {
+      expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
+    });
+
+    expect(
+      commands().filter((command) => 'answer_document_hand_off' in command),
+      'the stale filing answered neither ask',
+    ).toEqual([]);
+    const submit = commands().find((command) => 'submit_review' in command)?.['submit_review'] as
+      { thread_ids?: unknown[] } | undefined;
+    expect(submit?.thread_ids, 'the filing carried the draft').toEqual([draftId]);
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants(), 'the new ask answers').toContain('answer_document_hand_off');
+    });
+    expect(
+      commands().filter((command) => 'answer_document_hand_off' in command)[0]?.[
+        'answer_document_hand_off'
+      ],
+      'the new ask names no review: the filed one belongs to the old ask',
+    ).toEqual({
+      key: SLOT,
+      id: 'h-b',
+      answer: { approve: { review_id: null, note: null } },
+    });
+  });
+
+  it('resets the refused sentence and the filed review when a new document ask parks', async () => {
+    submitReply = { reject: 'the store is not open' };
+    await openAndDraft('h-r1', ROUTE_PATH, PATH);
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dock .refusal')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+
+    // Retry h-r1 successfully; its answer is refused so the card stays parked.
+    submitReply = { body: { id: 'r9', number: 4 } };
+    rejectAnswer = true;
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(answerFailed).toHaveLength(1);
+    });
+    expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
+    expect(approveAction(), 'the card is live again').toBeDefined();
+
+    // A fresh draft's filing fails, drawing a refusal over the filed review.
+    addDraft(docScope(PATH), {
+      id: 'late-draft',
+      line: 2,
+      text: 'a late note',
+      context: ['line two'],
+    });
+    submitReply = { reject: 'the second filing failed' };
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dock .refusal')?.textContent).toContain(
+        'the second filing failed',
+      );
+    });
+    clearDrafts(docScope(PATH), ['late-draft']);
+
+    ask = {
+      kind: 'document_hand_off',
+      request: {
+        id: 'h-r2',
+        path: PATH,
+        reviewable: true,
+        reason: 'Read the next document.',
+      },
+    };
+    props.ask = ask;
+    props.answered = false;
+    flushSync();
+    expect(
+      document.querySelector('.dock .refusal'),
+      'the refusal went with the old ask',
+    ).toBeNull();
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants(), 'the new ask answers').toContain('answer_document_hand_off');
+    });
+    expect(
+      commands()
+        .filter((command) => 'answer_document_hand_off' in command)
+        .at(-1)?.['answer_document_hand_off'],
+      "the new ask names no review: the old ask's filed review was reset",
+    ).toEqual({
+      key: SLOT,
+      id: 'h-r2',
+      answer: { approve: { review_id: null, note: null } },
+    });
   });
 });
