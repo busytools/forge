@@ -700,9 +700,12 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   matches no row collects in the end section.
 - **A thread with nowhere to draw**: for markdown and text, a thread whose
   recorded line is past the last line with no content match (or a top tie
-  past the last line), and for HTML and SVG an unplaced thread or draft; its
-  own section at the document's end, with the captured lines and the
-  sentence naming the line it was written at and how many this version has.
+  past the last line) draws in its own section at the document's end with
+  its captured lines and the sentence naming the line it was written at and
+  how many this version has (`line N is past this version's M lines`); for
+  HTML and SVG, an unplaced thread or draft draws in the same end section
+  with its quote and the reason in words (`text not found`, `matches N
+  places`, `no HTML anchor on this thread`).
 - **Plain text**: each source line is one comment target with its own `+`,
   wrapped to the canvas width and drawn as plain text; markup in it stays
   text.
