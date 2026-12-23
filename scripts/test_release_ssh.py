@@ -30,15 +30,16 @@ REQUIRE_MAIN = Path(__file__).resolve().parent / "require-main.sh"
 
 _GIT_OPTION_VALUE = r"(?:'[^']*'|\"[^\"]*\"|[^\s'\"])+"
 _GIT_INFORMATIONAL_OPTION = (
-    r"(?:help|version|exec-path|html-path|man-path|info-path)"
+    r"(?:help|version|html-path|man-path|info-path)\b"
+    r"|exec-path\b(?!\s*=)"
 )
 _GIT_GLOBAL_OPTION = (
     r"(?:"
     r"--(?:git-dir|work-tree|namespace|config-env|super-prefix|attr-source)"
     r"(?:=" + _GIT_OPTION_VALUE + r"|\s+" + _GIT_OPTION_VALUE + r")"
     r"|-[cC]\s*" + _GIT_OPTION_VALUE +
-    r"|--(?!" + _GIT_INFORMATIONAL_OPTION + r"\b)"
-    r"[A-Za-z][A-Za-z0-9-]*(?:=" + _GIT_OPTION_VALUE + r")?"
+    r"|--(?!" + _GIT_INFORMATIONAL_OPTION + r")"
+    r"[A-Za-z][A-Za-z0-9-]*(?:=(?:" + _GIT_OPTION_VALUE + r")?)?"
     r"|-(?![A-Za-z]*[cChv])[A-Za-z]+"
     r")"
 )
@@ -233,6 +234,8 @@ class ReleaseSshTest(unittest.TestCase):
             "git -C repo --no-pager fetch origin",
             "git --git-dir=/tmp/repo.git --work-tree /tmp/w push origin main",
             "git -p fetch origin",
+            "git --exec-path=/usr/lib/git-core fetch",
+            "git --exec-path= fetch",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(REMOTE_GIT.search(command))
@@ -244,7 +247,6 @@ class ReleaseSshTest(unittest.TestCase):
             "git --exec-path fetch",
             "git --version clone",
             "git -v clone",
-            "git --exec-path=/usr/lib/git-core fetch",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(REMOTE_GIT.search(command))
