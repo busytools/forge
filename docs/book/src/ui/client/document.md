@@ -61,7 +61,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus; its composer and open comment cards start at the block text start (the block's content edge), while a collapsed resolved marker (`.rv-marker`) has no inset rule and starts at the content left at 760px and below | the answer's `threads` and the page's own drafts                                                                             |
 | An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the floating composer under its anchor, the 340px comments rail (only when comments exist) or the bottom comments sheet at narrow, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets with the same comment chrome, a marked SVG target drawing its band as a rounded `data-forge-band` rect behind it; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
-| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); one mark at a time (a hovered comment card beats block or focus hover, which beats the selected target) draws one instant soft neutral band (`data-forge-active`: the `--doc-s2` tint, `--doc-s3` over `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`, `d-code` and `details`, a table row or cell taking the tint without the outer 4px shadow, and on SVG a rounded `data-forge-band` rect behind the target) and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
+| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); one mark at a time (a hovered comment card beats block or focus hover, which beats the selected target) draws one instant soft neutral band (`data-forge-active`: the `--doc-s2` tint, `--doc-s3` on a target that is one of, or nested inside one of, `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`, `d-code` and `details`, a table row or cell taking the tint without the outer 4px shadow, and on SVG a rounded `data-forge-band` rect behind the target) and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target carries the mark, with no fade or transition, and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
 | The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows; opening, cancelling, switching or growing the composer inserts no spacer and changes no block position, while writing a comment that places the first card at the wide layout adds the 340px comments rail once, narrowing the main column; once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
@@ -280,13 +280,15 @@ document's tokens - `--doc-text` to `--text`, `--doc-muted` to `--muted`,
 `--violet`. It starts from `all: initial` and sets the base type,
 `overflow-wrap: anywhere`, `max-width: 100%` on `svg`, `img`, `pre` and
 `table`, and the `[data-forge-active]` band: a `--doc-s2` background and a
-4px `box-shadow` (a `--doc-s3` tint over the `d-tldr`, `d-callout`,
-`d-kpi`, `d-step`, `d-figure`, `d-code` and `details` surfaces, the shadow
+4px `box-shadow` (a `--doc-s3` tint on a target that is one of, or nested
+inside one of, the `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`,
+`d-code` and `details` surfaces, the shadow
 dropped on `tr`, `td` and `th`), with an SVG `rect[data-forge-band]` filled
 from the same doc tokens. The viewer also writes the band as an inline
 `!important` declaration on the marked HTML target, so an author stylesheet
-cannot hide it. The design style follows, then author CSS, so the author's
-equal-specificity rules win. Every style is a `<style>` element built in the
+cannot hide it. The design style follows, then author CSS, which wins
+everywhere the viewer does not write an `!important` declaration (the band
+is inline `!important`, so an author rule cannot hide it). Every style is a `<style>` element built in the
 client, so any CSP over this page must allow `style-src 'unsafe-inline'` for
 it.
 
@@ -393,8 +395,9 @@ column reserves the marker gutter (38px, 48px on a coarse pointer, 56px below
 at a time: a hovered comment card beats block or focus hover, which beats the
 selected target (the composer's target or a card press). The mark is a soft
 neutral band inside the shadow root (`data-forge-active`) - the `--doc-s2`
-tint and a 4px box-shadow, `--doc-s3` over the `d-tldr`, `d-callout`,
-`d-kpi`, `d-step`, `d-figure`, `d-code` and `details` surfaces, a table row
+tint and a 4px box-shadow, `--doc-s3` on a target that is one of, or nested
+inside one of, the `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`,
+`d-code` and `details` surfaces, a table row
 or cell taking the tint without the outer shadow - written as an inline
 `!important` declaration so an author stylesheet cannot remove it, with the
 app style carrying the same base band rules. On SVG the band is a rounded
