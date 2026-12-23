@@ -2100,6 +2100,94 @@ describe('the reviewable document', () => {
     expect(document.activeElement, 'focus stays on the block outside the composer').toBe(outside);
   });
 
+  /** **A row move whose old row key disappears keeps the caret in the box.**
+   *  The old field unmounts with its row, and the field that mounts on the
+   *  row the composer moved to takes the caret the old one held. */
+  it('keeps the caret in the markdown composer when a revision removes its old row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nother\n\nline two'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraph blocks');
+    last.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer drew its field on the moved row').not.toBeNull();
+    expect(moved, 'the field was replaced with the moved row').not.toBe(box);
+    expect(document.activeElement, 'the caret follows into the moved textarea').toBe(moved);
+    expect(
+      [...document.querySelectorAll<HTMLElement>('.doc-block')]
+        .at(-1)
+        ?.classList.contains('target'),
+      'the composer moved to the row holding the taken line text',
+    ).toBe(true);
+  });
+
+  /** **A refused reread returns the caret to the remounted field.** The field
+   *  unmounts with the rows; when the landed read draws them again, the new
+   *  field takes the caret the old one held. */
+  it('returns the caret to the markdown composer field after a refused reread', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the refusal unmounts the field').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const restored = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(restored, 'the composer redrew its field').not.toBeNull();
+    expect(restored, 'on a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the caret returns to the remounted textarea').toBe(restored);
+    expect(blockTarget('line two').classList.contains('target')).toBe(true);
+  });
+
   /**
    * **The comment words render as the chat does.** A comment is markdown
    * wherever it is read: the review page's turns go through the chat's own
@@ -5902,6 +5990,49 @@ describe("the block's own take", () => {
       document.activeElement,
       'the later field does not take a caret nobody left in it',
     ).not.toBe(document.querySelector('.doc-compose textarea'));
+  });
+
+  /** **The deliberate open's caret request is spent once.** After the open
+   *  focused its field and the reader moved focus outside, a later remount
+   *  does not steal focus back into the textarea. */
+  it('does not steal focus into a remounted markdown composer after a deliberate open', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (field === null) throw new Error('the composer did not open');
+    expect(document.activeElement, 'precondition: the deliberate open focused the field').toBe(
+      field,
+    );
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    await startComposerTake();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-compose textarea'),
+          'the field remounts once the take ends',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.activeElement,
+      'the spent open request does not refocus the remounted field',
+    ).toBe(outside);
   });
 
   /** **A row inserted at the taken line's number does not capture a landing.**

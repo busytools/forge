@@ -244,11 +244,28 @@
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
   /** Whether a composer's field must take the caret when it next draws: set
-   *  on a deliberate open or target switch, on a landed take's reopen or
-   *  replacement, and on an in-flow markdown/text row move only when the
-   *  caret was in the composer's field; a revision's HTML re-resolution
-   *  never sets it. */
+   *  on a deliberate open or target switch and on a landed take's reopen or
+   *  replacement; a revision's HTML re-resolution never sets it. An in-flow
+   *  markdown/text row move carries the caret through `composerFieldFocused`
+   *  instead. */
   let focusComposerPending = $state(false);
+  /** Whether the caret was last in an in-flow markdown/text composer's field.
+   *  Plain, not reactive: a field mount reads it once, and the focus listener
+   *  writes it on every focus change. */
+  let composerFieldFocused = false;
+  $effect(() => {
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target === document.body || target === document.documentElement) return;
+      composerFieldFocused =
+        target instanceof HTMLTextAreaElement &&
+        target.closest('.doc-compose') !== null &&
+        target.closest('.doc-html-compose') === null;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  });
   /** The element the HTML composer was opened from, refocused on cancel. */
   let composerTrigger: HTMLElement | null = null;
   /** The margin track's open state, toggled by the bar's comment count. */
@@ -647,6 +664,7 @@
       selectedOrdinal = null;
       revealPending = false;
       focusComposerPending = false;
+      composerFieldFocused = false;
       // Only the composer's own settings panel went with the box; an edit box's
       // panel is still its box's.
       if (!pressedEdit && !pressedFeedback) dictate.panel = false;
@@ -661,13 +679,7 @@
       typeof takeIn === 'number' ? findTakeRow(takeLine ?? takeIn, takeLineText) : null;
     const bound = takeRow !== null && takeRow.line === row.line && takeTarget === at.target;
     if (at.row !== row.line || at.line !== row.line) {
-      const active = document.activeElement;
-      // The caret is in a composer's field, not on one of its controls or a
-      // take card, so no request lingers when the remount draws no field.
-      const hadCaret =
-        active instanceof HTMLTextAreaElement && active.closest('.doc-compose') !== null;
       composing = { row: row.line, line: row.line, target: at.target };
-      focusComposerPending = hadCaret;
     }
     if (bound) {
       if (takeIn !== row.line) takeIn = row.line;
@@ -1416,6 +1428,7 @@
     selectedOrdinal = null;
     revealPending = false;
     focusComposerPending = false;
+    composerFieldFocused = false;
     panelOpen = false;
     panelOrdinal = null;
     panelClosing = false;
@@ -2082,6 +2095,7 @@
     // A deliberate open takes the caret when the field mounts; toggling the
     // box closed leaves nothing pending.
     focusComposerPending = !same;
+    composerFieldFocused = false;
     // The panel was opened off the box that is going; it goes with it.
     dictate.panel = false;
   }
@@ -2095,6 +2109,7 @@
     composingHtml = null;
     composingAnchor = null;
     focusComposerPending = false;
+    composerFieldFocused = false;
     commentText = '';
     dictate.panel = false;
     selectedOrdinal = null;
@@ -2644,6 +2659,7 @@
    *  trigger (the panel's opener handles the return). */
   function dropPanel(): void {
     focusComposerPending = false;
+    composerFieldFocused = false;
     if (composing !== null) {
       composing = null;
       composingLineText = null;
@@ -2719,6 +2735,7 @@
     composingHtml = null;
     composingAnchor = null;
     focusComposerPending = false;
+    composerFieldFocused = false;
     commentText = '';
     // Only the composer's own settings panel went with the box; an edit box's
     // panel is still its box's.
@@ -3202,10 +3219,12 @@
             // preventScroll keeps the sheet's own scroll position and no
             // reveal scroll runs. The in-flow markdown/text field takes the
             // caret only when a pending request asks for it - a deliberate
-            // open, a landing's reopen, or a row move that had the caret -
-            // so a revision's remount does not steal focus from outside.
+            // open or a landing's reopen - or when the reader's caret was in
+            // the field before a remount (a row move, or a reading gap or
+            // refusal), so a revision's remount does not steal focus from
+            // outside.
             if (overlay) el.focus({ preventScroll: true });
-            else if (focusComposerPending) {
+            else if (focusComposerPending || composerFieldFocused) {
               focusComposerPending = false;
               el.focus();
             }
