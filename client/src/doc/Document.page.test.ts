@@ -11409,8 +11409,8 @@ describe('the HTML and SVG document viewer', () => {
   /** **A route change during a refused seat read drops the held id.** The
    *  route moves off the parked ask while the seat's read is refused and
    *  names the old id again before any readable read lands: no deck hold
-   *  revives, so the typed bottom-box note survives the refused read and a
-   *  document change drops it. */
+   *  revives, so a note typed while the seat read is refused survives the
+   *  same-path document read and a document change drops it. */
   it('does not hold a hand-off ask after the route moves during a refused read', () => {
     addDraft(docScope(PATH), {
       id: 'd-refused-route-a',
@@ -11498,7 +11498,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
-      'the refused read did not wipe the document bottom-box note',
+      'the same-path document read during the refused seat read kept the note',
     ).toBe('note from A');
 
     props.path = HTML_PATH;
