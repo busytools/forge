@@ -1112,6 +1112,9 @@
     if (takeIn === 'feedback') {
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
+      // The landing is the take's end: nothing is left on its way back, so
+      // the box's binding clears with it.
+      takeIn = null;
       return;
     }
     // The words were submitted: a box closed or moved between the release
@@ -1174,8 +1177,9 @@
     }
     if (edit.thread !== null || edit.draftId !== null) return 'edit';
     if (composing !== null) return 'composing';
-    // A take already running keeps its box, so the key's release can end it.
-    if (takeIn !== null) {
+    // A take already running keeps its box, so the key's release can end it -
+    // a feedback binding only while its box is still drawn.
+    if (takeIn !== null && (takeIn !== 'feedback' || feedbackBox)) {
       return takeIn === 'feedback' ? 'feedback' : takeIn === 'edit' ? 'edit' : 'composing';
     }
     if (feedbackBox) return 'feedback';
@@ -1259,6 +1263,8 @@
         event.stopPropagation();
         landing.drop();
         dictate.act('cancel');
+        // The abandoned take has nothing landing, so its binding goes.
+        if (takeIn === 'feedback') takeIn = null;
         return;
       }
       if (dictate.panel) {
@@ -1414,6 +1420,9 @@
     if (!feedbackHome) return;
     return () => {
       cancelFeedbackTake();
+      // A cancelled take leaves nothing to land, so its binding goes with the
+      // box; a submitted take keeps it for the landing that clears it.
+      if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
       if (pressedFeedback) {
         pressedFeedback = false;
         dictate.panel = false;
@@ -3276,6 +3285,7 @@
       onabandon={() => {
         landing.drop();
         dictate.act('cancel');
+        if (takeIn === 'feedback') takeIn = null;
       }}
       ondismiss={() => {
         deckLine = null;
@@ -3320,6 +3330,7 @@
               oncancel={() => {
                 landing.drop();
                 dictate.act('cancel');
+                if (takeIn === 'feedback') takeIn = null;
               }}
               spread
               silent={rowSilent}

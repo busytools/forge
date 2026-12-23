@@ -116,7 +116,7 @@ import { currentRoute } from '../routes';
 import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
 import { boxed } from '../session/testing/props.svelte';
-import { addDraft, clearDrafts, docScope, draftsFor } from './comments';
+import { addDraft, clearDrafts, docScope, draftsFor, forgetFiledReview } from './comments';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
@@ -152,6 +152,10 @@ afterEach(async () => {
   document.body.innerHTML = '';
   pendingAsks = [];
   vi.restoreAllMocks();
+  // The filed-review map is page-wide by design and ask ids are unique in
+  // production; tests reuse these ids, so each case starts from none.
+  forgetFiledReview('h-1');
+  forgetFiledReview('h-2');
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
   for (const scopePath of [PATH, HTML_PATH, SVG_PATH]) {
@@ -3792,6 +3796,73 @@ describe("the block's own take", () => {
     expect(feedback?.value, 'the words land in the deep-link box').toBe(
       'the second line reads well',
     );
+  });
+
+  /** **A landed take leaves no binding behind once its box is gone.** Hold
+   *  push-to-talk after the last draft is deleted and nothing hidden starts. */
+  it('starts no hidden take from the push-to-talk key after a feedback take landed and its box left', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          (page.sent as Record<string, unknown>[]).some((command) => {
+            const stop = command['dictate_stop'] as { submit?: boolean } | undefined;
+            return stop?.submit === true;
+          }),
+          'the take was submitted',
+        ).toBe(true);
+      },
+      { timeout: 2000 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    deleteTheDraft();
+    expect(
+      document.querySelector('.doc-bottom .mic'),
+      'the box left with the last draft',
+    ).toBeNull();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'no hidden take was started from the push-to-talk key',
+    ).toBe(false);
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card appears').toBeNull();
+    expect(document.querySelector('.doc-bottom .pop'), 'no panel appears').toBeNull();
   });
 
   it('opens and closes the deep-link dictation panel on a held mic', () => {
