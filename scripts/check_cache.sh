@@ -138,6 +138,7 @@ template_key() {
   (
     cd "$top" || exit 1
     for f in rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml .config/nextest.toml \
+             .cargo/config.toml \
              client/src-tauri/Cargo.toml client/src-tauri/Cargo.lock; do
       if [ -f "$f" ]; then printf '%s\n' "$f"; sha256_stdin < "$f"; else printf '%s absent\n' "$f"; fi
     done
@@ -161,6 +162,41 @@ worktree_hash() {
   local top
   top=$(repo_top) || return 1
   printf '%s' "$top" | sha256_stdin | cut -c1-12
+}
+
+# Every existing cargo profile directory under the target, including the
+# cross-compile layout `<target>/<triple>/{debug,release}`.
+profile_roots() {
+  local target="$1" d p
+  for p in debug release; do
+    [ -d "$target/$p" ] && printf '%s\n' "$target/$p"
+  done
+  for d in "$target"/*/; do
+    [ -d "$d" ] || continue
+    d="${d%/}"
+    case "$(basename "$d")" in
+      debug|release|doc) continue ;;
+    esac
+    for p in debug release; do
+      [ -d "$d/$p" ] && printf '%s\n' "$d/$p"
+    done
+  done
+  return 0
+}
+
+# Every existing rustdoc output root, including a per-triple one.
+doc_roots() {
+  local target="$1" d
+  [ -d "$target/doc" ] && printf '%s\n' "$target/doc"
+  for d in "$target"/*/; do
+    [ -d "$d" ] || continue
+    d="${d%/}"
+    case "$(basename "$d")" in
+      debug|release|doc) continue ;;
+    esac
+    [ -d "$d/doc" ] && printf '%s\n' "$d/doc"
+  done
+  return 0
 }
 
 # The default target dir: a short path under the cache root, because a long
@@ -256,7 +292,7 @@ write_meta() {
 # the worktree's tree whatever its mtime. Registry crates and their
 # build-script output stay.
 clean_strip() {
-  local target="$1" top="$2" names name raw us prof d pat
+  local target="$1" top="$2" names name raw us prof d dd pat roots docs
   names=$(
     {
       ( cd "$top" && cargo metadata --format-version 1 --locked 2>/dev/null ) || true
@@ -284,39 +320,46 @@ print("\n".join(sorted(names)))
 '
   )
   [ -n "$names" ] || return 1
+  roots=$(profile_roots "$target")
+  docs=$(doc_roots "$target")
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     raw="$name"
     us=$(printf '%s' "$name" | tr '-' '_')
-    for prof in debug release aarch64-linux-android/debug; do
-      for d in "$target/$prof/build/$raw" "$target/$prof/build/$us"; do
+    while IFS= read -r prof; do
+      [ -n "$prof" ] || continue
+      for d in "$prof/build/$raw" "$prof/build/$us"; do
         [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
       done
-      for d in "$target/$prof/incremental/$raw"-* "$target/$prof/incremental/$us"-*; do
+      for d in "$prof/incremental/$raw"-* "$prof/incremental/$us"-*; do
         [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
       done
-      for d in "$target/$prof/deps/$raw"-* "$target/$prof/deps/$us"-* \
-               "$target/$prof/deps/lib$raw"-* "$target/$prof/deps/lib$us"-*; do
+      for d in "$prof/deps/$raw"-* "$prof/deps/$us"-* \
+               "$prof/deps/lib$raw"-* "$prof/deps/lib$us"-*; do
         [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
       done
-      for d in "$target/$prof/.fingerprint/$raw"-* "$target/$prof/.fingerprint/$us"-*; do
+      for d in "$prof/.fingerprint/$raw"-* "$prof/.fingerprint/$us"-*; do
         [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
       done
-    done
-    for d in "$target/doc/$raw" "$target/doc/$us"; do
-      [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-    done
+    done <<< "$roots"
+    while IFS= read -r dd; do
+      [ -n "$dd" ] || continue
+      for d in "$dd/$raw" "$dd/$us"; do
+        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+      done
+    done <<< "$docs"
   done <<EOF
 $names
 EOF
-  for prof in debug release aarch64-linux-android/debug; do
+  while IFS= read -r prof; do
+    [ -n "$prof" ] || continue
     for pat in incremental examples transcribe-libs forge forge-browser forge-protocol-client forge-fold-cost; do
-      [ -e "$target/$prof/$pat" ] && find "$target/$prof/$pat" -depth -delete 2>/dev/null
+      [ -e "$prof/$pat" ] && find "$prof/$pat" -depth -delete 2>/dev/null
     done
     for pat in forge.d forge-browser.d forge-protocol-client.d; do
-      [ -e "$target/$prof/$pat" ] && rm -f "$target/$prof/$pat"
+      [ -e "$prof/$pat" ] && rm -f "$prof/$pat"
     done
-  done
+  done <<< "$roots"
   return 0
 }
 
@@ -365,7 +408,7 @@ seed() {
 # and then stripped, so the template never holds path-package units; the live
 # target is untouched. The first promoter wins.
 promote() {
-  local target="${1:-}" ws k top root lock tmp tmpl
+  local target="${1:-}" ws k top root lock tmp tmpl prof any_build
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
   ws=$(ws_of "${2:-}")
   top=$(repo_top) || return 0
@@ -376,10 +419,12 @@ promote() {
   ensure_root >/dev/null 2>&1 || return 0
   tmpl="$root/t/$k"
   [ -e "$tmpl" ] || [ -L "$tmpl" ] && return 0
-  if [ ! -d "$target/debug/build" ] && [ ! -d "$target/release/build" ] &&
-     [ ! -d "$target/aarch64-linux-android/debug/build" ]; then
-    return 0
-  fi
+  any_build=0
+  while IFS= read -r prof; do
+    [ -n "$prof" ] || continue
+    [ -d "$prof/build" ] && any_build=1
+  done <<< "$(profile_roots "$target")"
+  [ "$any_build" -eq 1 ] || return 0
   mkdir -p "$root/t" || return 0
   lock="$root/t/.lock.$k"
   lock_acquire "$lock" || return 0

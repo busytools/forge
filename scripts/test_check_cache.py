@@ -898,6 +898,79 @@ class CheckCacheTest(unittest.TestCase):
             stat.S_IMODE(marker.stat().st_mode) & 0o077, 0, "marker is group/other accessible"
         )
 
+    def host_triple(self) -> str:
+        out = subprocess.run(
+            ["rustc", "-vV"], env=self.make_env(), capture_output=True, text=True
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        for line in out.stdout.splitlines():
+            if line.startswith("host: "):
+                return line.split(": ", 1)[1].strip()
+        self.fail("rustc -vV printed no host triple")
+
+    def test_10_build_target_triple_profiles_and_cargo_config(self) -> None:
+        host = self.host_triple()
+        triple_target = self.scratch / "triple-target"
+        env = self.make_env(
+            extra={
+                "CARGO_TARGET_DIR": str(triple_target),
+                "CARGO_BUILD_TARGET": host,
+            }
+        )
+        build = subprocess.run(
+            ["cargo", "build"],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assert_ok(build, "cargo build with CARGO_BUILD_TARGET")
+        triple_prof = triple_target / host / "debug"
+        self.assertTrue(triple_prof.is_dir(), f"triple profile dir missing: {triple_prof}")
+        strip = self.invoke("clean-strip", str(triple_target), str(self.root), env=env)
+        self.assert_ok(strip, "clean-strip triple target")
+        bad = re.compile(r"^(lib)?(a|b)[-._]")
+        for rel in ("build", "deps", ".fingerprint", "incremental"):
+            directory = triple_prof / rel
+            if not directory.exists():
+                continue
+            for entry in directory.rglob("*"):
+                self.assertIsNone(
+                    bad.match(entry.name),
+                    f"triple clean-strip kept {entry.relative_to(triple_target)}",
+                )
+
+        base = self.key()
+        config = self.root / ".cargo" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text("[build]\nrustc-wrapper = \"\"\n")
+        try:
+            self.assertNotEqual(
+                self.key(), base, ".cargo/config.toml does not change the key"
+            )
+        finally:
+            config.unlink()
+            config.parent.rmdir()
+        self.assertEqual(self.key(), base, "restoring .cargo/config.toml changed the key")
+
+        if sys.platform == "darwin":
+            cache = self.scratch / "cache-triple"
+            triple_env = self.make_env(
+                cache=cache, extra={"CARGO_BUILD_TARGET": host}
+            )
+            build = self.shell_run(
+                self.root, cache, "cargo", "build", extra={"CARGO_BUILD_TARGET": host}
+            )
+            self.assert_ok(build, "build with CARGO_BUILD_TARGET through shell-env")
+            key = self.key(cwd=self.root, cache=cache, env=triple_env)
+            self.assert_ok(
+                self.invoke("promote", env=triple_env), "promote triple target"
+            )
+            self.assertTrue(
+                (cache / "t" / key).is_dir(),
+                "a build under <triple>/debug was not promoted",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
