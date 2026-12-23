@@ -2159,8 +2159,8 @@
     }
     askGeneration += 1;
     cancelBeat();
-    // The deck's own take's line goes with its ask; a composer's or an edit
-    // box's line is not the deck's to clear.
+    // A feedback take's line goes with its ask; a composer's or an edit box's
+    // line is not the deck's to clear.
     const deckTake = takeIn === 'feedback';
     cancelFeedbackTake();
     // A submitted feedback take outlives the reset only for the ask it was
