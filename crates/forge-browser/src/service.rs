@@ -3957,6 +3957,7 @@ impl BrowserService {
         if let Err(why) = input.send(resize).and_then(|()| input.send(line)) {
             *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) = None;
             restore_tab_surface(&profile, &input, tab);
+            restore_profile_ring(&profile).await;
             return Err(format!(
                 "the browser for '{}' is not taking a recording: {why}",
                 profile.key
@@ -3977,6 +3978,7 @@ impl BrowserService {
             Some(state) => {
                 *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 restore_tab_surface(&profile, &input, tab);
+                restore_profile_ring(&profile).await;
                 Err(state.error.unwrap_or_else(|| "the recording writer did not start".to_owned()))
             }
             // The host never answered; a writer that did open is recording,
@@ -4020,7 +4022,13 @@ impl BrowserService {
             None
         };
         profile.recorded.send_replace(None);
+        // **The take's end is one step with the restore**: the surface a role
+        // change or resize stored during the take is put back on the tab and
+        // asked of the ring together.
+        let serial = profile.resize.lock().await;
         restore_tab_surface(&profile, &input, tab);
+        restore_profile_ring(&profile).await;
+        drop(serial);
         if delivered.is_err() {
             return Err(format!("the browser for '{}' is not taking a stop", profile.key));
         }
@@ -4871,6 +4879,19 @@ async fn recording_answer(
         }
     };
     tokio::time::timeout(bound, wait).await.ok().flatten()
+}
+
+/// Put the profile's window on its stored surface, whether or not the surface
+/// changed since the ring last heard of it. **A take ends through here**:
+/// while it ran, a role change or a size report stored the owner's surface
+/// without moving the ring, so the ring is asked again alongside the tab's
+/// own restore.
+async fn restore_profile_ring(profile: &Arc<Profile>) {
+    let (width, height, scale) = *profile.surface.lock().unwrap_or_else(PoisonError::into_inner);
+    let state = profile.state.lock().await;
+    if let Some(host) = state.host.as_ref() {
+        host.ring.request(width, height, scale);
+    }
 }
 
 /// Put the controller's last requested view back after a take.
@@ -11978,6 +11999,15 @@ mod tests {
             *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
             (2000, 1400, 2.0),
             "the owner's surface is stored for the take's restore",
+        );
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        // End of take: the ring must be asked for the owner's stored surface
+        // even though the surface already equals that size.
+        super::restore_profile_ring(&profile).await;
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 1),
+            "a take's end asks the ring for the owner's stored surface",
         );
         crate::osr::Ring::unlink(&ring_name);
     }
