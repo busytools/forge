@@ -808,8 +808,13 @@
    *  nearest scroll runs after the measure pass has written its box and the
    *  composer node is bound, never against a stale top. */
   $effect(() => {
+    // Both reactive dependencies are read before the guard so the effect
+    // keeps subscribing to them: a re-measure while revealPending is false
+    // would otherwise drop composerBox and a later target switch would never
+    // reveal.
     const node = composerEl;
-    if (node === null || !revealPending || composerBox === null) return;
+    const box = composerBox;
+    if (node === null || !revealPending || box === null) return;
     revealPending = false;
     if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
   });

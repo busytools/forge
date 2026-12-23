@@ -9510,6 +9510,79 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(document.querySelector('.doc-html-overlay > .doc-html-compose textarea'));
   });
 
+  it('reveals the composer again when a target switch follows a re-measure', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    mountHtml(SAMPLE_HTML, { wide: true });
+    for (const callback of frames.splice(0)) callback(0);
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const root = shadowRoot();
+    const h1 = root.querySelector<HTMLElement>('h1');
+    const p = root.querySelector<HTMLElement>('p');
+    const first = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    const second = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (
+      body === null ||
+      main === null ||
+      h1 === null ||
+      p === null ||
+      first === null ||
+      second === null
+    ) {
+      throw new Error('no body, main, targets or markers');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(h1, domRect(100, 38, 300, 20));
+    stubRect(p, domRect(400, 38, 300, 20));
+
+    const scrolled: { element: Element; options: unknown; top: string }[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: function (this: Element, options?: ScrollIntoViewOptions): void {
+        scrolled.push({
+          element: this,
+          options,
+          top: this instanceof HTMLElement ? this.style.top : '',
+        });
+      },
+    });
+    try {
+      first.click();
+      flushSync();
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+      expect(compose?.style.top, 'placed from the first target').toBe('128px');
+      expect(scrolled, 'one nearest reveal scroll runs on the placed composer').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '128px' },
+      ]);
+
+      // A re-measure with no target change updates the composer box while the
+      // reveal is spent; the switch must still reveal at its new top.
+      scrolled.length = 0;
+      window.dispatchEvent(new Event('resize'));
+      for (const callback of frames.splice(0)) callback(0);
+      flushSync();
+      second.click();
+      flushSync();
+      expect(compose?.style.top, 'the switch positions from the new target').toBe('428px');
+      expect(scrolled, 'the switch reveals the composer once at its new top').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '428px' },
+      ]);
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('ignores a held key on the document comment count', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
