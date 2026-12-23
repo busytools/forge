@@ -59,9 +59,11 @@
 //! to message its orchestrator rather than sit idle - a waiting state is
 //! never a resting state. A thread holding a user ask inside its waiting
 //! period is not nudged for the period alone; a forgotten acknowledgement
-//! with no active snooze nudges it, while a parked ask is skipped until its
-//! due passes and an active snooze quiets it until the snooze lapses or its
-//! due passes, whichever comes first; once the period
+//! with no active snooze nudges it (except a policy-settled class, which is
+//! not reached unless its due default initiated the direct ask), while a
+//! parked ask is skipped until its due passes and an active snooze quiets it
+//! until the snooze lapses or its due passes, whichever comes first; once
+//! the period
 //! passes unanswered (parked or not, snoozed or not) with a default that
 //! initiates the direct ask (`escalate` or `reask`), it is nudged to put the
 //! question to the user directly with `AskUserQuestion`, record the answer on
@@ -830,9 +832,10 @@ impl Workspace {
     /// parked look stays skipped always; a thread holding an ask inside its
     /// waiting period is not nudged for the period alone (a forgotten
     /// acknowledgement with no active snooze nudges it); a parked ask is
-    /// skipped until its `due` passes; a snoozed ask is quiet until its `due`
-    /// passes, and a settled class gets no reach-out except on the pass its
-    /// due default initiated the direct ask. `initiated` names the asks whose
+    /// skipped until its `due` passes; a snoozed ask is quiet until the snooze
+    /// lapses or its `due` passes, whichever comes first, and a settled class
+    /// gets no reach-out except on the pass its due default initiated the
+    /// direct ask. `initiated` names the asks whose
     /// due default initiated a direct ask on this pass, so a re-armed
     /// deadline still counts as past its period for the pass; a look's default
     /// never joins it.

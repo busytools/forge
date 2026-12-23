@@ -1592,8 +1592,8 @@ impl Tool for Wait {
          not parked (`parked: true`, its recorded deferral) and the person has not snoozed \
          (`snooze`, their own deferral until it passes) carries its recommendation in one word \
          in `detail` when one exists. When the drive names an acknowledgement as forgotten, \
-         the direct ask is owed the same way: the holding seat puts the question to the user \
-         directly, the holding thread records the \
+         for an ask the direct ask is owed the same way: the holding seat puts the question \
+         to the user directly, the holding thread records the \
          answer on the row itself with `tasks__answer` and messages its orchestrator the \
          outcome, while the orchestrator asks and records the asks on rows it holds \
          (`tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
@@ -2218,9 +2218,10 @@ impl Tool for Raise {
          sweep - at session start, on a drive nudge, and on demand - is this verb on each \
          unparked, unsnoozed user wait while its waiting period runs, never a report line \
          alone. Once a user wait's waiting period has passed (its `due` has run, parked or \
-         not, snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
-         and `reask` initiate the direct ask, and `expire` ends the row canceled; when the \
-         drive names an acknowledgement as forgotten, the direct ask is owed the same way. \
+         not, snoozed or not) and the ask is still unanswered, its default runs: for an \
+         ask, `escalate` and `reask` initiate the direct ask, and `expire` ends the row \
+         canceled; when the drive names an acknowledgement as forgotten, for an ask the \
+         direct ask is owed the same way. \
          The seat holding the row puts the question to the user directly with \
          `AskUserQuestion` (the row's question and its options) and records the answer on the \
          row - the orchestrator when it \
@@ -3983,9 +3984,10 @@ mod tests {
             "never a report line alone",
             "AskUserQuestion",
             "Once a user wait's waiting period has passed (its `due` has run, parked or not, \
-             snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
-             and `reask` initiate the direct ask, and `expire` ends the row canceled; when the \
-             drive names an acknowledgement as forgotten, the direct ask is owed the same way",
+             snoozed or not) and the ask is still unanswered, its default runs: for an ask, \
+             `escalate` and `reask` initiate the direct ask, and `expire` ends the row \
+             canceled; when the drive names an acknowledgement as forgotten, for an ask the \
+             direct ask is owed the same way",
             "parked or its snooze is still active",
             "(the row's question and its options)",
             "the orchestrator holding a look puts it to the user directly with `AskUserQuestion` \
@@ -4027,8 +4029,8 @@ mod tests {
              unanswered - parked or unparked, snoozed or not - its default runs: `escalate` \
              and `reask` initiate the direct ask, and `expire` ends the row canceled",
             "the orchestrator records nothing for a row a thread holds",
-            "When the drive names an acknowledgement as forgotten, the direct ask is owed the \
-             same way",
+            "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
+             is owed the same way",
             "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
@@ -6487,8 +6489,8 @@ mod tests {
              passes) carries its recommendation in one word in `detail` when one exists",
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
-            "When the drive names an acknowledgement as forgotten, the direct ask is owed the \
-             same way",
+            "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
+             is owed the same way",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
