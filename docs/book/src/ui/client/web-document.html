@@ -91,11 +91,6 @@
         border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
         font: inherit; font-size: 13.5px; }
       .hf-field.typed { color: var(--text); }
-      .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
-        background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
-        flex: none; }
-      .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
-        stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
       .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
         flex-wrap: wrap; }
       .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
@@ -377,7 +372,6 @@
       .phone .hf-acts-row { margin-left: 0; width: 100%; }
       .phone .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
       .phone .hf-bar .hf-btn { flex: none; }
-      .phone .hf-mic { width: 44px; height: 44px; }
       .doc-inline-flow { margin: 8px 0 16px; display: flex; flex-direction: column; gap: 8px; }
       .doc-inline-flow .doc-note { margin: 0; }
       .state { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
@@ -484,7 +478,7 @@
             <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
             <div class="hf-row">
               <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
               <div class="hf-acts-row">
                 <span class="hf-btn p">Approve</span>
                 <span class="hf-btn">send feedback</span>
@@ -707,7 +701,7 @@
             <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
             <div class="hf-row">
               <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
               <span class="hf-acts-row">
                 <span class="hf-btn p">Approve</span>
                 <span class="hf-btn">send feedback</span>
@@ -843,7 +837,7 @@
             <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
             <div class="hf-row">
               <textarea class="hf-field typed" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea>
-              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+              <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
               <span class="hf-acts-row">
                 <span class="hf-btn p">Approve</span>
                 <span class="hf-btn">send feedback</span>
@@ -881,7 +875,7 @@
               <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
               <div class="hf-row">
                 <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
                 <span class="hf-acts-row"><span class="hf-btn p">Approve</span><span class="hf-btn">send feedback</span><span class="hf-btn d">Not now</span></span>
               </div>
               <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
@@ -903,7 +897,7 @@
               <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
               <div class="hf-row">
                 <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
                 <span class="hf-acts-row"><span class="hf-btn p">Approve</span><span class="hf-btn">send feedback</span><span class="hf-btn d">Not now</span></span>
               </div>
               <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
@@ -1070,7 +1064,7 @@
               <div class="hf-line muted"><span class="hf-ring" aria-hidden="true"></span>opening the microphone...</div>
               <div class="hf-row">
                 <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
               </div>
               <div class="hf-hint">approve may carry this empty; send feedback needs words</div>
             </div>
@@ -1080,7 +1074,7 @@
               <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
               <div class="hf-row">
                 <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
                 <span class="hf-acts-row">
                   <button class="hf-btn p" disabled>approving...</button>
                   <button class="hf-btn" disabled>send feedback</button>
@@ -1096,7 +1090,7 @@
               <div class="hf-line bad">the store is not open</div>
               <div class="hf-row">
                 <input class="hf-field typed" value="a word to send" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
                 <span class="hf-acts-row">
                   <span class="hf-btn p">Approve</span>
                   <span class="hf-btn">send feedback</span>
@@ -1111,7 +1105,7 @@
               <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
               <div class="hf-row">
                 <input class="hf-field" placeholder="feedback on the document..." aria-label="feedback on the document">
-                <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
+                <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
                 <span class="hf-acts-row">
                   <span class="hf-btn p">Approve</span>
                   <span class="hf-btn">send feedback</span>

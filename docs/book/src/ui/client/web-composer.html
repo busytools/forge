@@ -595,11 +595,6 @@
   .hf-field { flex: 1 1 220px; min-width: 0; border: 1px solid var(--ctl);
     border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
     font: inherit; font-size: 13.5px; }
-  .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
-    background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
-    flex: none; }
-  .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
-    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
   .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
     flex-wrap: wrap; }
   .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
@@ -617,7 +612,6 @@
   .hf-phone .hf-acts-row { margin-left: 0; width: 100%; }
   .hf-phone .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
   .hf-phone .hf-bar .hf-btn { flex: none; }
-  .hf-phone .hf-mic { width: 44px; height: 44px; }
 
   /* ---------- the dock's one shared hand-off card (HandoffCard.svelte) ---------- */
   .hc { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -2945,7 +2939,7 @@ the page; with no ask parked, no deck draws.</p>
           <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic"><use href="#i-mic"/></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn d">Not now</span>
@@ -2981,7 +2975,7 @@ the page; with no ask parked, no deck draws.</p>
           <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
           <div class="hf-row">
             <span class="hf-field typed" style="display:flex; align-items:center; gap:10px; font-family:var(--mono); font-size:12px;">0:12 &middot; &#9654; recording &middot; 612 fr &middot; 382.0 KB &middot; 31 KB/s &middot; &#10005;</span>
-            <span class="hf-mic" aria-label="stop dictating"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="stop dictating"><svg class="ic"><use href="#i-mic"/></svg></span>
           </div>
         </div>
       </div>
@@ -2994,7 +2988,7 @@ the page; with no ask parked, no deck draws.</p>
           <div class="hf-line bad">Not sent - the connection is down.</div>
           <div class="hf-row">
             <input class="hf-field typed" value="the rate-limit chip is on the wrong row" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic"><use href="#i-mic"/></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn">send feedback</span>
@@ -3152,7 +3146,7 @@ the key hints stand down; the row clips rather than wrapping.</p>
             <div class="hf-reason"><span class="tag">ask</span><span>confirm the staging deploy page shows the new rate-limit chip</span></div>
             <div class="hf-row">
               <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+              <span class="mic" aria-label="dictate"><svg class="ic"><use href="#i-mic"/></svg></span>
               <span class="hf-acts-row">
                 <span class="hf-btn p">Done</span>
                 <span class="hf-btn d">Not now</span>
