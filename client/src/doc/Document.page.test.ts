@@ -6424,6 +6424,66 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **A markdown take whose row is gone at landing drops its words.** No
+   *  composer reopens, nothing is appended, and a fresh press opens empty. */
+  it('drops a landed markdown take whose row a revision removed', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line three').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'nothing reopens').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row is marked',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'the words are not appended to any field',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
