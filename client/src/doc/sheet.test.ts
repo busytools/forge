@@ -166,6 +166,9 @@ describe('the document sheet', () => {
     expect(wide, 'the track owns its padding').toMatch(
       /\.doc-html-track\s*\{[^}]*padding:\s*30px 16px 40px 20px/,
     );
+    expect(wide, 'the track stretches to the layout row so its divider spans the document').toMatch(
+      /\.doc-html-track\s*\{[^}]*align-self:\s*stretch/,
+    );
     expect(wide, 'no-rail collapses to one column').toMatch(
       /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     );
