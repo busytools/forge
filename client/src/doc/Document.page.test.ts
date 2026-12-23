@@ -8287,8 +8287,19 @@ describe('the HTML and SVG document viewer', () => {
     const p = root.querySelector('p');
     const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
     const canvas = document.querySelector<HTMLElement>('.doc-canvas');
-    if (h1 === null || p === null || card === null || canvas === null) {
-      throw new Error('the targets, card or canvas did not render');
+    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    const secondMarker = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[data-ordinal="2"]',
+    );
+    if (
+      h1 === null ||
+      p === null ||
+      card === null ||
+      canvas === null ||
+      marker === null ||
+      secondMarker === null
+    ) {
+      throw new Error('the targets, card, markers or canvas did not render');
     }
     const move = (element: Element, x: number, y: number, pointerType = 'mouse'): void => {
       element.dispatchEvent(
@@ -8314,6 +8325,17 @@ describe('the HTML and SVG document viewer', () => {
     move(h1, 11, 20);
     expect(active(), 'changed coordinates mark the new target').toEqual(['h1']);
 
+    move(secondMarker, 18, 20);
+    expect(active(), 'moving from block 1 onto the paragraph marker marks target 2').toEqual(['p']);
+    move(h1, 19, 20);
+    expect(active(), 'moving back marks block 1').toEqual(['h1']);
+    move(p, 20, 20);
+    expect(active(), 'moving onto block 2 marks it').toEqual(['p']);
+    move(secondMarker, 21, 20);
+    expect(active(), 'moving from block 2 onto its own marker keeps it marked').toEqual(['p']);
+    move(h1, 22, 20);
+    expect(active(), 'back on block 1 before the touch check').toEqual(['h1']);
+
     move(p, 12, 20, 'touch');
     expect(active(), 'touch never creates a hover mark').toEqual(['h1']);
 
@@ -8338,8 +8360,6 @@ describe('the HTML and SVG document viewer', () => {
     move(p, 14, 20);
     expect(active(), 'a re-entry at the same point marks again').toEqual(['p']);
 
-    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
-    if (marker === null) throw new Error('no marker for the heading');
     marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     flushSync();
     expect(active(), 'marker focusin marks its target').toEqual(['h1']);
