@@ -93,9 +93,9 @@ const DRIVE_NAMES: usize = 3;
 /// threads is served over ticks, so the first few cannot starve the rest.
 const DRIVE_THREAD_NUDGES_PER_PASS: usize = 3;
 
-/// How long an acknowledgement may stand unanswered before the orchestrator is
-/// told the person marked it seen and forgot it, and before the board
-/// draws the card as forgotten.
+/// How long an acknowledgement may stand unanswered before the drive names it
+/// forgotten: it reaches the orchestrator and the holding thread, and the
+/// board draws the card as forgotten.
 pub const FORGOTTEN_ACK_SECS: u64 = 4 * 3_600;
 
 /// The period a `reask` default re-arms when the ask's own wait does not
@@ -3477,10 +3477,11 @@ mod tests {
         );
     }
 
-    /// **A thread's reach-out waits for a pooled orchestrator session.** The
-    /// holder's only instruction is to message its orchestrator; with none to
-    /// receive it the turn is wasted, so the clocks wait for the
-    /// orchestrator's next start.
+    /// **A message-orchestrator reach-out waits for a pooled orchestrator
+    /// session.** These holder instructions are to message their orchestrator;
+    /// with none to receive it the turn is wasted, so the clocks wait for the
+    /// orchestrator's next start. A user ask past its period is nudged without
+    /// one.
     #[test]
     fn a_thread_wait_is_not_nudged_without_a_pooled_orchestrator() {
         let dir = tempdir().expect("tempdir");

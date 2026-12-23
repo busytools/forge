@@ -308,8 +308,8 @@ pub(crate) const USER_WAIT_DEADLINE_SECS: u64 = 24 * 3_600;
 pub(crate) const MAX_QUESTION: usize = 280;
 
 /// The deadline every wait on the person is minted with when the asker
-/// names none. The default escalates to the orchestrator, which raises the ask
-/// again or withdraws it with a reason.
+/// names none. Its default is escalate: past due it tells the orchestrator
+/// the ask went unanswered and initiates the holding seat's direct ask.
 pub(crate) fn default_user_deadline(at: SystemTime) -> Deadline {
     Deadline {
         at: at + Duration::from_secs(USER_WAIT_DEADLINE_SECS),

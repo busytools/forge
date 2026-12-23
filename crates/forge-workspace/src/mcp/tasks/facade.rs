@@ -882,12 +882,13 @@ impl TasksFacade for ProdTasksFacade {
             expected,
             |task| {
                 // **The timer rule runs on the row the write lands on.**
-                // The drive runs a wait's named default only for an
-                // unparked wait on the person on a row that stays waiting,
-                // so a timer on any other would read as a live deadline
-                // that never fires. The rule sits here, inside the move's
-                // own lock, beside the rule that drops a wait the move
-                // ends: a caller whose row changed under its pre-read -
+                // The drive runs a wait's named default on a wait on the
+                // person whose row stays waiting - a parked user ask keeps
+                // the due it holds rather than taking a new one, and runs it
+                // past its due - so a timer on any other would read as a
+                // live deadline that never fires. The rule sits here, inside
+                // the move's own lock, beside the rule that drops a wait the
+                // move ends: a caller whose row changed under its pre-read -
                 // even a versionless one - cannot time a wait it never
                 // read.
                 if deadline.is_some() {
@@ -2728,12 +2729,13 @@ mod prod_facade_tests {
     }
 
     /// **A deadline rides only an unparked wait on the person.** The drive
-    /// runs a wait's named default only for one, so a timer an update
-    /// planted on any other kind, on a parked wait, on a row holding no
-    /// wait, or on a legacy wait naming no kind would read as a live
-    /// deadline that never fires. The write door refuses each by name and
-    /// moves nothing; a wait on the person takes both, an unpark-plus-
-    /// timer write lands, a look takes one, and the pair rule is unchanged.
+    /// runs a wait's named default on a wait on the person whose row stays
+    /// waiting, and a parked user ask keeps the due it holds rather than
+    /// taking a new one, so a timer an update planted on any other kind, on
+    /// a parked wait, on a row holding no wait, or on a legacy wait naming
+    /// no kind would read as a live deadline that never fires. The write
+    /// door refuses each by name and moves nothing; an unpark-plus-timer
+    /// write lands, a look takes one, and the pair rule is unchanged.
     ///
     /// Mutant: drop the kind gate in `update_task` - the orchestrator, dependency,
     /// resource, legacy-kind and parked waits each take a deadline the

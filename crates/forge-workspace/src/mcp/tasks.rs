@@ -5913,8 +5913,9 @@ mod tests {
         assert!(listed[0]["waiting"].get("ran_at").is_none(), "and nothing ran: {listed}");
     }
 
-    /// The answer verb threads the user's choice and note to the core and
-    /// is the orchestrator's door only.
+    /// The answer verb threads the user's choice and note to the core; both
+    /// the orchestrator and the holding thread reach the facade, which
+    /// enforces the holder rule.
     #[tokio::test]
     async fn answer_threads_the_choice_and_the_note() {
         let facade = Arc::new(MockTasksFacade::default());
