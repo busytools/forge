@@ -10966,6 +10966,332 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  /** **The deck's settings panel belongs to the deck box, not a running
+   *  take.** A panel opened from the deck's mic with no take stays open when
+   *  the route moves to another document while the ask stays parked. */
+  it('keeps the deck settings panel open across a document address change with no take running', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
+    ).not.toBeNull();
+    expect(document.querySelector('.hf-ask .tc'), 'precondition: no take is running').toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck stays drawn').not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel stays open without a take",
+    ).not.toBeNull();
+  });
+
+  /** **A failed deck take's line belongs to the deck box.** It stays while
+   *  the deck stays parked across a document change, and leaves with the
+   *  deck rather than carrying onto the new document. */
+  it('clears a failed deck feedback take line when the parked ask leaves after a document change', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      "the deck's failure line stays while the deck is parked",
+    ).toContain('the mic is gone');
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with its ask').toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old deck failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
+  /** **The deck-leaves path clears the deck's own failure line.** While a
+   *  bottom box still draws on the new document, the deck's line leaves with
+   *  the deck instead of carrying into the new document's composer. */
+  it('clears a failed deck feedback take line when the deck leaves while the bottom box draws', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-deck-leaves-bottom',
+      line: 2,
+      text: 'a note on the new document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      "the deck's failure line stays while the deck is parked",
+    ).toContain('the mic is gone');
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with its ask').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the bottom box draws on the new document',
+    ).not.toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old deck failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
+  /** **A composer take's failed line is not the deck's.** On a parked-deck
+   *  route a path change clears the block box's failure with its document
+   *  while the deck's own box stays. */
+  it('clears a failed composer take line on a document change while the deck stays parked', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old composer failure line is gone',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask'), 'the deck stays drawn').not.toBeNull();
+  });
+
   /** **A parked feedback take is the deck's, not a document's.** Its binding
    *  and box outlive the route moving to another document: the capture is not
    *  cancelled and its words reach the deck note. */
