@@ -721,9 +721,10 @@ fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
          drive names the acknowledgement as forgotten - the holder puts the question to the \
          user directly; an `expire` default ends the row canceled",
         "and once a user ask's waiting period passes unanswered (its `due` has run, parked or \
-         not) with a default that initiates the direct ask (`escalate` or `reask`), or the \
-         drive names its acknowledgement as forgotten, its holding seat asks the user directly \
-         and records the answer on the row, while an `expire` default ends the row canceled",
+         not, snoozed or not) with a default that initiates the direct ask (`escalate` or \
+         `reask`), or the drive names its acknowledgement as forgotten, its holding seat asks \
+         the user directly and records the answer on the row, while an `expire` default ends \
+         the row canceled",
         "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
          at its next start and is not gone - or an ask on an unowned row - a row with no \
          owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
