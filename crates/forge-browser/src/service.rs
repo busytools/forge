@@ -11531,9 +11531,9 @@ mod tests {
     }
 
     /// **A failed start never wipes a newer take that started while it
-    /// waited on the host.** The old take's entry is cleared and restored
-    /// only while it is still that take's own; an entry a newer take owns
-    /// stays recorded and the restore is skipped.
+    /// waited on the host**, even on the same tab and file. The old take's
+    /// entry is cleared and restored only while it is still that take's own;
+    /// an entry a newer take owns stays recorded and the restore is skipped.
     #[tokio::test]
     async fn a_failed_start_leaves_a_newer_take_recorded() {
         let (_dir, service) = test_service();
@@ -11584,11 +11584,13 @@ mod tests {
             (4, 4, 1_000, 0),
             "the restore does not move the ring while the serial is held",
         );
-        // A newer take starts in the gap the failed start spent on the host.
-        let newer_path = profile.dir.join("newer.mp4");
+        // A newer take starts in the gap the failed start spent on the host,
+        // on the same tab and file: only its token differs, so a guard on
+        // the tab or the path would wrongly take it for this take's own.
+        let held_path = held.1.clone();
         let newer = Arc::new(());
         *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some((2, newer_path.clone(), Arc::clone(&newer)));
+            Some((tab, held_path.clone(), Arc::clone(&newer)));
         drop(serial);
         let refused =
             starting.await.expect("the start joins").expect_err("the writer did not open");
@@ -11599,8 +11601,8 @@ mod tests {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .expect("the newer take stays recorded");
-        assert_eq!(kept.0, 2, "the newer take's tab stays recorded");
-        assert_eq!(kept.1, newer_path, "the newer take's file stays recorded");
+        assert_eq!(kept.0, tab, "the newer take's tab stays recorded");
+        assert_eq!(kept.1, held_path, "the newer take's file stays recorded");
         assert!(
             Arc::ptr_eq(&kept.2, &newer),
             "the newer take's own entry is left untouched by the failed start",
