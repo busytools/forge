@@ -10,10 +10,12 @@
  * content line (a fence's first non-blank code line; a table's first body
  * row), so a delimiter cannot tie blocks; the lines after the anchored line
  * are display context and are never scored. Two rows matching the anchored
- * line exactly tie (stale in range); otherwise the unique top by (exact,
- * dice) places at the row's first line. An anchor past the last line with no
- * qualifying content match stays outdated, with the reason said in words
- * when it has nowhere to draw.
+ * line exactly tie; otherwise equal top (exact, dice) scores - the same exact
+ * and, when exact is 0, the same dice - tie. The unique top by (exact, dice)
+ * places at the row's first line. A top tie in range draws at the captured
+ * line marked outdated; a top tie past the last line, or an anchor past the
+ * last line with no qualifying content match, collects in the end section
+ * with the reason said in words.
  *
  * **Drafts outlive the viewer.** They are held per scope, module-wide, so
  * a second hand-off that raises another document does not take unsent
@@ -283,13 +285,14 @@ function scoreRow(row: DocRow, identity: string, lines: readonly DocLine[]): Row
  * content line (a fence's first non-blank code line; a table's first body
  * row), so a delimiter cannot tie blocks; the lines after the anchored line
  * are display context and are never scored. Two rows matching the anchored
- * line exactly tie; otherwise the unique top by (exact, dice) places at the
- * row's first line. A landing in range draws where it says, naming the line
- * it moved from. A thread the revision left behind draws at the unique
- * top-scoring row, or the row holding its recorded line when no row
- * qualifies; a tie, or an anchor past the last line with no qualifying
- * content match, stays outdated, and one past the last line with nowhere to
- * draw carries the sentence saying so.
+ * line exactly tie; otherwise equal top (exact, dice) scores - the same exact
+ * and, when exact is 0, the same dice - tie. A landing in range draws where
+ * it says, naming the line it moved from. A thread the revision left behind
+ * draws at the unique top-scoring row's first line, or the row holding its
+ * recorded line when no row qualifies. A top tie in range draws at the
+ * captured line marked outdated; a top tie past the last line, or an anchor
+ * past the last line with no qualifying content match, collects in the end
+ * section with the reason said in words.
  */
 export function placeThreads(
   threads: ReviewThreadRecord[],
