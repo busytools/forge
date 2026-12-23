@@ -1523,7 +1523,7 @@ describe('adopting into a shadow host', () => {
       'the descendant cell exception is placed after the band rule',
     ).toBeGreaterThan(descendantBand);
     expect(appCss).toMatch(
-      /(?:^|\})\s*svg\s+\[data-forge-band\]\s*\{[^}]*fill:\s*var\(--doc-s2\)[^}]*pointer-events:\s*none/,
+      /(?:^|\})\s*svg\s+\[data-forge-band\]\s*\{[^}]*fill:\s*var\(--doc-s2\)\s*!important[^}]*stroke:\s*none\s*!important[^}]*pointer-events:\s*none\s*!important/,
     );
     const ancestorBand = /:is\(([^)]*)\)\s+svg\s+\[data-forge-band\]\s*\{([^}]*)\}/.exec(appCss);
     expect(ancestorBand, 'the ancestor-scoped SVG band rule exists').not.toBeNull();
@@ -1539,7 +1539,7 @@ describe('adopting into a shadow host', () => {
       expect(ancestorBand?.[1], `${name} scopes the stronger band`).toContain(name);
     }
     expect(ancestorBand?.[2], 'the scoped band takes the s3 fill').toMatch(
-      /fill:\s*var\(--doc-s3\)/,
+      /fill:\s*var\(--doc-s3\)\s*!important/,
     );
     expect(appCss).not.toContain('outline: 2px solid var(--doc-accent)');
     expect(appCss).toMatch(/svg,\s*img,\s*pre,\s*table\s*\{\s*max-width:\s*100%;\s*\}/);
@@ -1869,6 +1869,51 @@ describe('the SVG highlight band', () => {
     expect(svg.firstElementChild).toBe(text);
     expect(() => markSvgBand(root, null), 'clearing stays safe').not.toThrow();
     expect(root.querySelector('[data-forge-band]')).toBeNull();
+  });
+
+  it('marks the band with important inline styles the author CSS cannot override', () => {
+    const cases: { name: string; wrap: string; tint: string }[] = [
+      { name: 'a plain target', wrap: '', tint: 'var(--doc-s2)' },
+      { name: 'a target inside a d-* surface', wrap: 'd-figure', tint: 'var(--doc-s3)' },
+    ];
+    for (const c of cases) {
+      const root = document.createElement('div');
+      const holder = c.wrap === '' ? root : document.createElement('div');
+      if (holder !== root) {
+        holder.className = c.wrap;
+        root.appendChild(holder);
+      }
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      holder.appendChild(svg);
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      stubBox(text, BAND_BOX);
+      markSvgBand(root, text);
+      const band = svg.querySelector('[data-forge-band]');
+      if (!(band instanceof SVGElement)) throw new Error(`${c.name}: no band inserted`);
+      expect(band.style.getPropertyValue('fill'), `${c.name}: the fill tint`).toBe(c.tint);
+      expect(band.style.getPropertyPriority('fill'), `${c.name}: fill is important`).toBe(
+        'important',
+      );
+      expect(band.style.getPropertyValue('stroke'), `${c.name}: no author stroke`).toBe('none');
+      expect(band.style.getPropertyPriority('stroke'), `${c.name}: stroke is important`).toBe(
+        'important',
+      );
+      expect(
+        band.style.getPropertyValue('pointer-events'),
+        `${c.name}: the band takes no pointer events`,
+      ).toBe('none');
+      expect(
+        band.style.getPropertyPriority('pointer-events'),
+        `${c.name}: pointer-events is important`,
+      ).toBe('important');
+      expect(band.style.getPropertyValue('opacity'), `${c.name}: opacity stays at one`).toBe('1');
+      expect(band.style.getPropertyPriority('opacity'), `${c.name}: opacity is important`).toBe(
+        'important',
+      );
+    }
   });
 
   it('leaves author nodes carrying the band attribute untouched', () => {

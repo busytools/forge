@@ -1214,8 +1214,8 @@ svg, img, pre, table {
 }
 [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
 :is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
-svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }
-:is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3); }`;
+svg [data-forge-band] { fill: var(--doc-s2) !important; stroke: none !important; pointer-events: none !important; opacity: 1 !important; }
+:is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3) !important; }`;
 
 /**
  * The viewer's design layer for the d-* vocabulary. Every qualified rule is
@@ -1439,6 +1439,15 @@ export function markSvgBand(root: ParentNode, target: Element | null): void {
   node.setAttribute('width', String(rect.width));
   node.setAttribute('height', String(rect.height));
   node.setAttribute('rx', '10');
+  // The band's paint is inline and important, like the HTML band: author
+  // rules (`svg rect { ... }`) must not stroke or unfill the viewer's mark.
+  const over =
+    target.closest(':is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details)') !==
+    null;
+  node.style.setProperty('fill', over ? 'var(--doc-s3)' : 'var(--doc-s2)', 'important');
+  node.style.setProperty('stroke', 'none', 'important');
+  node.style.setProperty('pointer-events', 'none', 'important');
+  node.style.setProperty('opacity', '1', 'important');
   svg.insertBefore(node, svg.firstChild);
   bands.set(root, node);
 }
