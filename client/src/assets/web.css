@@ -1839,11 +1839,6 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    default gray, which measures 4.10:1 on the field's `--s1` ground; `--dim`
    clears AA at 4.87:1 there. */
 .hf-field::placeholder { color: var(--dim); }
-.hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
-  background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
-  flex: none; }
-.hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
-  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
   flex-wrap: wrap; }
 .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
@@ -1862,7 +1857,6 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   /* The compact bar buttons carry a two-class selector, so the base .hf-btn
      floor cannot lift them; the same classes here meet the finger floor. */
   .hf-btn.sm { min-height: 44px; min-width: 44px; padding: 4px 9px; }
-  .hf-mic { width: 44px; height: 44px; }
   .hf-field { min-height: 44px; }
 }
 @media (pointer: coarse), (max-width: 560px) {
@@ -1874,7 +1868,6 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   .hf-field { flex-basis: 100%; }
   .hf-acts-row { margin-left: 0; width: 100%; }
   .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
-  .hf-mic { width: 44px; height: 44px; }
   .hf-bar .hf-btn { flex: none; }
 }
 .takeover-page { position: absolute; inset: 0; display: flex;
