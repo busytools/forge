@@ -1534,7 +1534,8 @@
     // The deck's settings panel stays with its box while the ask stays parked
     // (a refused seat read cannot prove it left); the deck's own feedback
     // take's failed line stays with it, and a composer, edit or bottom-box
-    // take's line goes with the document whose reset cancelled or forgot it.
+    // take's line goes with the document whose reset drops it, whether or not
+    // the reset itself cancelled or forgot the take.
     if (!deckHere) {
       pressedFeedback = false;
       feedbackText = '';
