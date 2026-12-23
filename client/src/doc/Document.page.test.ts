@@ -7027,6 +7027,11 @@ describe('the HTML and SVG document viewer', () => {
         },
         { timeout: 2000 },
       );
+      expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+        document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        ),
+      );
       const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
       expect(compose, 'the composer reopens at its target').not.toBeNull();
       expect(target.hasAttribute('data-forge-active'), 'the target is marked again').toBe(true);
@@ -7210,6 +7215,12 @@ describe('the HTML and SVG document viewer', () => {
             );
           },
           { timeout: 2000 },
+        );
+        expect(
+          document.activeElement,
+          `${c.name}: the reopened sheet composer takes the caret`,
+        ).toBe(
+          document.querySelector<HTMLTextAreaElement>('.doc-html-panel .doc-html-compose textarea'),
         );
         expect(target.hasAttribute('data-forge-active'), `${c.name}: the target is marked`).toBe(
           true,
@@ -7944,6 +7955,80 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
     expect(document.activeElement, 'focus stays on the composer control').toBe(cancel);
     expect(document.activeElement, 'the textarea is not refocused').not.toBe(box);
+  });
+
+  it('keeps focus outside the wide composer when a revision re-resolves its target', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      wide: true,
+    });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the bar control holds focus').toBe(control);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the bar control').toBe(control);
+  });
+
+  it('keeps focus off the narrow composer when a revision re-resolves its target', () => {
+    const page = mountHtml(SAMPLE_HTML);
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const cancel = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn');
+    if (cancel === null) throw new Error('the sheet composer did not draw');
+    cancel.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: cancel holds focus').toBe(cancel);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const sheet = document.querySelector('.doc-html-panel');
+    expect(sheet, 'the sheet stays open').not.toBeNull();
+    expect(
+      sheet?.querySelector('.doc-html-compose textarea'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on cancel').toBe(cancel);
   });
 
   it('opens the composer on a keyless target whose text repeats, by click and by its + door', () => {

@@ -242,6 +242,10 @@
   const markOrdinal = $derived(cardHoverOrdinal ?? hoverOrdinal ?? selectedOrdinal);
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
+  /** Whether the wide overlay or narrow sheet composer must take the caret
+   *  when it next draws: set on a deliberate open or target switch, never on
+   *  a revision's re-resolution. */
+  let focusComposerPending = $state(false);
   /** The element the HTML composer was opened from, refocused on cancel. */
   let composerTrigger: HTMLElement | null = null;
   /** The margin track's open state, toggled by the bar's comment count. */
@@ -899,10 +903,11 @@
   });
 
   /** The narrow panel takes the keyboard when it opens, or when it moves
-   *  to another target's cards - and its composer takes the caret while it
-   *  is open, without stealing the composer's own focus return. */
+   *  to another target's cards - and its composer takes the caret only on a
+   *  deliberate open or target switch, never on a revision re-resolution. */
   let panelComposerShown = false;
   $effect(() => {
+    const pending = focusComposerPending;
     if (!panelOpen) {
       panelComposerShown = false;
       return;
@@ -910,6 +915,8 @@
     void panelOrdinal;
     if (composing !== null) {
       panelComposerShown = true;
+      if (!pending) return;
+      focusComposerPending = false;
       document
         .querySelector<HTMLElement>('.doc-html-compose textarea')
         ?.focus({ preventScroll: true });
@@ -922,18 +929,19 @@
     if (panelEl !== null) panelEl.focus();
   });
 
-  /** **A wide composer moved to another target keeps the caret.** The
-   *  field's mount focus runs once, so a switch would otherwise leave focus
-   *  on the marker that was pressed; narrow keeps its panel effect above.
-   *  A revision replaces the target object even when the same block
-   *  re-resolves, so focus already inside the composer stays where it is. */
+  /** **A wide composer takes the caret on a deliberate open or target
+   *  switch, never on a revision re-resolution.** The field's mount focus
+   *  runs once, so a switch would otherwise leave focus on the marker that
+   *  was pressed; narrow keeps its panel effect above. A revision replaces
+   *  the target object even when the same block re-resolves, so focus
+   *  already on a control outside the composer stays where it is. */
   $effect(() => {
+    const pending = focusComposerPending;
     const at = composingHtml;
     const node = composerEl;
     const wide = layoutWide;
-    if (!wide || at === null || node === null) return;
-    const active = document.activeElement;
-    if (active instanceof Node && node.contains(active)) return;
+    if (!pending || !wide || at === null || node === null) return;
+    focusComposerPending = false;
     node.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
   });
 
@@ -1388,6 +1396,7 @@
           composingAnchor = captureAnchor(found.target, htmlTargets);
           selectedOrdinal = line;
           revealPending = true;
+          focusComposerPending = true;
           if (!layoutWide) {
             const opener = document.querySelector<HTMLElement>(
               `.doc-html-add[data-ordinal="${line}"]`,
@@ -1894,6 +1903,7 @@
     composing = null;
     composingHtml = null;
     composingAnchor = null;
+    focusComposerPending = false;
     commentText = '';
     dictate.panel = false;
     selectedOrdinal = null;
@@ -2238,6 +2248,7 @@
     commentText = '';
     dictate.panel = false;
     revealPending = true;
+    focusComposerPending = true;
     if (layoutWide) {
       composerTrigger = trigger instanceof HTMLElement ? trigger : null;
       return;
@@ -2294,6 +2305,7 @@
     composerTrigger = null;
     selectedOrdinal = null;
     revealPending = false;
+    focusComposerPending = false;
     composerBox = null;
     if (panelOpen) {
       panelEl?.focus();
@@ -2438,6 +2450,7 @@
    *  sheet composer goes with the sheet, without focusing the composer's own
    *  trigger (the panel's opener handles the return). */
   function dropPanel(): void {
+    focusComposerPending = false;
     if (composing !== null) {
       composing = null;
       composingHtml = null;
@@ -2510,6 +2523,7 @@
     composing = null;
     composingHtml = null;
     composingAnchor = null;
+    focusComposerPending = false;
     commentText = '';
     // Only the composer's own settings panel went with the box; an edit box's
     // panel is still its box's.
