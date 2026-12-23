@@ -22,7 +22,13 @@
   import TakeCard from './TakeCard.svelte';
   import HandoffCard from '../handoff/HandoffCard.svelte';
   import { answerLabel, handoffTitle } from '../handoff/ask';
-  import { draftsFor, draftScopeFor, scopeForHandoff } from '../doc/comments';
+  import {
+    draftsFor,
+    draftScopeFor,
+    scopeForHandoff,
+    noteFiledReview,
+    filedReviewFor,
+  } from '../doc/comments';
   import { fileDocumentDrafts, type FiledDocumentReview } from '../doc/filing';
   import DictateControl from './DictateControl.svelte';
   import type { Dictation } from './dictate.svelte';
@@ -1607,18 +1613,21 @@
       else documentRefusal = 'the answer was not sent';
     };
     if (scope === null || drafts.length === 0) {
-      direct(filedDocumentReview?.reviewId ?? null);
+      direct(filedDocumentReview?.reviewId ?? filedReviewFor(id)?.reviewId ?? null);
       return;
     }
     documentFiling = true;
     const filing = await fileDocumentDrafts(connection, slot, scope, drafts, null);
     documentFiling = false;
-    if (!alive) return;
-    if (ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
     if (!filing.ok) {
+      if (!alive) return;
+      if (ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
       documentRefusal = filing.why;
       return;
     }
+    noteFiledReview(id, filing.review);
+    if (!alive) return;
+    if (ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
     filedDocumentReview = filing.review;
     if (answered) return;
     direct(filing.review.reviewId);

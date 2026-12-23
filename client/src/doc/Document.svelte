@@ -76,6 +76,7 @@
     docThread,
     draftsFor,
     editDraftText,
+    forgetFiledReview,
     lineContext,
     linesOf,
     noteHandoffScope,
@@ -1431,6 +1432,7 @@
         dictate.panel = false;
         takeIn = null;
         deckLine = null;
+        forgetFiledReview(previous);
       }
       return;
     }

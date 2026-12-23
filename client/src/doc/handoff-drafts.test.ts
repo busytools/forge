@@ -626,6 +626,59 @@ describe('the dock approve files the viewer drafts', () => {
     expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
   });
 
+  it('remembers a filed review across a dock unmount so a remount answers with it', async () => {
+    await openAndDraft('h-remount', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    approveAction().click();
+    flushSync();
+    if (dockApp === null) throw new Error('the dock did not mount');
+    await unmount(dockApp);
+    dockApp = null;
+    release();
+
+    await vi.waitFor(() => {
+      expect(variants(), 'the filing landed and was announced').toContain('prompt_under');
+    });
+    expect(variants(), 'no answer was sent for the unmounted dock').not.toContain(
+      'answer_document_hand_off',
+    );
+    expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
+
+    // The same parked ask draws a fresh dock: its approver knows the review
+    // the unmounted one landed.
+    props.answered = false;
+    dockProps = props;
+    dockApp = mount(Dock, { target: document.body, props });
+    flushSync();
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants(), 'the remounted card answers').toContain('answer_document_hand_off');
+    });
+
+    expect(
+      commands().filter((command) => 'answer_document_hand_off' in command)[0]?.[
+        'answer_document_hand_off'
+      ],
+      'the remounted answer names the filed review',
+    ).toEqual({
+      key: SLOT,
+      id: 'h-remount',
+      answer: { approve: { review_id: 'r9', note: null } },
+    });
+    expect(
+      variants().filter((name) => name === 'submit_review'),
+      'no second filing',
+    ).toHaveLength(1);
+    expect(
+      variants().filter((name) => name === 'prompt_under'),
+      'no duplicate nudge',
+    ).toHaveLength(1);
+  });
+
   it('names the filed review id on a retry after the answer failed', async () => {
     await openAndDraft('h-8', ROUTE_PATH, PATH);
     rejectAnswer = true;
