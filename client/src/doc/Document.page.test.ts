@@ -6603,6 +6603,87 @@ describe("the block's own take", () => {
     });
   });
 
+  /** **A live take follows its line when the line is edited in place and
+   *  then moved.** The row binding keeps the take's captured line text in
+   *  step, so the insertion above the edited row moves the box and the
+   *  landing with it rather than cancelling the take or resolving the stale
+   *  words. */
+  it('keeps a live markdown take bound across an in-place edit and a row move', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two edited\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the in-place edit did not cancel the live take',
+    ).not.toContain('dictate_stop');
+    expect(
+      blockTarget('line two edited').classList.contains('target'),
+      'the box stays on the edited row',
+    ).toBe(true);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two edited\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the insertion above did not cancel the live take',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    expect(
+      blockTarget('line two edited').classList.contains('target'),
+      'the box follows the edited row to its new line',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row does not hold the box',
+    ).toBe(false);
+
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words reopen on the edited row',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      line: 5,
+      context: ['line two edited'],
+    });
+  });
+
   /** **Escape keys the take to the open composer's own box, not a stale
    *  ordinal.** A foreign composer opened at the take's old row does not own
    *  the submitted take: Escape closes its settings panel instead of
