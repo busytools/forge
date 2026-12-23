@@ -800,6 +800,9 @@ describe('the raised terminal bar and deck', () => {
    */
   it('closes the deck dictation panel on Escape and returns focus to the note field', () => {
     openParked(true);
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
     link.input.mockClear();
     vi.useFakeTimers();
     const mic = document.querySelector<HTMLElement>('.tn .mic');
@@ -809,11 +812,22 @@ describe('the raised terminal bar and deck', () => {
     flushSync();
     expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
 
-    window.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-    );
+    const screen = document.querySelector<HTMLTextAreaElement>('.tn-screen textarea');
+    expect(screen, 'xterm drew its helper textarea').not.toBeNull();
+    screen?.focus();
+    expect(document.activeElement, 'precondition: the xterm textarea holds focus').toBe(screen);
+    // **xterm reads the legacy keyCode**, and jsdom does not derive it from
+    // `key`, so the press carries the 27 a real Escape does.
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      keyCode: 27,
+      bubbles: true,
+      cancelable: true,
+    });
+    screen?.dispatchEvent(escape);
     flushSync();
 
+    expect(escape.defaultPrevented, 'the panel listener claims the Escape press').toBe(true);
     expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
     const field = document.querySelector('.tn .hf-ask textarea');
     expect(field, 'the deck drew its note field').not.toBeNull();
@@ -850,6 +864,9 @@ describe('the raised terminal bar and deck', () => {
     const esc = buttonNamed('Esc');
     expect(esc, 'the touch key bar drew its Esc key').not.toBeNull();
     expect(esc?.disabled, 'the key is enabled while the panel is open').toBe(false);
+    const ctrl = buttonNamed('Ctrl');
+    expect(ctrl, 'the touch key bar drew its Ctrl key').not.toBeNull();
+    expect(ctrl?.disabled, 'precondition: a viewer cannot type through the other keys').toBe(true);
     esc?.click();
     flushSync();
 
@@ -941,6 +958,36 @@ describe('the raised terminal bar and deck', () => {
     const call: unknown[] = link.input.mock.calls[0] ?? [];
     expect(call[0], 'the Esc byte targets the terminal').toBe(1);
     expect(sentInputBytes(call), 'the Esc key sends the Escape byte').toEqual([0x1b]);
+  });
+
+  /**
+   * **A closed panel leaves a hardware Escape to the shell too.** The key
+   * arrives at xterm's own textarea and reaches the PTY through its onData
+   * path, unclaimed by the panel listener.
+   */
+  it('sends Escape to the PTY from the xterm textarea when the panel is closed', () => {
+    openParked(true);
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
+    link.input.mockClear();
+
+    const screen = document.querySelector<HTMLTextAreaElement>('.tn-screen textarea');
+    expect(screen, 'xterm drew its helper textarea').not.toBeNull();
+    screen?.focus();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      keyCode: 27,
+      bubbles: true,
+      cancelable: true,
+    });
+    screen?.dispatchEvent(escape);
+    flushSync();
+
+    expect(link.input.mock.calls.length, 'one press sends one write').toBe(1);
+    const call: unknown[] = link.input.mock.calls[0] ?? [];
+    expect(call[0], 'the Escape byte targets the terminal').toBe(1);
+    expect(sentInputBytes(call), 'the Escape byte crossed through xterm onData').toEqual([0x1b]);
   });
 
   /**
