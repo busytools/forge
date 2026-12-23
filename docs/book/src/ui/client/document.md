@@ -197,10 +197,12 @@ line with. The highlight is a neutral ground, never an accent bar, and the
 open comment cards under a block start at the block's text start, its content
 edge: at wide the block's 12px left padding cancels its -12px margin, so the
 text starts at the inset, and on a phone the block's left padding equals the
-inset. One shared inset (`--doc-text-inset`: `0px` at a wide fine pointer,
-`2.1rem` on a phone, `3rem` on a phone coarse pointer) applies to the composer
-and the open cards only - a collapsed resolved marker (`.rv-marker`) has no
-inset rule and starts at the content left at 760px and below. The files
+inset. One shared inset (`--doc-text-inset`: `0px` above 760px for any pointer,
+a wide coarse pointer such as a tablet included; `2.1rem` at 760px and below
+on a fine pointer; `3rem` at 760px and below on a coarse pointer) applies to
+the composer and the open cards only - a collapsed resolved marker
+(`.rv-marker`) has no inset rule and starts at the content left at 760px and
+below. The files
 reader's blocks keep their own rules. A
 plain-text document has no blocks, so each of its source lines is a comment
 target of its own, drawn as the text it is, each with its own `+`.
@@ -862,8 +864,9 @@ comment cards under a markdown or text block start at the block's text start,
 its content edge: at wide the block's 12px left padding cancels its -12px
 margin, so the text starts at the inset, and on a phone the block's left
 padding equals the inset. A shared `--doc-text-inset` on `.doc-blocks` is
-`0px` at a wide fine pointer, `2.1rem` at 760px and below, and `3rem` on a
-coarse pointer at 760px and below; only the composer and the open `.doc-note`
+`0px` above 760px for any pointer, a wide coarse pointer such as a tablet
+included; `2.1rem` at 760px and below on a fine pointer; and `3rem` at 760px
+and below on a coarse pointer; only the composer and the open `.doc-note`
 cards take the inset - a collapsed resolved marker (`.rv-marker`) has no
 inset rule and starts at the content left at 760px and below; the files
 reader's blocks are unchanged.
