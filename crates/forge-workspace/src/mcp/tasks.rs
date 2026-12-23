@@ -787,8 +787,9 @@ impl Tool for Update {
                                     \"1d\"), which must be an unparked wait on the person: a \
                                     write that leaves the wait parked, or parks it in the same \
                                     write, takes no new `due`/`default` and keeps the `due` the \
-                                    wait holds; send `parked: false` with the new `due`/`default` \
-                                    in the same write to state a fresh period, then park again. \
+                                    wait holds; the project orchestrator sends `parked: false` \
+                                    with the new `due`/`default` in the same write to state a \
+                                    fresh period, then parks again. \
                                     It arrives with `default` or not at all; a look takes one as \
                                     any unparked wait on the person does, and a move that takes \
                                     the row off `waiting` refuses the pair.",
@@ -4349,8 +4350,8 @@ mod tests {
                      no new `due`/`default`"
                 )
                 && due.contains(
-                    "send `parked: false` with the new `due`/`default` in the same write to \
-                     state a fresh period, then park again"
+                    "the project orchestrator sends `parked: false` with the new `due`/`default` \
+                     in the same write to state a fresh period, then parks again"
                 ),
             "the due property says what a deadline rides and the two-write fresh period: {due}",
         );

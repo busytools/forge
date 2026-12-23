@@ -3018,9 +3018,9 @@ mod prod_facade_tests {
             refused,
             TasksError::Refused(
                 "a write that leaves the wait parked, or parks it in the same write, takes no \
-                 new `due` or `default`: a parked wait keeps the `due` it holds. Send \
-                 `parked: false` with the new `due` and `default` in the same write to state a \
-                 fresh period, then park again"
+                 new `due` or `default`: a parked wait keeps the `due` it holds. Only the \
+                 project orchestrator can state a fresh period: it sends `parked: false` with \
+                 the new `due` and `default` in the same write, then parks again"
                     .to_owned()
             ),
             "the refusal names the park",
@@ -3056,9 +3056,9 @@ mod prod_facade_tests {
             refused,
             TasksError::Refused(
                 "a write that leaves the wait parked, or parks it in the same write, takes no \
-                 new `due` or `default`: a parked wait keeps the `due` it holds. Send \
-                 `parked: false` with the new `due` and `default` in the same write to state a \
-                 fresh period, then park again"
+                 new `due` or `default`: a parked wait keeps the `due` it holds. Only the \
+                 project orchestrator can state a fresh period: it sends `parked: false` with \
+                 the new `due` and `default` in the same write, then parks again"
                     .to_owned()
             ),
             "and an already-parked wait refuses it the same way",
