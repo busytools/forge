@@ -11469,9 +11469,9 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   /** **A refused seat read leaves the deck's open settings panel focusable.**
-   *  The refusal unmounts the deck; when the seat answers and the deck draws
-   *  again with its panel still open, the keyboard returns inside that panel
-   *  rather than staying on the page body. */
+   *  The refusal unmounts the deck; when the seat's read lands again and the
+   *  deck draws with its panel still open, the keyboard returns inside that
+   *  panel rather than staying on the page body. */
   it('returns focus to the deck settings panel after a refused seat read', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{

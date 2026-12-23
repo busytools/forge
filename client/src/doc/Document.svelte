@@ -1489,14 +1489,14 @@
    *  feedback box belongs to the deck: its feedback take keeps its binding,
    *  its dictation settings panel stays where the reader put it, and its
    *  failed-take line stays with the deck. A refused seat read keeps a parked
-   *  ask's deck state - binding, note, panel, line - until the seat answers,
-   *  since the asks cannot be read. Any bottom box that is not the parked
+   *  ask's deck state - binding, note, panel, line - until the seat's read
+   *  lands again, since the asks cannot be read. Any bottom box that is not the parked
    *  deck's - a deep link's or an unparked hand-off route's - belongs to the
    *  document, as every composer or edit box does, and goes with it. The
    *  narrow sheet (`panelOpen` and its token) closes. */
   function resetDocumentState(): void {
     // Only the parked deck's feedback box is the deck's, including through a
-    // refused seat read until the seat answers; a deep link's bottom-box
+    // refused seat read until the seat's read lands again; a deep link's bottom-box
     // feedback take, or one spoken into an ask this route does not hold
     // parked, belongs to the document it was spoken on.
     const deckFeedback =
@@ -2071,9 +2071,9 @@
   });
 
   /** The deck's open settings panel keeps the keyboard when a refused seat
-   *  read unmounted the deck and the seat answers again: the remounted deck
-   *  puts focus inside the panel, or its note field, rather than leaving it
-   *  on the page body. */
+   *  read unmounted the deck and the seat's read lands again: the remounted
+   *  deck puts focus inside the panel, or its note field, rather than leaving
+   *  it on the page body. */
   $effect(() => {
     if (!deckShown || !pressedFeedback || !dictate.panel) return;
     const active = document.activeElement;
@@ -2124,7 +2124,7 @@
 
   $effect(() => {
     // A refused seat read cannot prove the route's ask left, so the id stays
-    // the route's hand-off until the seat answers again.
+    // the route's hand-off until the seat's read lands again.
     const id = parkedHandoff?.id ?? (refusedHandoff ? handoff : null);
     if (id === lastParkedId) return;
     const previous = lastParkedId;
