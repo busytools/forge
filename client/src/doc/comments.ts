@@ -4,9 +4,16 @@
  *
  * **The server's landing places a thread when it has one; otherwise the
  * viewer re-anchors it onto the rendered block by the content score of the
- * anchored line, then by the block at the recorded line.** A tie, or an
- * anchor past the last line with no qualifying content match, stays
- * outdated, with the reason said in words when it has nowhere to draw.
+ * anchored identity line, then by the block at the recorded line.** The
+ * anchored identity line is the first captured line, except that a markdown
+ * block opening with a code fence or a table header is scored on its first
+ * content line (a fence's first non-blank code line; a table's first body
+ * row), so a delimiter cannot tie blocks; the lines after the anchored line
+ * are display context and are never scored. Two rows matching the anchored
+ * line exactly tie (stale in range); otherwise the unique top by (exact,
+ * dice) places at the row's first line. An anchor past the last line with no
+ * qualifying content match stays outdated, with the reason said in words
+ * when it has nowhere to draw.
  *
  * **Drafts outlive the viewer.** They are held per scope, module-wide, so
  * a second hand-off that raises another document does not take unsent
@@ -135,10 +142,10 @@ export function linesOf(text: string): DocLine[] {
 /**
  * A line comment's captured lines, the anchored line FIRST.
  *
- * The first captured line is the thread's identity across a revision - the
- * server re-finds it by that line's content - so it is the line the reader
- * pressed, never a neighbour. The lines after it are the reader's context
- * when the comment is read again.
+ * The reader pressed the first captured line, never a neighbour, and the
+ * anchored identity line is derived from it when the thread is scored (see
+ * `placeThreads`). The lines after it are the reader's context when the
+ * comment is read again.
  */
 export function lineContext(lines: DocLine[], line: number): string[] {
   const at = line - 1;
@@ -192,10 +199,59 @@ interface RowScore {
   dice: number;
 }
 
-function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocLine[]): RowScore {
-  // Only the anchored line is the thread's identity; the captured lines
-  // after it are display context and are never scored against a row.
-  const identity = normalizedLine(captured[0] ?? '');
+const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
+const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
+
+/** Whether `line` is a table delimiter row: pipes and alignment marks only,
+ *  with at least one dash, so a setext heading's `---` is not a table. */
+function isTableDelimiter(line: string): boolean {
+  return line.includes('|') && line.includes('-') && /^[\s|:-]+$/.test(line);
+}
+
+/**
+ * The line a thread is scored by, chosen from its captured context.
+ *
+ * Text documents always score the first captured line. A markdown block
+ * opening with a code fence or a table header scores its first content line
+ * instead - a fence's first non-blank code line, a table's first body row -
+ * so the delimiter cannot tie every block of that shape. The lines after the
+ * anchored line are display context and are never scored.
+ */
+function anchoredIdentity(captured: readonly string[], kind: 'markdown' | 'text'): string {
+  const first = captured[0] ?? '';
+  if (kind === 'text') return first;
+  const fence = FENCE_OPEN.exec(first);
+  if (fence !== null) {
+    const marker = fence[1] ?? '';
+    const fenceChar = marker.charAt(0);
+    let closeAt = -1;
+    for (let at = captured.length - 1; at >= 1; at -= 1) {
+      const line = captured[at] ?? '';
+      const closing = FENCE_CLOSE.exec(line)?.[1] ?? '';
+      if (closing.length >= marker.length && closing.charAt(0) === fenceChar) {
+        closeAt = at;
+        break;
+      }
+    }
+    const content = closeAt === -1 ? captured.slice(1) : captured.slice(1, closeAt);
+    return content.find((line) => line.trim() !== '') ?? first;
+  }
+  const second = captured[1];
+  if (second !== undefined && isTableDelimiter(second)) {
+    for (let at = 2; at < captured.length; at += 1) {
+      const line = captured[at] ?? '';
+      if (line.trim() !== '') return line;
+    }
+    return first;
+  }
+  return first;
+}
+
+/** Exact when the normalized identity equals one of the row's normalized
+ *  source lines; otherwise raw Dice over word tokens against the row's source
+ *  lines joined by a space. The lines after the anchored line are display
+ *  context and are never scored. */
+function scoreRow(row: DocRow, identity: string, lines: readonly DocLine[]): RowScore {
   const source = rowSource(row, lines);
   const exact = identity !== '' && source.map(normalizedLine).includes(identity) ? 1 : 0;
   const a = tokenCounts(identity);
@@ -212,17 +268,25 @@ function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocL
  *
  * **The server's landing places when it has one; otherwise the viewer
  * re-anchors onto the rendered block by the content score of the anchored
- * line, then by the block at the recorded line.** A landing in range draws
- * where it says, naming the line it moved from. A thread the revision left
- * behind draws at the unique top-scoring row, or the row holding its
- * recorded line when no row qualifies; a tie, or an anchor past the last
- * line with no qualifying content match, stays outdated, and one past the
- * last line with nowhere to draw carries the sentence saying so.
+ * identity line, then by the block at the recorded line.** The anchored
+ * identity line is the first captured line, except that a markdown block
+ * opening with a code fence or a table header is scored on its first content
+ * line (a fence's first non-blank code line; a table's first body row), so a
+ * delimiter cannot tie blocks; the lines after the anchored line are display
+ * context and are never scored. Two rows matching the anchored line exactly
+ * tie; otherwise the unique top by (exact, dice) places at the row's first
+ * line. A landing in range draws where it says, naming the line it moved
+ * from. A thread the revision left behind draws at the unique top-scoring
+ * row, or the row holding its recorded line when no row qualifies; a tie, or
+ * an anchor past the last line with no qualifying content match, stays
+ * outdated, and one past the last line with nowhere to draw carries the
+ * sentence saying so.
  */
 export function placeThreads(
   threads: ReviewThreadRecord[],
   rows: readonly DocRow[],
   lines: readonly DocLine[],
+  kind: 'markdown' | 'text' = 'markdown',
 ): DocThreadPlacement[] {
   const lineCount = lines.length;
   const pastEnd = (thread: ReviewThreadRecord, captured: number): DocThreadPlacement => ({
@@ -244,14 +308,18 @@ export function placeThreads(
       };
     }
     const captured = thread.anchor.line;
+    const identity = normalizedLine(anchoredIdentity(thread.anchor.context, kind));
     const scored = rows
-      .map((row) => ({ row, ...scoreRow(row, thread.anchor.context, lines) }))
+      .map((row) => ({ row, ...scoreRow(row, identity, lines) }))
       .filter((entry) => entry.exact >= 1 || entry.dice >= 0.5)
       .sort((a, b) => b.exact - a.exact || b.dice - a.dice || a.row.line - b.row.line);
     const best = scored[0];
     if (best !== undefined) {
       const next = scored[1];
-      const tied = next !== undefined && next.exact === best.exact && next.dice === best.dice;
+      const tied =
+        next !== undefined &&
+        next.exact === best.exact &&
+        (best.exact === 1 || next.dice === best.dice);
       if (!tied) {
         return {
           thread,

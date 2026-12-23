@@ -277,7 +277,7 @@ describe('the document comment helpers', () => {
     for (const c of cases) {
       const lines = linesOf(c.document);
       const rows = rowsOf(c.document, c.kind ?? 'markdown');
-      const got = placeThreads(c.threads, rows, lines).map((spot) => ({
+      const got = placeThreads(c.threads, rows, lines, c.kind ?? 'markdown').map((spot) => ({
         id: spot.thread.id,
         line: spot.line,
         movedFrom: spot.movedFrom,
@@ -340,9 +340,97 @@ describe('the document comment helpers', () => {
         [anchored],
         rowsOf(c.after, c.kind ?? 'markdown'),
         linesOf(c.after),
+        'markdown',
       );
       expect(placed[0], c.name).toMatchObject(c.expected);
     }
+  });
+
+  /**
+   * **A code fence or a table header is a delimiter every block of that
+   * shape shares, so the anchored identity is the block's first content
+   * line.** Two fences of the same language or two tables of the same header
+   * would otherwise tie on their opening line and let row length pick the
+   * block. Identical content lines still tie and stay stale rather than
+   * letting a shorter block win.
+   */
+  it('scores fence and table blocks on their first content line', () => {
+    type Case = {
+      name: string;
+      before: string;
+      anchorLine: number;
+      after: string;
+      expected: { line: number; movedFrom: number | null; stale: boolean };
+    };
+    const twoFencesBefore =
+      '# alpha\n\n```ts\nconst a = 1;\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const twoFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\nconst a = 1;\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const sameFirstBefore =
+      '# alpha\n\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
+    const sameFirstMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
+    const twoTablesBefore =
+      '| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
+    const twoTablesMoved =
+      'new intro line\nanother new line\n| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
+    const cases: Case[] = [
+      {
+        name: 'the moved first same-language fence',
+        before: twoFencesBefore,
+        anchorLine: 3,
+        after: twoFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'the moved first table sharing its header',
+        before: twoTablesBefore,
+        anchorLine: 1,
+        after: twoTablesMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'identical first fence content lines tie as stale',
+        before: sameFirstBefore,
+        anchorLine: 3,
+        after: sameFirstMoved,
+        expected: { line: 3, movedFrom: null, stale: true },
+      },
+      {
+        name: 'an edited first fence content line keeps the block',
+        before: twoFencesBefore,
+        anchorLine: 3,
+        after:
+          '# alpha\n\n```ts\nconst a = 1; // kept\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n',
+        expected: { line: 3, movedFrom: null, stale: false },
+      },
+    ];
+    const got = cases.map((c) => {
+      const beforeRows = rowsOf(c.before, 'markdown');
+      const anchor = beforeRows.find((row) => row.line === c.anchorLine);
+      if (anchor === undefined) {
+        throw new Error(`${c.name}: no row at line ${c.anchorLine}`);
+      }
+      const anchored = thread(
+        'delimiter-block',
+        anchor.line,
+        { state: 'outdated', reason: 'gone' },
+        anchor.context,
+      );
+      const placed = placeThreads(
+        [anchored],
+        rowsOf(c.after, 'markdown'),
+        linesOf(c.after),
+        'markdown',
+      )[0];
+      return {
+        name: c.name,
+        line: placed?.line,
+        movedFrom: placed?.movedFrom,
+        stale: placed?.stale,
+      };
+    });
+    expect(got).toEqual(cases.map((c) => ({ name: c.name, ...c.expected })));
   });
 
   it('drafts survive the viewer leaving the document and coming back', () => {
