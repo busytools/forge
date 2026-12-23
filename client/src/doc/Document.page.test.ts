@@ -11960,6 +11960,85 @@ describe('the HTML and SVG document viewer', () => {
     expect(submit?.branch, 'filed under the new document scope').toBe(`doc:${HTML_PATH}`);
   });
 
+  /** **A deep link is never a refused hand-off route.** With no hand-off on
+   *  the route, a refused seat read leaves the bottom box's note to its
+   *  document, so a path change does not carry the note onto the new
+   *  document's box. */
+  it('clears a deep-link bottom-box note on a document change during a refused seat read', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-note-refused-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-note-refused-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the deep-link feedback box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
   /** **The parked deck's note stays with the deck.** A note typed into the
    *  deck's feedback box survives a document address change while the ask
    *  stays parked. */
