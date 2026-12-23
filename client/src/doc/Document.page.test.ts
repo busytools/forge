@@ -9631,10 +9631,12 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(true);
   });
 
-  /** **A markdown row that removes an open HTML composer's state leaves no
-   *  HTML composer behind.** A later HTML read resolves nothing to reopen:
-   *  no empty composer comes back to take the caret. */
-  it('clears the HTML composer state when a markdown document takes over the viewer', () => {
+  /** **A document that takes over the viewer from an open HTML composer
+   *  clears its state.** The route's path change drops the HTML composer and
+   *  its draft before the multi-row markdown document lands: no markdown row
+   *  holds the foreign state, and a later HTML read resolves nothing to
+   *  reopen: no empty composer comes back to take the caret. */
+  it('clears an open HTML composer state when the route moves to a markdown document', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
@@ -9717,6 +9719,103 @@ describe('the HTML and SVG document viewer', () => {
 
     props.path = HTML_PATH;
     flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'no composer reopens on the HTML read',
+    ).toBeNull();
+  });
+
+  /** **A landed markdown read clears an open HTML composer state on the
+   *  same path.** The HTML/SVG composer state cannot be re-homed onto the
+   *  markdown rows; no composer or draft survives, and a later HTML read
+   *  resolves nothing to reopen. */
+  it('clears an open HTML composer state when a markdown read lands on the same path', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no markdown row holds the HTML composer',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no markdown row is marked as its target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach any markdown composer',
+    ).toBe(false);
+
     page.emit({
       kind: 'document_read',
       session: SLOT,
