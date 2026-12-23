@@ -377,6 +377,10 @@ describe('the document comment helpers', () => {
       '# alpha\n\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
     const sameFirstMoved =
       '# alpha\n\nnew intro line\nanother new line\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
+    const blankFirstBefore =
+      '# alpha\n\n```ts\n\nconst a = 1;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const blankFirstMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\n\nconst a = 1;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
     const twoTablesBefore =
       '| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
     const twoTablesMoved =
@@ -417,6 +421,13 @@ describe('the document comment helpers', () => {
         anchorLine: 1,
         after: quotedTablesMoved,
         expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'a fence with a blank first code line scores its first non-blank line',
+        before: blankFirstBefore,
+        anchorLine: 3,
+        after: blankFirstMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
       },
       {
         name: 'identical first fence content lines tie as stale',
