@@ -9403,7 +9403,7 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
-  it('switches an open composer to another target without scrolling against a stale top', () => {
+  it('switches an open composer to another target without scrolling against a stale top', async () => {
     mountHtml(SAMPLE_HTML, { wide: true });
     const body = document.querySelector<HTMLElement>('.doc-html-body');
     const main = document.querySelector<HTMLElement>('.doc-html-main');
@@ -9429,6 +9429,15 @@ describe('the HTML and SVG document viewer', () => {
     main.style.paddingRight = '38px';
     stubRect(h1, domRect(100, 38, 300, 20));
     stubRect(p, domRect(400, 38, 300, 20));
+    const rectOfP = p.getBoundingClientRect.bind(p);
+    let rectReads = 0;
+    Object.defineProperty(p, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => {
+        rectReads += 1;
+        return rectOfP();
+      },
+    });
 
     const scrolled: { element: Element; options: unknown; top: string }[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
@@ -9468,6 +9477,18 @@ describe('the HTML and SVG document viewer', () => {
       expect(h1.hasAttribute('data-forge-active'), 'the first target is marked').toBe(true);
 
       scrolled.length = 0;
+      // A re-measure with no target change updates the composer box while the
+      // reveal is spent; the switch must still reveal once at its new top.
+      const readsBefore = rectReads;
+      window.dispatchEvent(new Event('resize'));
+      await vi.waitFor(() => {
+        expect(rectReads, 'the resize re-measured the targets').toBeGreaterThan(readsBefore);
+      });
+      flushSync();
+      // A real press focuses the marker first, and the canvas is scrolled.
+      second.focus();
+      if (canvas !== null) canvas.scrollTop = 42;
+      focus.mockClear();
       second.click();
       flushSync();
       expect(compose?.style.top, 'switching positions from the new target, not a stale top').toBe(
@@ -9479,6 +9500,13 @@ describe('the HTML and SVG document viewer', () => {
       expect(p.hasAttribute('data-forge-active'), 'the new target is marked').toBe(true);
       expect(h1.hasAttribute('data-forge-active'), 'the old target is cleared').toBe(false);
       expect(document.querySelectorAll('.doc-html-add.is-active')).toHaveLength(1);
+      expect(document.activeElement, 'the switch returns the caret to the composer textarea').toBe(
+        document.querySelector('.doc-html-overlay > .doc-html-compose textarea'),
+      );
+      expect(focus, 'the switch focus keeps the canvas scroll').toHaveBeenCalledWith({
+        preventScroll: true,
+      });
+      expect(canvas?.scrollTop, 'the canvas scroll stays put').toBe(42);
     } finally {
       if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
       else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
