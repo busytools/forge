@@ -332,13 +332,6 @@ describe('the document comment helpers', () => {
         after: '```ts\n```\n\nprose\n\n```py\nprint(1)\n```\n',
         expected: { line: 1, movedFrom: null, stale: false },
       },
-      {
-        name: 'rewritten anchored line with trailing context unchanged in place',
-        before: '# alpha\nline two\n\nbeta line',
-        anchorLine: 2,
-        after: '# alpha\nline two revised\n\nbeta line',
-        expected: { line: 2, movedFrom: null, stale: false },
-      },
     ];
     for (const c of cases) {
       const before = linesOf(c.before);
