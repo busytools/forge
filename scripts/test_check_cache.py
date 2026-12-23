@@ -705,7 +705,11 @@ class CheckCacheTest(unittest.TestCase):
         live_target = live_w / "target"
         live_target.mkdir(parents=True)
         (live_target / "file").write_text("live" * 128)
-        (live_target / ".forge-seed-key").write_text(f"{ref_key}|{tdir / ref_key}\n")
+        link_cache = self.scratch / "cache-link"
+        link_cache.symlink_to(cache)
+        (live_target / ".forge-seed-key").write_text(
+            f"{ref_key}|{link_cache / 't' / ref_key}\n"
+        )
         (live_w / "meta").write_text(
             f"worktree={live_dir}\nworkspace=root\ntarget={live_target}\n"
             f"created=1\ntemplate={tdir / ref_key}\n"

@@ -750,7 +750,7 @@ gc() {
     for w in "$root"/w/* "$root"/w/*/*; do
       [ -L "$w/target/.forge-seed-key" ] && continue
       [ -f "$w/target/.forge-seed-key" ] || continue
-      if [ "$(cut -d'|' -f2 "$w/target/.forge-seed-key")" = "$t" ]; then referenced=1; break; fi
+      if [ "$(cut -d'|' -f1 "$w/target/.forge-seed-key")" = "$(basename "$t")" ]; then referenced=1; break; fi
     done
     [ "$referenced" -eq 1 ] && continue
     sz=$(du -sk "$t" 2>/dev/null | awk '{print $1}')
