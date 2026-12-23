@@ -2125,18 +2125,22 @@
   function openComposer(row: DocRow, line: number, target: 'block' | 'line'): void {
     const same =
       composing?.row === row.line && composing.line === line && composing.target === target;
+    const remounts = composing === null || composing.row !== row.line;
     composing = same ? null : { row: row.line, line, target };
     composingLineText = same ? null : (lines[line - 1]?.text ?? null);
     composingHtml = null;
     composingAnchor = null;
     composerTrigger = null;
     commentText = '';
-    // A deliberate open takes the caret when the field mounts; toggling the
-    // box closed leaves nothing pending.
-    focusComposerPending = !same;
+    // A deliberate open takes the caret when the field mounts; a same-row
+    // switch keeps the mounted Field (unless a take card replaces it), so a
+    // mounted field is focused directly below and nothing stays pending for a
+    // later row move. Toggling the box closed leaves nothing pending.
+    focusComposerPending = !same && (remounts || field === null);
     composerFieldFocused = false;
     // The panel was opened off the box that is going; it goes with it.
     dictate.panel = false;
+    if (!same && !remounts) field?.focus();
   }
 
   /** Close the composer, whatever target it was on. Cancel is a close, not a

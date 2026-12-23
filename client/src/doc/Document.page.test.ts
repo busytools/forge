@@ -2182,6 +2182,68 @@ describe('the reviewable document', () => {
     expect(document.activeElement, 'the window blur drops the caret claim').not.toBe(moved);
   });
 
+  /** **A same-row target switch puts the caret in the mounted field at once.**
+   *  Pressing the row's `+` on an open block composer moves the box to its
+   *  line target without remounting the field; the click focuses the mounted
+   *  field directly, and no caret request is left behind to pull a later row
+   *  move back into the moved box. */
+  it('focuses the mounted field at once on a same-row target switch', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    expect(document.activeElement, 'precondition: the opened box holds the caret').toBe(box);
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    const add = blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add');
+    if (add === null) throw new Error('the row drew no line target');
+    add.click();
+    expect(document.activeElement, 'the switched box takes the caret at the click').toBe(box);
+    flushSync();
+    expect(
+      box.getAttribute('aria-label'),
+      'precondition: the same row switched to its line target',
+    ).toBe('comment on line 3');
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the same-row switch did not remount the field',
+    ).toBe(box);
+
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field remounted on the moved row').not.toBe(box);
+    expect(
+      document.activeElement,
+      'the moved field does not take a caret the reader left outside',
+    ).toBe(outside);
+  });
+
   /** **A row move whose old row key disappears keeps the caret in the box.**
    *  The old field unmounts with its row, and the field that mounts on the
    *  row the composer moved to takes the caret the old one held. */
