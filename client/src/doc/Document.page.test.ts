@@ -9895,8 +9895,8 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('closes the composer and clears its mark before the sheet on Escape', async () => {
-    const cases: { name: string; wide: boolean }[] = [
-      { name: 'wide overlay', wide: true },
+    const cases: { name: string; wide: boolean; take?: boolean }[] = [
+      { name: 'wide overlay', wide: true, take: true },
       { name: 'narrow sheet', wide: false },
     ];
     for (const c of cases) {
@@ -9913,10 +9913,16 @@ describe('the HTML and SVG document viewer', () => {
           writable: true,
           value: c.wide ? 1600 : 1024,
         });
-        mountHtml(SAMPLE_HTML, { wide: c.wide });
+        const page = mountHtml(SAMPLE_HTML, { wide: c.wide, dictation: c.take === true });
         const target = shadowRoot().querySelector('p');
         const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
         if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        if (c.take === true) {
+          push(dictateSeat(DICTATE_IDLE));
+          flushSync();
+          push(dictateSeat(DICTATE_TAKE));
+          flushSync();
+        }
         door.click();
         flushSync();
         expect(
@@ -9927,13 +9933,36 @@ describe('the HTML and SVG document viewer', () => {
           expect(document.querySelector('.doc-html-panel'), `${c.name}: sheet open`).not.toBeNull();
         }
 
-        const first = new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-        });
-        window.dispatchEvent(first);
-        flushSync();
+        const escape = (): KeyboardEvent => {
+          const event = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          });
+          window.dispatchEvent(event);
+          flushSync();
+          return event;
+        };
+
+        if (c.take === true) {
+          const held = escape();
+          expect(held.defaultPrevented, `${c.name}: the seat's take claims the first Escape`).toBe(
+            true,
+          );
+          expect(page.sent, `${c.name}: the take on the seat is stopped`).toContainEqual({
+            dictate_stop: { key: SLOT, submit: false },
+          });
+          expect(
+            document.querySelector('.doc-html-compose'),
+            `${c.name}: the composer stays open`,
+          ).not.toBeNull();
+          expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark stays`).toBe(true);
+          // The server ended the stopped take before the next Escape.
+          push(dictateSeat(DICTATE_IDLE));
+          flushSync();
+        }
+
+        const first = escape();
         expect(first.defaultPrevented, `${c.name}: Escape is claimed`).toBe(true);
         expect(
           document.querySelector('.doc-html-compose'),
@@ -9946,13 +9975,7 @@ describe('the HTML and SVG document viewer', () => {
             document.querySelector('.doc-html-panel'),
             `${c.name}: the sheet stays open on its list`,
           ).not.toBeNull();
-          const second = new KeyboardEvent('keydown', {
-            key: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          });
-          window.dispatchEvent(second);
-          flushSync();
+          const second = escape();
           expect(second.defaultPrevented, `${c.name}: the next Escape owns the sheet`).toBe(true);
           expect(
             document.querySelector('.doc-html-panel'),
@@ -9964,6 +9987,66 @@ describe('the HTML and SVG document viewer', () => {
         back.mockRestore();
       }
     }
+  });
+
+  it("keeps the wide composer open while the deck's feedback settings own Escape", () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const target = shadowRoot().querySelector('p');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (target === null || door === null) throw new Error('no target or marker');
+    door.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'precondition: the wide composer is open',
+    ).not.toBeNull();
+
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: deck settings open',
+    ).not.toBeNull();
+
+    const first = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented, 'the feedback settings panel claims Escape').toBe(true);
+    expect(document.querySelector('.hf-ask .pop'), 'the settings panel closed').toBeNull();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the wide composer stays open',
+    ).not.toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'the target stays marked').toBe(true);
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'the next Escape closes the composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the wide composer closes',
+    ).toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'the mark clears').toBe(false);
   });
 
   it('cancels a take the open composer owns on Escape before closing the composer', async () => {
