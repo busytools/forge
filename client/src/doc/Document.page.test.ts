@@ -6270,6 +6270,57 @@ describe("the block's own take", () => {
     expect(filedThread(page)?.anchor).toMatchObject({ line: 7, context: ['line two'] });
   });
 
+  /** **A live take follows its markdown row across a revision and Escape
+   *  cancels it.** The moved row keeps the take bound (not cancelled), and
+   *  Escape on the box cancels the composer's own take. */
+  it('keeps a live markdown take across a revision that moves its row and cancels it on Escape', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the live take was not cancelled by the revision',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box follows the moved row',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row does not hold the box',
+    ).toBe(false);
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'the composer own take claims Escape').toBe(true);
+    expect(page.sent, 'Escape cancels the composer own take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
