@@ -8007,6 +8007,16 @@ describe('the HTML and SVG document viewer', () => {
     expect(card.classList.contains('is-active'), 'the hovered card is active').toBe(true);
     expect(scrolled, 'hovering a card never scrolls its target').not.toHaveBeenCalled();
 
+    // A marker focusin moves hoverOrdinal without clearing the card hover:
+    // the card's mark still beats it.
+    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (marker === null) throw new Error('no marker for the second target');
+    marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    flushSync();
+    expect(activeTargets(), 'card hover beats a focused marker hover').toEqual([h1]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('1');
+
     move(document.body, 30, 40);
     expect(activeTargets(), 'leaving falls back to the selected target').toEqual([support]);
     expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
