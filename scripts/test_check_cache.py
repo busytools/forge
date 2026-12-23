@@ -1239,6 +1239,43 @@ class CheckCacheTest(unittest.TestCase):
         self.assertNotEqual(fp2, fp3, "edited non-ASCII untracked file missed")
         self.assertNotEqual(sp2, sp3, "pathspec non-ASCII untracked file missed")
 
+    def test_15_fingerprint_and_key_fail_on_stage_errors(self) -> None:
+        tracked = self.root / "unreadable.txt"
+        tracked.write_text("secret\n")
+        self.git_commit("add unreadable candidate")
+        if os.geteuid() != 0:
+            os.chmod(tracked, 0)
+            try:
+                result = self.invoke("fingerprint")
+                self.assertNotEqual(
+                    result.returncode, 0, "fingerprint ignored an unreadable file"
+                )
+                self.assertEqual(
+                    result.stdout.strip(), "", "fingerprint printed a hash on failure"
+                )
+            finally:
+                os.chmod(tracked, 0o644)
+
+        base_env = self.make_env()
+        base_key = self.key(env=base_env)
+        for tool in ("rustc", "cargo"):
+            with self.subTest(tool=tool):
+                shim_dir = self.scratch / f"shim-{tool}"
+                shim_dir.mkdir()
+                shim = shim_dir / tool
+                shim.write_text("#!/bin/sh\nexit 1\n")
+                shim.chmod(0o755)
+                env = self.make_env()
+                env["PATH"] = f"{shim_dir}:{env.get('PATH', '')}"
+                result = self.invoke("key", env=env)
+                self.assertNotEqual(
+                    result.returncode, 0, f"key succeeded with a failing {tool}"
+                )
+                self.assertEqual(
+                    result.stdout.strip(), "", f"key printed output for a failing {tool}"
+                )
+                self.assertNotEqual(base_key, result.stdout.strip())
+
 
 if __name__ == "__main__":
     unittest.main()

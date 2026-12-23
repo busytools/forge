@@ -113,12 +113,13 @@ ensure_root() {
 # quoted name is hashed raw rather than dropped as a C-quoted string.
 fingerprint() {
   if [ "${1:-}" = "--" ]; then shift; fi
-  local top list rc
+  local top list out
   top=$(repo_top) || return 1
   list=$(mktemp "${TMPDIR:-/tmp}/forge-fp.XXXXXX") || return 1
-  (
+  out=$(
+    set -o pipefail
     cd "$top" || exit 1
-    python3 - "$list" "$@" <<'PY'
+    python3 - "$list" "$@" <<'PY' || exit 1
 import os
 import subprocess
 import sys
@@ -150,41 +151,63 @@ with open(os.fsencode(out), "wb") as f:
     for path in kept:
         f.write(path + b"\n")
 PY
-    git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin
-  )
-  rc=$?
+    git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin || exit 1
+  ) || { rm -f "$list"; return 1; }
   rm -f "$list"
-  return $rc
+  printf '%s\n' "$out"
+  return 0
 }
 
 # The template key: every input a template's contents depend on. A worktree
 # whose key matches the template may reuse its dependency and native
 # build-script outputs; anything else builds cold and promotes its own.
+# A failed tool or git stage fails the whole key rather than hashing partial
+# input, so callers see no key and degrade to no cache.
 template_key() {
-  local top ws
+  local top ws out
   top=$(repo_top) || return 1
   ws=$(ws_of "${1:-}")
-  (
-    cd "$top" || exit 1
-    for f in rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml .config/nextest.toml \
-             .cargo/config.toml \
-             client/src-tauri/Cargo.toml client/src-tauri/Cargo.lock; do
-      if [ -f "$f" ]; then printf '%s\n' "$f"; sha256_stdin < "$f"; else printf '%s absent\n' "$f"; fi
-    done
-    # Tracked and untracked non-ignored manifests: a new crate not yet added
-    # to git changes what the workspace builds too.
-    {
-      git ls-files -- 'crates/*/Cargo.toml'
-      git ls-files -o --exclude-standard -- 'crates/*/Cargo.toml'
-    } | LC_ALL=C sort -u | while IFS= read -r f; do
-      [ -f "$f" ] || continue
-      printf '%s\n' "$f"; sha256_stdin < "$f"
-    done
-    printf 'vendor %s\n' "$(fingerprint vendor 2>/dev/null)"
-    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$SCHEME" "$ws" "$(uname -s)" "$(uname -m)" \
-      "$(rustc -vV 2>/dev/null | tr '\n' ';')" "$(cargo -V 2>/dev/null)" \
-      "${RUSTC_WRAPPER:-}" "$RUSTFLAGS" "${CARGO_BUILD_TARGET:-}" "$(uname -r | cut -d. -f1)"
-  ) | sha256_stdin | cut -c1-16
+  out=$(
+    set -o pipefail
+    (
+      set -o pipefail
+      cd "$top" || exit 1
+      for f in rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml .config/nextest.toml \
+               .cargo/config.toml \
+               client/src-tauri/Cargo.toml client/src-tauri/Cargo.lock; do
+        if [ -f "$f" ]; then
+          printf '%s\n' "$f"
+          sha256_stdin < "$f" || exit 1
+        else
+          printf '%s absent\n' "$f"
+        fi
+      done
+      # Tracked and untracked non-ignored manifests: a new crate not yet added
+      # to git changes what the workspace builds too.
+      {
+        git ls-files -- 'crates/*/Cargo.toml' || exit 1
+        git ls-files -o --exclude-standard -- 'crates/*/Cargo.toml' || exit 1
+      } | LC_ALL=C sort -u | while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        printf '%s\n' "$f"
+        sha256_stdin < "$f" || exit 1
+      done || exit 1
+      vendor=$(fingerprint vendor) || exit 1
+      printf 'vendor %s\n' "$vendor"
+      uname_s=$(uname -s) || exit 1
+      uname_m=$(uname -m) || exit 1
+      uname_r=$(uname -r) || exit 1
+      uname_major="${uname_r%%.*}"
+      rustc_v=$(rustc -vV 2>/dev/null) || exit 1
+      rustc_v=$(printf '%s' "$rustc_v" | tr '\n' ';') || exit 1
+      cargo_v=$(cargo -V 2>/dev/null) || exit 1
+      printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$SCHEME" "$ws" "$uname_s" "$uname_m" \
+        "$rustc_v" "$cargo_v" "${RUSTC_WRAPPER:-}" "$RUSTFLAGS" \
+        "${CARGO_BUILD_TARGET:-}" "$uname_major"
+    ) | sha256_stdin | cut -c1-16
+  ) || return 1
+  printf '%s\n' "$out"
+  return 0
 }
 
 worktree_hash() {
