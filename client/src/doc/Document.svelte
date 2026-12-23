@@ -1509,8 +1509,9 @@
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
   }
 
-  /** The document address this instance is showing. A re-hand changes only
-   *  `handoff`, not the path or the seat, so it does not reset the state. */
+  /** The document address this instance is showing: the seat and the path.
+   *  A re-hand changes only `handoff`, not the path or the seat, so the
+   *  address is unchanged and this effect does not reset the state. */
   let docAddress: string | null = null;
   $effect(() => {
     const address = `${slot.org}\u0000${slot.project}\u0000${slot.label}\u0000${path}`;
