@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Run the scripts' own python test suites, in parallel, with an
+# exact-input result gate.
+#
+# The gate reuses an all-pass result only while every input the suites
+# depend on is byte-identical and the tools they invoke are the same
+# versions: the files under scripts/**, justfile, Cargo.toml,
+# docs/book/ui-word-count.sh, crates/forge-env/src/git_command.rs and the two
+# forge-browser sources the focus test reads (host.rs, client_application.rs),
+# plus the resolved paths and versions of python3, node, git, bash, sh and just,
+# /bin/bash's version, uname, LANG, LC_ALL and TMPDIR. Any change to any of
+# them misses the gate and runs the suites. A red run is never recorded.
+# Under CI the gate is off and the suites run serially in list order, as
+# before; FORGE_NO_CHECK_CACHE=1 forces a serial run on a developer machine.
+#
+# Usage: run_script_tests.sh <test-name>...   (names under scripts/<name>.py)
+set -u
+
+[ "$#" -gt 0 ] || { echo "run_script_tests.sh: name at least one suite" >&2; exit 2; }
+[ -d scripts ] && [ -f justfile ] || { echo "run_script_tests.sh: run from the repo root" >&2; exit 2; }
+tests=("$@")
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/.." && pwd)
+
+ci_active() { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }
+gate_on() { ! ci_active && [ -z "${FORGE_NO_CHECK_CACHE:-}" ]; }
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+  else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+tool_fingerprint() {
+  local t
+  for t in python3 node git bash sh just; do
+    printf '%s=%s ' "$t" "$(command -v "$t" 2>/dev/null || echo absent)"
+    "$t" --version 2>&1 | head -1
+  done
+  printf '/bin/bash='; /bin/bash --version 2>&1 | head -1
+  printf 'uname=%s %s\nLANG=%s\nLC_ALL=%s\nTMPDIR=%s\n' \
+    "$(uname -s)" "$(uname -m)" "${LANG:-}" "${LC_ALL:-}" "${TMPDIR:-}"
+}
+
+gate_key() {
+  local fp
+  fp=$(cd "$repo" && "$here/check_cache.sh" fingerprint -- \
+    scripts justfile Cargo.toml docs/book/ui-word-count.sh \
+    crates/forge-env/src/git_command.rs \
+    crates/forge-browser/src/host.rs \
+    crates/forge-browser/src/client_application.rs) || return 1
+  [ -n "$fp" ] || return 1
+  {
+    printf 'script-tests-v1\n%s\n' "$fp"
+    tool_fingerprint
+    printf 'suites=%s\n' "$*"
+  } | sha256
+}
+
+run_serial() {
+  local t
+  for t in "$@"; do
+    python3 "scripts/$t.py" || { local rc=$?; echo "[ERROR] script-tests: $t failed"; return "$rc"; }
+  done
+}
+
+run_pool() {
+  local jobs="${FORGE_SCRIPT_TEST_JOBS:-4}" i=0 t rc_dir failed="" failed_rc=0 rc
+  case "$jobs" in ''|*[!0-9]*) jobs=4 ;; esac
+  [ "$jobs" -ge 1 ] || jobs=4
+  rc_dir=$(mktemp -d "${TMPDIR:-/tmp}/script-tests.XXXXXX") || return 1
+  local names=() pids=()
+  for t in "$@"; do
+    while [ "${#pids[@]}" -ge "$jobs" ]; do
+      wait "${pids[0]}" 2>/dev/null || true
+      pids=("${pids[@]:1}")
+    done
+    names+=("$t")
+    (
+      python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1
+      printf '%s' "$?" > "$rc_dir/$i.rc"
+    ) &
+    pids+=("$!")
+    i=$((i + 1))
+  done
+  wait
+  i=0
+  for t in "${names[@]}"; do
+    cat "$rc_dir/$i.log"
+    rc=$(cat "$rc_dir/$i.rc" 2>/dev/null || echo 1)
+    if [ "$rc" -ne 0 ] && [ -z "$failed" ]; then failed="$t"; failed_rc="$rc"; fi
+    i=$((i + 1))
+  done
+  find "$rc_dir" -depth -delete 2>/dev/null || rm -rf "$rc_dir" 2>/dev/null
+  if [ -n "$failed" ]; then
+    echo "[ERROR] script-tests: $failed failed"
+    return "$failed_rc"
+  fi
+  return 0
+}
+
+if ! gate_on; then
+  run_serial "$@"; exit $?
+fi
+
+root=$(cd "$repo" && "$here/check_cache.sh" root 2>/dev/null || true)
+key=$(gate_key "$@" 2>/dev/null || true)
+marker=""
+if [ -n "$root" ] && [ -n "$key" ]; then
+  marker="$root/results/script-tests/$key.ok"
+  if [ -f "$marker" ] && [ "$(cut -d' ' -f2 "$marker")" = "$key" ]; then
+    echo "[OK] script-tests: cached - exact inputs unchanged since $(cut -d' ' -f1 "$marker")"
+    exit 0
+  fi
+fi
+
+run_pool "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ -n "$marker" ]; then
+  mkdir -p "$(dirname "$marker")" 2>/dev/null || true
+  tmp="$marker.tmp.$$"
+  if printf '%s %s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$key" "$*" > "$tmp"; then
+    mv "$tmp" "$marker" 2>/dev/null || rm -f "$tmp"
+  fi
+fi
+exit "$rc"

@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Ensure client/node_modules is the install client/package-lock.json names.
+#
+# On a fresh worktree this clones a lockfile-keyed template of node_modules
+# (APFS clone, ~3 s) when one exists; otherwise it runs the same
+# `npm --prefix client ci` the recipe always ran, and promotes that install
+# into the template for the next worktree. CI (GITHUB_ACTIONS=true or CI=true)
+# is unchanged: it keeps its own npm cache and runs `npm --prefix client ci`
+# on the same mtime guard. Non-Darwin hosts keep the npm ci fallback (no
+# template clone or promotion). A lock under the cache root serializes
+# installs of one worktree; a second lock guards template promotion.
+set -u
+
+top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$PWD
+cd "$top" || exit 1
+here=$(cd "$(dirname "$0")" && pwd)
+lock=client/package-lock.json
+major=client/package.json
+mods=client/node_modules
+
+ci_active() { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+  else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+lock_acquire() {
+  local dir="$1" i=0 owner
+  while ! mkdir "$dir" 2>/dev/null; do
+    owner=$(cat "$dir/pid" 2>/dev/null || true)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      find "$dir" -depth -delete 2>/dev/null || true
+      continue
+    fi
+    i=$((i + 1))
+    [ "$i" -ge 600 ] && return 1
+    sleep 0.2
+  done
+  printf '%s\n' "$$" > "$dir/pid" 2>/dev/null || true
+  return 0
+}
+
+lock_release() { find "$1" -depth -delete 2>/dev/null || true; }
+
+legacy_install_if_stale() {
+  if [ ! -d "$mods" ] || [ "$lock" -nt "$mods" ]; then
+    npm --prefix client ci
+  fi
+}
+
+if ci_active; then
+  legacy_install_if_stale
+  exit $?
+fi
+
+# A fixture or a tree without the manifest keeps the old guard.
+if [ ! -f "$major" ] || [ ! -f "$lock" ]; then
+  legacy_install_if_stale
+  exit $?
+fi
+
+deps_key() {
+  {
+    printf 'client-deps-v1\n'
+    sha256 < "$major"
+    sha256 < "$lock"
+    printf 'node=%s npm=%s %s %s\n' "$(node --version 2>/dev/null)" "$(npm --version 2>/dev/null)" "$(uname -s)" "$(uname -m)"
+  } | sha256 | cut -c1-16
+}
+
+root=$("$here/check_cache.sh" root 2>/dev/null || true)
+key=$(deps_key)
+tmpl=""
+[ -n "$root" ] && tmpl="$root/nm/$key"
+
+# Already the install this lockfile names.
+if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
+  exit 0
+fi
+
+# Today's mtime guard: a current tree is kept as it is.
+if [ -d "$mods" ] && [ ! "$lock" -nt "$mods" ]; then
+  exit 0
+fi
+
+# Serialize installs of one worktree (two client recipes started together in
+# one worktree would otherwise clone into the same node_modules).
+install_lock=""
+if [ -n "$root" ]; then
+  install_lock="$root/.locks/deps-$(printf '%s' "$top" | sha256 | cut -c1-12)"
+  mkdir -p "$root/.locks" 2>/dev/null || true
+  lock_acquire "$install_lock" || install_lock=""
+fi
+
+# Re-check under the lock: another installer may have finished first.
+if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
+  [ -n "$install_lock" ] && lock_release "$install_lock"
+  exit 0
+fi
+if [ -d "$mods" ] && [ ! "$lock" -nt "$mods" ]; then
+  [ -n "$install_lock" ] && lock_release "$install_lock"
+  exit 0
+fi
+
+# A fresh or stale tree: replace from the template when one exists.
+if [ -d "$mods" ]; then
+  find "$mods" -depth -delete 2>/dev/null || rm -rf "$mods"
+fi
+
+if [ -n "$tmpl" ] && [ -d "$tmpl" ] && [ "$(uname -s)" = "Darwin" ]; then
+  if /bin/cp -cRp "$tmpl" "$mods"; then
+    if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
+      [ -n "$install_lock" ] && lock_release "$install_lock"
+      exit 0
+    fi
+    find "$mods" -depth -delete 2>/dev/null || true
+  fi
+fi
+
+npm --prefix client ci
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  [ -n "$install_lock" ] && lock_release "$install_lock"
+  exit "$rc"
+fi
+
+# Promote this install for the next worktree (first writer wins).
+if [ -n "$tmpl" ] && [ "$(uname -s)" = "Darwin" ]; then
+  printf '%s\n' "$key" > "$mods/.forge-deps-key"
+  mkdir -p "$(dirname "$tmpl")" 2>/dev/null || true
+  promote_lock="$root/nm/.lock.$key"
+  if lock_acquire "$promote_lock"; then
+    if [ ! -d "$tmpl" ] || [ "$(cat "$tmpl/.forge-deps-key" 2>/dev/null || true)" != "$key" ]; then
+      [ -e "$tmpl" ] && find "$tmpl" -depth -delete 2>/dev/null
+      tmp="$root/nm/.tmp.$key.$$"
+      find "$tmp" -depth -delete 2>/dev/null || true
+      if /bin/cp -cRp "$mods" "$tmp" 2>/dev/null && [ ! -e "$tmpl" ]; then
+        mv "$tmp" "$tmpl" 2>/dev/null || find "$tmp" -depth -delete 2>/dev/null
+      else
+        find "$tmp" -depth -delete 2>/dev/null || true
+      fi
+    fi
+    lock_release "$promote_lock"
+  fi
+fi
+[ -n "$install_lock" ] && lock_release "$install_lock"
+exit 0

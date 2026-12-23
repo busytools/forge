@@ -1,0 +1,457 @@
+#!/usr/bin/env bash
+# content-keyed local cache for the per-worktree checks.
+#
+#   check_cache.sh root                       print the cache root
+#   check_cache.sh key [root|shell]           print the template key for this tree
+#   check_cache.sh target-dir [root|shell]    print the default per-worktree target dir
+#   check_cache.sh shell-env [root|shell]     print `export ...` lines for eval; seeds
+#   check_cache.sh seed [target] [ws]         seed an absent/empty target from the template
+#   check_cache.sh promote [target] [ws]      promote a cold build to the template
+#   check_cache.sh fingerprint [-- path...]   content hash of the working tree (or paths)
+#   check_cache.sh gc [--dry-run]             reclaim dead worktrees, old results, stale templates
+#   check_cache.sh status                     print sizes, keys, templates, live worktrees
+#   check_cache.sh clean-strip <target> <tree> delete path-package units from a target
+#
+# The root workspace and the shell crate (client/src-tauri) are two cargo
+# workspaces with different dependency graphs, so each has its own target dir,
+# template key and template: ws `root` (the default) uses w/<hash>/target and
+# ws `shell` uses w/<hash>/shell/target. The workspace tag is part of the
+# template key. shell-env exports FORGE_CHECK_CACHE_WS so a later seed or
+# promote in the same recipe picks the same workspace without another argument.
+#
+# Nothing here runs in CI (GITHUB_ACTIONS=true or CI=true) and nothing changes
+# a non-Darwin host: recipes are no-ops there and cargo uses its default target
+# directory exactly as before.
+set -u
+
+SCHEME="v2"
+
+# Every converted cargo recipe compiles with RUSTFLAGS="-D warnings", CI's
+# workflow-level flag, so resolve it once here: seed, promote, status and gc
+# must compute the same template key whichever environment invoked them.
+RUSTFLAGS="${RUSTFLAGS:--D warnings}"
+export RUSTFLAGS
+
+in_ci() { [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; }
+
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1
+  else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+repo_top() { git rev-parse --show-toplevel 2>/dev/null; }
+
+ws_of() { printf '%s\n' "${1:-${FORGE_CHECK_CACHE_WS:-root}}"; }
+
+cache_root() {
+  if [ -n "${FORGE_CHECK_CACHE:-}" ]; then printf '%s\n' "$FORGE_CHECK_CACHE"; return 0; fi
+  if [ "$(uname -s)" = "Darwin" ]; then printf '/private/tmp/forge-cache\n'
+  else printf '%s/forge-check-cache\n' "${XDG_CACHE_HOME:-$HOME/.cache}"; fi
+}
+
+# sha256 over sorted "path<TAB>blob-sha1" lines of tracked plus untracked,
+# non-ignored files under the given pathspecs (the whole tree with none).
+fingerprint() {
+  if [ "${1:-}" = "--" ]; then shift; fi
+  local top list rc
+  top=$(repo_top) || return 1
+  list=$(mktemp "${TMPDIR:-/tmp}/forge-fp.XXXXXX") || return 1
+  (
+    cd "$top" || exit 1
+    { git ls-files -- "$@"; git ls-files -o --exclude-standard -- "$@"; } |
+      LC_ALL=C sort -u |
+      while IFS= read -r f; do
+        [ -n "$f" ] && [ -e "$f" ] && [ ! -d "$f" ] && printf '%s\n' "$f"
+      done > "$list"
+    git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin
+  )
+  rc=$?
+  rm -f "$list"
+  return $rc
+}
+
+# The template key: every input a template's contents depend on. A worktree
+# whose key matches the template may reuse its dependency and native
+# build-script outputs; anything else builds cold and promotes its own.
+template_key() {
+  local top ws
+  top=$(repo_top) || return 1
+  ws=$(ws_of "${1:-}")
+  (
+    cd "$top" || exit 1
+    for f in rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml .config/nextest.toml \
+             client/src-tauri/Cargo.toml client/src-tauri/Cargo.lock; do
+      if [ -f "$f" ]; then printf '%s\n' "$f"; sha256_stdin < "$f"; else printf '%s absent\n' "$f"; fi
+    done
+    # Tracked and untracked non-ignored manifests: a new crate not yet added
+    # to git changes what the workspace builds too.
+    {
+      git ls-files -- 'crates/*/Cargo.toml'
+      git ls-files -o --exclude-standard -- 'crates/*/Cargo.toml'
+    } | LC_ALL=C sort -u | while IFS= read -r f; do
+      [ -f "$f" ] || continue
+      printf '%s\n' "$f"; sha256_stdin < "$f"
+    done
+    printf 'vendor %s\n' "$(fingerprint vendor 2>/dev/null)"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$SCHEME" "$ws" "$(uname -s)" "$(uname -m)" \
+      "$(rustc -vV 2>/dev/null | tr '\n' ';')" "$(cargo -V 2>/dev/null)" \
+      "${RUSTC_WRAPPER:-}" "$RUSTFLAGS" "${CARGO_BUILD_TARGET:-}" "$(uname -r | cut -d. -f1)"
+  ) | sha256_stdin | cut -c1-16
+}
+
+worktree_hash() {
+  local top
+  top=$(repo_top) || return 1
+  printf '%s' "$top" | sha256_stdin | cut -c1-12
+}
+
+# The default target dir: a short path under the cache root, because a long
+# worktree path truncates espeak-rs-sys' phoneme file names (CLAUDE.md rule 8).
+target_dir() {
+  local ws top
+  ws=$(ws_of "${1:-}")
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then printf '%s\n' "$CARGO_TARGET_DIR"; return 0; fi
+  if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
+  top=$(repo_top) || return 1
+  if [ "$ws" = "shell" ]; then
+    printf '%s/w/%s/shell/target\n' "$(cache_root)" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
+  else
+    printf '%s/w/%s/target\n' "$(cache_root)" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
+  fi
+}
+
+# An atomic mkdir lock with a dead-owner reclaim. The holder writes its pid;
+# a waiter that finds a dead holder removes the stale lock and retries. A
+# waiter that cannot get the lock within ~120 s gives up and lets the caller
+# proceed unseeded - a missing template costs time, never correctness.
+lock_acquire() {
+  local dir="$1" i=0 owner
+  while ! mkdir "$dir" 2>/dev/null; do
+    owner=$(cat "$dir/pid" 2>/dev/null || true)
+    if [ -n "$owner" ] && ! kill -0 "$owner" 2>/dev/null; then
+      find "$dir" -depth -delete 2>/dev/null || true
+      continue
+    fi
+    i=$((i + 1))
+    [ "$i" -ge 600 ] && return 1
+    sleep 0.2
+  done
+  printf '%s\n' "$$" > "$dir/pid" 2>/dev/null || true
+  return 0
+}
+
+lock_release() { find "$1" -depth -delete 2>/dev/null || true; }
+
+# Record a cache-root worktree target for gc. Only targets under the root's
+# w/ tree are recorded: a caller-set CARGO_TARGET_DIR elsewhere is not gc's.
+# Written even when no template exists yet, because the first cold target is
+# the largest one a dead worktree can leave behind.
+write_meta() {
+  local target="$1" ws="${2:-root}" top root
+  root=$(cache_root)
+  case "$target" in
+    "$root"/w/*/target|"$root"/w/*/*/target) ;;
+    *) return 0 ;;
+  esac
+  top=$(repo_top) || return 0
+  mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
+  {
+    printf 'worktree=%s\n' "$top"
+    printf 'workspace=%s\n' "$ws"
+    printf 'target=%s\n' "$target"
+    printf 'created=%s\n' "$(date +%s)"
+    if [ -f "$target/.forge-seed-key" ]; then
+      printf 'template=%s\n' "$(cut -d'|' -f2 "$target/.forge-seed-key")"
+    fi
+  } > "$(dirname "$target")/meta" 2>/dev/null || true
+}
+
+# Remove everything a seeded worktree must rebuild from its own tree: every
+# path package's build-script output, dep artifacts (rlib, rmeta, dep-info,
+# test binaries), fingerprint entries, incremental state and rustdoc output,
+# plus the root binaries and staged libraries. Deleting the fingerprint and
+# dep artifacts as well as the build output is what makes a stale reuse
+# impossible: cargo finds no unit to keep, so a source edit is compiled from
+# the worktree's tree whatever its mtime. Registry crates and their
+# build-script output stay.
+clean_strip() {
+  local target="$1" top="$2" names name raw us prof d pat
+  names=$(
+    {
+      ( cd "$top" && cargo metadata --format-version 1 --locked 2>/dev/null ) || true
+      ( cd "$top" && cargo metadata --format-version 1 --locked \
+          --manifest-path client/src-tauri/Cargo.toml 2>/dev/null ) || true
+    } | python3 -c '
+import json, sys
+dec = json.JSONDecoder()
+s = sys.stdin.read()
+i = 0
+names = set()
+while i < len(s):
+    while i < len(s) and s[i].isspace():
+        i += 1
+    if i >= len(s):
+        break
+    m, j = dec.raw_decode(s, i)
+    i = j
+    for p in m.get("packages", []):
+        if p.get("source") is None:
+            names.add(p["name"])
+            for t in p.get("targets", []):
+                names.add(t["name"])
+print("\n".join(sorted(names)))
+'
+  )
+  [ -n "$names" ] || return 1
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    raw="$name"
+    us=$(printf '%s' "$name" | tr '-' '_')
+    for prof in debug release aarch64-linux-android/debug; do
+      for d in "$target/$prof/build/$raw" "$target/$prof/build/$us"; do
+        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+      done
+      for d in "$target/$prof/incremental/$raw"-* "$target/$prof/incremental/$us"-*; do
+        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+      done
+      for d in "$target/$prof/deps/$raw"-* "$target/$prof/deps/$us"-* \
+               "$target/$prof/deps/lib$raw"-* "$target/$prof/deps/lib$us"-*; do
+        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+      done
+      for d in "$target/$prof/.fingerprint/$raw"-* "$target/$prof/.fingerprint/$us"-*; do
+        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+      done
+    done
+    for d in "$target/doc/$raw" "$target/doc/$us"; do
+      [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+    done
+  done <<EOF
+$names
+EOF
+  for prof in debug release aarch64-linux-android/debug; do
+    for pat in incremental examples transcribe-libs forge forge-browser forge-protocol-client forge-fold-cost; do
+      [ -e "$target/$prof/$pat" ] && find "$target/$prof/$pat" -depth -delete 2>/dev/null
+    done
+    for pat in forge.d forge-browser.d forge-protocol-client.d; do
+      [ -e "$target/$prof/$pat" ] && rm -f "$target/$prof/$pat"
+    done
+  done
+  return 0
+}
+
+seed() {
+  local target="${1:-}" ws k top root tmpl marker lock
+  if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
+  ws=$(ws_of "${2:-}")
+  top=$(repo_top) || return 0
+  target="${target:-$(target_dir "$ws")}"
+  [ -n "$target" ] || return 0
+  root=$(cache_root)
+  write_meta "$target" "$ws"
+  k=$(template_key "$ws") || return 0
+  marker="$target/.forge-seed-key"
+  if [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then return 0; fi
+  # Never overwrite a real warm target that was built without a seed.
+  if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then return 0; fi
+  tmpl="$root/t/$k"
+  [ -d "$tmpl" ] || return 0
+  mkdir -p "$(dirname "$target")" || return 0
+  # Serialize seeds of one target: `just check` runs four groups that each
+  # eval shell-env, and cargo must not start on a half-cloned directory.
+  lock=$(dirname "$target")/.lock
+  lock_acquire "$lock" || return 0
+  if [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then
+    lock_release "$lock"; return 0
+  fi
+  if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
+    lock_release "$lock"; return 0
+  fi
+  if [ -d "$target" ]; then
+    if ! /bin/cp -cRp "$tmpl/." "$target/"; then lock_release "$lock"; return 0; fi
+  else
+    if ! /bin/cp -cRp "$tmpl" "$target"; then lock_release "$lock"; return 0; fi
+  fi
+  printf '%s|%s\n' "$k" "$tmpl" > "$marker"
+  write_meta "$target" "$ws"
+  lock_release "$lock"
+  return 0
+}
+
+# Promote a cold build to the template slot for this key. The copy is cloned
+# and then stripped, so the template never holds path-package units; the live
+# target is untouched. The first promoter wins.
+promote() {
+  local target="${1:-}" ws k top root lock tmp tmpl
+  if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
+  ws=$(ws_of "${2:-}")
+  top=$(repo_top) || return 0
+  target="${target:-$(target_dir "$ws")}"
+  [ -n "$target" ] || return 0
+  k=$(template_key "$ws") || return 0
+  root=$(cache_root)
+  tmpl="$root/t/$k"
+  [ -e "$tmpl" ] && return 0
+  if [ ! -d "$target/debug/build" ] && [ ! -d "$target/release/build" ] &&
+     [ ! -d "$target/aarch64-linux-android/debug/build" ]; then
+    return 0
+  fi
+  mkdir -p "$root/t" || return 0
+  lock="$root/t/.lock.$k"
+  lock_acquire "$lock" || return 0
+  if [ -e "$tmpl" ]; then lock_release "$lock"; return 0; fi
+  tmp="$root/t/.tmp.$k.$$"
+  find "$tmp" -depth -delete 2>/dev/null || true
+  if ! /bin/cp -cRp "$target" "$tmp"; then
+    find "$tmp" -depth -delete 2>/dev/null
+    lock_release "$lock"
+    return 0
+  fi
+  if ! clean_strip "$tmp" "$top"; then
+    find "$tmp" -depth -delete 2>/dev/null
+    lock_release "$lock"
+    return 0
+  fi
+  if mv "$tmp" "$tmpl" 2>/dev/null; then
+    printf '[cache] template promoted for key %s (%s)\n' "$k" "$ws" >&2
+  else
+    find "$tmp" -depth -delete 2>/dev/null || true
+  fi
+  lock_release "$lock"
+  return 0
+}
+
+shell_env() {
+  if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
+  local ws td
+  ws=$(ws_of "${1:-}")
+  td=$(target_dir "$ws") || return 0
+  [ -n "$td" ] || return 0
+  seed "$td" "$ws"
+  printf 'export FORGE_CHECK_CACHE_WS=%s\n' "$ws"
+  printf 'export CARGO_TARGET_DIR=%q\n' "$td"
+  printf 'export RUSTFLAGS=%q\n' "$RUSTFLAGS"
+}
+
+gc() {
+  local dry="${1:-}" root w meta worktree cur_root cur_shell cur t referenced sz total max_gb n nm_keep d
+  root=$(cache_root)
+  if [ ! -d "$root" ]; then echo "[cache] nothing to reclaim ($root absent)"; return 0; fi
+  # Dead worktree targets: leaves first (w/<hash>/shell), then w/<hash>.
+  for w in "$root"/w/*/* "$root"/w/*; do
+    [ -d "$w" ] || continue
+    meta="$w/meta"
+    [ -f "$meta" ] || continue
+    worktree=$(sed -n 's/^worktree=//p' "$meta" | head -1)
+    [ -n "$worktree" ] || continue
+    [ -d "$worktree" ] && continue
+    sz=$(du -sk "$w/target" 2>/dev/null | awk '{print $1}')
+    if [ "$dry" = "--dry-run" ]; then
+      printf '[gc] would remove dead worktree target %s (%s KB) for %s\n' "$w" "${sz:-0}" "$worktree"
+    else
+      find "$w" -depth -delete 2>/dev/null && printf '[gc] removed dead worktree target %s (%s KB)\n' "$w" "${sz:-0}"
+    fi
+  done
+  find "$root/results" -name '*.ok' -type f -mtime +14 2>/dev/null | while IFS= read -r f; do
+    if [ "$dry" = "--dry-run" ]; then
+      echo "[gc] would remove expired result $f"
+    else
+      rm -f "$f" && echo "[gc] removed expired result $f"
+    fi
+  done
+  cur_root=$(template_key root 2>/dev/null || true)
+  cur_shell=$(template_key shell 2>/dev/null || true)
+  for t in "$root"/t/*; do
+    [ -d "$t" ] || continue
+    case "$(basename "$t")" in .tmp.*) continue ;; esac
+    [ "$(basename "$t")" = "$cur_root" ] && continue
+    [ "$(basename "$t")" = "$cur_shell" ] && continue
+    referenced=0
+    for w in "$root"/w/* "$root"/w/*/*; do
+      [ -f "$w/target/.forge-seed-key" ] || continue
+      if [ "$(cut -d'|' -f2 "$w/target/.forge-seed-key")" = "$t" ]; then referenced=1; break; fi
+    done
+    [ "$referenced" -eq 1 ] && continue
+    sz=$(du -sk "$t" 2>/dev/null | awk '{print $1}')
+    if [ "$dry" = "--dry-run" ]; then
+      printf '[gc] would remove unreferenced template %s (%s KB; current keys %s %s)\n' "$t" "${sz:-0}" "$cur_root" "$cur_shell"
+    else
+      find "$t" -depth -delete 2>/dev/null && printf '[gc] removed unreferenced template %s (%s KB)\n' "$t" "${sz:-0}" || true
+    fi
+  done
+  # Stale staging dirs from a promote that was killed mid-clone.
+  for d in "$root"/t/.tmp.* "$root"/nm/.tmp.*; do
+    [ -d "$d" ] || continue
+    [ -n "$(find "$d" -prune -mtime +1 -print 2>/dev/null)" ] || continue
+    if [ "$dry" = "--dry-run" ]; then
+      echo "[gc] would remove stale staging dir $d"
+    else
+      find "$d" -depth -delete 2>/dev/null && echo "[gc] removed stale staging dir $d"
+    fi
+  done
+  # node_modules templates: keep the newest two, drop the rest (rebuildable by npm ci).
+  nm_keep=2
+  for n in $(ls -1dt "$root"/nm/* 2>/dev/null | tail -n +$((nm_keep + 1))); do
+    [ -d "$n" ] || continue
+    sz=$(du -sk "$n" 2>/dev/null | awk '{print $1}')
+    if [ "$dry" = "--dry-run" ]; then
+      printf '[gc] would remove unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}"
+    else
+      find "$n" -depth -delete 2>/dev/null && printf '[gc] removed unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}" || true
+    fi
+  done
+  max_gb="${FORGE_CHECK_CACHE_MAX_GB:-25}"
+  case "$max_gb" in ''|*[!0-9]*) max_gb=25 ;; esac
+  total=$(du -sk "$root" 2>/dev/null | awk '{print $1}')
+  if [ "$total" -gt $((max_gb * 1024 * 1024)) ]; then
+    echo "[cache] over FORGE_CHECK_CACHE_MAX_GB=${max_gb}: $((total / 1024 / 1024)) GB in $root; live worktree targets are never removed - end those worktrees or raise the cap" >&2
+    return 1
+  fi
+  return 0
+}
+
+status() {
+  local root k_root k_shell t w n max_gb total_kb ws
+  root=$(cache_root)
+  k_root=$(template_key root 2>/dev/null || true)
+  k_shell=$(template_key shell 2>/dev/null || true)
+  max_gb="${FORGE_CHECK_CACHE_MAX_GB:-25}"
+  echo "cache root: $root (cap ${max_gb} GB)"
+  if [ ! -d "$root" ]; then echo "  (absent)"; return 0; fi
+  total_kb=$(du -sk "$root" 2>/dev/null | awk '{print $1}')
+  printf '  total: %s MB\n' "$((total_kb / 1024))"
+  echo "template key (root): ${k_root:-unknown}"
+  echo "template key (shell): ${k_shell:-unknown}"
+  for t in "$root"/t/*; do
+    [ -d "$t" ] || continue
+    printf '  template %s (%s)\n' "$(basename "$t")" "$(du -sh "$t" 2>/dev/null | awk '{print $1}')"
+  done
+  for w in "$root"/w/* "$root"/w/*/*; do
+    [ -d "$w" ] || continue
+    [ -f "$w/meta" ] || continue
+    ws=$(sed -n 's/^workspace=//p' "$w/meta" | head -1)
+    printf '  worktree target %s (%s) ws=%s %s\n' "$w" \
+      "$(du -sh "$w/target" 2>/dev/null | awk '{print $1}')" \
+      "${ws:-root}" "$(sed -n 's/^worktree=//p' "$w/meta" | head -1)"
+  done
+  for n in "$root"/nm/*; do
+    [ -d "$n" ] || continue
+    printf '  node_modules %s (%s)\n' "$(basename "$n")" "$(du -sh "$n" 2>/dev/null | awk '{print $1}')"
+  done
+  find "$root/results" -name '*.ok' 2>/dev/null | wc -l | awk '{print "  result markers: "$1}'
+}
+
+cmd="${1:-}"
+shift 2>/dev/null || true
+case "$cmd" in
+  root) cache_root ;;
+  key) template_key "${1:-}" ;;
+  target-dir) target_dir "${1:-}" ;;
+  shell-env) shell_env "${1:-}" ;;
+  seed) seed "${1:-}" "${2:-}" ;;
+  promote) promote "${1:-}" "${2:-}" ;;
+  fingerprint) fingerprint "$@" ;;
+  gc) gc "${1:-}" ;;
+  status) status ;;
+  clean-strip) clean_strip "${1:-}" "${2:-}" ;;
+  *) echo "usage: check_cache.sh {root|key|target-dir|shell-env|seed|promote|fingerprint|gc|status}" >&2; exit 2 ;;
+esac

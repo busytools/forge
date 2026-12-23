@@ -1,0 +1,795 @@
+#!/usr/bin/env python3
+"""Tests for scripts/check_cache.sh, the content-keyed local check cache.
+
+Run: python3 scripts/test_check_cache.py
+
+The fixture is a tiny cargo workspace (crates/a and crates/b, path dependency
+only) inside a temp git repo, so a cold build takes under a second and runs
+offline. The cache root is a temp dir under /private/tmp (short, so the
+target-dir length check is meaningful). Seeding and promotion are macOS-only
+by design, so those cases skip elsewhere; key, fingerprint, target-dir, gc and
+status run on every host.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().with_name("check_cache.sh")
+REPO_TOOLCHAIN = SCRIPT.parent.parent / "rust-toolchain.toml"
+
+CLEARED_ENV = (
+    "CARGO_TARGET_DIR",
+    "FORGE_CHECK_CACHE",
+    "FORGE_CHECK_CACHE_WS",
+    "FORGE_CHECK_CACHE_MAX_GB",
+    "CI",
+    "GITHUB_ACTIONS",
+    "FORGE_NO_CHECK_CACHE",
+    "RUSTFLAGS",
+    "RUSTC_WRAPPER",
+    "CARGO_BUILD_TARGET",
+)
+
+CARGO_A_MANIFEST = """\
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2021"
+"""
+
+CARGO_B_MANIFEST = """\
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+a = { path = "../a" }
+"""
+
+CARGO_WORKSPACE = """\
+[workspace]
+members = ["crates/a", "crates/b"]
+resolver = "2"
+"""
+
+
+def crate_a_lib(value: int, test_name: str) -> str:
+    return f"""\
+pub fn a() -> i32 {{
+    {value}
+}}
+
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn {test_name}() {{
+        assert_eq!(super::a(), {value});
+    }}
+}}
+"""
+
+
+def crate_b_lib(test_value: int, test_name: str) -> str:
+    return f"""\
+pub fn b() -> i32 {{
+    a::a() + 1
+}}
+
+#[cfg(test)]
+mod tests {{
+    #[test]
+    fn {test_name}() {{
+        assert_eq!(super::b(), {test_value});
+    }}
+}}
+"""
+
+
+class CheckCacheTest(unittest.TestCase):
+    def setUp(self) -> None:
+        base = "/private/tmp" if sys.platform == "darwin" else "/tmp"
+        if not os.path.isdir(base):
+            base = None
+        self._scratch = tempfile.TemporaryDirectory(prefix="fcc-", dir=base)
+        self.addCleanup(self._scratch.cleanup)
+        self.scratch = Path(self._scratch.name)
+        self.root = self.scratch / "repo"
+        self.cache = self.scratch / "cache"
+        self.root.mkdir()
+        (self.root / "Cargo.toml").write_text(CARGO_WORKSPACE)
+        (self.root / ".gitignore").write_text("target/\n")
+        a = self.root / "crates" / "a"
+        b = self.root / "crates" / "b"
+        (a / "src").mkdir(parents=True)
+        (b / "src").mkdir(parents=True)
+        (a / "Cargo.toml").write_text(CARGO_A_MANIFEST)
+        (a / "src" / "lib.rs").write_text(crate_a_lib(7, "a_is_7"))
+        (b / "Cargo.toml").write_text(CARGO_B_MANIFEST)
+        (b / "src" / "lib.rs").write_text(crate_b_lib(8, "b_is_8"))
+        subprocess.run(
+            ["git", "init", "-q", str(self.root)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subprocess.run(
+            ["cargo", "generate-lockfile", "--offline"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.git_commit("fixture")
+
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        result = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(cwd or self.root),
+                "-c",
+                "user.name=forge-test",
+                "-c",
+                "user.email=forge-test@example.com",
+                *args,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def git_commit(self, message: str, cwd: Path | None = None) -> None:
+        self.git("add", "-A", cwd=cwd)
+        self.git("commit", "-q", "-m", message, cwd=cwd)
+
+    def clone_tree(self, name: str) -> Path:
+        dest = self.scratch / name
+        result = subprocess.run(
+            ["git", "clone", "-q", str(self.root), str(dest)],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return dest
+
+    def make_env(
+        self, cache: Path | None = None, extra: dict[str, str] | None = None
+    ) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if k not in CLEARED_ENV}
+        env["FORGE_CHECK_CACHE"] = str(self.cache if cache is None else cache)
+        if extra:
+            for key, value in extra.items():
+                env[key] = value
+        return env
+
+    def invoke(
+        self,
+        *args: str,
+        cwd: Path | None = None,
+        cache: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(
+            [str(SCRIPT), *args],
+            cwd=str(cwd or self.root),
+            env=self.make_env(cache, None) if env is None else env,
+            capture_output=True,
+            text=True,
+        )
+
+    def assert_ok(
+        self, result: "subprocess.CompletedProcess[str]", context: str = ""
+    ) -> None:
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"{context}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+
+    def key(
+        self,
+        ws: str | None = None,
+        cwd: Path | None = None,
+        cache: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str:
+        args = ["key"]
+        if ws is not None:
+            args.append(ws)
+        result = self.invoke(*args, cwd=cwd, cache=cache, env=env)
+        self.assert_ok(result, "check_cache key")
+        value = result.stdout.strip()
+        self.assertRegex(value, r"^[0-9a-f]{16}$")
+        return value
+
+    def target_dir(
+        self,
+        ws: str | None = None,
+        cwd: Path | None = None,
+        cache: Path | None = None,
+        env: dict[str, str] | None = None,
+    ) -> str:
+        args = ["target-dir"]
+        if ws is not None:
+            args.append(ws)
+        result = self.invoke(*args, cwd=cwd, cache=cache, env=env)
+        self.assert_ok(result, "check_cache target-dir")
+        return result.stdout.strip()
+
+    def shell_run(
+        self,
+        tree: Path,
+        cache: Path,
+        *command: str,
+        extra: dict[str, str] | None = None,
+    ) -> "subprocess.CompletedProcess[str]":
+        script = 'set -e; eval "$("$1" shell-env)"; shift; exec "$@"'
+        return subprocess.run(
+            ["bash", "-c", script, "_", str(SCRIPT), *command],
+            cwd=str(tree),
+            env=self.make_env(cache, extra),
+            capture_output=True,
+            text=True,
+        )
+
+    def test_1_root_and_key_inputs(self) -> None:
+        env = self.make_env()
+        result = self.invoke("root", env=env)
+        self.assert_ok(result)
+        self.assertEqual(result.stdout.strip(), str(self.cache))
+
+        base = self.key(env=env)
+        self.assertEqual(self.key(env=env), base, "key is not stable across calls")
+
+        def append_line(path: Path, line: str) -> None:
+            path.write_text(path.read_text() + line)
+
+        mutations = [
+            ("Cargo.lock", lambda p: append_line(p, "\n# locked change\n")),
+            (
+                "rust-toolchain.toml",
+                lambda p: p.write_text(
+                    REPO_TOOLCHAIN.read_text()
+                    if REPO_TOOLCHAIN.is_file()
+                    else '[toolchain]\nchannel = "stable"\n'
+                ),
+            ),
+            ("Cargo.toml", lambda p: append_line(p, "\n# manifest change\n")),
+            ("clippy.toml", lambda p: p.write_text("[lints]\n")),
+            (
+                ".config/nextest.toml",
+                lambda p: p.write_text("[profile.default]\nretries = 0\n"),
+            ),
+            (
+                "client/src-tauri/Cargo.toml",
+                lambda p: p.write_text(
+                    '[package]\nname = "shell"\nversion = "0.1.0"\n'
+                    'edition = "2021"\n'
+                ),
+            ),
+            (
+                "client/src-tauri/Cargo.lock",
+                lambda p: p.write_text("version = 4\n"),
+            ),
+            (
+                "crates/a/Cargo.toml",
+                lambda p: append_line(p, "\n# crate manifest change\n"),
+            ),
+            ("vendor/dep.txt", lambda p: p.write_text("one\n")),
+        ]
+        for rel, mutate in mutations:
+            with self.subTest(input=rel):
+                path = self.root / rel
+                existed = path.exists()
+                original = path.read_bytes() if existed else None
+                try:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    mutate(path)
+                    self.assertNotEqual(
+                        self.key(env=env), base, f"{rel} does not change the key"
+                    )
+                finally:
+                    if existed:
+                        path.write_bytes(original or b"")
+                    else:
+                        path.unlink(missing_ok=True)
+                        parent = path.parent
+                        while parent != self.root and parent.is_dir() and not any(
+                            parent.iterdir()
+                        ):
+                            parent.rmdir()
+                            parent = parent.parent
+        self.assertEqual(self.key(env=env), base, "restoring inputs did not restore the key")
+
+        for rel, value in (
+            ("RUSTC_WRAPPER", "/usr/bin/env"),
+            ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+        ):
+            with self.subTest(env=rel):
+                env_extra = self.make_env(extra={rel: value})
+                self.assertNotEqual(
+                    self.key(env=env_extra), base, f"{rel} does not change the key"
+                )
+
+    def test_2_shell_workspace_rustflags_and_untracked_manifest(self) -> None:
+        base = self.key()
+        self.assertNotEqual(base, self.key("shell"), "workspace tag is not in the key")
+
+        unset = self.key(env=self.make_env())
+        empty = self.key(env=self.make_env(extra={"RUSTFLAGS": ""}))
+        default = self.key(env=self.make_env(extra={"RUSTFLAGS": "-D warnings"}))
+        self.assertEqual(unset, default, "unset RUSTFLAGS does not resolve to default")
+        self.assertEqual(empty, default, "empty RUSTFLAGS does not resolve to default")
+
+        other = self.key(env=self.make_env(extra={"RUSTFLAGS": "-C opt-level=1"}))
+        self.assertNotEqual(other, default, "RUSTFLAGS is not in the key")
+
+        untracked = self.root / "crates" / "c" / "Cargo.toml"
+        untracked.parent.mkdir(parents=True)
+        untracked.write_text(
+            '[package]\nname = "c"\nversion = "0.1.0"\nedition = "2021"\n'
+        )
+        self.assertNotEqual(
+            self.key(), base, "an untracked crate manifest does not change the key"
+        )
+
+    def test_3_target_dir_workspace_and_host_guards(self) -> None:
+        td_root = self.target_dir()
+        td_shell = self.target_dir("shell")
+        if sys.platform == "darwin":
+            self.assertRegex(
+                td_root, rf"^{re.escape(str(self.cache))}/w/[0-9a-f]{{12}}/target$"
+            )
+            self.assertRegex(
+                td_shell,
+                rf"^{re.escape(str(self.cache))}/w/[0-9a-f]{{12}}/shell/target$",
+            )
+            root_hash = td_root.split("/w/", 1)[1].split("/", 1)[0]
+            shell_hash = td_shell.split("/w/", 1)[1].split("/", 1)[0]
+            self.assertEqual(root_hash, shell_hash)
+            self.assertLess(len(td_root), 81)
+            self.assertLess(len(td_shell), 81)
+        else:
+            self.assertEqual(td_root, "")
+            self.assertEqual(td_shell, "")
+
+        custom = "/tmp/custom-target-dir"
+        for ws in (None, "shell"):
+            args = ["target-dir"] + ([ws] if ws else [])
+            result = self.invoke(
+                *args, env=self.make_env(extra={"CARGO_TARGET_DIR": custom})
+            )
+            self.assert_ok(result)
+            self.assertEqual(result.stdout.strip(), custom)
+
+        for var in ("GITHUB_ACTIONS", "CI"):
+            with self.subTest(env=var):
+                env = self.make_env(extra={var: "true"})
+                self.assertEqual(self.target_dir(env=env), "")
+                self.assertEqual(self.target_dir("shell", env=env), "")
+                result = self.invoke("shell-env", env=env)
+                self.assert_ok(result)
+                self.assertEqual(result.stdout, "")
+
+        real_uname = shutil.which("uname") or "/usr/bin/uname"
+        shim_dir = self.scratch / "uname-shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "uname"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "-s" ]; then\n'
+            "  echo Linux\n"
+            "else\n"
+            f'  exec "{real_uname}" "$@"\n'
+            "fi\n"
+        )
+        shim.chmod(0o755)
+        shim_env = self.make_env()
+        shim_env["PATH"] = f"{shim_dir}:{shim_env.get('PATH', '')}"
+        self.assertEqual(self.target_dir(env=shim_env), "")
+        self.assertEqual(self.target_dir("shell", env=shim_env), "")
+        result = self.invoke("shell-env", env=shim_env)
+        self.assert_ok(result)
+        self.assertEqual(result.stdout, "")
+
+    def test_4_fingerprint_content_not_mtime_and_pathspecs(self) -> None:
+        def fingerprint(*pathspecs: str) -> str:
+            args = ["fingerprint"]
+            if pathspecs:
+                args.extend(["--", *pathspecs])
+            result = self.invoke(*args)
+            self.assert_ok(result, "check_cache fingerprint")
+            value = result.stdout.strip()
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+            return value
+
+        fp0 = fingerprint()
+        source = self.root / "crates" / "a" / "src" / "lib.rs"
+        old_mtime = 946684800
+        original = source.read_text()
+        source.write_text(original + "\n// content change\n")
+        os.utime(source, (old_mtime, old_mtime))
+        fp1 = fingerprint()
+        self.assertNotEqual(fp0, fp1, "content change with old mtime did not change the hash")
+
+        untracked = self.root / "notes.txt"
+        untracked.write_text("untracked\n")
+        fp2 = fingerprint()
+        self.assertNotEqual(fp1, fp2, "untracked non-ignored file did not change the hash")
+
+        ignored = self.root / "target" / "ignored.txt"
+        ignored.parent.mkdir(parents=True, exist_ok=True)
+        ignored.write_text("ignored\n")
+        self.assertEqual(
+            fingerprint(), fp2, "ignored target/ file changed the hash"
+        )
+
+        a_pathspec = fingerprint("crates/a")
+        other = self.root / "crates" / "b" / "src" / "lib.rs"
+        other.write_text(other.read_text() + "\n// b change\n")
+        self.assertEqual(
+            fingerprint("crates/a"), a_pathspec, "pathspec hashed a file outside its paths"
+        )
+        source.write_text(source.read_text() + "// second change\n")
+        self.assertNotEqual(
+            fingerprint("crates/a"), a_pathspec, "pathspec missed a change inside its paths"
+        )
+
+    def assert_no_path_package_entries(self, target: Path, label: str) -> None:
+        bad = re.compile(r"^(lib)?(a|b)[-._]")
+        for rel in (
+            "debug/build",
+            "debug/deps",
+            "debug/.fingerprint",
+            "debug/incremental",
+            "debug/doc",
+            "doc",
+        ):
+            directory = target / rel
+            if not directory.exists():
+                continue
+            for entry in directory.rglob("*"):
+                self.assertIsNone(
+                    bad.match(entry.name),
+                    f"{label} kept path-package entry {entry.relative_to(target)}",
+                )
+
+    def test_5_seed_and_promote_strip_property(self) -> None:
+        # clean-strip runs on every host: build a target and strip it directly.
+        direct_target = self.scratch / "direct-target"
+        build = subprocess.run(
+            ["cargo", "build"],
+            cwd=str(self.root),
+            env=self.make_env(extra={"CARGO_TARGET_DIR": str(direct_target)}),
+            capture_output=True,
+            text=True,
+        )
+        self.assert_ok(build, "direct cargo build for clean-strip")
+        strip = self.invoke("clean-strip", str(direct_target), str(self.root))
+        self.assert_ok(strip, "clean-strip")
+        self.assert_no_path_package_entries(direct_target, "clean-strip target")
+
+        if sys.platform != "darwin":
+            self.skipTest("seeding is macOS-only")
+
+        build = self.shell_run(self.root, self.cache, "cargo", "build")
+        self.assert_ok(build, "cold cargo build through shell-env")
+        key = self.key()
+        promote = self.invoke("promote")
+        self.assert_ok(promote, "promote")
+        tmpl = self.cache / "t" / key
+        self.assertTrue(tmpl.is_dir(), f"template {tmpl} missing")
+        self.assert_no_path_package_entries(tmpl, "template")
+
+        # An absent target B seeds from the template, with its marker and meta.
+        b = self.clone_tree("b")
+        seed = self.invoke("seed", cwd=b)
+        self.assert_ok(seed, "seed B")
+        b_target = Path(self.target_dir(cwd=b))
+        self.assertTrue(b_target.is_dir(), "seeded target missing")
+        marker = b_target / ".forge-seed-key"
+        self.assertTrue(marker.is_file(), "seed marker missing")
+        self.assertEqual(marker.read_text().strip().split("|"), [key, str(tmpl)])
+        meta = b_target.parent / "meta"
+        self.assertTrue(meta.is_file(), "meta file missing")
+        meta_text = meta.read_text()
+        self.assertIn("workspace=root", meta_text)
+        self.assertIn(f"target={b_target}", meta_text)
+
+        # A second seed leaves the target unchanged.
+        sentinel = b_target / "sentinel-keep"
+        sentinel.write_text("keep\n")
+        before = marker.read_text()
+        self.assert_ok(self.invoke("seed", cwd=b), "second seed")
+        self.assertEqual(sentinel.read_text(), "keep\n")
+        self.assertEqual(marker.read_text(), before)
+
+        # A mismatched key (different RUSTFLAGS) does not seed.
+        c = self.clone_tree("c")
+        c_env = self.make_env(extra={"RUSTFLAGS": "-C opt-level=1"})
+        self.assert_ok(self.invoke("seed", cwd=c, env=c_env), "mismatched seed")
+        c_target = Path(self.target_dir(cwd=c))
+        self.assertFalse(
+            (c_target / ".forge-seed-key").exists(), "seed ran under a mismatched key"
+        )
+        self.assertFalse(c_target.exists(), "mismatched seed created a target")
+
+        # A pre-existing non-empty target is left untouched.
+        d = self.clone_tree("d")
+        d_target = Path(self.target_dir(cwd=d))
+        d_target.mkdir(parents=True)
+        (d_target / "existing.txt").write_text("mine\n")
+        self.assert_ok(self.invoke("seed", cwd=d), "seed over non-empty target")
+        self.assertEqual((d_target / "existing.txt").read_text(), "mine\n")
+        self.assertFalse((d_target / ".forge-seed-key").exists())
+        self.assertFalse((d_target / "debug").exists())
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_6_seed_compiles_worktree_sources_with_old_mtimes(self) -> None:
+        # Tree A builds a() = 99 and promotes.
+        (self.root / "crates" / "a" / "src" / "lib.rs").write_text(
+            crate_a_lib(99, "a_is_99")
+        )
+        (self.root / "crates" / "b" / "src" / "lib.rs").write_text(
+            crate_b_lib(100, "b_is_100")
+        )
+        self.git_commit("a is 99")
+        build = self.shell_run(self.root, self.cache, "cargo", "build")
+        self.assert_ok(build, "build A")
+        key = self.key()
+        self.assert_ok(self.invoke("promote"), "promote A")
+        tmpl = self.cache / "t" / key
+        self.assertTrue(tmpl.is_dir())
+
+        # Tree B: same commit and manifests, a() = 41 with a test asserting 41,
+        # every source's mtime set to 2000-01-01 (older than the template).
+        b = self.clone_tree("b")
+        (b / "crates" / "a" / "src" / "lib.rs").write_text(
+            crate_a_lib(41, "a_is_41")
+        )
+        (b / "crates" / "b" / "src" / "lib.rs").write_text(
+            crate_b_lib(42, "b_is_42")
+        )
+        old = 946684800  # 2000-01-01
+        for path in b.rglob("*"):
+            if ".git" in path.parts:
+                continue
+            if path.is_file():
+                os.utime(path, (old, old))
+
+        self.assert_ok(self.invoke("seed", cwd=b), "seed B")
+        b_target = Path(self.target_dir(cwd=b))
+        self.assertTrue((b_target / ".forge-seed-key").is_file(), "B was not seeded")
+
+        test = self.shell_run(b, self.cache, "cargo", "test")
+        self.assert_ok(test, "cargo test in seeded B")
+        self.assertIn("a_is_41", test.stdout)
+        self.assertNotIn("a_is_99", test.stdout)
+        self.assertIn("b_is_42", test.stdout)
+
+        # A normal-mtime edit afterwards must show the new output.
+        (b / "crates" / "a" / "src" / "lib.rs").write_text(
+            crate_a_lib(52, "a_is_52")
+        )
+        (b / "crates" / "b" / "src" / "lib.rs").write_text(
+            crate_b_lib(53, "b_is_53")
+        )
+        edited = self.shell_run(b, self.cache, "cargo", "test")
+        self.assert_ok(edited, "cargo test after editing B")
+        self.assertIn("a_is_52", edited.stdout)
+        self.assertNotIn("a_is_41", edited.stdout)
+        self.assertIn("b_is_53", edited.stdout)
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_7_promote_and_concurrency(self) -> None:
+        # A target with no build dir promotes nothing.
+        cache1 = self.scratch / "cache1"
+        target1 = Path(self.target_dir(cache=cache1))
+        (target1 / "debug" / "deps").mkdir(parents=True)
+        (target1 / "debug" / "deps" / "note.txt").write_text("x\n")
+        self.assert_ok(self.invoke("promote", cache=cache1), "promote without build dir")
+        self.assertFalse((cache1 / "t").exists(), "promoted without a build dir")
+
+        # Promote clones and strips once; a second promote leaves it.
+        cache2 = self.scratch / "cache2"
+        build = self.shell_run(self.root, cache2, "cargo", "build")
+        self.assert_ok(build, "build for promote")
+        key = self.key(cache=cache2)
+        self.assert_ok(self.invoke("promote", cache=cache2), "first promote")
+        tmpl = cache2 / "t" / key
+        self.assertTrue(tmpl.is_dir())
+        snapshot = sorted(str(p.relative_to(tmpl)) for p in tmpl.rglob("*"))
+        live_target = Path(self.target_dir(cache=cache2))
+        (live_target / "debug" / "extra-sentinel").write_text("x\n")
+        self.assert_ok(self.invoke("promote", cache=cache2), "second promote")
+        self.assertEqual(
+            sorted(str(p.relative_to(tmpl)) for p in tmpl.rglob("*")),
+            snapshot,
+            "second promote changed the template",
+        )
+        self.assertFalse((tmpl / "debug" / "extra-sentinel").exists())
+
+        # Two promotes started together leave exactly one template and no
+        # staging dirs.
+        cache3 = self.scratch / "cache3"
+        build = self.shell_run(self.root, cache3, "cargo", "build")
+        self.assert_ok(build, "build for concurrent promote")
+        env3 = self.make_env(cache=cache3)
+        procs = [
+            subprocess.Popen(
+                [str(SCRIPT), "promote"],
+                cwd=str(self.root),
+                env=env3,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, out + err)
+        entries = sorted(p.name for p in (cache3 / "t").iterdir())
+        self.assertEqual(entries, [key], f"concurrent promote left {entries}")
+
+        # Two shell-env calls on an absent target leave one complete target,
+        # with its marker and no nested template path.
+        cache4 = self.scratch / "cache4"
+        build = self.shell_run(self.root, cache4, "cargo", "build")
+        self.assert_ok(build, "build for concurrent seed")
+        self.assert_ok(self.invoke("promote", cache=cache4), "promote for concurrent seed")
+        tmpl4 = cache4 / "t" / key
+        self.assertTrue(tmpl4.is_dir())
+        b = self.clone_tree("b")
+        env4 = self.make_env(cache=cache4)
+        procs = [
+            subprocess.Popen(
+                [str(SCRIPT), "shell-env"],
+                cwd=str(b),
+                env=env4,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=120)
+            self.assertEqual(proc.returncode, 0, out + err)
+            self.assertIn("export CARGO_TARGET_DIR=", out)
+        b_target = Path(self.target_dir(cwd=b, cache=cache4))
+        marker = b_target / ".forge-seed-key"
+        self.assertEqual(marker.read_text().strip().split("|"), [key, str(tmpl4)])
+        tmpl_names = {p.name for p in tmpl4.iterdir()}
+        self.assertTrue(tmpl_names <= {p.name for p in b_target.iterdir()})
+        self.assertFalse((b_target / key).exists(), "nested template path in target")
+        nested = list(b_target.rglob(key))
+        self.assertEqual(nested, [], f"nested template path entries: {nested}")
+
+    def test_8_gc_and_status(self) -> None:
+        cache = self.cache
+        key_root = self.key("root")
+        key_shell = self.key("shell")
+        ref_key = "aaaaaaaaaaaaaaaa"
+        while ref_key in (key_root, key_shell):
+            ref_key = "c" + ref_key[1:]
+        dead_key = "bbbbbbbbbbbbbbbb"
+        while dead_key in (key_root, key_shell, ref_key):
+            dead_key = "d" + dead_key[1:]
+        tdir = cache / "t"
+        for name in (key_root, key_shell, ref_key, dead_key):
+            d = tdir / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "payload").write_text("x" * 1024)
+
+        live_dir = self.root
+        live_w = cache / "w" / "111111111111"
+        live_target = live_w / "target"
+        live_target.mkdir(parents=True)
+        (live_target / "file").write_text("live" * 128)
+        (live_target / ".forge-seed-key").write_text(f"{ref_key}|{tdir / ref_key}\n")
+        (live_w / "meta").write_text(
+            f"worktree={live_dir}\nworkspace=root\ntarget={live_target}\n"
+            f"created=1\ntemplate={tdir / ref_key}\n"
+        )
+
+        dead_dir = self.scratch / "dead-worktree"
+        dead_dir.mkdir()
+        dead_w = cache / "w" / "222222222222"
+        dead_target = dead_w / "target"
+        dead_target.mkdir(parents=True)
+        (dead_target / "junk").write_text("junk")
+        (dead_w / "meta").write_text(
+            f"worktree={dead_dir}\nworkspace=root\ntarget={dead_target}\ncreated=1\n"
+        )
+        shutil.rmtree(dead_dir)
+
+        dead2_w = cache / "w" / "333333333333"
+        dead2_w.mkdir(parents=True)
+        (dead2_w / "meta").write_text(
+            f"worktree={self.scratch / 'gone-worktree'}\nworkspace=root\n"
+            f"target={dead2_w / 'target'}\ncreated=1\n"
+        )
+
+        stale = tdir / ".tmp.deadkey.999"
+        stale.mkdir()
+        (stale / "partial").write_text("x")
+        old = time.time() - 3 * 86400
+        os.utime(stale, (old, old))
+
+        nm = cache / "nm"
+        now = time.time()
+        for i, name in enumerate(("oldest", "middle", "newest")):
+            d = nm / name
+            d.mkdir(parents=True)
+            (d / "pkg").write_text(name)
+            os.utime(d, (now - 300 + i * 100, now - 300 + i * 100))
+
+        results = cache / "results" / "script-tests"
+        results.mkdir(parents=True)
+        old_result = results / "old.ok"
+        old_result.write_text("old")
+        result_old = time.time() - 20 * 86400
+        os.utime(old_result, (result_old, result_old))
+        fresh_result = cache / "results" / "client-test" / "fresh.ok"
+        fresh_result.parent.mkdir(parents=True)
+        fresh_result.write_text("fresh")
+
+        dry = self.invoke("gc", "--dry-run")
+        self.assert_ok(dry, "gc --dry-run")
+        self.assertIn(f"[gc] would remove dead worktree target {dead_w}", dry.stdout)
+        self.assertIn(f"would remove unreferenced template {tdir / dead_key}", dry.stdout)
+        self.assertIn("would remove stale staging dir", dry.stdout)
+        self.assertTrue(dead_w.exists(), "--dry-run removed a dead target")
+        self.assertTrue((tdir / dead_key).is_dir(), "--dry-run removed a template")
+        self.assertTrue(stale.exists(), "--dry-run removed a staging dir")
+
+        real = self.invoke("gc")
+        self.assert_ok(real, "gc")
+        self.assertFalse(dead_w.exists(), "dead worktree target was not removed")
+        self.assertFalse(dead2_w.exists(), "meta-only dead target was not removed")
+        self.assertTrue(live_w.exists(), "live worktree target was removed")
+        self.assertTrue(live_target.exists(), "live worktree target was removed")
+        self.assertTrue((tdir / key_root).is_dir(), "current root template removed")
+        self.assertTrue((tdir / key_shell).is_dir(), "current shell template removed")
+        self.assertTrue((tdir / ref_key).is_dir(), "referenced template removed")
+        self.assertFalse((tdir / dead_key).exists(), "unreferenced template kept")
+        self.assertFalse(stale.exists(), "stale staging dir was not removed")
+        self.assertTrue((nm / "middle").exists(), "node_modules middle template removed")
+        self.assertTrue((nm / "newest").exists(), "node_modules newest template removed")
+        self.assertFalse(
+            (nm / "oldest").exists(), "node_modules template beyond newest two kept"
+        )
+        self.assertFalse(old_result.exists(), "expired result marker kept")
+        self.assertTrue(fresh_result.exists(), "fresh result marker removed")
+
+        # Over the cap with a live target kept: names the root and exits non-zero.
+        cap_env = self.make_env(extra={"FORGE_CHECK_CACHE_MAX_GB": "0"})
+        over = self.invoke("gc", env=cap_env)
+        self.assertNotEqual(over.returncode, 0, "gc did not fail over the cap")
+        self.assertIn(str(cache), over.stderr)
+        self.assertIn("FORGE_CHECK_CACHE_MAX_GB=0", over.stderr)
+        self.assertTrue(live_w.exists(), "live target removed while over cap")
+        self.assertTrue(live_target.exists(), "live target removed while over cap")
+
+        status = self.invoke("status")
+        self.assert_ok(status, "status")
+        out = status.stdout
+        self.assertIn(f"cache root: {cache} (cap 25 GB)", out)
+        self.assertIn(f"template key (root): {key_root}", out)
+        self.assertIn(f"template key (shell): {key_shell}", out)
+        self.assertIn(f"  template {key_root} (", out)
+        self.assertIn(f"  worktree target {live_w} (", out)
+        self.assertIn(f"ws=root {live_dir}", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
