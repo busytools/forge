@@ -2184,9 +2184,9 @@ impl Tool for Raise {
          holds; the orchestrator holding a look puts it to the user directly with \
          `AskUserQuestion` (approve or send back) and records the user's approve with \
          `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-         messages its orchestrator; a parked look stays exempt; an ask's with \
-         `tasks__answer`, an approve with `tasks__approve`, a send-back: the user's words \
-         appended to the row's detail and the row moved back to in_progress with \
+         messages its orchestrator; a parked look stays exempt; record it: an ask's answer \
+         with `tasks__answer`, an approve with `tasks__approve`, a send-back as the user's \
+         words appended to the row's detail and the row moved back to in_progress with \
          `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
          user ask stays exempt only until its `due` passes, never past it; a parked look \
          stays exempt past its due, never runs a default, and is never asked directly; this \
@@ -3943,7 +3943,8 @@ mod tests {
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - after it takes the row with `tasks__update` `owner: \"orchestrator\"`",
-            "a send-back: the user's words appended to the row's detail and the row moved \
+            "record it: an ask's answer with `tasks__answer`, an approve with `tasks__approve`, \
+             a send-back as the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
             "A parked user ask stays exempt only until its `due` passes, never past it; a \

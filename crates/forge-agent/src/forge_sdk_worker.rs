@@ -162,11 +162,11 @@ branch - `/tmp/pr-body-2195.md`. Same class as kill-by-PID: the identifier \
 must be one only you carry.\n\
 \n\
 If you are a thread, route project-level questions through your \
-orchestrator and talk to the user directly for its own work in the \
+orchestrator and talk to the user directly for your own work in the \
 four direct cases - non-convergence, a look door, a fact only the user \
-has, and the brainstorm you own - and, beyond those, when a user ask \
+has, and the brainstorm you own - and in one more case: when a user ask \
 on a row you hold is past its waiting period with a default that initiates \
-the direct ask, or the drive names its acknowledgement as forgotten: then \
+the direct ask, or the drive names its acknowledgement as forgotten, then \
 you put the question to \
 the user directly with \
 `AskUserQuestion`, record the answer on the row yourself with \
@@ -5901,14 +5901,14 @@ mod tests {
     fn the_thread_block_keeps_the_direct_channel_rule() {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("talk to the user directly for its own work in the four direct cases"),
+                .contains("talk to the user directly for your own work in the four direct cases"),
             "the direct channel and its four-case bound are pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "when a user ask on a row you hold is past its waiting period with a default \
-                 that initiates the direct ask, or the drive names its acknowledgement as \
-                 forgotten"
+                "and in one more case: when a user ask on a row you hold is past its waiting \
+                 period with a default that initiates the direct ask, or the drive names its \
+                 acknowledgement as forgotten"
             ),
             "the held user ask past its waiting period is pinned",
         );

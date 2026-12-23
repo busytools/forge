@@ -1111,7 +1111,8 @@ impl Workspace {
                     DefaultIfIgnored::Escalate => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its waiting period; the \
-                             default is escalate, so the board initiates the direct ask. For an \
+                             default is escalate, so the seat holding the row asks the user \
+                             directly. For an \
                              ask, the seat holding the row puts the question to the user \
                              directly with `AskUserQuestion` now (the row's question and \
                              options) - you when you hold the row; a thread holding the row \
@@ -1150,8 +1151,8 @@ impl Workspace {
                     DefaultIfIgnored::Reask => {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its waiting period; the \
-                             default is reask, so ask the user again: the board initiates the \
-                             direct ask. For an ask, the seat holding the row puts the question \
+                             default is reask, so ask the user again: the seat holding the row \
+                             asks the user directly. For an ask, the seat holding the row puts the question \
                              to the user directly with `AskUserQuestion` now (the row's \
                              question and options) - you when you hold the row; a thread \
                              holding the row asks the user directly, records the answer on the \
@@ -1229,8 +1230,8 @@ impl Workspace {
             {
                 let text = format!(
                     "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
-                     drive names the acknowledgement as forgotten, so the board initiates the \
-                     direct ask. For an ask, the seat holding the row puts \
+                     drive names the acknowledgement as forgotten, so the seat holding the row \
+                     asks the user directly. For an ask, the seat holding the row puts \
                      the question to the user directly with `AskUserQuestion` (the row's \
                      question and options) - you when you hold the row; a thread holding the \
                      row asks the user directly, records the answer on the row itself with \
@@ -2229,7 +2230,7 @@ mod tests {
         for clause in [
             "went unanswered past its waiting period",
             "default is escalate",
-            "the board initiates the direct ask",
+            "the seat holding the row asks the user directly",
             "AskUserQuestion",
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
