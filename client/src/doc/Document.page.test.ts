@@ -5745,6 +5745,12 @@ describe('the HTML and SVG document viewer', () => {
     '<article><h1 data-anchor="title">Pricing</h1>' +
     '<p data-anchor="pricing-model">The model bills per seat.</p></article>';
 
+  const TWO_BLOCK_HTML =
+    '<article><h1 data-anchor="title">Pricing</h1>' +
+    '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+    '<h2 data-anchor="support-heading">Support</h2>' +
+    '<p data-anchor="support">Support is extra.</p></article>';
+
   it('draws the HTML viewer states with their notices and no stray chrome', async () => {
     const cases: {
       name: string;
@@ -6804,6 +6810,97 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  it('reopens a landed take on its own block after another block opened the composer', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const a = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (a === undefined || b === undefined) throw new Error('no blocks');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          "the take's bar takes the composer's line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    // Another block's composer opens while the take is still transcribing.
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'precondition: the composer moved to B',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'precondition: the marker on A is cleared',
+    ).toBe(false);
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(
+          field?.getAttribute('aria-label'),
+          'the composer reopens on the block that began the take',
+        ).toBe('comment on Pricing · p');
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(a.hasAttribute('data-forge-active'), 'block A is marked').toBe(true);
+    expect(b.hasAttribute('data-forge-active'), 'block B is not marked').toBe(false);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the marker on A is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'the marker on B is not active',
+    ).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const written = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .filter((command) => 'upsert_review_thread' in command)
+      .map((command) => command['upsert_review_thread'] ?? {});
+    expect(written, 'one comment filed').toHaveLength(1);
+    const thread = written[0]?.['thread'] as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against block A').toBe(2);
+    expect(thread?.anchor.html?.['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.anchor.html?.['quote'], "with block A's words").toBe(
+      'The model bills per seat.',
+    );
+    expect(thread?.comments[0]?.text, 'with the landed words').toBe('the second line reads well');
+  });
+
   it('reopens the narrow sheet composer on the block a landed take was spoken into', async () => {
     const cases: { name: string; back: boolean }[] = [
       { name: 'close control', back: false },
@@ -7168,6 +7265,109 @@ describe('the HTML and SVG document viewer', () => {
           )?.value,
           'a fresh composer opens empty',
         ).toBe('');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it('drops a landed take whose block a revision removed without filling another composer', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (b === undefined) throw new Error('no block B');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'precondition: the composer moved to B',
+    ).toBe(true);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document
+            .querySelector<HTMLTextAreaElement>('.doc-html-overlay > .doc-html-compose textarea')
+            ?.getAttribute('aria-label'),
+          'precondition: the composer on B draws its field',
+        ).toBe('comment on Support · p');
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer on B');
+    box.value = 'a note on B';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="support-heading">Support</h2>' +
+          '<p data-anchor="support">Support is extra.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          'the take bar clears',
+        ).toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const field = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(field?.getAttribute('aria-label'), 'B keeps its composer').toBe(
+      'comment on Support · p',
+    );
+    expect(field?.value, 'B keeps its own text, untouched by the take').toBe('a note on B');
+
+    // No hidden take binding is left to block the next press.
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          'a fresh press begins a take',
+        ).not.toBeNull();
       },
       { timeout: 2000 },
     );

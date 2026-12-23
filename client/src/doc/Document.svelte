@@ -1355,20 +1355,21 @@
     // The words were submitted: a box closed or moved between the release
     // and the landing is opened again on the target that began the take,
     // resolved against this revision's targets rather than the ordinal
-    // stamped at take start, where the reader sees them. A target the
-    // revision removed or left ambiguous drops the take's binding instead
-    // of reopening an invisible or wrong box.
+    // stamped at take start, where the reader sees them. A composer still
+    // open on the take's re-resolved target is kept as it stands; a
+    // composer open on another target is replaced by the take's box; a
+    // target the revision removed or left ambiguous drops the take's
+    // binding with forgetTake and returns without appending the words.
     const still =
       composing?.row === takeIn && composing.line === takeLine && composing.target === takeTarget;
     if (!still) {
       if (htmlKind !== null) {
-        // The composer is still open on the target the anchor effect
-        // re-resolved after the revision: keep it as it stands.
-        if (composing === null || composingHtml === null) {
-          const found =
-            takeAt === null
-              ? ({ kind: 'missing' } as const)
-              : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
+        const found =
+          takeAt === null
+            ? ({ kind: 'missing' } as const)
+            : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
+        const onTake = found.kind === 'matched' && composingHtml === found.target;
+        if (!onTake) {
           if (found.kind !== 'matched') {
             forgetTake();
             return;
