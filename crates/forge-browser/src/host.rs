@@ -3877,6 +3877,17 @@ mod tests {
 
         let name = format!("/forge-cef-live-{}", std::process::id());
         let ring = Ring::create(&name, 4, 4).expect("a test ring");
+        // Distinct nonzero baseline marks, so loading the wrong field or
+        // the marks taken after the between writes cannot match the pair
+        // read before LIVE.
+        ring.request(640, 480, 1.0);
+        ring.key();
+        ring.key();
+        // SAFETY: the ring is mapped and holds a header.
+        let header = unsafe { &*ring.header() };
+        let seeded =
+            (header.request_seq.load(Ordering::Acquire), header.key_seq.load(Ordering::Acquire));
+        assert_eq!(seeded, (1, 2), "the baseline marks are seeded distinct and nonzero");
         let (last_request, last_key) = publish_live(&ring, || {
             assert_ne!(
                 ring.state(),
@@ -3886,10 +3897,18 @@ mod tests {
             ring.request(800, 600, 1.0);
             ring.key();
         });
-        // SAFETY: the ring is mapped and holds a header.
-        let header = unsafe { &*ring.header() };
+        assert_eq!(
+            (last_request, last_key),
+            seeded,
+            "the baseline pair is the request and key marks read before the between writes",
+        );
         let request_now = header.request_seq.load(Ordering::Acquire);
         let key_now = header.key_seq.load(Ordering::Acquire);
+        assert_eq!(
+            (request_now, key_now),
+            (2, 3),
+            "the between writes bump both marks once, past the baseline",
+        );
         assert!(
             last_request < request_now,
             "the baseline request mark stays before the write that landed during the start: \
