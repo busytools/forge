@@ -267,7 +267,11 @@ if [ "$fetch_status" -ne 0 ]; then
     if [ "$fetch_stopped" -eq 1 ]; then
         echo "[ERROR] fetching origin/main did not finish within ${fetch_bound}s - the transfer may still be healthy; run 'git fetch origin main' by hand, or raise FORGE_FETCH_BOUND, and retry" >&2
     else
-        echo "[ERROR] fetching origin/main failed - git's line above says why; check the network, a credential, or the host key, then retry" >&2
+        if [ -n "${SSH_AUTH_SOCK:-}" ]; then
+            echo "[ERROR] fetching origin/main failed - git's line above says why; check the network, a credential, the host key, or the agent socket (${SSH_AUTH_SOCK}), then retry" >&2
+        else
+            echo "[ERROR] fetching origin/main failed - git's line above says why; check the network, a credential, or the host key, then retry" >&2
+        fi
     fi
     # A killed fetch can leave the ref lock behind, and the retry then fails
     # with git's "cannot lock ref" - which reads as more of the same trouble
