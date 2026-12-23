@@ -503,7 +503,8 @@ the unique top by `(exact, dice)`, recording `moved from N` when that line
 differs from the recorded line; a content match may place a thread whose
 recorded line is past the last line when its block moved earlier. With no
 qualifying row, the row whose span contains the recorded line places the
-thread there (not stale). A top tie in range stays `outdated` at the
+thread at the row's first line (not stale), naming `moved from N` when that
+line differs from the recorded line. A top tie in range stays `outdated` at the
 recorded line, and a top tie past the last line, or a recorded line past
 the last line with no content match, collects in the end section with the
 reason said in words - `line N is past this version's M lines` - never
