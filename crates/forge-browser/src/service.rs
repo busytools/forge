@@ -12399,7 +12399,6 @@ mod tests {
             (1300, 900, 1_000, 5),
             "releasing the other tab while this tab keeps a controller moves nothing"
         );
-        service.resize(&profile.key, other, 10, 850, 650, 1.0).await;
         service.detach(9).await;
         assert_eq!(
             ring.requested(),
