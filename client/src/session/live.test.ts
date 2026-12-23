@@ -3437,6 +3437,70 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A fresh seat record that drops a document ask forgets its filed
+   * review.** A whole read carries no resolution frame, so the record sweep
+   * is what forgets the review of an ask it no longer lists.
+   */
+  it('forgets a filed document review when a fresh record drops the ask', () => {
+    const id = 'h-read-drop';
+    const ask = {
+      kind: 'document_hand_off',
+      request: { id, path: '/proj/docs/plan.md', reviewable: true },
+    };
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, pending_asks: [ask] },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, pending_asks: [] },
+        { epoch: 'A', seq: 2 },
+      ),
+    );
+    paint();
+    expect(filedReviewFor(id), 'the dropped ask kept its filed review').toBeNull();
+    page.stop();
+  });
+
+  /**
+   * **A seat patch that drops a document ask forgets its filed review.** The
+   * patch path sweeps the pending list it replaces, so the review goes with
+   * the ask even without a resolution frame.
+   */
+  it('forgets a filed document review when a pending_asks patch drops the ask', () => {
+    const id = 'h-patch-drop';
+    const ask = {
+      kind: 'document_hand_off',
+      request: { id, path: '/proj/docs/plan.md', reviewable: true },
+    };
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, pending_asks: [ask] },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+    page.land(patchOf(ORCHESTRATOR, { pending_asks: [] }));
+    paint();
+    expect(filedReviewFor(id), 'the dropped ask kept its filed review').toBeNull();
+    page.stop();
+  });
+
+  /**
    * **A push fault on a hidden page defers its read to the return.** The
    * fault still draws on the seat, but a hidden page sends no refresh; the
    * return asks the one deferred read.
