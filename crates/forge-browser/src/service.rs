@@ -4008,19 +4008,21 @@ impl BrowserService {
                 // viewer resize cannot land between them.
                 let _serial = profile.resize.lock().await;
                 // **A newer take that started in the gap owns the profile**:
-                // clear and restore only while the entry is still this
-                // take's own, never wiping another take's entry.
-                let ours = {
+                // skip the clear and restore only while the entry carries a
+                // different take's token. A stop that took the entry may be
+                // cancelled before it restores, so an absent entry still
+                // restores; this take's own entry is cleared.
+                let blocked = {
                     let mut recording =
                         profile.recording.lock().unwrap_or_else(PoisonError::into_inner);
-                    let ours =
-                        recording.as_ref().is_some_and(|(_, _, token)| Arc::ptr_eq(token, &take));
-                    if ours {
+                    let blocked =
+                        recording.as_ref().is_some_and(|(_, _, token)| !Arc::ptr_eq(token, &take));
+                    if !blocked {
                         *recording = None;
                     }
-                    ours
+                    blocked
                 };
-                if ours {
+                if !blocked {
                     restore_tab_surface(&profile, &input, tab);
                     restore_profile_ring(&profile).await;
                 }
@@ -11711,6 +11713,89 @@ mod tests {
         profile.state.lock().await.host = None;
         drop(input);
         host.join().expect("the fake host ends");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A failed start restores after a stop took its entry and was
+    /// cancelled.** Only a newer take's token blocks the restore: an absent
+    /// entry means another session's stop took it and never put the layout
+    /// back, so the failed start still restores the tab and the ring to the
+    /// stored surface.
+    #[tokio::test]
+    async fn a_failed_start_restores_when_another_stop_took_its_entry() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-cancelled-stop-{}", std::process::id());
+        let (arrived, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, move |parsed| {
+                if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
+                    let _ = arrived.send(());
+                    let _ = answer_rx.recv();
+                    Some(super::RecordingState {
+                        started: false,
+                        seconds: 0,
+                        bytes: 0,
+                        capped: false,
+                        error: Some("the writer did not open".to_owned()),
+                    })
+                } else {
+                    None
+                }
+            })
+            .await;
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        let mut recorded = profile.recorded.subscribe();
+        let runner = Arc::clone(&service);
+        let caller = seat.clone();
+        let starting = tokio::spawn(async move { runner.record_start(&caller).await });
+        arrived_rx.recv().await.expect("the start reaches the host");
+        let serial = profile.resize.lock().await;
+        answer.send(()).expect("the host may answer");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while recorded.borrow().is_none() {
+                if recorded.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the host's answer is published on the recording watch");
+        // A stop took the entry and was cancelled before restoring: no take
+        // is recorded while the profile still sits at the take's layout.
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        drop(serial);
+        let refused =
+            starting.await.expect("the start joins").expect_err("the writer did not open");
+        assert!(refused.contains("the writer did not open"), "{refused}");
+        assert!(
+            profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "no take is left recorded after the cancelled stop",
+        );
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 1),
+            "the stored surface returns to the ring after the cancelled stop",
+        );
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize {
+                    tab: resized,
+                    width: 2000,
+                    height: 1400,
+                    scale_milli: 2000,
+                } if *resized == tab
+            )),
+            "the tab returns to the stored surface after the cancelled stop: {seen:?}",
+        );
         crate::osr::Ring::unlink(&ring_name);
     }
 
