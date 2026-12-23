@@ -807,7 +807,8 @@ impl Workspace {
     /// parked user ask is skipped only until its `due` passes, and a parked
     /// look stays skipped always; a thread holding an ask inside its waiting
     /// period is not nudged, a snoozed ask is quiet until its `due` passes,
-    /// and a settled class gets no reach-out. `initiated` names the asks whose
+    /// and a settled class gets no reach-out except on the pass its due
+    /// default initiated the direct ask. `initiated` names the asks whose
     /// due default initiated a direct ask on this pass, so a re-armed
     /// deadline still counts as past its period for the pass; a look's default
     /// never joins it.
