@@ -3,8 +3,9 @@
  * draft carries, and the two spellings the store takes.
  *
  * **The server's landing places a thread when it has one; otherwise the
- * viewer re-anchors it onto the rendered block by content score, then by
- * the block at the recorded line.** A tie or a past-the-end anchor is
+ * viewer re-anchors it onto the rendered block by the content score of the
+ * anchored line, then by the block at the recorded line.** A tie, or an
+ * anchor past the last line with no qualifying content match, stays
  * outdated, with the reason said in words when it has nowhere to draw.
  *
  * **Drafts outlive the viewer.** They are held per scope, module-wide, so
@@ -192,21 +193,12 @@ interface RowScore {
 }
 
 function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocLine[]): RowScore {
+  // Only the anchored line is the thread's identity; the captured lines
+  // after it are display context and are never scored against a row.
+  const identity = normalizedLine(captured[0] ?? '');
   const source = rowSource(row, lines);
-  const remaining = new Map<string, number>();
-  for (const line of source.map(normalizedLine)) {
-    if (line !== '') remaining.set(line, (remaining.get(line) ?? 0) + 1);
-  }
-  let exact = 0;
-  for (const line of captured.map(normalizedLine)) {
-    if (line === '') continue;
-    const count = remaining.get(line) ?? 0;
-    if (count > 0) {
-      exact += 1;
-      remaining.set(line, count - 1);
-    }
-  }
-  const a = tokenCounts(captured.join(' '));
+  const exact = identity !== '' && source.map(normalizedLine).includes(identity) ? 1 : 0;
+  const a = tokenCounts(identity);
   const b = tokenCounts(source.join(' '));
   const total =
     [...a.values()].reduce((s, n) => s + n, 0) + [...b.values()].reduce((s, n) => s + n, 0);
@@ -218,13 +210,13 @@ function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocL
  * Every thread of the document, where this version lets it draw.
  *
  * **The server's landing places when it has one; otherwise the viewer
- * re-anchors onto the rendered block by content score, then by the block at
- * the recorded line.** A landing in range draws where it says, naming the
- * line it moved from. A thread the revision left behind draws at the unique
- * top-scoring row, or the row holding its recorded line when no row
- * qualifies; a tie, or an anchor past the last line, stays outdated, and
- * one past the last line with nowhere to draw carries the sentence saying
- * so.
+ * re-anchors onto the rendered block by the content score of the anchored
+ * line, then by the block at the recorded line.** A landing in range draws
+ * where it says, naming the line it moved from. A thread the revision left
+ * behind draws at the unique top-scoring row, or the row holding its
+ * recorded line when no row qualifies; a tie, or an anchor past the last
+ * line with no qualifying content match, stays outdated, and one past the
+ * last line with nowhere to draw carries the sentence saying so.
  */
 export function placeThreads(
   threads: ReviewThreadRecord[],

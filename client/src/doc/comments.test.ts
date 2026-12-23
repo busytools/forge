@@ -280,6 +280,63 @@ describe('the document comment helpers', () => {
     }
   });
 
+  /**
+   * **A line comment is re-anchored by its own line, not the lines captured
+   * after it for display.** Trailing context can sit on another row, or
+   * past a blank line in another block; scoring it would steal the thread
+   * from the edited block the reader actually commented on.
+   */
+  it('keeps a line thread on its edited row when only trailing context matches another row', () => {
+    type Case = {
+      name: string;
+      before: string;
+      anchorLine: number;
+      kind?: 'markdown' | 'text';
+      after: string;
+      expected: { line: number; movedFrom: number | null; stale: boolean };
+    };
+    const cases: Case[] = [
+      {
+        name: 'text line edited with real trailing context',
+        before: 'alpha beta\ngamma delta',
+        anchorLine: 1,
+        kind: 'text',
+        after: 'alpha beta revised\ngamma delta',
+        expected: { line: 1, movedFrom: null, stale: false },
+      },
+      {
+        name: 'markdown line edited with trailing context across a blank line',
+        before: '# alpha\nline two\n\nbeta line',
+        anchorLine: 2,
+        after: '# alpha\nline two edited\n\nbeta line',
+        expected: { line: 2, movedFrom: null, stale: false },
+      },
+      {
+        name: 'rewritten anchored line with trailing context unchanged in place',
+        before: '# alpha\nline two\n\nbeta line',
+        anchorLine: 2,
+        after: '# alpha\nline two revised\n\nbeta line',
+        expected: { line: 2, movedFrom: null, stale: false },
+      },
+    ];
+    for (const c of cases) {
+      const before = linesOf(c.before);
+      const captured = lineContext(before, c.anchorLine);
+      const anchored = thread(
+        'line-anchor',
+        c.anchorLine,
+        { state: 'outdated', reason: 'gone' },
+        captured,
+      );
+      const placed = placeThreads(
+        [anchored],
+        rowsOf(c.after, c.kind ?? 'markdown'),
+        linesOf(c.after),
+      );
+      expect(placed[0], c.name).toMatchObject(c.expected);
+    }
+  });
+
   it('drafts survive the viewer leaving the document and coming back', () => {
     const scope = docScope('/a.md');
     const draft: DocDraft = { id: 'x', line: 2, text: 'hi', context: ['one'] };
