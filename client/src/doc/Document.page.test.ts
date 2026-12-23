@@ -12072,6 +12072,95 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A composer take's failure line is not the feedback box's to clear.**
+   *  A re-hand's reading gap takes the deep-link bottom box off the page
+   *  while the open composer keeps its failed take's line; the line is still
+   *  drawn when the document lands. */
+  it('keeps a failed composer take line across a re-hand reading gap on a deep link', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(PATH), {
+      id: 'd-deep-gap-line',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the deep-link bottom box is drawn',
+    ).not.toBeNull();
+
+    props.handoff = 'h-rehand';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open after the re-land',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      "the composer's failed take line survived the reading gap",
+    ).toContain('the mic is gone');
+  });
+
   it('closes the narrow sheet when the route moves to another document', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
