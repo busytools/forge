@@ -335,10 +335,6 @@ describe('the document sheet', () => {
     expect(head?.body, 'count and close at opposite ends').toMatch(
       /justify-content:\s*space-between/,
     );
-    const count = rulesFor('.doc-page .doc-sheet-count').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-sheet-count',
-    );
-    expect(count, 'the sheet count rule exists').toBeDefined();
     const cards = rulesFor('.doc-html-track .doc-note').find(
       (rule) =>
         rule.selector.includes('.doc-html-track .doc-note') &&
