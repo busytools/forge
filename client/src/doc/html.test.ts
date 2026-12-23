@@ -1503,8 +1503,25 @@ describe('adopting into a shadow host', () => {
       /\[data-forge-active\]:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--doc-s3\)\s*!important/,
     );
     expect(appCss).toMatch(
+      /:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s+\[data-forge-active\]\s*\{[^}]*background-color:\s*var\(--doc-s3\)\s*!important/,
+    );
+    expect(appCss).toMatch(
+      /:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s+\[data-forge-active\]\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--doc-s3\)\s*!important/,
+    );
+    expect(appCss).toMatch(
       /\[data-forge-active\]:is\(tr,\s*td,\s*th\)\s*\{[^}]*box-shadow:\s*none\s*!important/,
     );
+    expect(appCss).toMatch(
+      /:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s+\[data-forge-active\]:is\(tr,\s*td,\s*th\)\s*\{[^}]*box-shadow:\s*none\s*!important/,
+    );
+    const descendantBand = appCss.search(/:is\([^)]*\)\s+\[data-forge-active\]\s*\{/);
+    const descendantCell = appCss.search(
+      /:is\([^)]*\)\s+\[data-forge-active\]:is\(tr,\s*td,\s*th\)/,
+    );
+    expect(
+      descendantCell,
+      'the descendant cell exception is placed after the band rule',
+    ).toBeGreaterThan(descendantBand);
     expect(appCss).toMatch(
       /(?:^|\})\s*svg\s+\[data-forge-band\]\s*\{[^}]*fill:\s*var\(--doc-s2\)[^}]*pointer-events:\s*none/,
     );

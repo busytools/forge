@@ -1208,7 +1208,12 @@ svg, img, pre, table {
   background-color: var(--doc-s3) !important;
   box-shadow: 0 0 0 4px var(--doc-s3) !important;
 }
+:is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) [data-forge-active] {
+  background-color: var(--doc-s3) !important;
+  box-shadow: 0 0 0 4px var(--doc-s3) !important;
+}
 [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
+:is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
 svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }
 :is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3); }`;
 

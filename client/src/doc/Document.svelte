@@ -593,9 +593,10 @@
     markSvgBand(htmlShadow ?? document, marked === null ? null : marked.element);
     if (banded !== null && banded !== marked?.element) clearBandStyle();
     if (marked !== null && marked.element instanceof HTMLElement) {
-      const over = marked.element.matches(
-        ':is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details)',
-      );
+      const over =
+        marked.element.closest(
+          ':is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details)',
+        ) !== null;
       const tint = over ? 'var(--doc-s3)' : 'var(--doc-s2)';
       marked.element.style.setProperty('background-color', tint, 'important');
       if (!marked.element.matches('tr, td, th')) {

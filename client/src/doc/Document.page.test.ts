@@ -8159,6 +8159,48 @@ describe('the HTML and SVG document viewer', () => {
     expect(root.querySelectorAll('[data-forge-active]'), 'no target stays marked').toHaveLength(0);
   });
 
+  it('bands a target nested inside a d-* surface with the s3 tint from its ancestor', () => {
+    mountHtml(
+      '<article>' +
+        '<div class="d-tldr"><p data-anchor="tldr-1">Summary.</p>' +
+        '<table><tbody><tr><td data-anchor="cell">Pro</td></tr></tbody></table></div>' +
+        '</article>',
+      { wide: true },
+    );
+    const root = shadowRoot();
+    const inner = root.querySelector<HTMLElement>('p[data-anchor="tldr-1"]');
+    const cell = root.querySelector<HTMLElement>('td[data-anchor="cell"]');
+    if (inner === null || cell === null) throw new Error('targets did not render');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    expect(inner.hasAttribute('data-forge-active'), 'the nested target carries the mark').toBe(
+      true,
+    );
+    expect(
+      [
+        inner.style.getPropertyValue('background-color'),
+        inner.style.getPropertyPriority('background-color'),
+        inner.style.getPropertyValue('box-shadow'),
+        inner.style.getPropertyPriority('box-shadow'),
+      ],
+      'a target inside a d-* surface takes the s3 tint and shadow',
+    ).toEqual(['var(--doc-s3)', 'important', '0 0 0 4px var(--doc-s3)', 'important']);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(inner.hasAttribute('data-forge-active'), 'the inner target loses the mark').toBe(false);
+    expect(
+      [
+        cell.style.getPropertyValue('background-color'),
+        cell.style.getPropertyPriority('background-color'),
+        cell.style.getPropertyValue('box-shadow'),
+        cell.style.getPropertyPriority('box-shadow'),
+      ],
+      'a cell inside a d-* surface takes the s3 tint without the outer shadow',
+    ).toEqual(['var(--doc-s3)', 'important', '', '']);
+  });
+
   it('draws the SVG band as the first child of the root svg and removes it when the mark clears', async () => {
     const cases: {
       name: string;
