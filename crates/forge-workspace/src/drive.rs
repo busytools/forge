@@ -898,21 +898,29 @@ impl Workspace {
         initiated: &HashSet<TaskId>,
     ) -> usize {
         let orchestrator_pooled = self.session_is_pooled(orchestrator);
-        if !orchestrator_pooled {
-            // The holder's reach-out sends its outcome to the orchestrator, or
-            // tells it to message its orchestrator; with no orchestrator session
-            // to receive it the turn is wasted, so the clocks wait for the
-            // orchestrator's next start. A user ask past its period needs no
-            // orchestrator session, so its clock is not dropped here.
-            self.drive_clocks.lock().retain(|slot, _| {
-                slot.is_orchestrator() || slot.project() != orchestrator.project()
-            });
-        }
         let reach_outs: Vec<ThreadReachOut> = self
             .thread_reach_outs(orchestrator.project(), now, initiated)
             .into_iter()
             .filter(|reach_out| orchestrator_pooled || reach_out.kind == ReachOutKind::UserAsk)
             .collect();
+        if !orchestrator_pooled {
+            // The holder's reach-out sends its outcome to the orchestrator, or
+            // tells it to message its orchestrator; with no orchestrator session
+            // to receive it the turn is wasted, so those clocks wait for the
+            // orchestrator's next start. A user ask past its period needs no
+            // orchestrator session, so its holder's clock is kept: dropping it
+            // would re-send the same claim every tick and defeat the cap.
+            let user_ask_slots: HashSet<&SessionSlot> = reach_outs
+                .iter()
+                .filter(|reach_out| reach_out.kind == ReachOutKind::UserAsk)
+                .map(|reach_out| &reach_out.slot)
+                .collect();
+            self.drive_clocks.lock().retain(|slot, _| {
+                slot.is_orchestrator()
+                    || slot.project() != orchestrator.project()
+                    || user_ask_slots.contains(slot)
+            });
+        }
         let mut slots: Vec<SessionSlot> = Vec::new();
         for reach_out in &reach_outs {
             if !slots.contains(&reach_out.slot) {
@@ -3738,6 +3746,19 @@ mod tests {
         assert!(
             seen.iter().all(|(slot, _)| *slot != look_holder),
             "the look still waits for a pooled orchestrator: {seen:?}",
+        );
+        drop(seen);
+        assert_eq!(
+            pass(&ws, &deliver, 1_060),
+            0,
+            "the same claim is already on the holder's record: {:?}",
+            deliver.seen.lock(),
+        );
+        assert_eq!(
+            pass(&ws, &deliver, 1_000 + DRIVE_MIN_GAP_SECS),
+            0,
+            "the holder's clock survives the unpooled prune: {:?}",
+            deliver.seen.lock(),
         );
     }
 
