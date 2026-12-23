@@ -671,11 +671,12 @@ impl Workspace {
     /// named so the orchestrator re-surfaces it or says why it stays, and a
     /// dependency or resource wait is answered or advanced. A row with no
     /// stated kind is left to the board. The facts name up to [`DRIVE_NAMES`]
-    /// subjects of each kind and count the rest; a parked wait is skipped only
-    /// inside its waiting period (a parked user ask past its `due` is named
-    /// like any other), a snoozed user wait is quiet until its waiting period
-    /// passes, a dependency row whose chain ends on a user wait is skipped,
-    /// and an orchestrator-answer fact carries no holder. `initiated` names
+    /// subjects of each kind and count the rest; an unparked, unsnoozed wait
+    /// on the user is named, any user ask is named once its `due` passes
+    /// (parked or not, snoozed or not), a parked or snoozed look is never
+    /// named, and any other parked wait is skipped; a dependency row whose
+    /// chain ends on a user wait is skipped, and an orchestrator-answer fact
+    /// carries no holder. `initiated` names
     /// the rows whose due default initiated a direct ask on this pass, so a
     /// re-armed deadline still counts as past its period for the pass.
     fn claims_on(
