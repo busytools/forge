@@ -55,27 +55,26 @@ PDF opens read-only, with no comment affordance anywhere.
 | Region                | Shows                                                                                                                                                                                                                                                       | Read from                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | The ask               | the dock's shared hand-off card: `document hand-off · <name>`, the reason, the description (`Open reads it in the viewer`, with the comments note when the session asked for them), **Open document**, **Approve** and **Not now**. Approve answers without opening; Not now tells the session the document is not being read | the `document_hand_off_pending` update, and the seat's `pending_asks` read, for a client that attached while the ask waited |
-| The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, pressed while the margin track (wide) or the comments list (narrow) is open | the route, the read's path, and the placed, unplaced and resolved comments |
+| The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, pressed while the 340px comments rail (wide, which renders only when comments exist) or the bottom comments sheet (narrow) is open | the route, the read's path, and the placed, unplaced and resolved comments |
 | The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred 1400px column, no outer margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
-| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus                                                    | the answer's `threads` and the page's own drafts                                                                             |
-| An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the composer at its anchor, the margin track or inline cards and the comments list, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
-| An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
-| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); hover or focus draws the `data-forge-active` outline and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
-| The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target is active and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
+| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus; its composer and comment cards start at the block text start | the answer's `threads` and the page's own drafts                                                                             |
+| An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the floating composer under its anchor, the 340px comments rail (only when comments exist) or the bottom comments sheet at narrow, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
+| An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets with the same comment chrome, a marked SVG target drawing its band as a rounded `data-forge-band` rect behind it; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
+| An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); one mark at a time (a hovered comment card beats block or focus hover, which beats the selected target) draws one instant soft neutral band (`data-forge-active`: the `--doc-s2` tint, `--doc-s3` over `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`, `d-code` and `details`, a table row or cell taking the tint without the outer 4px shadow, and on SVG a rounded `data-forge-band` rect behind the target) and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
+| The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target carries the mark, with no fade or transition, and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
-| The composer at the anchor | an overlay card inside the main column directly under the anchored target (8px below its bottom, else at the bottom of the column when the target draws no rect): `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. A viewer-owned spacer after the target's block host reserves its height | the rendered target and the page's own composer state |
-| The margin track | when the container is at least 1100px wide, the track is open and at least one thread or draft is placed, a 340px column beside the main column on the same surface, its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap; a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
-| The inline cards | below 1100px the same cards draw inline under their anchors in an absolutely positioned layer in the main column, each with a viewer-owned spacer after its anchor's block host that reserves the card's height; a card press highlights and scrolls its anchor | the placed threads, the drafts and the page's own measured layout |
-| The comments list | at the narrow layout the bar's `N comments` control opens a fixed bottom panel over the document listing every card, with `close`, Escape and hardware Back all closing it and returning focus to the control that opened it | the placed threads, the drafts and the page's own panel state |
+| The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows, the document flow never moves (no spacer is inserted and no block changes position), and once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
+| The margin track | at the container's wide layout (at least 1100px), the 340px comments rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
+| The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card, and a block or marker press opens the composer at the top of that sheet; the sheet holds both the comments and the composer, `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the control that opened it; a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
-| A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context                                                                               | the target's own source line                                                                                                 |
-| A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, with the block's source lines captured as its context, capped at 12                                                                                                             | the target's own source span                                                                                                 |
-| Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution`, and the page's own drafts |
-| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's placement (the landing, the thread's `resolution`): its `line` and `moved_from`, or for HTML/SVG the placed ordinal against the stored line |
-| An outdated thread    | for markdown and text, the thread at its captured line, marked `outdated` and drawn inline; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the thread's `resolution` marking it outdated, or the client's failed placement                                                            |
-| Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
+| A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context, in the flow at the block text start | the target's own source line                                                                                                 |
+| A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, with the block's source lines captured as its context, capped at 12; the composer and its cards start at the block text start | the target's own source span                                                                                                 |
+| Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in, the card starting at the block text start on markdown and text. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution` or the client's re-anchor, and the page's own drafts |
+| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's placement (the landing, the thread's `resolution`) or the client's content-score then positional re-anchor; for HTML/SVG the placed ordinal against the stored line |
+| An outdated thread    | for markdown and text, a thread is outdated only on a content tie or when its anchor is past the end: a tie in range draws at its captured line marked `outdated`, and one past the last line with no content match collects in the end section; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the client's placement after content-score and positional re-anchoring, or for HTML/SVG the client's failed placement |
+| Could not be placed   | for markdown and text, a thread whose captured line is past this version's last line and whose captured lines match no row by content score (or a top tie past the last line); for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the client's re-anchor against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
 | The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link, the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
@@ -172,13 +171,17 @@ the target anchors at its first line with the block's source lines captured
 as its context, capped at 12 - the blank lines it owns up to the next target
 are not in it; a press on the `+` anchors at that exact line with the line
 FIRST in its captured context, capped at 12 lines - the line and the ones
-after it. That
-first captured line is the thread's identity across a revision. The anchor
+after it. The captured lines are what the thread is re-found by across a
+revision (below). The anchor
 also carries the line's own hash, the same FNV-1a a code anchor hashes its
 line with. The highlight is a neutral ground, never an accent bar, and the
-`+` is a plain mark in the margin rather than a chip. A plain-text document
-has no blocks, so each of its source lines is a comment target of its own,
-drawn as the text it is, each with its own `+`.
+`+` is a plain mark in the margin rather than a chip. The composer and the
+comment cards under a block start at the block's text start, not at an extra
+indent: one shared inset (`--doc-text-inset`: `0px` at a wide fine pointer,
+`2.1rem` on a phone, `3rem` on a phone coarse pointer) matches the block's
+own left padding, and the files reader's blocks keep their own rules. A
+plain-text document has no blocks, so each of its source lines is a comment
+target of its own, drawn as the text it is, each with its own `+`.
 
 **An HTML or SVG document is one self-contained static file, drawn
 sanitized.** The viewer's own pipeline parses the source, pulls out every
@@ -252,8 +255,13 @@ document's tokens - `--doc-text` to `--text`, `--doc-muted` to `--muted`,
 `--doc-blue` to `--blue`, `--doc-teal` to `--teal` and `--doc-violet` to
 `--violet`. It starts from `all: initial` and sets the base type,
 `overflow-wrap: anywhere`, `max-width: 100%` on `svg`, `img`, `pre` and
-`table`, and the `[data-forge-active]` outline (2px solid `--doc-accent`,
-2px offset). The design style follows, then author CSS, so the author's
+`table`, and the `[data-forge-active]` band: a `--doc-s2` background and a
+4px `box-shadow` (a `--doc-s3` tint over the `d-tldr`, `d-callout`,
+`d-kpi`, `d-step`, `d-figure`, `d-code` and `details` surfaces, the shadow
+dropped on `tr`, `td` and `th`), with an SVG `rect[data-forge-band]` filled
+from the same doc tokens. The viewer also writes the band as an inline
+`!important` declaration on the marked HTML target, so an author stylesheet
+cannot hide it. The design style follows, then author CSS, so the author's
 equal-specificity rules win. Every style is a `<style>` element built in the
 client, so any CSP over this page must allow `style-src 'unsafe-inline'` for
 it.
@@ -335,9 +343,12 @@ ordinal than its stored line draws as moved, `moved from N` naming the
 ordinal it was written at; a stale thread collects in the end section
 `cannot be placed in this version of the document`, keeping its quote and
 reason, its turns, its resolve and delete acts, marked `outdated` - never
-dropped. **An HTML or SVG draft is anchored and placed the same way**: key
+dropped. The placement is re-measured live when the shadow content shifts in
+place - a `details` fold toggled, a font or image loaded, a resize or a
+content revision - so the rail cards and markers stay aligned with their
+targets. **An HTML or SVG draft is anchored and placed the same way**: key
 first, then the scored quote, so a draft placed at a different ordinal draws
-`moved from N` in the track, inline layer or list, and one with nowhere to
+`moved from N` in the rail or the bottom sheet, and one with nowhere to
 draw collects in the end section marked `outdated` with its quote, the
 reason, and its edit and delete acts - never dropped. A stale open or
 addressed thread is marked `Outdated` in the review store through the same
@@ -351,61 +362,88 @@ and counted.
 comment chrome.** Every rendered target carries one margin marker: a `+`
 button named `comment on <label>`, starting 4px past the target's right edge
 and left-anchored there, vertically centred on the target's top edge. It is
-a keyboard-reachable button, hidden until its target is active (hover or
-focus) and drawn always on a coarse pointer at 44px; the main column reserves
-the marker gutter (38px, 48px on a coarse pointer, 56px below 760px) so the
-markers stay inside the body and unclipped. Hover or focus draws the accent
-outline inside the shadow root (`data-forge-active`), and a press on the
-target or on its marker opens the composer anchored to that target - a press
-on a link with an `href` is the link's and a press on a `<summary>` toggles
-its disclosure; neither opens the composer. **Selecting text inside a
-rendered target raises a `+ comment` pill above the selection**: a press
-opens the composer anchored to the target containing the selection's start,
-and the pill clears when the composer opens or the canvas scrolls; a press
-on the target while the selection sits inside it leaves the composer shut,
-because the pill owns that press. The composer opens at the anchor, not
-below the document: an overlay card inside the main column directly under
-the anchored target (8px below its bottom, falling back to the bottom of the
-column when the target draws no rect), its textarea labelled `comment on
-<label>` with `comment on this part...`, `comment`, `cancel` and the mic;
-Enter comments and Shift+Enter is a newline. Focus enters on open and returns
-to the trigger on cancel (the marker when the trigger is gone), and the
-canvas keeps the reader's place: an overlay composer takes focus with
-`preventScroll`, and once placed at its anchor the canvas scrolls only
-enough to bring the composer and its actions into view. Its height
-is reserved by a viewer-owned spacer (`div.doc-forge-pad`) inserted after
-the target's block host in the shadow root and sized inline, and removed
-when the composer closes. A written comment is stored at once and drawn as a
-draft until the answer files it.
+a keyboard-reachable button, drawn hidden until its target carries the mark
+and always on a coarse pointer at 44px, with no fade or transition; the main
+column reserves the marker gutter (38px, 48px on a coarse pointer, 56px below
+760px) so the markers stay inside the body and unclipped. One mark is drawn
+at a time: a hovered comment card beats block or focus hover, which beats the
+selected target (the composer's target or a card press). The mark is a soft
+neutral band inside the shadow root (`data-forge-active`) - the `--doc-s2`
+tint and a 4px box-shadow, `--doc-s3` over the `d-tldr`, `d-callout`,
+`d-kpi`, `d-step`, `d-figure`, `d-code` and `details` surfaces, a table row
+or cell taking the tint without the outer shadow - written as an inline
+`!important` declaration so an author stylesheet cannot remove it, with the
+app style carrying the same base band rules. On SVG the band is a rounded
+`rect[data-forge-band]` inserted as the first child of the outermost root
+`<svg>`, mapped from the target's `getBBox` through its element-to-root CTM
+with 8px padding in root space, removed when the mark clears and skipped
+when the target has a zero bbox or no usable geometry. The mark follows real
+pointer movement: a `pointermove` whose client coordinates did not change
+marks nothing, touch never creates hover, a canvas scroll, a pointer leave
+on the document and a window blur clear the hover, and a marker's
+`focusin`/`focusout` sets and clears it. A press on the target or on its
+marker opens the composer anchored to that target - a press on a link with
+an `href` is the link's and a press on a `<summary>` toggles its disclosure;
+neither opens the composer. **Selecting text inside a rendered target raises
+a `+ comment` pill above the selection**: a press opens the composer anchored
+to the target containing the selection's start, and the pill clears when the
+composer opens or the canvas scrolls; a press on the target while the
+selection sits inside it leaves the composer shut, because the pill owns
+that press. The composer floats in the document body's coordinates: its top
+is 8px below the target's bottom, clamped inside the body (the body bottom
+when the target draws no rect or the box would run past it), its left and
+right edges are the main column's content-box edges, and it re-clamps as it
+grows. It inserts no spacer and changes no block position. At narrow widths
+the same box opens at the top of the bottom comments sheet instead. Its
+textarea is labelled `comment on <label>` with `comment on this part...`,
+`comment`, `cancel` and the mic; Enter comments and Shift+Enter is a newline.
+Focus enters on open and returns to the trigger on cancel (the marker when
+the trigger is gone), and the canvas keeps the reader's place: the composer
+takes focus with `preventScroll`, and once placed it scrolls into view once
+with `block: 'nearest'`, so switching targets positions from the new target
+and never scrolls against a stale top. A written comment is stored at once
+and drawn as a draft until the answer files it.
 
-**At the wide layout the cards draw in a 340px margin track; below 1100px
-they draw inline.** When the body's container is at least 1100px, the track
-is open and at least one thread or draft is placed, the layout is a
-`minmax(0, 1fr) 340px` grid: the shadow host in the main column and the
-track beside it, a hairline between them and the track padded `30px 16px
-40px 20px`. The cards list in document order - a thread before a draft at
-the same target - each thread with its turns, `moved from N`, `resolve`,
-`edit` and `delete`, each draft with `moved from N`, `edit`, `delete` and its
-`drafted` chip, and a resolved thread collapsed to its marker with
-`reopen`/`collapse`. Each card sits at its anchor's top relative to the
-track and is clamped below the card before it with a 12px gap, so two notes
-on one paragraph never overlap. A card press highlights its target and
-scrolls it into view; an anchor press highlights the card; the margin marker
-and the target outline follow the same active state. With no cards, or with
-the track closed from the bar's comments control, the layout takes the
-single-column `no-rail` state and draws no track. Below 1100px the same
-cards draw inline under their anchors: an absolutely positioned layer in the
-main column carries each card at the measured anchor bottom, clamped the same
-way, and a viewer-owned spacer after the anchor's block host reserves its
-height. The bar's `N comments` control opens the fixed bottom comments list
-at this width, listing every card with `close`, Escape and hardware Back all
-closing it and returning focus to the opener. A thread or draft card whose
-target sits in a closed `details` disclosure (or draws no rect) is listed all
-the same, labelled `Show <label> on the page (hidden in this view)`, with a
-dashed muted left edge: no margin marker draws for it, and a press opens any
-closed details hiding it, marks the target and scrolls to it. A collapsed
-resolved thread on such a target draws the same dashed edge and expanding it
-opens only the thread (not the target).
+**Escape closes one owner at a time.** In order: the edit box's own settings
+panel; a live take the open composer owns; the composer's own dictation
+settings panel; an open narrow sheet, which closes the composer at its top
+on the first Escape and the sheet on the next; a live take on the seat; the
+feedback box's settings panel; and a wide open composer, whose Escape closes
+it, clears its mark and returns focus to its trigger. A held Escape repeat is
+ignored.
+
+**At the wide layout the cards draw in a 340px comments rail only when
+comments exist; below 1100px they live in the bottom sheet.** When the
+body's container is at least 1100px, the track is open and at least one
+thread or draft is placed, the layout is a `minmax(0, 1fr) 340px` grid: the
+shadow host in the main column and the rail beside it, a hairline between
+them and the rail padded `30px 16px 40px 20px`. With no comments the layout
+keeps the single-column `no-rail` width and draws no rail - the 340px column
+is not reserved empty - and the same holds with the track closed from the
+bar's comments control. The cards list in document order - a thread before a
+draft at the same target - each thread with its turns, `moved from N`,
+`resolve`, `edit` and `delete`, each draft with `moved from N`, `edit`,
+`delete` and its `drafted` chip, and a resolved thread collapsed to its
+marker with `reopen`/`collapse`. Each card sits at its anchor's top relative
+to the rail and is clamped below the card before it with a 12px gap, so two
+notes on one paragraph never overlap, and the cards and markers re-measure
+when the content shifts in place. Hovering a card highlights its block
+without scrolling; a card press highlights its target and scrolls it into
+view; an anchor press highlights its card; the margin marker and the target
+band follow the same single mark. Below 1100px the cards and the composer
+live in the bottom comments sheet: the bar's `N comments` control opens the
+fixed sheet listing every card, a block or marker press opens the composer at
+the top of the sheet and opens the sheet without reflowing the document, and
+`close`, Escape - closing the composer first, then the sheet - and hardware
+Back all close it and return focus to the opener. A card press in the sheet
+closes the sheet, opens any closed details hiding the target, and marks and
+scrolls it. A thread or draft card whose target sits in a closed `details`
+disclosure (or draws no rect) is listed all the same, labelled `Show <label>
+on the page (hidden in this view)`, with a dashed muted left edge: no margin
+marker draws for it, and a press opens any closed details hiding it, marks
+the target and scrolls to it. A collapsed resolved thread on such a target
+draws the same dashed edge and expanding it opens only the thread (not the
+target).
 
 **A wide block earns its own sideways door, not a sideways sheet.** The
 canvas stays vertical: `svg`, `img`, `pre` and `table` cap at
@@ -417,29 +455,39 @@ block alone (`overflow-x: auto`); nothing else moves and the canvas's own
 scroller never gains a horizontal axis. An `svg` root is not scrollable even
 when its drawing overflows, so it never earns the door.
 
-**A markdown or text thread re-anchors across a revision the way a code
-thread does.** The server resolves each markdown or text doc thread against
-the document it is read with: the first captured line's content is looked
-for - in place at the recorded line, otherwise one unique match moves it -
-and the server's placement (the thread's `resolution`, its landing) crosses
-on the read. A moved thread draws at its new line with `moved from N`; a
-thread the revision left nowhere draws at its captured line, marked
-`outdated` and still inline, because collecting it below the document would
-hide what it was about. Only a thread whose captured line is past this
-version's last line collects at the end, with the reason said in words. A
-thread the landing MOVED is not drift: it still sits at its line, and the
-viewer leaves its store status alone. An open or addressed thread the
-landing parks as outdated has drifted from its line, and the viewer writes
+**A markdown or text thread re-anchors across a revision by content score,
+then by block position.** The server places each markdown or text doc thread
+against the document it is read with, and a `placed` landing in range
+crosses on the read as the thread's `resolution` and draws first. When the
+server has no in-range placement, the viewer re-anchors the thread against
+the rendered rows itself: it scores every row on its normalized captured
+lines (trimmed, whitespace collapsed, lowercased) by exact multiset
+intersection and by a Dice score over the word-token multisets, qualifies a
+row at `exact >= 1` or `dice >= 0.5`, and places the thread at the row's
+first line when one row is the unique top by `(exact, dice)`, recording
+`moved from N` when that line differs from the recorded line; a content
+match may place a thread whose recorded line is past the last line when its
+block moved earlier. With no qualifying row, the row whose span contains the
+recorded line places the thread there (not stale). A top tie in range stays
+`outdated` at the recorded line, and a top tie past the last line, or a
+recorded line past the last line with no content match, collects in the end
+section with the reason said in words - `line N is past this version's M
+lines` - never positionally and never dropped. A moved thread draws at its
+new line with `moved from N` and the reply intact; `outdated` is only for a
+content tie or an anchor left unplaceable past the end. A thread a landing or
+re-anchor moved is not drift: it still sits at a line, and the viewer leaves
+its store status alone. An open or addressed thread still stale after re-anchoring - a
+content tie, or an unplaceable anchor - has drifted, and the viewer writes
 the review store's `Outdated` status through the same status command a code
-review thread rides, so the review record reads what the reader sees. For
-markdown and text, a read carrying no landing (`resolution: null`) draws the
-thread stale at its captured line and leaves its store status alone; for HTML
-and SVG the server's resolution is always null, so the client's own failed
-placement is the drift that marks the thread `Outdated` in the store. `open`,
-`addressed`, `resolved` and `outdated` are the review store's four states
-(see [the review page](./review.md)). A draft-held echo is neither drawn nor
-marked while its draft row stands in, and a draft whose line no row holds
-draws only as its echo.
+review thread rides, so the review record reads what the reader sees; a
+markdown or text read carrying no landing (`resolution: null`) leaves its
+store status alone, and for HTML and SVG the server's resolution is always
+null, so the client's own failed placement is the drift that marks the
+thread `Outdated` in the store. `open`, `addressed`, `resolved` and
+`outdated` are the review store's four states (see [the review
+page](./review.md)). A draft-held echo is neither drawn nor marked while its
+draft row stands in, and a draft whose line no row holds draws only as its
+echo.
 
 **A comment's words render as markdown, through the chat's own renderer** -
 the same `Prose` the review page's turns draw with, the author's lines kept:
@@ -520,13 +568,14 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   and structured blocks span the column. A PDF takes the window.
 - **A readable markdown or text document**: its rendered targets, each one a
   comment target with a `+` in the left margin at its first line shown on
-  hover or focus, its
-  comments placed under their targets and its drafts under theirs, its draft
-  echo suppressed and the draft row standing in - a cold open included, which
-  draws the same body a hand-off's Open does.
-- **A comment being written**: the composer opens at the anchor, with its
-  own comment and cancel pair and its mic; a written comment draws as
-  `drafted` until an answer files it.
+  hover or focus, its comments and drafts placed under their targets at the
+  block text start, the composer opening in the flow at the block text
+  start, its draft echo suppressed and the draft row standing in - a cold
+  open included, which draws the same body a hand-off's Open does.
+- **A comment being written**: the composer opens at the anchor - floating
+  under its block for HTML and SVG, in the flow at the block text start for
+  markdown and text - with its own comment and cancel pair and its mic; a
+  written comment draws as `drafted` until an answer files it.
 - **A take running**: the take's bar takes the box's own line - the
   composer's own reading, `ready`, `recording` and `transcribing` - and the
   words land at the end of the box when the take settles. In the deck the
@@ -564,16 +613,27 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   ` - review left (R{n})` clause is absent: `approved - the agent has it.`,
   `sent back - the agent has it.` or `done.`.
 - **A resolved thread**: its card collapses to the shared `ResolvedMarker`
-  line (the first comment's words and where it sits) in the track, inline
-  layer or list; a press opens the full thread, where `reopen` and `collapse`
+  line (the first comment's words and where it sits) in the rail or the
+  bottom sheet; a press opens the full thread, where `reopen` and `collapse`
   sit.
 - **A moved thread**: drawn at its new line with `moved from N` beside its
-  mark, the agent's reply still in the thread.
-- **An outdated thread**: drawn at its captured line, marked `outdated`, its
-  captured lines kept.
-- **A thread with nowhere to draw**: its own section at the document's end,
-  with the captured lines and the sentence naming the line it was written at
-  and how many this version has.
+  mark, the agent's reply still in the thread - a markdown or text thread
+  re-anchored by content score then block position after an agent edit, or
+  placed by the server's landing, and an HTML or SVG thread placed by key
+  then scored quote.
+- **An edited markdown or text thread**: a thread on a block the agent
+  revised re-anchors onto that block by content score, or onto the row
+  containing its recorded line, and draws there with its reply and no
+  `outdated` tag; the viewer writes no `Outdated` status for it.
+- **An outdated thread**: for markdown and text, only a thread whose content
+  score ties in range, drawn at its captured line marked `outdated` with its
+  captured lines kept; one whose recorded line is past the end and matches
+  no row collects in the end section.
+- **A thread with nowhere to draw**: for markdown and text, a thread whose
+  recorded line is past the last line with no content match (or a top tie
+  past the last line), and for HTML and SVG an unplaced thread or draft; its
+  own section at the document's end, with the captured lines and the
+  sentence naming the line it was written at and how many this version has.
 - **Plain text**: each source line is one comment target with its own `+`,
   wrapped to the canvas width and drawn as plain text; markup in it stays
   text.
@@ -582,18 +642,21 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   width; a failure in that render draws its own line rather than an empty
   page.
 - **Reviewable HTML**: the sanitized document inside the open shadow host,
-  its targets carrying the hover/focus band and margin markers, the selection
-  pill above a selection, the composer at its anchor, the 340px margin track
-  at wide or the inline cards at narrow, and the bar's `N comments` control
-  opening the comments list at narrow; a thread that moves draws at its new
+  its targets carrying the single soft neutral band and the margin markers
+  (instant, no fade), the selection pill above a selection, the composer
+  floating under its anchor in the document body's coordinates at wide or at
+  the top of the bottom sheet at narrow, the 340px comments rail only when
+  comments exist at wide, and the bar's `N comments` control opening the
+  bottom comments sheet at narrow; a thread that moves draws at its new
   target with `moved from N`, and a resolved one collapses to its marker. A
   clean document draws no notice.
 - **Reviewable SVG**: the same sanitized shadow render with one `<svg>` root
   drawn; SVG `text` and anchored groups are comment targets, the markers,
-  track or inline cards draw the same, and the viewport and shapes keep
-  their attributes.
+  rail and bottom sheet draw the same, a marked SVG target's band is a
+  rounded `data-forge-band` rect behind it as the first child of the
+  outermost root `<svg>`, and the viewport and shapes keep their attributes.
 - **Read-only HTML**: the sanitized shadow render with no comment chrome -
-  no margin markers, selection pill, composer, track, inline cards or list -
+  no margin markers, selection pill, composer, rail or bottom sheet -
   when an answer carries `reviewable: false`, with the stripped notice above
   it when anything was removed. The server reports every HTML read
   `reviewable: true`, deep links included, so the current server never
@@ -618,31 +681,36 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   markup does not parse draws `This .svg document could not be parsed, so it
   cannot be drawn.`; no host is attached, nothing paints, and the bottom slot
   still draws (the deck for a parked call, or the `done` row on a deep link).
-- **The margin track at a wide layout**: the 340px track beside the host
-  lists the cards in document order whenever at least one thread or draft is
-  placed and the track is open; with none, or with the track closed from the
-  bar's comments control, the layout takes the single-column state and draws
-  no track. A card press highlights the target and scrolls it into view, an
-  anchor press highlights its card, and no list opens.
-- **The inline cards at a narrow layout**: below 1100px the cards draw
-  inline under their anchors, each with a reserved spacer, and the bar's
-  comments control opens and closes the fixed bottom comments list.
+- **The margin track at a wide layout**: the 340px comments rail beside the
+  host renders only when at least one thread or draft is placed and the
+  track is open, listing the cards in document order; with no comments, or
+  with the track closed from the bar's comments control, the layout takes
+  the single-column state and draws no rail. Hovering a card highlights its
+  block without scrolling, a card press highlights the target and scrolls it
+  into view, an anchor press highlights its card, and no sheet opens; the
+  cards and markers re-measure when the content shifts in place.
 - **A card for a hidden target**: a target inside a closed details
   disclosure (or one that draws no rect) draws no margin marker, and its
-  track, inline or list card is still listed: a thread or draft card is
+  rail or sheet card is still listed: a thread or draft card is
   labelled `Show <label> on the page (hidden in this view)` with a dashed
   muted left edge, and a press opens any closed details hiding it, marks the
   target and scrolls to it. A collapsed resolved thread on such a target
   draws the same dashed edge and expanding it opens only the thread (not the
   target). The bar count includes it, resolved threads included.
-- **The comments list at a narrow layout**: when the body's container is
-  below 1100px - the `.doc-body` `@container` query, not the window - the
-  bar's `N comments` control opens a fixed bottom panel listing every card;
-  `close`, Escape and hardware Back close it and return focus to the opener.
-- **A moved HTML or SVG thread**: drawn in the track, inline layer or list
+- **The bottom comments sheet at a narrow layout**: when the body's container
+  is below 1100px - the `.doc-body` `@container` query, not the window - the
+  bar's `N comments` control opens and closes a fixed bottom sheet listing
+  every card, and a block or marker press opens the composer at the top of
+  that sheet without reflowing the document; the sheet holds both the
+  comments and the composer. `close`, Escape - closing the composer first,
+  then the sheet - and hardware Back close it and return focus to the
+  opener; a card press (or Enter or Space on it) closes the sheet, opens any
+  closed details hiding the target, and marks and scrolls it; hovering a
+  card never scrolls.
+- **A moved HTML or SVG thread**: drawn in the rail or the bottom sheet
   with `moved from N` when its key or quote placed at a different ordinal,
   its turns intact and its margin marker at the new target.
-- **A moved HTML or SVG draft**: drawn in the track, inline layer or list at
+- **A moved HTML or SVG draft**: drawn in the rail or the bottom sheet at
   the target its key or quote re-found, with `moved from N` when that ordinal
   differs from the one it was written on, and its marker at the new target.
 - **An outdated HTML or SVG thread**: an unplaced thread draws in the
@@ -658,12 +726,15 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **A wide block**: a `table` or `pre` wider than its column draws
   the `scroll` button named `Scroll <label> sideways`; a press scrolls that
   block alone.
-- **An HTML composer**: at the anchor inside the main column, `comment on
-  this part...` with `comment`, `cancel` and the mic; a written comment draws
-  as `drafted` in the track, inline layer, list or end section until an
-  answer files it, and a press on a link inside the document is the link's
-  and a press on a `<summary>` toggles its disclosure; neither opens a
-  composer.
+- **An HTML composer**: floating in the document body's coordinates 8px
+  below its target and clamped inside the body at wide, or at the top of the
+  bottom comments sheet at narrow, with no spacer and no block movement:
+  `comment on this part...` with `comment`, `cancel` and the mic; it
+  re-clamps when it grows, Escape closes it and clears its mark (after any
+  take or settings panel it owns), and a written comment draws as `drafted`
+  in the rail, the bottom sheet or the end section until an answer files it.
+  A press on a link inside the document is the link's and a press on a
+  `<summary>` toggles its disclosure; neither opens a composer.
 - **The feedback box**: `feedback on the document...` with `Approve`, `send
   feedback` and `Not now` in the bottom deck while a call is parked; on a
   deep link the bottom slot carries only the `done` row.
@@ -690,14 +761,17 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   rules, so a document and a quote from one render alike - and the targets a
   comment anchors to are rendered by the same instance the body is.
 - The HTML and SVG path is the viewer's own: `client/src/doc/html.ts` holds
-  the DOMPurify sanitizer, the app and design styles, the shadow-host
-  adoption, the target index, anchor capture, client placement and the
-  wide-block candidates; the drawing is a plain open `ShadowRoot`, not a
-  Svelte component.
+  the DOMPurify sanitizer, the app and design styles (the soft neutral band,
+  and `markSvgBand`'s rounded `data-forge-band` geometry mapped through the
+  element-to-root CTM), the shadow-host adoption, the target index, anchor
+  capture, client placement and the wide-block candidates; the drawing is a
+  plain open `ShadowRoot`, not a Svelte component.
 - The comment path is the review page's own: `upsertCommand`,
   `submitCommand` and `statusCommand` from `review/write`, and `ThreadTurn`
   for every turn - one writer, one vocabulary, so a doc comment and a code
-  comment are one kind of thing on the wire.
+  comment are one kind of thing on the wire. The markdown and text placement
+  (`placeThreads`: content score then block position) lives in
+  `client/src/doc/comments.ts`.
 - The dictation pieces are the composer's own: the `Dictation` take, the
   `DictateControl` mic, the `TakeCard` bar, the `DictationPanel` and the
   `Landing` memory, all under `composer/` - one microphone, one take, one
@@ -734,25 +808,35 @@ table. Below 760px the canvas body takes `28px 20px 30px`, and long tokens
 wrap (`anywhere`) - the canvas has no sideways scroller and this page brings
 none.
 
+**Markdown and text share one composer inset.** The composer and comment
+cards under a markdown or text block start at the block's text start: a
+shared `--doc-text-inset` on `.doc-blocks` is `0px` at a wide fine pointer,
+`2.1rem` at 760px and below, and `3rem` on a coarse pointer at 760px and
+below, matching the block's own left padding; the files reader's blocks are
+unchanged.
+
 **The HTML layout breaks on the body's container, not the window.**
 `.doc-html-layout` is one column until `@container (min-width: 1100px)`,
-where, with the track open and at least one placed card, it becomes
-`minmax(0, 1fr) 340px`: the shadow host takes the main column and the track
-sits beside it with a hairline left edge, padded `30px 16px 40px 20px`. The
+where, with the track open and at least one placed card (the rail renders
+only when comments exist), it becomes `minmax(0, 1fr) 340px`: the shadow host
+takes the main column and the track sits beside it with a hairline left
+edge, padded `30px 16px 40px 20px`. The
 track mounts only when the layout is wide, the track is open and at least
 one thread or draft is placed: with no comments, or with the track closed
 from the bar, the layout takes `.no-rail` and one full-width column, and no
 track is drawn. The main column always reserves the marker gutter
 (`--doc-marker-gutter`: 38px at a fine pointer, 48px under
 `@media (pointer: coarse)`) and a 56px right padding below 760px, so the
-markers past a target's right edge stay inside the body and unclipped. Below the breakpoint the
-track is hidden and the cards draw inline in the main column's overlay
-layer; the bar's comments control opens the bottom comments list, capped at
-`70dvh` and scrolling itself. The notice sits above the host; the overlay
-spans the body (`inset: 0`) so the markers, selection pill and sideways door
-land in the body's own coordinates. Inside the shadow host, `svg`, `img`,
-`pre` and `table` cap at `100%`, and a `table` or `pre` that still outgrows
-its column takes the `scroll` door rather than widening the canvas.
+markers past a target's right edge stay inside the body and unclipped.
+Below the breakpoint the rail is hidden and the cards and composer live in
+the bottom comments sheet: the bar's comments control opens the sheet, capped
+at `70dvh` and scrolling itself, and a block or marker press opens the
+composer at its top without reflowing the document. The notice sits above
+the host; the overlay spans the body (`inset: 0`) so the markers, selection
+pill, floating composer and sideways door land in the body's own
+coordinates. Inside the shadow host, `svg`, `img`, `pre` and `table` cap at
+`100%`, and a `table` or `pre` that still outgrows its column takes the
+`scroll` door rather than widening the canvas.
 
 ## Touch
 
@@ -773,9 +857,13 @@ column reserves the matching gutter. Below 760px the main column reserves a 56px
 inside the body and unclipped. The wide-block `scroll` door keeps its own behaviour
 and placement at the block's top-left corner. The composer's `comment` and
 `cancel` pair, the answer and done buttons, the deck's controls and the
-list's `close` control carry the same floor. The comments list is pushed
-onto history so hardware Back closes it; the close button and Escape do too,
-and focus returns to the control that opened it. The margin markers are
+sheet's `close` control carry the same floor. The bottom comments sheet is
+pushed onto history so hardware Back closes it; the close button and Escape
+do too, Escape closing a composer at the top of the sheet first, and focus
+returns to the control that opened it. At the narrow layout a block or
+marker press opens the composer at the top of the bottom sheet with focus in
+its textarea, and cancel or Escape returns focus to the trigger or marker.
+The margin markers are
 buttons named for their target, reached in the tab order, with Enter or
 Space opening the composer on that target; cards are focusable groups whose
 Enter or Space highlights and scrolls their anchor, with their inner acts on

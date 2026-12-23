@@ -151,6 +151,9 @@
 
       /* markdown / text blocks (scoped so the rules stay off the designed host) */
       .doc-blocks { font-size: var(--fs-base); }
+      .doc-page .doc-blocks { --doc-text-inset: 0px; }
+      .doc-page .doc-blocks > .doc-note,
+      .doc-page .doc-blocks > .doc-compose { margin-left: var(--doc-text-inset); }
       .doc-block { position: relative; border-radius: 6px; cursor: pointer;
         padding: 0 12px; margin: 0 -12px; }
       .doc-block:hover, .doc-block.target, .doc-block:focus-within {
@@ -165,9 +168,9 @@
       .doc-block:has(> .doc-block-body > p) + .doc-block:has(> .doc-block-body > p)
         > .doc-block-body > p { margin-top: 20px; }
 
-      /* comment cards, shared by markdown threads and HTML track/inline/panel cards */
+      /* comment cards, shared by markdown threads and HTML rail/sheet cards */
       .doc-note { display: flex; flex-direction: column; gap: 6px;
-        margin: 4px 0 8px 2.2rem; padding: 6px 10px; background: var(--s1);
+        margin: 4px 0 8px; padding: 6px 10px; background: var(--s1);
         border-left: 2px solid var(--line); border-radius: 0 var(--r) var(--r) 0;
         font-family: var(--ui); font-size: var(--fs-base); }
       .doc-note.doc-outdated { border-left-color: var(--warn); }
@@ -200,7 +203,7 @@
       .rv-mk-first { color: var(--text); }
       .rv-where { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 
-      .doc-compose { margin: 4px 0 10px 2.2rem; display: flex; flex-direction: column;
+      .doc-compose { margin: 4px 0 10px; display: flex; flex-direction: column;
         gap: 8px; position: relative; }
       .doc-compose textarea, .doc-compose .box { width: 100%; min-height: 64px; resize: vertical;
         background: var(--bg); color: var(--text); border: 1px solid var(--ctl);
@@ -260,12 +263,12 @@
         font-size: var(--fs-label); white-space: nowrap; cursor: pointer;
         box-shadow: 0 6px 18px rgb(0 0 0 / 0.35); }
       .doc-html-pill .plus { color: var(--accent); }
-      .doc-html-compose { position: absolute; left: 38px; right: 38px; z-index: 6;
+      .doc-html-compose { position: absolute; z-index: 6; pointer-events: auto;
         border: 1px solid var(--ctl); border-radius: 10px; background: var(--s1); padding: 10px; }
       .doc-html-compose .doc-compose { margin: 0; }
-      .doc-inline-layer { position: absolute; inset: 0; pointer-events: none; }
+      .doc-page .doc-html-panel .doc-html-compose { position: static; inset: auto; z-index: auto;
+        border: 0; border-radius: 0; background: none; padding: 0; }
       .doc-track-card { position: absolute; left: 20px; right: 16px; }
-      .doc-inline-card { position: absolute; left: 38px; right: 38px; pointer-events: auto; }
       .doc-html-track { display: none; }
       .doc-html-layout.wide .doc-html-track { display: block; position: relative;
         border-left: 1px solid var(--line); padding: 30px 16px 40px 20px; }
@@ -273,7 +276,7 @@
         max-height: 70dvh; padding: 12px 16px; background: var(--s1);
         border-top: 1px solid var(--line); border-radius: 14px 14px 0 0;
         box-shadow: 0 -8px 30px rgb(0 0 0 / 0.3); }
-      .doc-html-track .doc-note, .doc-inline-layer .doc-note, .doc-html-panel .doc-note {
+      .doc-html-track .doc-note, .doc-html-panel .doc-note {
         margin: 0; }
       .doc-html-card { cursor: pointer; }
       .doc-note.doc-html-card-hidden, .doc-html-resolved.doc-html-card-hidden .rv-marker {
@@ -296,8 +299,16 @@
       }
       .doc-html-host svg, .doc-html-host img, .doc-html-host pre, .doc-html-host table {
         max-width: 100%; }
-      .doc-html-host [data-forge-active] { outline: 2px solid var(--doc-accent);
-        outline-offset: 2px; }
+      .doc-html-host [data-forge-active] {
+        background-color: var(--doc-s2) !important;
+        box-shadow: 0 0 0 4px var(--doc-s2) !important;
+        border-radius: 8px; }
+      .doc-html-host [data-forge-active]:is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) {
+        background-color: var(--doc-s3) !important;
+        box-shadow: 0 0 0 4px var(--doc-s3) !important; }
+      .doc-html-host [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
+      .doc-html-host svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }
+      .doc-html-host :is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3); }
       .d-doc { color: var(--doc-text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
       .d-doc h1 { font-size: 29px; line-height: 1.18; font-weight: 500; letter-spacing: -0.015em; margin: 0 0 10px; }
       .d-doc h2 { font-size: 19px; line-height: 1.25; font-weight: 500; margin: 0 0 6px; }
@@ -371,8 +382,6 @@
       .phone .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
       .phone .hf-bar .hf-btn { flex: none; }
       .phone .hf-mic { width: 44px; height: 44px; }
-      .doc-inline-flow { margin: 8px 0 16px; display: flex; flex-direction: column; gap: 8px; }
-      .doc-inline-flow .doc-note { margin: 0; }
       .state { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
       .state:first-of-type { border-top: 0; margin-top: 0; padding-top: 0; }
       .state .cap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
@@ -396,6 +405,14 @@
       @media (max-width: 760px) {
         .d-tldr, .d-cols { grid-template-columns: minmax(0, 1fr); }
         .d-kpis, .d-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .doc-page .doc-blocks { --doc-text-inset: 2.1rem; }
+        .doc-page .doc-block { padding-left: 2.1rem; margin-left: 0; }
+        .doc-page .doc-add { left: 0; }
+      }
+      @media (pointer: coarse) and (max-width: 760px) {
+        .doc-page .doc-blocks { --doc-text-inset: 3rem; }
+        .doc-page .doc-block { padding-left: 3rem; }
+        .doc-page .doc-add { width: 44px; height: 44px; left: 0; top: 0.1rem; }
       }
     </style>
   </head>
@@ -412,11 +429,12 @@
         canvas filling the window between, and a bottom slot carrying the parked ask's deck, the finish line after
         an answer, or a deep link's one done row. No centred sheet, no desk and no rounded card: prose is capped at
         a reading measure, structured blocks span the column, and a reviewable HTML document draws the comment
-        track beside its anchors, the selection pill above a selection and the composer at the anchor.</p>
+        rail beside its anchors only when comments exist (or the bottom comments sheet at narrow), the selection
+        pill above a selection and the floating composer under its anchor.</p>
       <div class="legend">
         <span>the shared HandoffBar and HandoffAsk</span>
         <span>the canvas between bar and deck</span>
-        <span>340px margin track at wide, inline cards at narrow</span>
+        <span>340px comments rail at wide (comments only), bottom comments sheet at narrow</span>
         <span>the d-* design layer, zero author CSS</span>
       </div>
 
@@ -446,32 +464,46 @@
                       <section class="d-section" data-anchor="comments">
                         <h2 data-anchor="comments-title">Comments at the anchor</h2>
                         <p class="d-claim" data-anchor="comments-claim">A comment starts where the reader is pointing.</p>
-                        <p data-anchor="comments-p" data-forge-active>The composer opens at the anchor, not under the
-                          document, and the thread lands beneath the anchored block.</p>
+                        <p data-anchor="comments-p" data-forge-active>The composer opens under its block as a floating
+                          card, and the thread lands in the comments rail or the bottom sheet.</p>
                       </section>
                     </article>
                   </div>
-                  <div class="doc-inline-flow">
-                    <div class="doc-note doc-html-card is-active" role="group" tabindex="0" aria-label="Show Comments at the anchor &middot; p on the page">
-                      <div class="doc-notehead">
-                        <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
-                      </div>
-                      <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">just now</span></div>
-                      <div class="prose"><p>Does the note follow its anchor when a revision moves it?</p></div>
-                      <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">2m</span></div>
-                      <div class="prose"><p>Yes: key first, then the scored quote, with moved from N.</p></div>
-                    </div>
-                    <div class="doc-note doc-draft doc-html-card" role="group" tabindex="0" aria-label="Show Overview &middot; p on the page">
-                      <span class="doc-who">you</span>
-                      <span class="doc-where">Overview &middot; p</span>
-                      <div class="prose"><p>Keep the state word on the terminal bar.</p></div>
-                      <span class="doc-cc">drafted</span>
-                      <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
-                    </div>
-                  </div>
+                </div>
+                <div class="doc-html-overlay">
+                  <button class="doc-html-add is-active" type="button" aria-label="comment on Comments at the anchor &middot; p" data-target='[data-anchor="comments-p"]'>+</button>
                 </div>
               </div>
             </article>
+          </div>
+          <div class="doc-html-panel" role="dialog" aria-modal="true" aria-label="document comments" tabindex="-1">
+            <button class="doc-cancel-btn doc-html-panel-close" type="button">close</button>
+            <div class="doc-html-compose">
+              <div class="doc-compose">
+                <textarea rows="3" placeholder="comment on this part..." aria-label="comment on Comments at the anchor &middot; p">comment on this part...</textarea>
+                <div class="doc-compose-acts">
+                  <button class="doc-comment-btn" disabled>comment</button>
+                  <button class="doc-cancel-btn">cancel</button>
+                  <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
+                </div>
+              </div>
+            </div>
+            <div class="doc-note doc-html-card is-active" role="group" tabindex="0" aria-label="Show Comments at the anchor &middot; p on the page">
+              <div class="doc-notehead">
+                <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
+              </div>
+              <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">just now</span></div>
+              <div class="prose"><p>Does the note follow its anchor when a revision moves it?</p></div>
+              <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">2m</span></div>
+              <div class="prose"><p>Yes: key first, then the scored quote, with moved from N.</p></div>
+            </div>
+            <div class="doc-note doc-draft doc-html-card" role="group" tabindex="0" aria-label="Show Overview &middot; p on the page">
+              <span class="doc-who">you</span>
+              <span class="doc-where">Overview &middot; p</span>
+              <div class="prose"><p>Keep the state word on the terminal bar.</p></div>
+              <span class="doc-cc">drafted</span>
+              <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
+            </div>
           </div>
           <div class="hf-ask">
             <div class="hf-reason"><span class="tag">ask</span><span>Read the plan and approve it or send it back with what is off.</span></div>
@@ -488,16 +520,16 @@
           </div>
         </div>
       </div>
-      <p class="tnote">at 430 the cards draw inline under their anchors: an absolutely positioned layer in the main
-        column carries each card at the measured anchor bottom, clamped below the card before it with a 12px gap,
-        and a viewer-owned spacer (<b>div.doc-forge-pad</b>, created in JS inside the shadow root) after the anchor's
-        block host reserves its height. The bar's <b>N comments</b> control is here drawn as <b>2 comments</b>; at
-        this width it opens the fixed bottom comments list, and <b>Approve</b>, <b>send feedback</b> and <b>Not now</b>
-        keep their 44px targets under <b>pointer: coarse</b>.</p>
+      <p class="tnote">at 430 the cards and the composer live in the bottom comments sheet: a block or marker
+        press opens the composer at the top of the sheet, and <b>N comments</b> (here drawn as <b>2 comments</b>)
+        opens and closes the sheet list; nothing is inserted into the document and no block moves. The sheet holds
+        every card in document order (a thread before a draft at the same target), pushes onto history so hardware
+        Back closes it, and Escape closes the composer first and the sheet next; <b>Approve</b>, <b>send feedback</b>
+        and <b>Not now</b> keep their 44px targets under <b>pointer: coarse</b>.</p>
 
-      <h2>2. The comments list at narrow</h2>
+      <h2>2. The bottom comments sheet at narrow</h2>
       <div class="tile">
-        <div class="tcap"><b>the bar count opens the comments list</b> - close, Escape and hardware Back close it</div>
+        <div class="tcap"><b>the bar count opens the comments sheet</b> - close, Escape and hardware Back close it</div>
         <div class="phone">
           <div class="doc-shell doc-page short">
             <div class="hf-bar">
@@ -527,15 +559,16 @@
             </div>
           </div>
         </div>
-        <div class="tnote">the list is the fixed bottom panel, capped at 70dvh and scrolling itself, listing every
+        <div class="tnote">the sheet is the fixed bottom panel, capped at 70dvh and scrolling itself, listing every
           card in document order (a thread before a draft at the same target) with the resolved marker collapsed and
-          drafts carrying their drafted chip. <b>close</b>, Escape and hardware Back all close it and return focus to
-          the control that opened it; the list is pushed onto history so Back closes it.</div>
+          drafts carrying their drafted chip; a block or marker press puts the composer at its top. <b>close</b>,
+          Escape and hardware Back all close it and return focus to the control that opened it, Escape closing the
+          composer first when one sits at the top; the sheet is pushed onto history so Back closes it.</div>
       </div>
 
       <h2>3. The full-window shell at wide, with a designed specimen</h2>
       <div class="tile">
-        <div class="tcap"><b>document hand-off &middot; plan.html</b> - the shared bar, the full-bleed canvas with the 340px margin track, the docked deck</div>
+        <div class="tcap"><b>document hand-off &middot; plan.html</b> - the shared bar, the full-bleed canvas with the 340px comments rail (only when comments exist), the docked deck</div>
         <div class="doc-shell doc-page" id="spec-shell">
           <div class="hf-bar">
             <button class="hf-btn d">back to chat</button>
@@ -611,11 +644,11 @@
                         <p class="d-claim" data-anchor="spec-comments-claim">A comment starts where the reader is pointing and lives beside the words it is about.</p>
                         <div class="d-steps" data-anchor="spec-comments-steps">
                           <div class="d-step"><span class="n">01</span><div class="t">Point</div><p>Select words in a block and a comment pill rides above the selection; or use the block's margin marker.</p></div>
-                          <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, not under the whole document: an overlay card inside the main column directly under the target for HTML and SVG (its height reserved by a spacer), and in the document flow after the block for markdown and text.</p></div>
-                          <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws in the margin beside its anchor (inline under 1100px); the anchored text keeps a mark.</p></div>
+                          <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, not under the whole document: a floating card in the document body's coordinates 8px below the target and clamped inside the body for HTML and SVG (no spacer; no block moves), and in the document flow starting at the block text start for markdown and text.</p></div>
+                          <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws in the comments rail beside its anchor (the bottom sheet under 1100px); the anchored text keeps a soft neutral band.</p></div>
                           <div class="d-step"><span class="n">04</span><div class="t">Resolve</div><p>A resolved thread collapses to one line; the bar's count is always the truth.</p></div>
                         </div>
-                        <p data-anchor="spec-comments-p" data-forge-active>A comment starts where the reader is pointing: <mark id="sel-mark" class="c-mark">select words inside a block and the pill rides above the selection</mark>, or use the block's margin marker; the composer opens at that anchor, not under the document.</p>
+                        <p data-anchor="spec-comments-p" data-forge-active>A comment starts where the reader is pointing: <mark id="sel-mark" class="c-mark">select words inside a block and the pill rides above the selection</mark>, or use the block's margin marker; the composer floats under that block, not under the document.</p>
                       </section>
                       <section class="d-section" data-anchor="spec-look">
                         <h2 data-anchor="spec-look-title">The document design layer</h2>
@@ -654,11 +687,6 @@
                       </section>
                     </article>
                   </div>
-                  <div class="doc-html-overlay">
-                    <button class="doc-html-add" type="button" aria-label="comment on Comments at the anchor &middot; p" data-target='[data-anchor="spec-comments-p"]'>+</button>
-                    <button class="doc-html-add is-active" type="button" aria-label="comment on The shell &middot; claim" data-target='[data-anchor="spec-shell-claim"]'>+</button>
-                    <button class="doc-html-pill" type="button" data-selection="#sel-mark"><span class="plus" aria-hidden="true">+</span> comment</button>
-                  </div>
                 </div>
                 <aside class="doc-html-track" aria-label="document comments">
                   <div class="doc-track-card" data-track='[data-anchor="spec-shell-claim"]'>
@@ -694,6 +722,21 @@
                   </div>
                 </aside>
               </div>
+              <div class="doc-html-overlay">
+                <button class="doc-html-add" type="button" aria-label="comment on The shell &middot; claim" data-target='[data-anchor="spec-shell-claim"]'>+</button>
+                <button class="doc-html-add is-active" type="button" aria-label="comment on Comments at the anchor &middot; p" data-target='[data-anchor="spec-comments-p"]'>+</button>
+                <button class="doc-html-pill" type="button" data-selection="#sel-mark"><span class="plus" aria-hidden="true">+</span> comment</button>
+                <div class="doc-html-compose" data-below='[data-anchor="spec-comments-p"]'>
+                  <div class="doc-compose">
+                    <textarea rows="3" placeholder="comment on this part..." aria-label="comment on Comments at the anchor &middot; p">comment on this part...</textarea>
+                    <div class="doc-compose-acts">
+                      <button class="doc-comment-btn" disabled>comment</button>
+                      <button class="doc-cancel-btn">cancel</button>
+                      <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </article>
           </div>
           <div class="hf-ask">
@@ -713,19 +756,21 @@
         <div class="tnote"><b>What moved:</b> the viewer is a full-window surface like the browser and terminal - bar,
           canvas and ask deck edge to edge - instead of a centred 1400px sheet on a desk. The canvas is full-bleed:
           prose is capped at 72ch, headings, tables, callouts, stat tiles, step grids and diagrams span the content
-          column, and the 340px margin track is a side column on the same surface while at least one card is placed
-          and the track is open. The bar carries back to chat, the title (<b>document hand-off &middot; plan.html</b> from an
+          column, and the 340px comments rail is a side column on the same surface only while at least one card is
+          placed and the track is open: with no comments it draws no rail and the document keeps one full-width
+          column. The bar carries back to chat, the title (<b>document hand-off &middot; plan.html</b> from an
           ask's Open; <b>document &middot; plan.md</b> on a deep link), the path as its subtitle and the comment count
           (<b>3 comments</b> here; it includes resolved and unplaced comments). The docked deck is the shared
           <b>HandoffAsk</b>: the reason, the optional status line above the row, the row holding the feedback box with <b>Approve</b>, <b>send feedback</b> and <b>Not now</b> beside it, and the hint under the row.
           The specimen carries three comments: one open thread with a reply, one draft, one resolved line, with the
-          selection pill above the marked words, the margin markers on the rendered targets and the composer opening at
-          its anchor.</div>
+          marked block's soft neutral band, the selection pill above the selected words, the margin markers on the
+          rendered targets and the floating composer under the marked block (8px below the target in the document
+          body's coordinates, clamped inside the body, no spacer).</div>
       </div>
 
       <h2>4. The comment flow</h2>
       <div class="tile">
-        <div class="tcap"><b>the composer at the anchor</b> - an overlay card inside the main column, directly under the target; focus enters and returns to the trigger on cancel</div>
+        <div class="tcap"><b>the composer at the anchor</b> - a floating card in the document body's coordinates, 8px below the target and clamped inside the body; focus enters and returns to the trigger on cancel</div>
         <div class="mini-doc doc-html-body" id="compose-demo">
           <div class="doc-html-host">
             <div class="d-doc">
@@ -733,27 +778,30 @@
               <p id="cd-p" data-anchor="cd-p">A press on the target or on its margin marker opens the composer anchored to that element; a selection inside a target raises the pill and anchors to the target containing the selection's start.</p>
             </div>
           </div>
-          <div class="doc-html-compose" data-below="#cd-p">
-            <div class="doc-compose">
-              <textarea placeholder="comment on this part..." aria-label="comment on The composer at the anchor &middot; p">comment on this part...</textarea>
-              <div class="doc-compose-acts">
-                <button class="doc-comment-btn" disabled>comment</button>
-                <button class="doc-cancel-btn">cancel</button>
-                <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
-              </div>
-              <div class="doc-dictateline">the take's bar takes the box's line while a take runs</div>
-            </div>
-          </div>
           <div class="doc-html-overlay">
             <button class="doc-html-add is-active" type="button" aria-label="comment on The composer at the anchor &middot; p" data-target="#cd-p">+</button>
+            <div class="doc-html-compose" data-below="#cd-p">
+              <div class="doc-compose">
+                <textarea placeholder="comment on this part..." aria-label="comment on The composer at the anchor &middot; p">comment on this part...</textarea>
+                <div class="doc-compose-acts">
+                  <button class="doc-comment-btn" disabled>comment</button>
+                  <button class="doc-cancel-btn">cancel</button>
+                  <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
+                </div>
+                <div class="doc-dictateline">the take's bar takes the box's line while a take runs</div>
+              </div>
+            </div>
           </div>
         </div>
-        <div class="tnote">the composer's height is reserved by a viewer-owned spacer (<b>div.doc-forge-pad</b>, created in
-          JS inside the shadow root and sized inline, because web.css cannot cross the shadow boundary) inserted
-          after the target's block host (<b>blockHostOf</b>); the card itself is absolutely positioned inside the
-          main column at the measured anchor bottom. A press on a link with an href is the link's and a press on a
-          summary toggles its disclosure; neither opens the composer. A press on a target while a selection sits in it
-          leaves the composer shut - the pill owns that press.</div>
+        <div class="tnote">the composer floats in the document body's coordinates, 8px below the target's bottom and
+          clamped inside the body (the body bottom when the target draws no rect): no spacer is inserted and no block
+          moves. Its left and right edges are the main column's content-box edges, it spans the column's width, and
+          it re-clamps when it grows; once placed, the canvas scrolls only enough to bring it into view (a nearest
+          reveal), so switching targets positions from the new target and never scrolls against a stale top. Escape
+          closes the composer, clears its mark and returns focus to the trigger. A press
+          on a link with an href is the link's and a press on a summary toggles its disclosure; neither opens the
+          composer. A press on a target while a selection sits in it leaves the composer shut - the pill owns that
+          press.</div>
       </div>
 
       <h2>5. Markdown, the same shell</h2>
@@ -799,6 +847,14 @@
                   <p>The deck carries the answer, the feedback box and the review's description in one place.</p>
                 </div>
               </div>
+              <div class="doc-compose">
+                <textarea rows="3" placeholder="comment on this part..." aria-label="comment on line 4">comment on this part...</textarea>
+                <div class="doc-compose-acts">
+                  <button class="doc-comment-btn" disabled>comment</button>
+                  <button class="doc-cancel-btn">cancel</button>
+                  <span class="mic" title="dictation"><svg class="ic"><use href="#i-mic" /></svg></span>
+                </div>
+              </div>
               <div class="doc-note">
                 <div class="doc-notehead">
                   <span class="doc-movedfrom">moved from 2</span>
@@ -809,13 +865,14 @@
                 <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">12m</span></div>
                 <div class="prose"><p>named in the bar, and the path under it</p></div>
               </div>
-              <div class="doc-note doc-outdated">
+              <div class="doc-note">
                 <div class="doc-notehead">
-                  <span class="doc-cc">outdated</span>
                   <div class="rv-acts"><span class="rv-a">resolve</span><span class="rv-a">delete</span></div>
                 </div>
                 <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R2</span><span class="rv-a">edit</span></div>
                 <div class="prose"><p>the address belongs in this paragraph</p></div>
+                <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">5m</span></div>
+                <div class="prose"><p>re-anchored onto the edited block by content score; still here, reply intact</p></div>
               </div>
               <section class="doc-stale">
                 <h2>cannot be placed in this version of the document</h2>
@@ -849,12 +906,15 @@
         <div class="tnote">markdown draws as the chat's own rendered blocks, each a comment target with a <b>+</b> on
           its own line drawn on hover or focus (always on a finger). A press on the block comments on its first line
           with the block's source lines captured as context, capped at 12, a press on the <b>+</b> comments on that
-          source line; the composer opens at the anchor now, not under the host. A
-          thread the revision could not re-find stays inline at its captured line marked <b>outdated</b>; only a
-          thread whose captured line is past this version's last line collects in the end section, with its captured
-          lines kept. The bar carries <b>document hand-off &middot; plan.md</b> from the route's hand-off id - <b>document
-          &middot; plan.md</b> on a bare deep link - with the path as its subtitle. The deck's feedback box is two
-          rows, its words become the round's summary and the answer's note, and <b>send feedback</b> is always
+          source line; the composer opens in the flow under its block, and both the composer and the cards start at
+          the block text start (one shared text inset: <b>0</b> wide, <b>2.1rem</b> on a phone, <b>3rem</b> on a
+          phone coarse pointer). A thread on a block the agent edited re-anchors to that block by content score
+          (exact normalized lines, then Dice word tokens), falling back to the row at its recorded line, and draws
+          with its reply and no <b>outdated</b> tag; a content tie, or an anchor past this version's last line with
+          no content match, stays <b>outdated</b>, the past-the-end thread collecting in the end section with its
+          captured lines kept. The bar carries <b>document hand-off &middot; plan.md</b> from the route's hand-off id -
+          <b>document &middot; plan.md</b> on a bare deep link - with the path as its subtitle. The deck's feedback box
+          is two rows, its words become the round's summary and the answer's note, and <b>send feedback</b> is always
           present because it is one of the required decisions beside Approve.</div>
       </div>
 
@@ -1193,10 +1253,13 @@
          viewer measures them (marker left = target right + 4, centred
          vertically on the target's top; pill above the selection), align the
          wide track cards to their anchors with a 12px clamp, and put the
-         composer 8px under its target. */
+         composer 8px under its target in the body's own coordinates, clamped
+         inside the body. */
       (function () {
         function placeShell(shell) {
-          var body = shell.querySelector('.doc-html-body');
+          var body = shell.classList.contains('doc-html-body')
+            ? shell
+            : shell.querySelector('.doc-html-body');
           var overlay = shell.querySelector('.doc-html-overlay');
           if (overlay) {
             var ov = overlay.getBoundingClientRect();
@@ -1238,16 +1301,32 @@
               card.style.top = top + 'px';
             });
           }
-          var compose = shell.querySelector('.doc-html-compose[data-below]');
-          if (compose) {
-            var main = compose.parentElement;
-            var ct = shell.querySelector(compose.getAttribute('data-below'));
-            if (main && ct) {
-              var mr = main.getBoundingClientRect();
-              var cr = ct.getBoundingClientRect();
-              compose.style.top = cr.bottom - mr.top + 8 + 'px';
+          shell.querySelectorAll('.doc-html-compose[data-below]').forEach(function (compose) {
+            var wrap = compose.offsetParent || body || shell;
+            var wr = wrap.getBoundingClientRect();
+            var target = shell.querySelector(compose.getAttribute('data-below'));
+            var bodyHeight = body ? body.offsetHeight : wrap.offsetHeight;
+            var top = bodyHeight;
+            if (target) {
+              var cr = target.getBoundingClientRect();
+              top = cr.width === 0 && cr.height === 0
+                ? bodyHeight
+                : cr.bottom - wr.top + 8;
             }
-          }
+            var limit = Math.max(0, bodyHeight - compose.offsetHeight - 8);
+            compose.style.top = Math.max(0, Math.min(top, limit)) + 'px';
+            var main = shell.querySelector('.doc-html-main');
+            if (main) {
+              var mr = main.getBoundingClientRect();
+              var ms = getComputedStyle(main);
+              compose.style.left = mr.left - wr.left + (parseFloat(ms.paddingLeft) || 0) + 'px';
+              compose.style.right = wr.right - (mr.right - (parseFloat(ms.paddingRight) || 0)) + 'px';
+            } else if (body) {
+              var bs = getComputedStyle(body);
+              compose.style.left = (parseFloat(bs.paddingLeft) || 0) + 'px';
+              compose.style.right = (parseFloat(bs.paddingRight) || 0) + 'px';
+            }
+          });
         }
         function placeAll() {
           document.querySelectorAll('.doc-shell, .mini-doc, .spec-frame').forEach(placeShell);
