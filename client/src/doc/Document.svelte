@@ -988,8 +988,10 @@
   /** Whether the deck's own microphone open has outlasted the delay. */
   const deckOpening = $derived(takeIn === 'feedback' && openingShown);
   /** Whether a feedback take owns the box: its card is drawn, or the
-   *  microphone open is past its drawn delay. */
-  const feedbackTakeOpen = $derived(deckPhase !== null || deckOpening);
+   *  microphone open is in flight or past its drawn delay. */
+  const feedbackTakeOpen = $derived(
+    takeIn === 'feedback' && (rowPhase !== null || deckOpening || dictate.opening),
+  );
   const rowWire = $derived(takeCounts(dictate, slot));
   /** What the row says when the device is feeding this page's capture nothing. */
   const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);

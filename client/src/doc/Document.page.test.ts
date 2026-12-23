@@ -122,6 +122,9 @@ import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
 import { shadowAwareHtml, violationsOf } from '../testing/axe';
 
+/** What the mocked `Microphone.open` resolves to. */
+type OpenedMic = Awaited<ReturnType<typeof Microphone.open>>;
+
 /**
  * The viewer's states, every one drawn: the read pending, the server's
  * refusal as its own line, each kind rendered as itself, an empty document,
@@ -3567,6 +3570,58 @@ describe("the block's own take", () => {
     await vi.waitFor(() => {
       expect(JSON.stringify(page.sent), 'the done files the review').toContain('submit_review');
     });
+  });
+
+  /** **The opening window is a take too.** The card is not drawn yet and the
+   *  open has not outlasted the drawn delay, but the microphone is opening:
+   *  a press on done there would file the pre-take words and leave the open
+   *  capture behind. */
+  it('holds the deep-link done down while the feedback mic is opening', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+      mic.click();
+      flushSync();
+      const done = buttonByText('done (1)');
+      expect(done.disabled, 'done stands down while the microphone opens').toBe(true);
+      done.click();
+      flushSync();
+
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(buttonByText('done (1)').disabled, 'and stays down past the drawn delay').toBe(true);
+      buttonByText('done (1)').click();
+      flushSync();
+
+      expect(JSON.stringify(page.sent), 'no review was filed mid-open').not.toContain(
+        'submit_review',
+      );
+      expect(JSON.stringify(page.sent), 'the opening take was not abandoned').not.toContain(
+        'dictate_stop',
+      );
+    } finally {
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+    }
   });
 
   /** Write one draft through the page's own comment box. */
