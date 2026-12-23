@@ -1853,6 +1853,54 @@ describe('the SVG highlight band', () => {
     expect(() => markSvgBand(root, null), 'clearing stays safe').not.toThrow();
     expect(root.querySelector('[data-forge-band]')).toBeNull();
   });
+
+  it('leaves author nodes carrying the band attribute untouched', () => {
+    const { root, svg } = svgFixture();
+    const author = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    author.setAttribute('data-forge-band', '');
+    svg.appendChild(author);
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    svg.appendChild(text);
+    stubCtm(svg, SCALE_2);
+    stubCtm(text, SCALE_2);
+    stubBox(text, BAND_BOX);
+
+    markSvgBand(root, text);
+    expect(
+      svg.querySelectorAll('[data-forge-band]'),
+      'the viewer band and the author node both draw',
+    ).toHaveLength(2);
+    expect(svg.contains(author), 'the author node stays').toBe(true);
+
+    markSvgBand(root, null);
+    expect(svg.contains(author), 'clearing the mark leaves the author node').toBe(true);
+    expect(svg.querySelectorAll('[data-forge-band]'), 'only the viewer band goes').toHaveLength(1);
+    expect(svg.firstElementChild, 'the author node is first again').toBe(author);
+  });
+
+  it('replaces only its own band when the mark moves', () => {
+    const { root, svg } = svgFixture();
+    const author = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    author.setAttribute('data-forge-band', '');
+    svg.appendChild(author);
+    const one = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    const two = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    svg.appendChild(one);
+    svg.appendChild(two);
+    stubCtm(svg, SCALE_2);
+    stubCtm(one, SCALE_2);
+    stubCtm(two, SCALE_2);
+    stubBox(one, BAND_BOX);
+    stubBox(two, BAND_BOX);
+
+    markSvgBand(root, one);
+    markSvgBand(root, two);
+    expect(
+      svg.querySelectorAll('[data-forge-band]'),
+      'one viewer band plus the author node',
+    ).toHaveLength(2);
+    expect(svg.contains(author), 'the author node stays through a move').toBe(true);
+  });
 });
 
 function targetsOf(source: string): HtmlTarget[] {

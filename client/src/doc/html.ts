@@ -1387,15 +1387,23 @@ export function bandRectFor(box: Box2D, elementToRoot: Matrix2D, pad = 8): BandR
   };
 }
 
+/** The band rect this viewer inserted under each root, so a clear removes
+ *  only its own node and leaves any author element carrying the attribute. */
+const bands = new WeakMap<ParentNode, Element>();
+
 /**
- * Draws the neutral band behind an SVG target: clears every existing band
- * under `root`, then inserts one rounded rect as the first child of the
- * outermost root `<svg>` (the target itself when it is that root) so it
+ * Draws the neutral band behind an SVG target: removes the band it last
+ * inserted under `root`, then inserts one rounded rect as the first child of
+ * the outermost root `<svg>` (the target itself when it is that root) so it
  * paints behind the target. A non-SVG target, missing or throwing geometry,
  * or a zero-size bbox draws nothing.
  */
 export function markSvgBand(root: ParentNode, target: Element | null): void {
-  for (const old of root.querySelectorAll('[data-forge-band]')) old.remove();
+  const previous = bands.get(root);
+  if (previous !== undefined) {
+    previous.remove();
+    bands.delete(root);
+  }
   if (target === null || !(target instanceof SVGElement)) return;
   let svg: SVGSVGElement | null = target instanceof SVGSVGElement ? target : target.ownerSVGElement;
   while (svg !== null && svg.ownerSVGElement !== null) svg = svg.ownerSVGElement;
@@ -1427,6 +1435,7 @@ export function markSvgBand(root: ParentNode, target: Element | null): void {
   node.setAttribute('height', String(rect.height));
   node.setAttribute('rx', '10');
   svg.insertBefore(node, svg.firstChild);
+  bands.set(root, node);
 }
 
 /**
