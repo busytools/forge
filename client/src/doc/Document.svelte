@@ -605,6 +605,14 @@
     }
   });
 
+  /** A hovered card that leaves the list - deleted, or unplaced by a
+   *  revision - takes its hover mark with it. */
+  $effect(() => {
+    if (cardHoverOrdinal !== null && !htmlCards.some((card) => card.ordinal === cardHoverOrdinal)) {
+      cardHoverOrdinal = null;
+    }
+  });
+
   /** Hover provenance: one real pointer movement, a focused marker, or a
    *  hovered card moves the mark; scroll, pointer leave and blur clear it. */
   $effect(() => {
@@ -2333,6 +2341,7 @@
       revealPending = false;
     }
     const wasOpen = panelOpen;
+    cardHoverOrdinal = null;
     panelOpen = false;
     panelOrdinal = null;
     setLiveDocPanelToken(null);

@@ -7785,6 +7785,98 @@ describe('the HTML and SVG document viewer', () => {
     expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
   });
 
+  it('clears a hovered card mark when the narrow sheet closes', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const root = shadowRoot();
+      const target = root.querySelector('p');
+      const control = commentsControl();
+      if (target === null || control === null) throw new Error('no target or control');
+      control.click();
+      flushSync();
+      const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
+      if (card === null) throw new Error('the sheet drew no card');
+      card.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: 20,
+          clientY: 30,
+          pointerType: 'mouse',
+        }),
+      );
+      flushSync();
+      expect(target.hasAttribute('data-forge-active'), 'hovering the card marks its target').toBe(
+        true,
+      );
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+        'and its marker',
+      ).toBe(true);
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      flushSync();
+      expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
+      expect(
+        target.hasAttribute('data-forge-active'),
+        'the target loses its mark with the sheet',
+      ).toBe(false);
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+        'the marker loses its active state',
+      ).toBe(false);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  it('clears a hovered card mark when its card is removed', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-hover',
+      line: 2,
+      text: 'a hovered draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const root = shadowRoot();
+    const target = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    if (target === null || card === null) throw new Error('no target or card');
+    card.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 20,
+        clientY: 30,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'precondition: the card hover marks its target',
+    ).toBe(true);
+
+    card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')?.click();
+    flushSync();
+    [...document.querySelectorAll<HTMLButtonElement>('.doc-html-card .rv-delask .rv-a')]
+      .find((button) => button.textContent?.trim() === 'delete')
+      ?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track .doc-html-card'),
+      'the removed card leaves the track',
+    ).toBeNull();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'the removed card no longer marks its target',
+    ).toBe(false);
+  });
+
   it('bands the marked HTML target inline with important styles and clears them on unmark', () => {
     mountHtml(
       '<article>' +
