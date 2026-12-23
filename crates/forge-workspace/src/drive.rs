@@ -243,6 +243,11 @@ struct ThreadReachOut {
     slot: SessionSlot,
     subject: String,
     kind: ReachOutKind,
+    /// What the reach-out speaks for, folded into the claim stamp: for a user
+    /// ask, the trigger that fired (`period` or `ack`) and the acknowledgement
+    /// stamp a forgotten acknowledgement names, so a later forgotten
+    /// acknowledgement after an earlier past-due nudge is a fresh claim.
+    claim: String,
 }
 
 /// What the board owes a stopped orchestrator, as the nudge states it.
@@ -789,11 +794,24 @@ impl Workspace {
                     return None;
                 }
                 let answer_wait = crate::tasks::orchestrator_answer_wait(&task);
-                let kind = match wait.kind? {
+                let (kind, claim) = match wait.kind? {
                     WaitingKind::User => {
                         let look = crate::tasks::parked_on_look(&task);
-                        let initiate =
-                            !wait.verification && (period_passed || ack_forgotten(wait, now));
+                        // A settled class is already answered: the policy note
+                        // is the answer, so no reach-out is made, as the
+                        // lifecycle skips it - except on the pass its due
+                        // default fired and initiated the direct ask.
+                        let settled = task
+                            .request
+                            .as_ref()
+                            .and_then(|request| request.class.as_deref())
+                            .is_some_and(|class| self.policy_settles(project, class))
+                            && !initiated.contains(&task.id);
+                        if settled {
+                            return None;
+                        }
+                        let ack = ack_forgotten(wait, now);
+                        let initiate = !wait.verification && (period_passed || ack);
                         // A snooze quiets the wait until its time; once the
                         // waiting period has passed the holding thread is told
                         // to ask directly even while snoozed, and a lapsed
@@ -803,19 +821,29 @@ impl Workspace {
                             return None;
                         }
                         if look {
-                            ReachOutKind::UserLook
+                            (ReachOutKind::UserLook, String::new())
                         } else if wait.verification {
-                            ReachOutKind::StalePark
+                            (ReachOutKind::StalePark, String::new())
                         } else if initiate {
-                            ReachOutKind::UserAsk
+                            let trigger = if ack { "ack" } else { "period" };
+                            let stamp =
+                                if ack { wait.acknowledged_at.map(whole_secs) } else { None };
+                            (ReachOutKind::UserAsk, format!("{trigger}:{stamp:?}"))
                         } else {
                             return None;
                         }
                     }
-                    WaitingKind::Orchestrator if answer_wait => ReachOutKind::OrchestratorAnswer,
+                    WaitingKind::Orchestrator if answer_wait => {
+                        (ReachOutKind::OrchestratorAnswer, String::new())
+                    }
                     _ => return None,
                 };
-                Some(ThreadReachOut { slot: owner.clone(), subject: task.subject.clone(), kind })
+                Some(ThreadReachOut {
+                    slot: owner.clone(),
+                    subject: task.subject.clone(),
+                    kind,
+                    claim,
+                })
             })
             .collect()
     }
@@ -887,7 +915,7 @@ impl Workspace {
             let stamp = claim_stamp(
                 &rows
                     .iter()
-                    .map(|row| format!("{:?}:{}", row.kind, row.subject))
+                    .map(|row| format!("{:?}:{}:{}", row.kind, row.subject, row.claim))
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
@@ -4949,6 +4977,111 @@ mod tests {
         }
         drop(seen);
         assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 60), 0, "and not every pass");
+    }
+
+    /// **A policy-settled ask's forgotten acknowledgement nudges no thread.**
+    /// The policy note is the answer, so the lifecycle skips the class and
+    /// the thread reach-out skips it the same way.
+    #[test]
+    fn a_settled_class_ask_with_a_forgotten_acknowledgement_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.request = Some(forge_primitives::tasks::Request {
+            kind: forge_primitives::tasks::AskKind::Teaching,
+            question: "how should a flaky check retry?".to_owned(),
+            options: Vec::new(),
+            class: Some("ci-flake".to_owned()),
+            answer: None,
+        });
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: Some(epoch(0)),
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        ws.settle_policy(PROJECT, "ci-flake", "never retry a flake twice", &TaskId::from("t-1"))
+            .expect("the policy note lands");
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 0, "{:?}", deliver.seen.lock());
+        assert!(
+            deliver.seen.lock().is_empty(),
+            "a settled class is already answered: {:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// **A later forgotten acknowledgement after a past-due nudge is a fresh
+    /// claim.** The reach-out identity carries the trigger and the
+    /// acknowledgement stamp, so the thread is nudged again once the
+    /// acknowledgement is forgotten.
+    #[test]
+    fn a_forgotten_acknowledgement_after_a_past_due_nudge_is_nudged_again() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(due),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let thread_nudges = |deliver: &Recording| {
+            deliver.seen.lock().iter().filter(|(slot, _)| *slot == thread).count()
+        };
+        assert_eq!(thread_nudges(&deliver), 1, "the past-due nudge reached the thread");
+
+        // The person acknowledges the ask after the nudge, then forgets it.
+        ws.with_tasks_mut(|tasks| {
+            if let Some(existing) = tasks.iter_mut().find(|task| task.id.as_str() == "t-1")
+                && let Some(wait) = existing.waiting_on.as_mut()
+            {
+                wait.acknowledged_at = Some(epoch(1_000));
+            }
+        });
+        assert_eq!(
+            pass(&ws, &deliver, 1_000 + 4 * 3_600 + 1),
+            2,
+            "the forgetting lands and the thread is nudged again: {:?}",
+            deliver.seen.lock(),
+        );
+        assert_eq!(thread_nudges(&deliver), 2, "the later forgotten ack is a fresh delivery");
     }
 
     /// **A sub-second acknowledgement is still named once.** The store keeps
