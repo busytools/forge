@@ -6926,6 +6926,80 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A dropped landing leaves no take binding behind.** With the row gone,
+   *  the push-to-talk key offers no box and starts nothing: no hidden
+   *  composing take survives the dropped words. */
+  it('leaves no take binding after a landed take whose row is gone', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    blockTarget('line three').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'nothing reopens').toBeNull();
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if any box were bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when no box is bound',
+    ).toBe(false);
+    expect(document.querySelector('.doc-compose'), 'no composer appears').toBeNull();
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
