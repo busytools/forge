@@ -899,13 +899,16 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // resource, its own blockers (up to three subjects per fact; the holder
     // shown for a user, dependency or resource row a thread owns), an in-flight
     // row no live owner is moving - and one ask: continue, hand off, answer,
-    // advance, re-raise with `tasks__raise`, or mint a user wait with `tasks__wait`
-    // `kind: user`, never merely annotated; a user wait whose deadline default
-    // (escalate or reask) ran or whose acknowledgement was forgotten is put to
-    // the user directly. A live thread holding an unparked, unsnoozed user wait
-    // or an unparked orchestrator answer wait is nudged to message its
-    // orchestrator once that orchestrator's session is running; a sleeping
-    // session is never woken. At most once per claim per 30 minutes.
+    // advance, re-raise with `tasks__raise` while a user wait's waiting period
+    // runs, or mint a user wait with `tasks__wait` `kind: user`, never merely
+    // annotated; a user wait past its waiting period (parked or not) has its
+    // holding seat put the question to the user directly with `AskUserQuestion`
+    // and record the answer on the row. A live thread holding a user ask past
+    // its waiting period or with a forgotten acknowledgement is nudged to ask
+    // the user directly and record the answer itself; a live thread holding an
+    // unparked look or an unparked orchestrator answer wait is nudged to
+    // message its orchestrator once that orchestrator's session is running; a
+    // sleeping session is never woken. At most once per claim per 30 minutes.
     workspace.start_drive();
 
     // Start the Gotify subsystem when configured with at least one

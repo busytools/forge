@@ -13,9 +13,10 @@
 //!   is the orchestrator's work queue: every wait whose wait states a kind is
 //!   answered, advanced or handed into an ask; a row with no stated kind is
 //!   left to the board, the facts name up to DRIVE_NAMES subjects of each kind
-//!   and count the rest, a parked wait and a dependency whose chain ends on a
-//!   user wait are skipped, and an orchestrator-answer fact carries no
-//!   holder);
+//!   and count the rest, a parked wait is skipped only inside its waiting
+//!   period, a parked user ask past its `due` is named like any other, a
+//!   dependency whose chain ends on a user wait is skipped, and an
+//!   orchestrator-answer fact carries no holder);
 //! - an in-flight row has not moved and no one will move it (its thread is
 //!   failed or absent, or nobody owns it);
 //! - a live thread holds no row (message it or assign it a row, or despawn it only once the purpose it was spawned for is finished; a thread with an unfinished purpose is not a despawn candidate, row or no row, unless the cut closes);
@@ -23,23 +24,35 @@
 //!   stall).
 //!
 //! The nudge carries those facts and one ask: move each now - continue it, hand
-//! it to a thread, answer, advance, re-raise with `tasks__raise`, withdraw or
-//! park a wait, or mint a user wait with `tasks__wait` `kind: user` - and say
-//! why for any that stays. Every unparked, unsnoozed waiting row is answered, advanced,
-//! re-raised or raised as a user ask, never merely annotated - a re-surface is
-//! `tasks__raise` on the row, never a report line alone, and a user wait whose
-//! deadline default (escalate or reask) ran or whose acknowledgement was
-//! forgotten is put to the user directly with `AskUserQuestion`; a hand-over
-//! wait is held only to its cut's merge or close. A wait on the user is a
-//! claim like any other: the drive names it so the orchestrator re-raises it at
-//! its next sweep or says why it stays.
+//! it to a thread, answer, advance, re-raise with `tasks__raise` while a user
+//! wait's waiting period runs, withdraw or park a wait, or mint a user wait
+//! with `tasks__wait` `kind: user` - and say why for any that stays. Every
+//! unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and
+//! every user ask past its waiting period (parked or not) or with a forgotten
+//! acknowledgement has its holding seat put the question to the user directly
+//! with `AskUserQuestion` and record the answer on the row (`tasks__answer`) -
+//! you when you hold the row; a thread holding it asks and records itself and
+//! messages you the outcome, and you record nothing for a row a thread holds -
+//! never merely annotated: a re-surface is `tasks__raise` on the row, never a
+//! report line alone; a hand-over wait is held only to its cut's merge or
+//! close. A wait on the user is a claim like any other: the drive names it so
+//! the orchestrator re-raises it at its next sweep or says why it stays, and
+//! once the ask is past its waiting period the holding seat asks the user
+//! directly. A parked ask stays exempt only until its `due` passes, never past
+//! it.
 //!
-//! A live thread holding a wait on the orchestrator's answer or on the user is
-//! nudged directly, in a turn of its own, to message its orchestrator rather
-//! than sit idle - a waiting state is never a resting state. The reach-out
-//! waits for a pooled orchestrator session: with none to receive it the turn is
-//! wasted, so that project's thread clocks keep until the orchestrator's next
-//! start.
+//! A live thread holding a wait on the orchestrator's answer, on the user's
+//! look or on a stale park is nudged directly, in a turn of its own, to message
+//! its orchestrator rather than sit idle - a waiting state is never a resting
+//! state. A thread holding a user ask inside its waiting period is not nudged;
+//! past due (parked or not, snoozed or not) or with a forgotten
+//! acknowledgement, it is nudged to put the question to the user directly with
+//! `AskUserQuestion`, record the answer on its own row with `tasks__answer`,
+//! and message its orchestrator the outcome with `agents__send_message`. An
+//! orchestrator-held ask is asked and recorded by the orchestrator. The
+//! reach-out waits for a pooled orchestrator session: with none to receive it
+//! the turn is wasted, so that project's thread clocks keep until the
+//! orchestrator's next start.
 //!
 //! Caps: one outstanding nudge per project - the same claim is never
 //! re-sent, and a CHANGED claim waits out [`DRIVE_MIN_GAP_SECS`] so a
@@ -55,7 +68,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use forge_primitives::tasks::{DefaultIfIgnored, Task, TaskId, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{DefaultIfIgnored, Task, TaskId, TaskStatus, Waiting, WaitingKind};
 use tracing::Instrument;
 
 use crate::SessionSlot;
@@ -207,7 +220,8 @@ struct ResourceWait {
 }
 
 /// Why a live thread is reached out to: its row waits on the orchestrator's
-/// answer, on the user's ask, on the user's look, or on a stale park.
+/// answer, on the user's ask past its waiting period or with a forgotten
+/// acknowledgement, on the user's look, or on a stale park.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReachOutKind {
     OrchestratorAnswer,
@@ -217,9 +231,10 @@ enum ReachOutKind {
 }
 
 /// One live thread's waiting row that it should reach out about: a wait on
-/// the orchestrator's answer, on the user's ask, on the user's look, or on a
-/// stale park. A waiting state is never a resting state - the holder messages
-/// its orchestrator rather than sitting idle.
+/// the orchestrator's answer, on the user's ask past its waiting period or
+/// with a forgotten acknowledgement, on the user's look, or on a stale park.
+/// A waiting state is never a resting state - the holder either asks the user
+/// directly or messages its orchestrator rather than sitting idle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ThreadReachOut {
     slot: SessionSlot,
@@ -561,14 +576,18 @@ impl Claims {
              thread without a row or assign it a row, or despawn it only once the purpose it \
              was spawned for is finished or the cut closes, answer an \
              orchestrator wait, advance a dependency or resource wait, re-raise a user wait \
-             with `tasks__raise`, withdraw or park it, or mint a user wait on a blocked row \
-             with `tasks__wait` `kind: user` - and say why for any that stays. Every \
-             unparked, unsnoozed waiting row is answered, advanced, re-raised or raised as a \
-             user ask, never merely annotated - a re-surface is `tasks__raise` on the row, \
-             never a report line alone, and a user wait whose deadline default ran (escalate \
-             or reask) or whose acknowledgement was forgotten is put to the user directly with \
-             `AskUserQuestion`; a hand-over wait is held only to its cut's merge or close. Run \
-             forge-board-sweep to work the board.",
+             with `tasks__raise` while its waiting period runs, withdraw or park it, or mint \
+             a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
+             any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
+             re-surfaced, and every user ask past its waiting period (parked or not) or with \
+             a forgotten acknowledgement has its holding seat put the question to the user \
+             directly with `AskUserQuestion` and record the answer on the row \
+             (`tasks__answer`) - you when you hold the row; a thread holding it asks and \
+             records itself and messages you the outcome, and you record nothing for a row a \
+             thread holds - never merely annotated: a re-surface is `tasks__raise` on the \
+             row, never a report line alone, and a user wait whose acknowledgement was \
+             forgotten is put to the user directly the same way; a hand-over wait is held \
+             only to its cut's merge or close. Run forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -582,16 +601,32 @@ fn whole_secs(at: SystemTime) -> SystemTime {
             .map_or(Duration::ZERO, |since| Duration::from_secs(since.as_secs()))
 }
 
+/// Whether a user ask's waiting period has passed: it is not a look and its
+/// `due` is at or before `now`.
+fn ask_period_passed(wait: &Waiting, now: SystemTime) -> bool {
+    !wait.verification
+        && wait.kind == Some(WaitingKind::User)
+        && wait.due.as_ref().is_some_and(|due| due.at <= now)
+}
+
+/// Whether a wait's acknowledgement is old enough to count as forgotten.
+fn ack_forgotten(wait: &Waiting, now: SystemTime) -> bool {
+    wait.acknowledged_at
+        .map(whole_secs)
+        .is_some_and(|acknowledged| age_secs(acknowledged, now) >= FORGOTTEN_ACK_SECS)
+}
+
 impl Workspace {
     /// What the board owes `orchestrator` right now. Every waiting row whose
     /// wait states a kind is in this set by that kind: a wait on the user is
     /// named so the orchestrator re-surfaces it or says why it stays, and a
     /// dependency or resource wait is answered or advanced. A row with no
     /// stated kind is left to the board. The facts name up to [`DRIVE_NAMES`]
-    /// subjects of each kind and count the rest; a parked wait is skipped, a
-    /// snoozed user wait is quiet, a dependency row whose chain ends on a
-    /// user wait is skipped, and an orchestrator-answer fact carries no
-    /// holder.
+    /// subjects of each kind and count the rest; a parked wait is skipped only
+    /// inside its waiting period (a parked user ask past its `due` is named
+    /// like any other), a snoozed user wait is quiet until its waiting period
+    /// passes, a dependency row whose chain ends on a user wait is skipped,
+    /// and an orchestrator-answer fact carries no holder.
     fn claims_on(&self, orchestrator: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(orchestrator.project());
         // One id index serves every blocker lookup and chain walk below, so
@@ -630,16 +665,20 @@ impl Workspace {
             // the nudge demands movement on each: a user wait is re-surfaced,
             // and a dependency or resource wait is answered or advanced. A
             // row with no stated kind is left to the board.
+            let period_passed =
+                task.waiting_on.as_ref().is_some_and(|wait| ask_period_passed(wait, now));
             if task.status == TaskStatus::Waiting
                 && let Some(wait) = task.waiting_on.as_ref()
-                && !wait.parked
+                && (!wait.parked || period_passed)
             {
                 let find = |id: &TaskId| by_id.get(id).copied();
                 match wait.kind {
                     Some(WaitingKind::User) => {
-                        // A snoozed ask is quiet: the person deferred it, so
-                        // the orchestrator is not asked to move it.
-                        if !crate::tasks::snooze_active(wait, task.updated_at, now) {
+                        // A snoozed ask is quiet inside its waiting period:
+                        // the person deferred it, so the orchestrator is not
+                        // asked to move it until its period passes.
+                        if !crate::tasks::snooze_active(wait, task.updated_at, now) || period_passed
+                        {
                             // The look is the row's own gate; a verification
                             // wait under no gate is a stale park, not a look.
                             let look = crate::tasks::parked_on_look(task);
@@ -706,15 +745,19 @@ impl Workspace {
     }
 
     /// The reach-outs live threads owe: rows they own that wait on the
-    /// orchestrator's answer, on the user's ask, on the user's look, or on a
-    /// stale park. A snoozed user wait is quiet, like a parked one.
+    /// orchestrator's answer, on the user's ask past its waiting period or
+    /// with a forgotten acknowledgement, on the user's look, or on a stale
+    /// park. A parked wait is skipped only until its `due` passes; a thread
+    /// holding an ask inside its waiting period is not nudged, and a snoozed
+    /// ask is quiet until its `due` passes.
     fn thread_reach_outs(&self, project: &str, now: SystemTime) -> Vec<ThreadReachOut> {
         self.tasks_for_project(project)
             .into_iter()
             .filter(|task| task.status == TaskStatus::Waiting)
             .filter_map(|task| {
                 let wait = task.waiting_on.as_ref()?;
-                if wait.parked {
+                let period_passed = ask_period_passed(wait, now);
+                if wait.parked && !period_passed {
                     return None;
                 }
                 let owner = task.owner.as_ref()?;
@@ -724,20 +767,25 @@ impl Workspace {
                 let answer_wait = crate::tasks::orchestrator_answer_wait(&task);
                 let kind = match wait.kind? {
                     WaitingKind::User => {
-                        // A deferral is quiet: nothing is asked of the holder
-                        // until the snooze passes.
-                        if crate::tasks::snooze_active(wait, task.updated_at, now) {
+                        let look = crate::tasks::parked_on_look(&task);
+                        let initiate = !wait.verification
+                            && (ask_period_passed(wait, now) || ack_forgotten(wait, now));
+                        // A snooze quiets the wait until its time; once the
+                        // waiting period has passed the holding thread is told
+                        // to ask directly even while snoozed, and a lapsed
+                        // snooze lets a forgotten ack initiate it.
+                        if crate::tasks::snooze_active(wait, task.updated_at, now) && !period_passed
+                        {
                             return None;
                         }
-                        // The look is the row's own gate; a verification
-                        // wait under no gate is a stale park, not a look.
-                        let look = crate::tasks::parked_on_look(&task);
                         if look {
                             ReachOutKind::UserLook
                         } else if wait.verification {
                             ReachOutKind::StalePark
-                        } else {
+                        } else if initiate {
                             ReachOutKind::UserAsk
+                        } else {
+                            return None;
                         }
                     }
                     WaitingKind::Orchestrator if answer_wait => ReachOutKind::OrchestratorAnswer,
@@ -748,16 +796,19 @@ impl Workspace {
             .collect()
     }
 
-    /// Nudge the live threads holding an orchestrator or user wait: the
-    /// holder reaches its orchestrator with its own tools rather than
-    /// sitting idle. A thread is only reached when its orchestrator can
-    /// receive the message - with no pooled orchestrator session the turn
-    /// would be wasted, so that project's thread clocks wait for the
-    /// orchestrator's next start. One outstanding message per claim, and a
-    /// changed claim waits out [`DRIVE_MIN_GAP_SECS`] - the orchestrator's
-    /// own caps - and at most [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are
-    /// served in one pass, so a burst is spread over ticks rather than
-    /// starving later slots.
+    /// Nudge the live threads holding a wait: a thread holding a user ask
+    /// past its waiting period or with a forgotten acknowledgement is told to
+    /// put the question to the user directly, record the answer on its own
+    /// row, and message its orchestrator the outcome; a thread holding an
+    /// orchestrator answer wait, an unparked look or a stale park reaches its
+    /// orchestrator with its own tools rather than sitting idle. A thread is
+    /// only reached when its orchestrator can receive the message - with no
+    /// pooled orchestrator session the turn would be wasted, so that project's
+    /// thread clocks wait for the orchestrator's next start. One outstanding
+    /// message per claim, and a changed claim waits out
+    /// [`DRIVE_MIN_GAP_SECS`] - the orchestrator's own caps - and at most
+    /// [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are served in one pass, so a
+    /// burst is spread over ticks rather than starving later slots.
     fn nudge_thread_reach_outs(
         &self,
         deliver: &dyn Deliver,
@@ -765,9 +816,10 @@ impl Workspace {
         now: SystemTime,
     ) -> usize {
         if !self.session_is_pooled(orchestrator) {
-            // The holder's only instruction is to message its orchestrator; with no
-            // orchestrator session to receive it the turn is wasted, so the clocks
-            // wait for the orchestrator's next start.
+            // The holder's reach-out sends its outcome to the orchestrator, or
+            // tells it to message its orchestrator; with no orchestrator session
+            // to receive it the turn is wasted, so the clocks wait for the
+            // orchestrator's next start.
             self.drive_clocks.lock().retain(|slot, _| {
                 slot.is_orchestrator() || slot.project() != orchestrator.project()
             });
@@ -843,10 +895,12 @@ impl Workspace {
                         row.subject,
                     ),
                     ReachOutKind::UserAsk => format!(
-                        "task board: \"{}\" waits on the user. Message your orchestrator \
-                         with `agents__send_message` so it re-raises the ask to the user \
-                         through the row - a waiting state is never a resting state - rather \
-                         than sitting idle. Run forge-board-sweep to work the board.",
+                        "task board: \"{}\" is past its waiting period or its acknowledgement \
+                         was forgotten. Put the question to the user directly with \
+                         `AskUserQuestion` now, record the answer on the row yourself with \
+                         `tasks__answer`, and message your orchestrator the outcome with \
+                         `agents__send_message` - a waiting state is never a resting state - \
+                         rather than sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
@@ -873,7 +927,11 @@ impl Workspace {
                 let rest = rows.len().saturating_sub(DRIVE_NAMES);
                 let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
                 format!(
-                    "task board: {} rows of yours are waiting ({}{more}). Message your \
+                    "task board: {} rows of yours are waiting ({}{more}). For a user ask past \
+                     its waiting period or with a forgotten acknowledgement, put the question \
+                     to the user directly with `AskUserQuestion` now, record the answer on the \
+                     row yourself with `tasks__answer`, and message your orchestrator the \
+                     outcome with `agents__send_message`; for any other wait message your \
                      orchestrator with `agents__send_message` about them now - a waiting \
                      state is never a resting state - rather than sitting idle. Run \
                      forge-board-sweep to work the board.",
@@ -970,7 +1028,10 @@ impl Workspace {
     /// policy-settled ask still runs its default; then snooze quieting; then
     /// the policy note, because a settled class is already answered; then
     /// the acknowledged-but-forgotten state, named to the orchestrator once.
-    /// Returns how many messages reached a session.
+    /// A parked user ask is skipped only inside its waiting period: once its
+    /// `due` has passed the park no longer exempts it and its default runs,
+    /// while a parked look stays skipped. Returns how many messages reached a
+    /// session.
     fn run_ask_lifecycle(
         &self,
         deliver: &dyn Deliver,
@@ -984,7 +1045,11 @@ impl Workspace {
                 continue;
             }
             let Some(wait) = task.waiting_on.as_ref() else { continue };
-            if wait.kind != Some(WaitingKind::User) || wait.parked {
+            // **A parked ask gets its waiting period, then the board
+            // initiates.** Once `due.at` has passed, the park no longer
+            // exempts the ask; a parked look is not an ask and stays skipped.
+            let period_passed = ask_period_passed(wait, now);
+            if wait.kind != Some(WaitingKind::User) || (wait.parked && !period_passed) {
                 continue;
             }
             // **The deadline runs before every quieting rule**: a deferral
@@ -1003,16 +1068,22 @@ impl Workspace {
                     }
                     DefaultIfIgnored::Escalate => {
                         let text = format!(
-                            "task board: \"{}\" went unanswered past its deadline; the default is \
-                             escalate, so it stays waiting for the user. Put the question to the \
-                             user directly with `AskUserQuestion` now (the row's question and \
-                             options; for a look, approve or send back) and record the answer on \
-                             the row (`tasks__answer` for an ask, `tasks__approve` for an approve, \
-                             a send-back: the user's words appended to the row's detail and the \
-                             row moved back to in_progress with `tasks__update`, then the owner \
-                             told to resume with `agents__send_message`), or withdraw it with \
-                             the reason - never a report line alone. Run forge-board-sweep to \
-                             work the board.",
+                            "task board: \"{}\" went unanswered past its waiting period; the \
+                             default is escalate, so the board initiates the direct ask. For an \
+                             ask, the seat holding the row puts the question to the user \
+                             directly with `AskUserQuestion` now (the row's question and \
+                             options) - you when you hold the row; a thread holding the row \
+                             asks the user directly, records the answer on the row itself with \
+                             `tasks__answer`, and messages you the outcome, and you record \
+                             nothing for a row a thread holds. For a look, the orchestrator asks \
+                             the user to approve or send back on the board and records the \
+                             attestation with `tasks__approve`. Record an answer you asked on \
+                             the row (`tasks__answer` for an ask, `tasks__approve` for an \
+                             approve, a send-back: the user's words appended to the row's \
+                             detail and the row moved back to in_progress with `tasks__update`, \
+                             then the owner told to resume with `agents__send_message`), or \
+                             withdraw it with the reason - never a report line alone. Run \
+                             forge-board-sweep to work the board.",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -1025,15 +1096,22 @@ impl Workspace {
                     }
                     DefaultIfIgnored::Reask => {
                         let text = format!(
-                            "task board: \"{}\" went unanswered past its deadline; the default is \
-                             reask, so ask the user again: put the question to the user directly \
-                             with `AskUserQuestion` now (the row's question and options; for a \
-                             look, approve or send back) and record the answer on the row \
-                             (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-                             send-back: the user's words appended to the row's detail and the \
-                             row moved back to in_progress with `tasks__update`, then the owner \
-                             told to resume with `agents__send_message`) - never a report line alone. \
-                             Run forge-board-sweep to work the board.",
+                            "task board: \"{}\" went unanswered past its waiting period; the \
+                             default is reask, so ask the user again: the board initiates the \
+                             direct ask. For an ask, the seat holding the row puts the question \
+                             to the user directly with `AskUserQuestion` now (the row's \
+                             question and options) - you when you hold the row; a thread \
+                             holding the row asks the user directly, records the answer on the \
+                             row itself with `tasks__answer`, and messages you the outcome, and \
+                             you record nothing for a row a thread holds. For a look, the \
+                             orchestrator asks the user to approve or send back on the board \
+                             and records the attestation with `tasks__approve`. Record an \
+                             answer you asked on the row (`tasks__answer` for an ask, \
+                             `tasks__approve` for an approve, a send-back: the user's words \
+                             appended to the row's detail and the row moved back to in_progress \
+                             with `tasks__update`, then the owner told to resume with \
+                             `agents__send_message`) - never a report line alone. Run \
+                             forge-board-sweep to work the board.",
                             task.subject,
                         );
                         if deliver.to_seat(&orchestrator, &text).accepted() {
@@ -1081,15 +1159,20 @@ impl Workspace {
                 && self.ack_named(&view.name, &task.id) != Some(acknowledged)
             {
                 let text = format!(
-                    "task board: \"{}\" was acknowledged {} ago and is still unanswered; put the \
-                     question to the user directly with `AskUserQuestion` (the row's question \
-                     and options; for a look, approve or send back) and record the answer on \
-                     the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-                     send-back: the user's words appended to the row's detail and the row \
-                     moved back to in_progress with `tasks__update`, then the owner told to \
-                     resume with `agents__send_message`), withdraw it with a reason, \
-                     or leave it and say why - never a report line alone. Run \
-                     forge-board-sweep to work the board.",
+                    "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
+                     board initiates the direct ask. For an ask, the seat holding the row puts \
+                     the question to the user directly with `AskUserQuestion` (the row's \
+                     question and options) - you when you hold the row; a thread holding the \
+                     row asks the user directly, records the answer on the row itself with \
+                     `tasks__answer`, and messages you the outcome, and you record nothing for \
+                     a row a thread holds. For a look, the orchestrator asks the user to \
+                     approve or send back on the board and records the attestation with \
+                     `tasks__approve`. Record an answer you asked on the row (`tasks__answer` \
+                     for an ask, `tasks__approve` for an approve, a send-back: the user's \
+                     words appended to the row's detail and the row moved back to in_progress \
+                     with `tasks__update`, then the owner told to resume with \
+                     `agents__send_message`), withdraw it with a reason, or leave it and say \
+                     why - never a report line alone. Run forge-board-sweep to work the board.",
                     task.subject,
                     fmt_secs(age_secs(acknowledged, now)),
                 );
@@ -1160,9 +1243,11 @@ impl Workspace {
             // The asks' own clocks run whatever the orchestrator is doing: a
             // deadline default is the item's contract, not the orchestrator's.
             delivered += self.run_ask_lifecycle(deliver, &view, now);
-            // A live thread holding a wait on the orchestrator's answer or on
-            // the user reaches out itself rather than sitting idle. The
-            // reach-out itself waits for a pooled orchestrator session.
+            // A live thread holding a wait that needs a reach-out (a user ask
+            // past its waiting period or with a forgotten acknowledgement, an
+            // unanswered look, a stale park, or an orchestrator answer wait)
+            // reaches out itself rather than sitting idle. The reach-out itself
+            // waits for a pooled orchestrator session.
             delivered += self.nudge_thread_reach_outs(deliver, &orchestrator, now);
             // Never wake a sleeping session: its next start reads the
             // board. Dropping the clock means that start is not met by an
@@ -1609,16 +1694,26 @@ mod tests {
         assert!(
             text.contains(
                 "answer an orchestrator wait, advance a dependency or resource wait, \
-                 re-raise a user wait with `tasks__raise`, withdraw or park it, or mint a user \
-                 wait on a blocked row with `tasks__wait` `kind: user`"
+                 re-raise a user wait with `tasks__raise` while its waiting period runs, \
+                 withdraw or park it, or mint a user wait on a blocked row with \
+                 `tasks__wait` `kind: user`"
             ),
             "the ask names each wait's door: {text}",
         );
-        assert!(text.contains("raised as a user ask"), "and the raise into an ask: {text}");
         assert!(
             text.contains(
-                "Every unparked, unsnoozed waiting row is answered, advanced, re-raised or \
-                 raised as a user ask, never merely annotated"
+                "every user ask past its waiting period (parked or not) or with a forgotten \
+                 acknowledgement"
+            ),
+            "and the direct ask past the waiting period: {text}",
+        );
+        assert!(
+            text.contains(
+                "Every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, \
+                 and every user ask past its waiting period (parked or not) or with a \
+                 forgotten acknowledgement has its holding seat put the question to the user \
+                 directly with `AskUserQuestion` and record the answer on the row \
+                 (`tasks__answer`)"
             ),
             "the nudge states the standing obligation: {text}",
         );
@@ -1628,9 +1723,8 @@ mod tests {
         );
         assert!(
             text.contains(
-                "a user wait whose deadline default ran (escalate or reask) or whose \
-                 acknowledgement was forgotten is put to the user directly with \
-                 `AskUserQuestion`"
+                "a user wait whose acknowledgement was forgotten is put to the user directly \
+                 the same way"
             ),
             "the nudge names the condition for the direct ask: {text}",
         );
@@ -1998,6 +2092,112 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0);
         assert!(deliver.seen.lock().is_empty(), "a parked wait is not driven");
+    }
+
+    /// **A parked user ask inside its waiting period is not driven.** The
+    /// park keeps the ask exempt until its `due` passes.
+    #[test]
+    fn a_parked_user_ask_before_its_period_is_not_driven() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            Some(deadline(2_000, DefaultIfIgnored::Escalate)),
+            None,
+            None,
+        );
+        row.waiting_on.as_mut().expect("a wait").parked = true;
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
+    /// **A parked user ask past its waiting period drives the orchestrator.**
+    /// The park no longer exempts the ask once its `due` has passed: its
+    /// escalate default lands, and the waiting set names it.
+    #[test]
+    fn a_parked_user_ask_past_its_period_drives_the_orchestrator() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            Some(deadline(500, DefaultIfIgnored::Escalate)),
+            None,
+            None,
+        );
+        row.waiting_on.as_mut().expect("a wait").parked = true;
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 2, "the escalation, and the wait named");
+        let seen = deliver.seen.lock();
+        assert_eq!(seen[0].0, orchestrator(), "the escalation reaches the orchestrator");
+        for clause in [
+            "went unanswered past its waiting period",
+            "default is escalate",
+            "the board initiates the direct ask",
+            "AskUserQuestion",
+            "(the row's question and options)",
+            "records the answer on the row itself with `tasks__answer`",
+            "you record nothing for a row a thread holds",
+            "For a look, the orchestrator asks the user to approve or send back on the board \
+             and records the attestation with `tasks__approve`",
+            "never a report line alone",
+            "Run forge-board-sweep to work the board.",
+        ] {
+            assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
+        }
+        assert_eq!(seen[1].0, orchestrator(), "the drive nudge reaches the orchestrator");
+        assert!(seen[1].1.contains("waiting on the user"), "{}", seen[1].1);
+        assert!(
+            seen[1].1.contains("\"subject t-1\" (ask, default: escalate)"),
+            "the waiting set names the parked ask: {}",
+            seen[1].1,
+        );
+        drop(seen);
+        let due = ws.tasks_for_project(PROJECT)[0]
+            .waiting_on
+            .as_ref()
+            .and_then(|wait| wait.due)
+            .expect("a deadline");
+        assert_eq!(due.ran_at, Some(epoch(1_000)), "the escalation's run is recorded");
+    }
+
+    /// **A parked look past its due is not driven.** Looks keep their own
+    /// gate: a parked look is excluded from the waiting-period initiation.
+    #[test]
+    fn a_parked_look_past_its_due_is_not_driven() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: true,
+            replan: false,
+            question: None,
+            due: Some(deadline(500, DefaultIfIgnored::Escalate)),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
     }
 
     /// **A parked dependency wait on an orchestrator row is not named as
@@ -2456,10 +2656,11 @@ mod tests {
         );
     }
 
-    /// A live thread holding a user wait is nudged to route it through its
-    /// orchestrator, because only the orchestrator raises a user ask.
+    /// A live thread holding a user ask past its waiting period is nudged to
+    /// put the question to the user directly, record the answer on its own
+    /// row, and message its orchestrator the outcome.
     #[test]
-    fn a_live_thread_holding_a_user_wait_is_nudged_to_reach_its_orchestrator() {
+    fn a_live_thread_holding_a_user_ask_past_its_period_is_nudged_to_ask_directly() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
@@ -2468,6 +2669,8 @@ mod tests {
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
         let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
@@ -2476,11 +2679,11 @@ mod tests {
             parked: false,
             replan: false,
             question: None,
-            due: None,
+            due: Some(due),
             acknowledged_at: None,
             snoozed: None,
             expired_at: None,
-            since: None,
+            since: Some(epoch(0)),
             raised_at: None,
         });
         ws.seed_test_task(row);
@@ -2494,17 +2697,61 @@ mod tests {
             "the nudge reaches the thread holding the row",
         );
         let text = &seen[0].1;
-        assert!(text.contains("waits on the user"), "{text}");
-        assert!(text.contains("so it re-raises the ask to the user"), "{text}");
+        assert!(text.contains("is past its waiting period"), "{text}");
+        assert!(
+            text.contains("Put the question to the user directly with `AskUserQuestion`"),
+            "{text}",
+        );
+        assert!(
+            text.contains("record the answer on the row yourself with `tasks__answer`"),
+            "{text}",
+        );
+        assert!(text.contains("message your orchestrator the outcome"), "{text}");
         assert!(
             text.contains("Run forge-board-sweep to work the board."),
             "the prompt names the board-sweep skill: {text}",
         );
     }
 
+    /// **A user ask inside its waiting period gets no direct-ask reach-out.**
+    /// The board re-surfaces it with `tasks__raise` until the period passes.
+    #[test]
+    fn an_unparked_user_ask_before_its_period_is_not_nudged_directly() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut due = deadline(3_000, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(due),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
     /// **A live thread holding a parked user wait is not nudged.** The
-    /// orchestrator parked the ask by design, so the holder's turn would be
-    /// wasted.
+    /// orchestrator parked the ask by design and its waiting period has not
+    /// passed, so the holder's turn would be wasted.
     #[test]
     fn a_live_thread_holding_a_parked_user_wait_is_not_nudged() {
         let dir = tempdir().expect("tempdir");
@@ -2536,6 +2783,59 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
     }
 
+    /// **A live thread holding a parked user ask past its waiting period is
+    /// nudged to ask directly.** The park no longer exempts the ask once its
+    /// `due` has passed.
+    #[test]
+    fn a_live_thread_holding_a_parked_user_ask_past_its_period_is_nudged_to_ask_directly() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: true,
+            replan: false,
+            question: None,
+            due: Some(due),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-1"),
+            "the nudge reaches the thread holding the row",
+        );
+        let text = &seen[0].1;
+        assert!(text.contains("is past its waiting period"), "{text}");
+        assert!(
+            text.contains("Put the question to the user directly with `AskUserQuestion`"),
+            "{text}",
+        );
+        assert!(
+            text.contains("record the answer on the row yourself with `tasks__answer`"),
+            "{text}",
+        );
+        assert!(text.contains("message your orchestrator the outcome"), "{text}");
+    }
+
     /// **A snoozed user wait is named again once the snooze lapses.** The
     /// quiet is the person's deferral, not the wait's end: past it the
     /// orchestrator hears the wait like any other.
@@ -2557,11 +2857,11 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 2_001), 1, "past the snooze the wait is named");
     }
 
-    /// **A live thread holding a snoozed user wait is not nudged.** The
-    /// person's deferral is quiet until it passes, so the holder's turn would
-    /// be wasted.
+    /// **A snoozed user ask inside its waiting period is not nudged.** The
+    /// snooze quiets the reach-out while it holds, and once it lapses the ask
+    /// still waits out its period before the holder is told to ask directly.
     #[test]
-    fn a_live_thread_holding_a_snoozed_user_wait_is_not_nudged() {
+    fn a_snoozed_user_ask_inside_its_period_is_not_nudged() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
@@ -2570,6 +2870,8 @@ mod tests {
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
         let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut due = deadline(3_000, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
         row.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
@@ -2578,19 +2880,76 @@ mod tests {
             parked: false,
             replan: false,
             question: None,
-            due: None,
+            due: Some(due),
             acknowledged_at: None,
             snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
             expired_at: None,
-            since: None,
+            since: Some(epoch(0)),
             raised_at: None,
         });
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "a snoozed wait is quiet");
-        assert_eq!(pass(&ws, &deliver, 2_001), 1, "past the snooze, the holder speaks");
-        assert_eq!(deliver.seen.lock().len(), 1, "{:?}", deliver.seen.lock());
+        assert_eq!(pass(&ws, &deliver, 2_001), 0, "the snooze lapsed, the period has not");
+        assert_eq!(pass(&ws, &deliver, 3_001), 1, "past the period, the holder asks directly");
+        let seen = deliver.seen.lock();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].1.contains("is past its waiting period"), "{}", seen[0].1);
+    }
+
+    /// **A snoozed user ask past its waiting period is nudged to ask
+    /// directly.** The snooze quiets attention but its `due` keeps running,
+    /// so once the period passes the holder is told to ask even while
+    /// snoozed.
+    #[test]
+    fn a_snoozed_user_ask_past_its_period_is_nudged_to_ask_directly() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(due),
+            acknowledged_at: None,
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen[0].0,
+            SessionSlot::thread("TestOrg", PROJECT, "w-1"),
+            "the nudge reaches the thread holding the row",
+        );
+        let text = &seen[0].1;
+        assert!(text.contains("is past its waiting period"), "{text}");
+        assert!(
+            text.contains("Put the question to the user directly with `AskUserQuestion`"),
+            "{text}",
+        );
+        assert!(
+            text.contains("record the answer on the row yourself with `tasks__answer`"),
+            "{text}",
+        );
+        assert!(text.contains("message your orchestrator the outcome"), "{text}");
     }
 
     /// **A live thread holding a hand-over wait is not nudged.** Custody of
@@ -2957,6 +3316,8 @@ mod tests {
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
         let mut asked = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
         asked.waiting_on = Some(Waiting {
             kind: Some(WaitingKind::User),
             detail: None,
@@ -2965,11 +3326,11 @@ mod tests {
             parked: false,
             replan: false,
             question: None,
-            due: None,
+            due: Some(due),
             acknowledged_at: None,
             snoozed: None,
             expired_at: None,
-            since: None,
+            since: Some(epoch(0)),
             raised_at: None,
         });
         ws.seed_test_task(asked);
@@ -4049,8 +4410,11 @@ mod tests {
         for clause in [
             "default is escalate",
             "AskUserQuestion",
-            "(the row's question and options; for a look, approve or send back)",
-            "record the answer on the row",
+            "(the row's question and options)",
+            "records the answer on the row itself with `tasks__answer`",
+            "you record nothing for a row a thread holds",
+            "For a look, the orchestrator asks the user to approve or send back on the board \
+             and records the attestation with `tasks__approve`",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -4093,8 +4457,11 @@ mod tests {
             "default is reask",
             "ask the user again",
             "AskUserQuestion",
-            "(the row's question and options; for a look, approve or send back)",
-            "record the answer on the row",
+            "(the row's question and options)",
+            "records the answer on the row itself with `tasks__answer`",
+            "you record nothing for a row a thread holds",
+            "For a look, the orchestrator asks the user to approve or send back on the board \
+             and records the attestation with `tasks__approve`",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -4206,8 +4573,11 @@ mod tests {
         for clause in [
             "was acknowledged",
             "AskUserQuestion",
-            "(the row's question and options; for a look, approve or send back)",
-            "record the answer on the row",
+            "(the row's question and options)",
+            "records the answer on the row itself with `tasks__answer`",
+            "you record nothing for a row a thread holds",
+            "For a look, the orchestrator asks the user to approve or send back on the board \
+             and records the attestation with `tasks__approve`",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
