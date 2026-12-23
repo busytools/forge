@@ -2042,8 +2042,9 @@
     return live !== null && live.submitted;
   }
 
-  /** The feedback box's own take ends, and its panel closes, when the box
-   *  leaves the page. */
+  /** The feedback box's own take ends, and its panel closes, when
+   *  `feedbackHome` turns false - the box is no longer home. A refused seat
+   *  read for a parked ask holds it home while the box is undrawn. */
   $effect(() => {
     if (!feedbackHome) return;
     return () => {
