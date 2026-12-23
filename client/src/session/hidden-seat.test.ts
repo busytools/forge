@@ -29,7 +29,7 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 import sessionFixture from '../dev/fixtures/session.json';
 import { clearAsks } from '../perf';
 import { subjectKey, type ClientMessage, type ServerMessage, type Subject } from '../protocol';
-import { connect, LIVENESS_PROTOCOL, RETRY_MS, type Connection } from '../socket';
+import { connect, RETRY_MS, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { watchSession, type SessionRead } from './live';
 
@@ -64,10 +64,13 @@ function text(data: RawData): string {
 /**
  * A forge that greets, answers dictate, and holds every seat subscribe open.
  *
- * **The greeting stays below the liveness protocol.** The case advances the
- * fake clock 185 s with nothing answered, and a current greeting would arm
- * the quiet probe and close the link at its deadline. The probe is not the
- * subject here; the timed seat re-ask is.
+ * **The greeting names a low protocol on purpose.** The case advances the
+ * fake clock 185 s while the seat subscribe stays unanswered, so the quiet
+ * liveness beat fires every 15 s; the server below answers each `ping` with
+ * `pong` so the link stays open. Keeping the old version number means a
+ * reintroduced protocol gate would leave the liveness timer unarmed and fail
+ * the timer assertion. The probe is not the subject here; the timed seat
+ * re-ask is.
  */
 async function seatServer() {
   const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
@@ -81,7 +84,7 @@ async function seatServer() {
     socket.send(
       JSON.stringify({
         kind: 'greeting',
-        version: LIVENESS_PROTOCOL - 1,
+        version: 19,
         settings: DEFAULT_SETTINGS,
       } satisfies ServerMessage),
     );
@@ -190,8 +193,22 @@ describe('a hidden seat waiting for its first record', () => {
     // The page hides before an answer would have arrived.
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
 
+    // **Count the pongs, not a timestamp.** Every ping's pong must be read
+    // before the next advance: the liveness beat re-arms on each inbound
+    // frame, so one 60 s advance can complete several ping/pong round trips,
+    // and the last ping's 65 s deadline would otherwise reach the next
+    // advance. Only the pongs reply during this loop.
+    let heardFrames = 0;
+    stops.push(
+      connection.onHeard(() => {
+        heardFrames += 1;
+      }),
+    );
+
     // The beats land at 5 s, 65 s, 125 s and 185 s on the test clock.
     for (const beat of [5_000, 60_000, 60_000, 60_000]) {
+      const pingsBefore = server.received.filter((message) => message.kind === 'ping').length;
+      const heardBefore = heardFrames;
       await vi.advanceTimersByTimeAsync(beat);
       // A frame-ordered barrier: the server receiving this showing proves any
       // frame a timer sent earlier already reached it on the same socket.
@@ -202,6 +219,11 @@ describe('a hidden seat waiting for its first record', () => {
           server.received.filter((message) => message.kind === 'showing').length === barriers + 1,
         'the barrier frame',
       );
+      const pingsNow = server.received.filter((message) => message.kind === 'ping').length;
+      if (pingsNow > pingsBefore) {
+        const pongs = pingsNow - pingsBefore;
+        await realUntil(() => heardFrames >= heardBefore + pongs, 'the pongs to be read');
+      }
       expect(seatAsks(), 'a hidden loading seat re-asked the whole seat').toHaveLength(1);
       expect(seatUnsubscribes(), 'a hidden loading seat gave up its subscription').toEqual([]);
       expect(seatMores(), 'a hidden loading seat asked for a page').toEqual([]);
@@ -209,7 +231,9 @@ describe('a hidden seat waiting for its first record', () => {
       expect(connection.store(subject)?.state().kind, 'the stored seat is still loading').toBe(
         'loading',
       );
-      expect(vi.getTimerCount(), 'a timed re-ask is still armed on the loading seat').toBe(0);
+      expect(vi.getTimerCount(), 'only the liveness beat is armed, not a timed seat re-ask').toBe(
+        1,
+      );
     }
 
     // The snapshot lands: the store is ready and the record is drawn.

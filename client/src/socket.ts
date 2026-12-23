@@ -18,7 +18,6 @@ import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
   RELEASED_BEFORE_ANSWER,
-  VAULT_ENROLMENT_CLAIM_PROTOCOL,
   isSnapshotPush,
   seatOfSubject,
   skewOf,
@@ -135,9 +134,9 @@ export interface Connection {
    *
    * **The claim is per connection and re-sent on every reconnect**: the
    * core's registry of claims lives on the connection, so a device that holds
-   * an enrolment states it once and this transport re-states it whenever the
-   * socket opens. A refused claim is silence; the next start falls back to
-   * the password.
+   * an enrolment states it once and this transport re-sends it on every
+   * greeting after a reconnect. A refused claim is silence; the next start
+   * falls back to the password.
    */
   claimVaultEnrolment(enrolment: string, purpose: string): void;
   /**
@@ -398,9 +397,9 @@ export interface Connection {
    * have died while the page slept, and the deadline is what turns that into
    * the reconnect the page needs.
    *
-   * **Only a server that has greeted THIS connection and speaks the probe is
-   * asked**, and a probe already out is left standing rather than re-armed -
-   * a person returning every few seconds must not keep a dead link open.
+   * **The page probes only once this connection has greeted**, and a probe
+   * already out is left standing rather than re-armed - a person returning
+   * every few seconds must not keep a dead link open.
    */
   probe(): void;
   close(): void;
@@ -510,17 +509,6 @@ export const LIVENESS_EVERY_MS = 15_000;
  * the two added together.
  */
 export const LIVENESS_DEAD_MS = 65_000;
-
-/**
- * The protocol that added `ping` and `pong`.
- *
- * **An older server answers a probe with `client_message`**, and that error is
- * the one the refusal arm books on the oldest waiting subscribe - so a probe
- * sent to a skewed server would mark a healthy subject refused. The client
- * knows the server's number from the greeting, so it asks nothing of one that
- * cannot answer.
- */
-export const LIVENESS_PROTOCOL = 20;
 
 /**
  * How long a dial may hang before it is abandoned and retried.
@@ -1008,9 +996,8 @@ export function connect(
    * Whether THIS connection has greeted.
    *
    * **`greetingProtocol` outlives a drop**, because the footer draws the last
-   * server's number; a probe must not. A page on v20 whose server is rolled
-   * back to v19 while it sleeps would otherwise treat the stale 20 as the
-   * reconnected server's answer, and a return would probe a v19 socket.
+   * server's number; a probe must not. A return after a reconnect waits for
+   * the new greeting rather than trusting the previous connection's answer.
    */
   let greeted = false;
   /**
@@ -1020,7 +1007,7 @@ export function connect(
    * "nothing of mine is on screen" rather than "not attached".
    */
   let shown: SessionSlot | null = null;
-  /** The enrolment this connection claimed, re-sent on every open. */
+  /** The enrolment this connection claimed, re-sent on every greeting. */
   let claimedEnrolment: { enrolment: string; purpose: string } | null = null;
   let nextReplyId = 1;
   /** The wire sequence the viewer's gestures carry, minted per connection. */
@@ -1076,36 +1063,21 @@ export function connect(
   }
 
   /**
-   * Whether the greeted server speaks the protocol that added `ping`.
-   *
-   * Optimistic before a greeting: the timed beat is 15 s out, and a server
-   * that has sent nothing by then is not one whose greeting will change the
-   * answer.
-   */
-  function speaksLiveness(): boolean {
-    return !greeted || greetingProtocol === null || greetingProtocol >= LIVENESS_PROTOCOL;
-  }
-
-  /**
    * The page's own probe, on a return.
    *
-   * **Only a server KNOWN to answer it.** A return can land before the
-   * greeting has been read, and a pre-liveness server's answer to a probe is a
-   * `client_message` error the refusal arm books on the oldest waiting
-   * subscribe - so a store nobody touched would flip to refused.
+   * **Only once this connection has greeted.** A return that lands before
+   * the greeting frame has been read is left to the quiet beat, which
+   * `armQuiet` arms when the socket opens; the return probe fires once the
+   * greeting has landed.
    */
   function probeNow(): void {
-    if (!greeted || greetingProtocol === null || greetingProtocol < LIVENESS_PROTOCOL) return;
+    if (!greeted) return;
     probe();
   }
 
   /** Arm the probe for a link that has been quiet since now. */
   function armQuiet(): void {
     clearLiveness();
-    // **A server older than the probe is never asked**, so it owes no timer
-    // either: a probe that returns unanswered would only keep the page's
-    // clock awake for a question that cannot go out.
-    if (!speaksLiveness()) return;
     quiet = setTimeout(probe, LIVENESS_EVERY_MS);
   }
 
@@ -1124,9 +1096,6 @@ export function connect(
     // link would stay `open` for as long as they keep coming back - the exact
     // failure this cut exists to catch. The first ask stands.
     if (dead !== null) return;
-    // **A server older than the probe cannot answer it**, and its error would
-    // be booked as a subscribe refusal; the greeting already said so.
-    if (!speaksLiveness()) return;
     clearLiveness();
     // **The socket this probe was asked on, never a replacement.** A late
     // deadline that read the module's current socket would close the
@@ -1333,24 +1302,16 @@ export function connect(
         protocolSkew = skewOf(message);
         greetingProtocol = typeof message.version === 'number' ? message.version : null;
         greeted = true;
-        // The greeting decides whether a quiet probe will ever be asked: an
-        // older server leaves no quiet timer armed.
+        // The quiet beat is armed on every greeting, and a held enrolment
+        // claim is sent now that this connection has greeted: the claim is
+        // sent from the greeting, never from the open.
         armQuiet();
-        // **The claim is a v40 message, and the greeting decides.** A server
-        // below that version answers it as one it does not know, and the
-        // refusal is booked on a subscription still waiting for its own
-        // answer - so the claim is sent from here, never from the open, and a
-        // held claim against an older server is dropped with a warning.
         if (claimedEnrolment !== null) {
-          if (greetingProtocol !== null && greetingProtocol >= VAULT_ENROLMENT_CLAIM_PROTOCOL) {
-            sendNow({
-              kind: 'vault_enrolment_claim',
-              enrolment: claimedEnrolment.enrolment,
-              purpose: claimedEnrolment.purpose,
-            });
-          } else {
-            report('the server does not speak the vault enrolment claim', greetingProtocol);
-          }
+          sendNow({
+            kind: 'vault_enrolment_claim',
+            enrolment: claimedEnrolment.enrolment,
+            purpose: claimedEnrolment.purpose,
+          });
         }
         return;
       }
@@ -1406,17 +1367,10 @@ export function connect(
       }
       case 'error':
         if (message.what === 'subscribe' || message.what === 'client_message') {
-          // **An unknown subject comes back as `client_message`**, because the
-          // server could not read the frame that named it; with no ask echoed
-          // the refused subscription is the oldest one still waiting.
-          //
-          // **A `ping` is another frame this arm can swallow by mistake.** An
-          // older server answers a probe with `client_message`, and with a
-          // subscribe still waiting that refusal would be booked on it - the
-          // page flips a healthy store to refused every quiet spell. Nothing
-          // here can tell the two apart from the frame alone, so the version
-          // skew is where it stops; a probe sent only to a server that can
-          // answer it is the fix, not this arm.
+          // **`client_message` answers both an unknown subject and a frame
+          // the server cannot decode or does not know**; with no ask echoed
+          // the oldest waiting subscribe takes it, and nothing here can tell
+          // the cases apart from the error alone.
           //
           // **The answer is matched by the ask id the error echoes.** A
           // subscribe error without one is reported and ignored; only a
@@ -1850,7 +1804,7 @@ export function connect(
       stopDrain(false);
       currentDrop = null;
       // **The greeting died with the connection.** The footer keeps its
-      // number; a probe must wait for the next server to say what it speaks.
+      // number; this connection must greet again before a return probes.
       greeted = false;
       // A dropped socket's holds die with it: the reconnect's answer is the
       // whole record, and the numbers start wherever it says. No answer to an
@@ -2032,15 +1986,11 @@ export function connect(
    */
   function claimVaultEnrolment(enrolment: string, purpose: string): void {
     claimedEnrolment = { enrolment, purpose };
-    // **A greeting decides, not the open.** The claim is a v40 message; a
-    // v39 server answers it as unknown and the refusal lands on a
-    // subscription still waiting for its answer. Before a greeting there is
-    // nothing to decide, and the greeting sends it.
-    if (!isOpen() || !greeted || greetingProtocol === null) return;
-    if (greetingProtocol < VAULT_ENROLMENT_CLAIM_PROTOCOL) {
-      report('the server does not speak the vault enrolment claim', greetingProtocol);
-      return;
-    }
+    // **No claim goes to a peer that has not greeted.** The greeting is the
+    // server's first frame, and its handler owns the send for a held claim;
+    // a claim made while the connection is open but ungreeted waits for that
+    // greeting.
+    if (!isOpen() || !greeted) return;
     sendNow({ kind: 'vault_enrolment_claim', enrolment, purpose });
   }
 

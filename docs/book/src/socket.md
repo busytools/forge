@@ -216,11 +216,13 @@ visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
 rail footer carries both halves' build and socket numbers, and a mismatch
 raises the notice beside them. Connection is never refused over a version.
-**Two things are gated on it**: a client sends no `ping` to a server older
-than the protocol that added the pair, and no `vault_enrolment_claim` to one
-older than v40, the claim's, because either server would answer a message it
-does not know and the refusal would be taken for a subscribe refusal (see
-below).
+**No protocol number gates either message**: a client sends its liveness
+`ping` and its `vault_enrolment_claim` whatever number the greeting names.
+Both messages predate the shipped revision by a wide margin (`ping`/`pong`
+since v20, the claim since v40); the skew forge supports is one release
+around this v63. A server that predates either message would answer it as a
+message it does not know, and with no ask echoed the client attributes the
+refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
@@ -784,10 +786,12 @@ receives it - and the `pong` exists so a quiet peer is always asked something.
 The page closes the socket on its own deadline (65 seconds; worst-case
 detection is about 80) and lets the ordinary reconnect
 run. The server clears its own keepalive on it like any other frame and
-answers with `pong`. **A server older than the protocol that added the pair
-is never asked**: its answer is a `client_message` error, which a client
-books as a subscribe refusal, and the greeting already said which server it
-is.
+answers with `pong`. **The client probes every connection that has received
+the greeting**, whatever number the greeting named. The quiet beat is armed
+when the socket opens and re-armed on every inbound frame, so an open
+connection is probed after 15 seconds of quiet whether or not a greeting has
+arrived; a return probe waits for this connection to have received the
+greeting, that is, to have read its greeting frame.
 
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
@@ -1086,14 +1090,15 @@ enrolment's sealed blob: the device id the client minted and the purpose it
 sealed. The core checks that the vault purpose row exists and, when it does,
 marks this connection for `vault_rotated` - even while the vault is locked -
 and pushes the token the session holds now when it holds one. A refused claim
-is silence, and the client's next start falls back to the password. **The
-greeting decides**: a client sends the claim only once this connection's
-greeting reports v40, the claim's protocol, because an older server would
-answer a message it does not know and the refusal would be booked on a
-subscription still waiting for its answer. The claim dies with the
-connection, so a client re-sends it on every reconnect, and it also
-re-states it when the session unlocks or the material is released - a claim
-only marks the connection it lands on.
+is silence, and the client's next start falls back to the password. **No
+claim goes to a peer that has not greeted**: the greeting is the server's
+first frame, identifying it as forge and carrying its settings, and the
+greeting handler owns the send for a held claim. A client sends the claim
+once this connection has received the greeting, whatever version the
+greeting names, and never from the open before a greeting. The claim dies
+with the connection, so a client re-sends it after each reconnect's
+greeting, and it also re-states it when the session unlocks or the material
+is released - a claim only marks the connection it lands on.
 
 **`more {conversation, before, turns}`** - a page of a session's
 conversation, by turns. Each turn carries `key` and `messages`, which is

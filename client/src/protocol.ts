@@ -27,16 +27,6 @@ import type { ClientSettings, SessionSlot } from './wire/types';
 export const PROTOCOL_VERSION = 63;
 
 /**
- * The protocol that added `vault_enrolment_claim`.
- *
- * **A client holds its claim until a greeting reports this version or later.**
- * A server below it refuses the frame as a message it does not know, and the
- * refusal is booked on a subscription that is still waiting for its own
- * answer - so the claim waits for the greeting rather than the open.
- */
-export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
-
-/**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
  * matching `crates/forge-primitives/src/wire.rs`'s own constant.
  *

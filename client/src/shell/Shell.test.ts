@@ -1887,6 +1887,28 @@ describe('a link that is open but has gone quiet', () => {
   });
 
   /**
+   * **A low-protocol greeting still gets the silence line.** No protocol
+   * number gates the warning: on the connect route the shell's strip stands
+   * its skew line down (the door draws its own), so the strip draws the
+   * quiet line for an open link past the bound whatever the greeting named.
+   */
+  it('draws the quiet line for a low-protocol greeting', async () => {
+    const forge = await stubForge({ mark: null, theme: null, font: null }, 'now', 19);
+    forges.push(forge);
+    await openAt('/connect', forge.address);
+    await until(() => forge.homeReads() >= 1, 'the home read to arrive');
+    // A settings frame sent after the home snapshot crosses the same socket
+    // in order: waiting for its painted font proves the snapshot has landed
+    // in the page before the clock moves.
+    forge.axes({ font: 'system' });
+    await until(() => appliedFont() === fontStack('system')?.ui, 'the settings frame to land');
+
+    quietPast();
+    await ticked('No word from', true);
+    expect(drawn(), 'a low-protocol greeting was drawn as live').toContain('showing the last read');
+  });
+
+  /**
    * **A dead link outranks a frame this client could not read.** The
    * silence line is the more urgent fact; the settings failure must not
    * mask it, and it comes back when the link does.
