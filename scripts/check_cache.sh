@@ -535,13 +535,18 @@ PY
 # listed files, and remove the template metadata from the seeded target. Text
 # references are always rewritten; binary references can only be byte-replaced
 # when the old and new paths have the same length, so a length mismatch leaves
-# them to the rerun fallback in seed.
+# them to the rerun fallback in seed. A patched Mach-O executable or library
+# has its code signature invalidated, so it is re-signed ad hoc and verified;
+# when that is not possible the owning crate is recorded for the rerun
+# fallback in .forge-seed-rerun.
 relocate_seeded() {
   local target="$1" tmpl="$2" new_src="${3:-}"
   if [ -z "$new_src" ]; then new_src=$(abs_target "$target"); fi
   python3 - "$target" "$tmpl" "$new_src" <<'PY'
 import os
 import stat
+import struct
+import subprocess
 import sys
 
 target = sys.argv[1]
@@ -553,6 +558,19 @@ meta = (
     ".forge-template-binrefs",
     ".forge-template-rerun",
 )
+MACHO_THIN = {
+    b"\xcf\xfa\xed\xfe": "<",
+    b"\xce\xfa\xed\xfe": "<",
+    b"\xfe\xed\xfa\xcf": ">",
+    b"\xfe\xed\xfa\xce": ">",
+}
+MACHO_FAT = {
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
+}
+MH_OBJECT = 1
 
 
 def read_lines(path):
@@ -579,7 +597,8 @@ def rewrite(rel, old):
     with open(path, "rb") as f:
         data = f.read()
     updated = data.replace(old, new)
-    if updated != data:
+    changed = updated != data
+    if changed:
         # CMake writes some build-tree files read-only; grant owner write for
         # the rewrite and restore the original mode and times afterwards.
         if not mode & stat.S_IWUSR:
@@ -596,6 +615,56 @@ def rewrite(rel, old):
                 "check_cache: stale template path remains in %r\n" % rel
             )
             sys.exit(2)
+    return changed, st
+
+
+def needs_signing(path):
+    with open(path, "rb") as f:
+        head = f.read(16)
+    if len(head) < 4:
+        return False
+    magic = head[:4]
+    if magic in MACHO_FAT:
+        return True
+    endian = MACHO_THIN.get(magic)
+    if endian is None:
+        return False
+    if len(head) < 16:
+        return True
+    filetype = struct.unpack(endian + "I", head[12:16])[0]
+    # Object files are not signature-checked at link; every other Mach-O file
+    # type (executables, dylibs, bundles) must carry a valid signature.
+    return filetype != MH_OBJECT
+
+
+def resign(path, st):
+    mode = stat.S_IMODE(st.st_mode)
+    try:
+        if not mode & stat.S_IWUSR:
+            os.chmod(path, mode | stat.S_IWUSR)
+        signed = subprocess.run(
+            ["codesign", "-f", "-s", "-", os.fsdecode(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if signed.returncode != 0:
+            return False
+        verified = subprocess.run(
+            ["codesign", "-v", os.fsdecode(path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return verified.returncode == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            os.chmod(path, mode)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        except OSError:
+            pass
 
 
 def relocate():
@@ -613,6 +682,7 @@ def relocate():
         )
         sys.exit(2)
 
+    rerun = set()
     if old != new:
         for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
             rewrite(rel, old)
@@ -629,12 +699,31 @@ def relocate():
                         "check_cache: malformed template binary reference %r\n" % line
                     )
                     sys.exit(2)
-                rewrite(rel, old)
+                changed, st = rewrite(rel, old)
+                if not changed:
+                    continue
+                path = os.path.join(target.encode(), rel)
+                if not needs_signing(path):
+                    continue
+                if resign(path, st):
+                    continue
+                rerun.add(crate)
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
     for name in meta:
         path = os.path.join(target, name)
         if os.path.lexists(path):
             os.unlink(path)
+    seed_rerun = os.path.join(target, ".forge-seed-rerun")
+    if os.path.lexists(seed_rerun):
+        os.unlink(seed_rerun)
+    if rerun:
+        with open(seed_rerun, "wb") as f:
+            for crate in sorted(rerun):
+                f.write(crate + b"\n")
 
 
 try:
@@ -941,6 +1030,15 @@ seed() {
       drop_crate_artifacts "$stage" "$crate"
     done < "$tmpl/.forge-template-rerun"
   fi
+  # relocate_seeded names crates whose Mach-O binaries could not be re-signed
+  # after byte relocation; drop their artifacts so cargo rebuilds them fresh.
+  if [ ! -L "$stage/.forge-seed-rerun" ] && [ -f "$stage/.forge-seed-rerun" ]; then
+    while IFS= read -r crate; do
+      [ -n "$crate" ] || continue
+      drop_crate_artifacts "$stage" "$crate"
+    done < "$stage/.forge-seed-rerun"
+  fi
+  rm -f "$stage/.forge-seed-rerun" 2>/dev/null || true
   if ! printf '%s|%s\n' "$k" "$tmpl" | write_atomic "$stage/.forge-seed-key"; then
     find "$stage" -depth -delete 2>/dev/null || true
     lock_release "$tlock"; lock_release "$lock"

@@ -3,9 +3,11 @@
 
 Run: python3 scripts/test_check_cache.py
 
-The fixture is a tiny cargo workspace (crates/a and crates/b, path dependency
-only) inside a temp git repo, so a cold build takes under a second and runs
-offline. The cache root is a temp dir under /private/tmp (short, so the
+The fixture is a tiny cargo workspace (crates/a and crates/b, with b using a
+vendored proc-macro crate) inside a temp git repo, so a cold build takes
+under a second and runs offline. The vendored source lives outside the repo
+so both worktrees share its path, as they do for ~/.cargo/registry crates.
+The cache root is a temp dir under /private/tmp (short, so the
 target-dir length check is meaningful). Seeding and promotion are macOS-only
 by design, so those cases skip elsewhere; key, fingerprint, target-dir, gc and
 status run on every host.
@@ -66,7 +68,32 @@ edition = "2021"
 
 [dependencies]
 a = { path = "../a" }
+mac = "0.1.0"
 """
+
+CARGO_MAC_MANIFEST = """\
+[package]
+name = "mac"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+proc-macro = true
+"""
+
+MAC_LIB = """\
+use proc_macro::TokenStream;
+
+#[proc_macro]
+pub fn identity(input: TokenStream) -> TokenStream {
+    input
+}
+"""
+
+# A fixed directory-source checksum for the vendored proc-macro package. The
+# vendored source lives outside the fixture repo so both worktrees build from
+# the same registry path, as they do for ~/.cargo/registry crates.
+MAC_CHECKSUM = "e1c0277230392980e54a65b765117d299b40b529068ece39b12adde0f95c6da0"
 
 CARGO_WORKSPACE = """\
 [workspace]
@@ -94,7 +121,7 @@ mod tests {{
 def crate_b_lib(test_value: int, test_name: str) -> str:
     return f"""\
 pub fn b() -> i32 {{
-    a::a() + 1
+    mac::identity!(a::a()) + 1
 }}
 
 #[cfg(test)]
@@ -129,6 +156,21 @@ class CheckCacheTest(unittest.TestCase):
         (a / "src" / "lib.rs").write_text(crate_a_lib(7, "a_is_7"))
         (b / "Cargo.toml").write_text(CARGO_B_MANIFEST)
         (b / "src" / "lib.rs").write_text(crate_b_lib(8, "b_is_8"))
+        vendor = self.scratch / "vendor"
+        vendor_mac = vendor / "mac"
+        (vendor_mac / "src").mkdir(parents=True)
+        (vendor_mac / "Cargo.toml").write_text(CARGO_MAC_MANIFEST)
+        (vendor_mac / "src" / "lib.rs").write_text(MAC_LIB)
+        (vendor_mac / ".cargo-checksum.json").write_text(
+            '{"files":{},"package":"' + MAC_CHECKSUM + '"}\n'
+        )
+        (self.root / ".cargo").mkdir()
+        (self.root / ".cargo" / "config.toml").write_text(
+            "[source.crates-io]\n"
+            'replace-with = "vendored-sources"\n\n'
+            "[source.vendored-sources]\n"
+            f'directory = "{vendor}"\n'
+        )
         subprocess.run(
             ["git", "init", "-q", str(self.root)],
             check=True,
@@ -1078,15 +1120,18 @@ class CheckCacheTest(unittest.TestCase):
 
         base = self.key()
         config = self.root / ".cargo" / "config.toml"
-        config.parent.mkdir(parents=True)
-        config.write_text("[build]\nrustc-wrapper = \"\"\n")
+        original = config.read_text() if config.is_file() else None
+        config.write_text((original or "") + "[build]\nrustc-wrapper = \"\"\n")
         try:
             self.assertNotEqual(
                 self.key(), base, ".cargo/config.toml does not change the key"
             )
         finally:
-            config.unlink()
-            config.parent.rmdir()
+            if original is None:
+                config.unlink()
+                config.parent.rmdir()
+            else:
+                config.write_text(original)
         self.assertEqual(self.key(), base, "restoring .cargo/config.toml changed the key")
 
         if sys.platform == "darwin":
@@ -2391,6 +2436,223 @@ class CheckCacheTest(unittest.TestCase):
                 self.assertNotIn(
                     old_b, path.read_bytes(), f"stale tree A path in {path}"
                 )
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_29_seed_resigns_relocated_macho_dylib(self) -> None:
+        cache = self.scratch / "cache-resign"
+        tree_a = self.clone_tree("resign-tree-a")
+        a_target = Path(self.target_dir(cwd=tree_a, cache=cache))
+        build = self.shell_run(tree_a, cache, "cargo", "build")
+        self.assert_ok(build, "build tree A")
+
+        dylibs = list(a_target.glob("debug/build/mac/*/out/libmac-*.dylib"))
+        self.assertEqual(len(dylibs), 1, f"proc-macro dylibs: {dylibs}")
+        dylib = dylibs[0]
+        dylib_rel = dylib.relative_to(a_target).as_posix()
+        self.assertIn(str(a_target).encode(), dylib.read_bytes())
+        before = subprocess.run(
+            ["codesign", "-v", str(dylib)], capture_output=True, text=True
+        )
+        self.assertEqual(before.returncode, 0, before.stdout + before.stderr)
+        mode = stat.S_IMODE(dylib.stat().st_mode)
+        mtime_ns = dylib.stat().st_mtime_ns
+
+        key = self.key(cwd=tree_a, cache=cache)
+        self.assert_ok(
+            self.invoke("promote", cwd=tree_a, cache=cache), "promote tree A"
+        )
+        tmpl = cache / "t" / key
+        self.assertIn(
+            f"mac\t{dylib_rel}",
+            (tmpl / ".forge-template-binrefs").read_text().splitlines(),
+        )
+        self.assertTrue((tmpl / dylib_rel).is_file(), "template dylib missing")
+
+        shutil.rmtree(tree_a)
+        shutil.rmtree(a_target)
+        tree_b = self.clone_tree("resign-tree-b")
+        b_target = Path(self.target_dir(cwd=tree_b, cache=cache))
+        self.assertEqual(
+            len(str(b_target)),
+            len(str(a_target)),
+            "same-cache-root targets must have equal byte length",
+        )
+        seed = self.invoke("seed", cwd=tree_b, cache=cache)
+        self.assert_ok(seed, "seed tree B")
+        self.assertEqual(seed.stderr, "", "seed printed to stderr")
+        self.assertTrue((b_target / ".forge-seed-key").is_file(), "tree B not seeded")
+        self.assertFalse(
+            (b_target / ".forge-seed-rerun").exists(),
+            "successful resign left the seed rerun list",
+        )
+
+        seeded = b_target / dylib_rel
+        self.assertTrue(seeded.is_file(), "seeded proc-macro dylib missing")
+        data = seeded.read_bytes()
+        self.assertIn(str(b_target).encode(), data)
+        self.assertNotIn(str(a_target).encode(), data)
+        verified = subprocess.run(
+            ["codesign", "-v", str(seeded)], capture_output=True, text=True
+        )
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        self.assertEqual(stat.S_IMODE(seeded.stat().st_mode), mode, "dylib mode changed")
+        self.assertEqual(seeded.stat().st_mtime_ns, mtime_ns, "dylib mtime changed")
+
+        old_b = str(a_target).encode()
+        for path in b_target.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(
+                    old_b, path.read_bytes(), f"stale tree A path in {path}"
+                )
+
+        seeded_stat = seeded.stat()
+        test = self.shell_run(tree_b, cache, "cargo", "test")
+        self.assert_ok(test, "cargo test in seeded tree B")
+        self.assertIn("b_is_8", test.stdout)
+        self.assertEqual(
+            (seeded.stat().st_mtime_ns, seeded.stat().st_ino),
+            (seeded_stat.st_mtime_ns, seeded_stat.st_ino),
+            "cargo rebuilt the re-signed proc-macro dylib",
+        )
+        self.assertIn(str(b_target).encode(), seeded.read_bytes())
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_30_seed_reruns_crate_when_resign_fails(self) -> None:
+        cache = self.scratch / "cache-resign-fail"
+        tree_a = self.clone_tree("resign-fail-tree-a")
+        a_target = Path(self.target_dir(cwd=tree_a, cache=cache))
+        build = self.shell_run(tree_a, cache, "cargo", "build")
+        self.assert_ok(build, "build tree A")
+
+        old_b = str(a_target).encode()
+        obj_rel = "debug/build/objcrate/0000000000000000/out/obj.o"
+        obj_out = (a_target / obj_rel).parent
+        obj_out.mkdir(parents=True)
+        header = b"\xcf\xfa\xed\xfe" + b"\x00" * 8 + (1).to_bytes(4, "little")
+        (a_target / obj_rel).write_bytes(header + b"\0" + old_b + b"\0")
+        bin_rel = "debug/build/bincrate/1111111111111111/out/bin.dat"
+        bin_out = (a_target / bin_rel).parent
+        bin_out.mkdir(parents=True)
+        (a_target / bin_rel).write_bytes(b"\0" + old_b + b"\0")
+        fp_run = (
+            a_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run"
+        )
+        fp_run.parent.mkdir(parents=True)
+        fp_run.write_text("stale\n")
+
+        key = self.key(cwd=tree_a, cache=cache)
+        self.assert_ok(
+            self.invoke("promote", cwd=tree_a, cache=cache), "promote tree A"
+        )
+        tmpl = cache / "t" / key
+        binrefs = (tmpl / ".forge-template-binrefs").read_text().splitlines()
+        self.assertTrue(
+            any(
+                line.startswith("mac\t") and line.endswith(".dylib")
+                for line in binrefs
+            ),
+            f"proc-macro dylib not recorded as a binary reference: {binrefs}",
+        )
+        self.assertIn(f"objcrate\t{obj_rel}", binrefs)
+        self.assertIn(f"bincrate\t{bin_rel}", binrefs)
+
+        shutil.rmtree(tree_a)
+        shutil.rmtree(a_target)
+        tree_b = self.clone_tree("resign-fail-tree-b")
+        b_target = Path(self.target_dir(cwd=tree_b, cache=cache))
+        self.assertEqual(
+            len(str(b_target)),
+            len(str(a_target)),
+            "same-cache-root targets must have equal byte length",
+        )
+
+        log = self.scratch / "codesign-fail.log"
+        shim_dir = self.scratch / "codesign-fail-shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "codesign"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            f"printf '%s\\n' \"$*\" >> {shlex.quote(str(log))}\n"
+            "exit 1\n"
+        )
+        shim.chmod(0o755)
+        env = self.make_env(cache=cache)
+        env["PATH"] = f"{shim_dir}:{env.get('PATH', '')}"
+        seed = self.invoke("seed", cwd=tree_b, cache=cache, env=env)
+        self.assert_ok(seed, "seed tree B with failing codesign")
+        self.assertEqual(seed.stderr, "", "seed printed to stderr")
+        self.assertTrue((b_target / ".forge-seed-key").is_file(), "tree B not seeded")
+        self.assertFalse(
+            (b_target / ".forge-seed-rerun").exists(),
+            "seed rerun list leaked into the seeded target",
+        )
+
+        self.assertFalse(
+            (b_target / "debug" / "build" / "mac").exists(),
+            "crate owning the Mach-O dylib was kept after codesign failed",
+        )
+        for path in b_target.rglob("*"):
+            if not path.is_file() or path.is_symlink():
+                continue
+            head = path.read_bytes()[:16]
+            if len(head) < 16:
+                continue
+            if head[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+                filetype = int.from_bytes(head[12:16], "little")
+                self.assertNotIn(
+                    filetype,
+                    (2, 6, 8),
+                    f"signed Mach-O remained after failed resign: {path}",
+                )
+            self.assertNotIn(
+                head[:4],
+                (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"),
+                f"fat Mach-O remained after failed resign: {path}",
+            )
+
+        b_obj = b_target / obj_rel
+        self.assertTrue(b_obj.is_file(), "MH_OBJECT reference was dropped")
+        self.assertEqual(
+            b_obj.read_bytes(),
+            header + b"\0" + str(b_target).encode() + b"\0",
+            "MH_OBJECT reference was not byte-patched",
+        )
+        b_bin = b_target / bin_rel
+        self.assertTrue(b_bin.is_file(), "non-Mach-O reference was dropped")
+        self.assertEqual(
+            b_bin.read_bytes(),
+            b"\0" + str(b_target).encode() + b"\0",
+            "non-Mach-O reference was not byte-patched",
+        )
+        self.assertTrue(
+            (b_target / "debug" / "build" / "bincrate").is_dir(),
+            "non-Mach-O crate build dir was dropped",
+        )
+        self.assertTrue(
+            (
+                b_target
+                / "debug"
+                / ".fingerprint"
+                / "bincrate-0123456789abcdef"
+                / "run"
+            ).is_file(),
+            "non-Mach-O crate run fingerprint was dropped",
+        )
+        for path in b_target.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(
+                    old_b, path.read_bytes(), f"stale tree A path in {path}"
+                )
+
+        called = log.read_text().splitlines()
+        self.assertTrue(
+            any("libmac-" in line for line in called),
+            f"codesign was not attempted on the relocated dylib: {called}",
+        )
+        self.assertFalse(
+            any("obj.o" in line or "bin.dat" in line for line in called),
+            f"codesign was called for a non-resign file: {called}",
+        )
 
 
 if __name__ == "__main__":
