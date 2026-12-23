@@ -2356,7 +2356,7 @@
    * sends nothing.
    */
   async function answer(outcome: 'approve' | 'feedback'): Promise<void> {
-    if (pendingAnswer !== null) return;
+    if (pendingAnswer !== null || feedbackTakeOpen) return;
     if (outcome === 'feedback' && feedbackText.trim() === '') {
       feedbackHint = true;
       feedbackField?.focus();
@@ -3304,7 +3304,7 @@
       wire={rowWire}
       silent={rowSilent}
       opening={deckOpening}
-      answers={deckPhase === null && !deckOpening}
+      answers={!feedbackTakeOpen}
       line={deckStatusLine}
       hint={handoffHint}
       hintWarn={feedbackHint && feedbackText.trim() === ''}

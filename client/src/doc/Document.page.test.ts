@@ -4218,6 +4218,64 @@ describe("the block's own take", () => {
     ).toBe(false);
   });
 
+  /** **The deck's answers wait for its microphone open too.** Before the
+   *  drawn delay the opening line is not shown and the take's card is not
+   *  drawn, but the microphone is opening: a press there would answer with
+   *  the pre-take words and leave the capture behind. */
+  it('withdraws the deck answers while its microphone opens', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+      if (mic === null) throw new Error('the deck drew no mic');
+      mic.click();
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'the deck answers stand down the moment the microphone opens',
+      ).toBeNull();
+      expect(
+        [...document.querySelectorAll('button')].some(
+          (button) => button.textContent?.trim() === 'Approve',
+        ),
+        'and Approve is not drawn while the microphone opens',
+      ).toBe(false);
+      expect(JSON.stringify(page.sent), 'no answer was dispatched mid-open').not.toContain(
+        'answer_document_hand_off',
+      );
+
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'the answers stay down past the drawn delay',
+      ).toBeNull();
+      expect(JSON.stringify(page.sent), 'and no answer was dispatched after it').not.toContain(
+        'answer_document_hand_off',
+      );
+    } finally {
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+    }
+  });
+
   /** **The deck's opening line is its own take's.** A block composer opening
    *  its microphone past the delay must not make the parked deck say the
    *  microphone is opening or drop its answers. */
