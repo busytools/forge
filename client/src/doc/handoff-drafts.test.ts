@@ -859,8 +859,9 @@ describe('the document filing path', () => {
 
   it.each([null, undefined])('answers a nullish filing reply as refused (%s)', async (reply) => {
     const scope = docScope('/unit/nullish.md');
-    const drafts = [draft('n1')];
-    addDraft(scope, drafts[0]);
+    const one = draft('n1');
+    const drafts = [one];
+    addDraft(scope, one);
     const sent: unknown[] = [];
     const connection = {
       dispatch: (command: unknown): Promise<unknown> => {
@@ -880,8 +881,9 @@ describe('the document filing path', () => {
 
   it('answers a filing reply with no readable review id as filed without a nudge', async () => {
     const scope = docScope('/unit/bad-shape.md');
-    const drafts = [draft('b1')];
-    addDraft(scope, drafts[0]);
+    const one = draft('b1');
+    const drafts = [one];
+    addDraft(scope, one);
     const sent: unknown[] = [];
     const connection = {
       dispatch: (command: unknown): Promise<unknown> => {
@@ -923,8 +925,9 @@ describe('the document filing path', () => {
 
   it('still reports a filed review when the nudge throws', async () => {
     const scope = docScope('/unit/nudge.md');
-    const drafts = [draft('u-n1')];
-    addDraft(scope, drafts[0]);
+    const one = draft('u-n1');
+    const drafts = [one];
+    addDraft(scope, one);
     const sent: unknown[] = [];
     const connection = {
       dispatch: (command: unknown): Promise<unknown> => {
