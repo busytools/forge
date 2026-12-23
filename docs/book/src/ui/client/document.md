@@ -65,7 +65,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target carries the mark, with no fade or transition, and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
 | The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows; opening, cancelling, switching or growing the composer inserts no spacer and changes no block position, while writing a comment that places the first card at the wide layout adds the 340px comments rail once, narrowing the main column; once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
-| The margin track | at the container's wide layout (at least 1100px), the 340px comments rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
+| The margin track | the margin track IS the comments rail (`.doc-html-track`), and its open state is the `trackOpen` toggle the bar's comment count flips at the wide layout. At the container's wide layout (at least 1100px), the 340px rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
 | The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card in document order (a thread before a draft at the same target), while a block or marker press opens the sheet filtered to that target's cards with the composer at its top; the sheet's head row names its own list's count (`N comment` / `N comments`) on the left and `close` on the right, then the composer when one is open, then the cards. `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the control that opened it; a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
@@ -439,15 +439,15 @@ feedback box's settings panel; and a wide open composer, whose Escape closes
 it, clears its mark and returns focus to its trigger. A held Escape repeat is
 ignored.
 
-**At the wide layout the cards draw in a 340px comments rail only when
-comments exist; below 1100px they live in the bottom sheet.** When the
-body's container is at least 1100px, the track is open and at least one
-thread or draft is placed, the layout is a `minmax(0, 1fr) 340px` grid: the
-shadow host in the main column and the rail beside it, a hairline between
-them and the rail padded `30px 16px 40px 20px`. With no comments the layout
-keeps the single-column `no-rail` width and draws no rail - the 340px column
-is not reserved empty - and the same holds with the track closed from the
-bar's comments control. The cards list in document order - a thread before a
+**At the wide layout the cards draw in the 340px margin track (the comments
+rail) only when comments exist; below 1100px they live in the bottom sheet.**
+When the body's container is at least 1100px, the track is open (`trackOpen`)
+and at least one thread or draft is placed, the layout is a `minmax(0, 1fr)
+340px` grid: the shadow host in the main column and the rail beside it, a
+hairline between them and the rail padded `30px 16px 40px 20px`. With no
+comments the layout keeps the single-column `no-rail` width and draws no rail
+- the 340px column is not reserved empty - and the same holds with the track
+closed from the bar's comment count. The cards list in document order - a thread before a
 draft at the same target - each thread with its turns, `moved from N`,
 `resolve`, `edit` and `delete`, each draft with `moved from N`, `edit`,
 `delete` and its `drafted` chip, and a resolved thread collapsed to its
@@ -726,7 +726,7 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **The margin track at a wide layout**: the 340px comments rail beside the
   host renders only when at least one thread or draft is placed and the
   track is open, listing the cards in document order; with no comments, or
-  with the track closed from the bar's comments control, the layout takes
+  with the track closed from the bar's comment count, the layout takes
   the single-column state and draws no rail. Hovering a card highlights its
   block without scrolling, a card press highlights the target and scrolls it
   into view, an anchor press highlights its card, and no sheet opens; the
@@ -873,14 +873,14 @@ reader's blocks are unchanged.
 
 **The HTML layout breaks on the body's container, not the window.**
 `.doc-html-layout` is one column until `@container (min-width: 1100px)`,
-where, with the track open and at least one placed card (the rail renders
-only when comments exist), it becomes `minmax(0, 1fr) 340px`: the shadow host
-takes the main column and the track sits beside it with a hairline left
-edge, padded `30px 16px 40px 20px`. The
-track mounts only when the layout is wide, the track is open and at least
-one thread or draft is placed: with no comments, or with the track closed
-from the bar, the layout takes `.no-rail` and one full-width column, and no
-track is drawn. The main column always reserves the marker gutter
+where, with the track open (`trackOpen`) and at least one placed card (the
+rail renders only when comments exist), it becomes `minmax(0, 1fr) 340px`:
+the shadow host takes the main column and the track sits beside it with a
+hairline left edge, padded `30px 16px 40px 20px`. The track mounts only when
+the layout is wide, the track is open, and at least one thread or draft is
+placed: with no comments, or with the track closed from the bar's comment
+count, the layout takes `.no-rail` and one full-width column, and no track is
+drawn. The main column always reserves the marker gutter
 (`--doc-marker-gutter`: 38px at a fine pointer, 48px under
 `@media (pointer: coarse)`) and a 56px right padding below 760px, so the
 markers past a target's right edge stay inside the body and unclipped.
