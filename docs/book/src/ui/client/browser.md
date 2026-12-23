@@ -465,9 +465,10 @@ engine and nowhere else; no client hands one to another browser.
 **A host that ends takes its tabs.** A restart, an idle close, a stop and an
 orchestrator's `browser_end_host` all end the host, and its tabs end with it: the next
 call starts a fresh host, whose boot tab the first page call adopts before
-navigating. **A fresh host comes back on the surface the profile last
-held**, not the default boot size, so a restart does not shrink the page.
-A profile's
+navigating. **A host restarted or ended under the same open profile comes
+back on the surface the profile last held**, not the default boot size, so
+a restart does not shrink the page; an idle close or a server restart
+starts the profile fresh at the default boot size. A profile's
 cache and logins stay, so a sign-in survives the host; a filled form does not.
 
 **An idle browser closes on the SERVER's clock.** After `[browser]
