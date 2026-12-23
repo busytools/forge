@@ -662,14 +662,14 @@
                       </section>
                       <section class="d-section" data-anchor="spec-comments">
                         <h2 data-anchor="spec-comments-title">Comments at the anchor</h2>
-                        <p class="d-claim" data-anchor="spec-comments-claim">A comment starts where the reader is pointing and lives beside the words it is about.</p>
+                        <p class="d-claim" data-anchor="spec-comments-claim">A comment starts <mark id="sel-mark" class="c-mark">where the reader is pointing</mark> and lives beside the words it is about.</p>
                         <div class="d-steps" data-anchor="spec-comments-steps">
                           <div class="d-step"><span class="n">01</span><div class="t">Point</div><p>Select words in a block and a comment pill rides above the selection; or use the block's margin marker.</p></div>
                           <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, not under the whole document: a floating card in the document body's coordinates 8px below the target and clamped inside the body for HTML and SVG (opening, cancelling, switching or growing the composer inserts no spacer and changes no block position; writing a comment that places the first card at the wide layout adds the 340px comments rail once - only with the track open (a rail closed from the bar's comment count stays closed) - narrowing the main column), and in the document flow starting at the block text start for markdown and text.</p></div>
                           <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws in the comments rail beside its anchor (the bottom sheet under 1100px); the anchored text keeps a soft neutral band.</p></div>
                           <div class="d-step"><span class="n">04</span><div class="t">Resolve</div><p>A resolved thread collapses to one line; the bar's count is always the truth.</p></div>
                         </div>
-                        <p data-anchor="spec-comments-p" data-forge-active>A comment starts where the reader is pointing: <mark id="sel-mark" class="c-mark">select words inside a block and the pill rides above the selection</mark>, or use the block's margin marker; the composer floats under that block, not under the document.</p>
+                        <p data-anchor="spec-comments-p" data-forge-active>A press on the block's margin marker opens the composer under that block, not under the document; a selection in another block raises its pill above the words without closing the composer.</p>
                       </section>
                       <section class="d-section" data-anchor="spec-look">
                         <h2 data-anchor="spec-look-title">The document design layer</h2>
@@ -784,7 +784,7 @@
           (<b>3 comments</b> here; it includes resolved and unplaced comments). The docked deck is the shared
           <b>HandoffAsk</b>: the reason, the optional status line above the row, the row holding the feedback box with <b>Approve</b>, <b>send feedback</b> and <b>Not now</b> beside it, and the hint under the row.
           The specimen carries three comments: one open thread with a reply, one draft, one resolved line, with the
-          marked block's soft neutral band, the selection pill above the selected words, the margin markers on the
+          marked block's soft neutral band, the selection pill above the selected words in the claim, the margin markers on the
           rendered targets and the floating composer under the marked block (8px below the target in the document
           body's coordinates, clamped inside the body; opening, cancelling, switching or growing the composer inserts
           no spacer and changes no block position, while writing a comment that places the first card at the wide
@@ -827,8 +827,9 @@
           reveal), so switching targets positions from the new target and never scrolls against a stale top. Escape
           closes the composer, clears its mark and returns focus to the trigger. A press
           on a link with an href is the link's and a press on a summary toggles its disclosure; neither opens the
-          composer. A press on a target while a selection sits in it leaves the composer shut - the pill owns that
-          press.</div>
+          composer. A press on a target while a selection sits in it is the pill's and leaves any composer as it
+          was - shut when none was open; a selection made while another block's composer is open raises its pill
+          without closing that composer.</div>
       </div>
 
       <h2>5. Markdown, the same shell</h2>
