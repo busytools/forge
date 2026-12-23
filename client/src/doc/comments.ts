@@ -201,6 +201,13 @@ interface RowScore {
 
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
+/** A line's leading blockquote markers, so a quoted fence or table is judged
+ *  on its own content; the identity returned stays the raw source line. */
+const BLOCKQUOTE_MARKERS = /^(?:\s{0,3}>\s?)*/;
+
+function unquoted(line: string): string {
+  return line.replace(BLOCKQUOTE_MARKERS, '');
+}
 
 /** Whether `line` is a table delimiter row: pipes and alignment marks only,
  *  with at least one dash, so a setext heading's `---` is not a table. */
@@ -215,32 +222,34 @@ function isTableDelimiter(line: string): boolean {
  * opening with a code fence or a table header scores its first content line
  * instead - a fence's first non-blank code line, a table's first body row -
  * so the delimiter cannot tie every block of that shape. The lines after the
- * anchored line are display context and are never scored.
+ * anchored line are display context and are never scored. A quoted block's
+ * markers are stripped for the delimiter tests and blankness, while the raw
+ * source line is returned as the identity.
  */
 function anchoredIdentity(captured: readonly string[], kind: 'markdown' | 'text'): string {
   const first = captured[0] ?? '';
   if (kind === 'text') return first;
-  const fence = FENCE_OPEN.exec(first);
+  const fence = FENCE_OPEN.exec(unquoted(first));
   if (fence !== null) {
     const marker = fence[1] ?? '';
     const fenceChar = marker.charAt(0);
     let closeAt = captured.length;
     for (let at = 1; at < captured.length; at += 1) {
       const line = captured[at] ?? '';
-      const closing = FENCE_CLOSE.exec(line)?.[1] ?? '';
+      const closing = FENCE_CLOSE.exec(unquoted(line))?.[1] ?? '';
       if (closing.length >= marker.length && closing.charAt(0) === fenceChar) {
         closeAt = at;
         break;
       }
     }
     const content = captured.slice(1, closeAt);
-    return content.find((line) => line.trim() !== '') ?? first;
+    return content.find((line) => unquoted(line).trim() !== '') ?? first;
   }
   const second = captured[1];
-  if (second !== undefined && isTableDelimiter(second)) {
+  if (second !== undefined && isTableDelimiter(unquoted(second))) {
     for (let at = 2; at < captured.length; at += 1) {
       const line = captured[at] ?? '';
-      if (line.trim() !== '') return line;
+      if (unquoted(line).trim() !== '') return line;
     }
     return first;
   }

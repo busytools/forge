@@ -381,6 +381,14 @@ describe('the document comment helpers', () => {
       '| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
     const twoTablesMoved =
       'new intro line\nanother new line\n| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
+    const quotedFencesBefore =
+      '# alpha\n\n> ```ts\n> const a = 1;\n> const a2 = 2;\n> ```\n\nprose\n\n> ```ts\n> let b = 1;\n> ```\n';
+    const quotedFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n> ```ts\n> const a = 1;\n> const a2 = 2;\n> ```\n\nprose\n\n> ```ts\n> let b = 1;\n> ```\n';
+    const quotedTablesBefore =
+      '> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
+    const quotedTablesMoved =
+      'new intro line\nanother new line\n> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
     const cases: Case[] = [
       {
         name: 'the moved first same-language fence',
@@ -394,6 +402,20 @@ describe('the document comment helpers', () => {
         before: twoTablesBefore,
         anchorLine: 1,
         after: twoTablesMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'the moved first blockquote-quoted fence',
+        before: quotedFencesBefore,
+        anchorLine: 3,
+        after: quotedFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'the moved first blockquote-quoted table',
+        before: quotedTablesBefore,
+        anchorLine: 1,
+        after: quotedTablesMoved,
         expected: { line: 3, movedFrom: 1, stale: false },
       },
       {
