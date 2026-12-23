@@ -1967,6 +1967,13 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the thread hands a user ask over",
         ),
         (
+            "A needed-now ask is asked directly at once by the seat holding the row: the \
+             orchestrator on its row, which records the answer with `tasks__answer`, and the \
+             holding thread on its row, which asks directly, records the answer itself with \
+             `tasks__answer`, and messages you the outcome with `agents__send_message`",
+            "a needed-now ask is minted first and asked directly by the row's holder",
+        ),
+        (
             "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \

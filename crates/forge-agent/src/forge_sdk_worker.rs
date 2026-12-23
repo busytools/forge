@@ -493,14 +493,16 @@ without check-ins unless something serious changes it, and new work \
 falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
-The person's attention has two channels, and prose is not a surface. Mint \
-the row with `tasks__wait` first, even for a needed-now ask. An \
-ask you need answered now goes to the person directly - the orchestrator \
+The person's attention has two channels, and prose is not a surface. The \
+orchestrator mints the row with `tasks__wait` first, even for a needed-now \
+ask; a thread hands its ask to its orchestrator, keeping only its four \
+direct cases - non-convergence, a look door, a fact only the user has, and \
+the brainstorm the thread owns - direct. A needed-now ask is asked directly \
+at once by the seat holding the row - the orchestrator on its row, which \
 uses `AskUserQuestion` and records the answer on the ask's board row \
-(`tasks__answer`), and a thread takes its four direct cases - \
-non-convergence, a look door, a fact only the user has, and the \
-brainstorm the thread owns - and hands every other user ask to its \
-orchestrator. Every other ask is raised as a wait on the task board with \
+(`tasks__answer`), and the holding thread on its row, which asks directly, \
+records the answer itself with `tasks__answer`, and messages its orchestrator \
+the outcome with `agents__send_message`. Every other ask is raised as a wait on the task board with \
 its waiting period: its `due` (24h escalate by default), which stays on \
 the wait when parked. While the waiting period runs, an unparked, \
 unsnoozed ask is re-surfaced with `tasks__raise` on the row, never a \
@@ -5335,13 +5337,18 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "An ask you need answered now goes to the person directly - the orchestrator \
+                "The orchestrator mints the row with `tasks__wait` first, even for a needed-now \
+                 ask; a thread hands its ask to its orchestrator, keeping only its four \
+                 direct cases - non-convergence, a look door, a fact only the user has, and \
+                 the brainstorm the thread owns - direct. A needed-now ask is asked directly \
+                 at once by the seat holding the row - the orchestrator on its row, which \
                  uses `AskUserQuestion` and records the answer on the ask's board row \
-                 (`tasks__answer`), and a thread takes its four direct cases - non-convergence, \
-                 a look door, a fact only the user has, and the brainstorm the thread owns - \
-                 and hands every other user ask to its orchestrator"
+                 (`tasks__answer`), and the holding thread on its row, which asks directly, \
+                 records the answer itself with `tasks__answer`, and messages its orchestrator \
+                 the outcome with `agents__send_message`"
             ),
-            "the direct ask names who records the answer and the thread's hand-off",
+            "the direct ask names the minting actor, the holder as the asker, and the thread's \
+             hand-off",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5351,8 +5358,10 @@ mod tests {
             "the waiting period is pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("Mint the row with `tasks__wait` first, even for a needed-now ask"),
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "The orchestrator mints the row with `tasks__wait` first, even for a needed-now \
+                 ask"
+            ),
             "the needed-now ask mints its row before the direct ask",
         );
         assert!(
