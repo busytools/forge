@@ -2138,8 +2138,8 @@ describe('the reviewable document', () => {
     const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
     expect(moved, 'the composer followed the moved row').not.toBeNull();
     expect(moved, 'the field is a fresh node').not.toBe(box);
-    expect(document.activeElement, 'the blurred field does not claim the caret back').not.toBe(
-      moved,
+    expect(document.activeElement, 'the blurred field does not claim the caret back').toBe(
+      document.body,
     );
   });
 
@@ -2179,7 +2179,7 @@ describe('the reviewable document', () => {
     const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
     expect(moved, 'the composer followed the moved row').not.toBeNull();
     expect(moved, 'the field is a fresh node').not.toBe(box);
-    expect(document.activeElement, 'the window blur drops the caret claim').not.toBe(moved);
+    expect(document.activeElement, 'the window blur drops the caret claim').toBe(document.body);
   });
 
   /** **A same-row target switch puts the caret in the mounted field at once.**
