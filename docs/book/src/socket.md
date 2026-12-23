@@ -1256,8 +1256,11 @@ reader's decision, never a bare done**: `answer` is
 `{"feedback": {"review_id": ..., "note": ...}}`, and `"not_now"` declines
 the ask before anything opens. `review_id` is the review the document's
 filing produced under the document's scope - the viewer's finish or the
-dock card's Approve with unsent comments - and `null` when nothing was
-commented; `note` is the reader's own words, `null` when they wrote none.
+dock card's Approve with unsent comments - and names the review filed for
+this hand-off, a retry after a refused answer included even though the
+first press cleared the drafts; it is `null` when no draft was waiting, or
+when the dock found no single scope for the comments so nothing was filed.
+`note` is the reader's own words, `null` when they wrote none.
 Approval is the one signal an agent may proceed on; feedback means the
 document is revised and handed off again. A call stays parked until one
 of the two is chosen, and a client that answers an ask no longer waiting
