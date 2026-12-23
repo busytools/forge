@@ -284,6 +284,32 @@ class ClientDepsTest(unittest.TestCase):
         self.assertEqual(third.returncode, 0, third.stderr)
         self.assertEqual(self.calls().count("--prefix client ci"), 1)
 
+    def test_package_json_only_edit_reinstalls(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        self.log.unlink(missing_ok=True)
+
+        first = self.run_deps()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.calls().count("--prefix client ci"), 1)
+        marker = self.node_modules / ".forge-deps-key"
+        old_key = marker.read_text().strip()
+
+        package_json = self.client / "package.json"
+        package_json.write_text('{"name": "fixture-edited"}\n')
+        now = time.time()
+        os.utime(self.lock, (now - 100, now - 100))
+        os.utime(self.node_modules, (now, now))
+        self.log.unlink(missing_ok=True)
+
+        second = self.run_deps()
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn(
+            "--prefix client ci",
+            self.calls(),
+            "a package.json-only edit kept the stale install",
+        )
+        self.assertNotEqual(marker.read_text().strip(), old_key)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,11 +4,15 @@
 # On a fresh worktree this clones a lockfile-keyed template of node_modules
 # (APFS clone, ~3 s) when one exists; otherwise it runs the same
 # `npm --prefix client ci` the recipe always ran, and promotes that install
-# into the template for the next worktree. CI (GITHUB_ACTIONS=true or CI=true)
-# is unchanged: it keeps its own npm cache and runs `npm --prefix client ci`
-# on the same mtime guard. Non-Darwin hosts keep the npm ci fallback (no
-# template clone or promotion). A lock under the cache root serializes
-# installs of one worktree; a second lock guards template promotion.
+# into the template for the next worktree. The deps key (package.json,
+# package-lock.json, node/npm versions, OS/arch) is authoritative when the
+# manifest pair exists: a missing or differing node_modules/.forge-deps-key
+# reinstalls instead of keeping the tree on the lockfile mtime guard. CI
+# (GITHUB_ACTIONS=true or CI=true) is unchanged: it keeps its own npm cache
+# and runs `npm --prefix client ci` on the same mtime guard. Non-Darwin hosts
+# keep the npm ci fallback (no template clone or promotion). A lock under the
+# cache root serializes installs of one worktree; a second lock guards
+# template promotion.
 set -u
 
 top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$PWD
@@ -69,18 +73,14 @@ deps_key() {
   } | sha256 | cut -c1-16
 }
 
-root=$("$here/check_cache.sh" root 2>/dev/null || true)
+root=$("$here/check_cache.sh" ensure-root 2>/dev/null || true)
 key=$(deps_key)
 tmpl=""
 [ -n "$root" ] && tmpl="$root/nm/$key"
+marker="$mods/.forge-deps-key"
 
 # Already the install this lockfile names.
-if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
-  exit 0
-fi
-
-# Today's mtime guard: a current tree is kept as it is.
-if [ -d "$mods" ] && [ ! "$lock" -nt "$mods" ]; then
+if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null || true)" = "$key" ]; then
   exit 0
 fi
 
@@ -94,11 +94,7 @@ if [ -n "$root" ]; then
 fi
 
 # Re-check under the lock: another installer may have finished first.
-if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
-  [ -n "$install_lock" ] && lock_release "$install_lock"
-  exit 0
-fi
-if [ -d "$mods" ] && [ ! "$lock" -nt "$mods" ]; then
+if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null || true)" = "$key" ]; then
   [ -n "$install_lock" ] && lock_release "$install_lock"
   exit 0
 fi
@@ -110,7 +106,7 @@ fi
 
 if [ -n "$tmpl" ] && [ -d "$tmpl" ] && [ "$(uname -s)" = "Darwin" ]; then
   if /bin/cp -cRp "$tmpl" "$mods"; then
-    if [ -f "$mods/.forge-deps-key" ] && [ "$(cat "$mods/.forge-deps-key")" = "$key" ]; then
+    if [ -f "$marker" ] && [ "$(cat "$marker" 2>/dev/null || true)" = "$key" ]; then
       [ -n "$install_lock" ] && lock_release "$install_lock"
       exit 0
     fi
@@ -125,9 +121,14 @@ if [ "$rc" -ne 0 ]; then
   exit "$rc"
 fi
 
+# Record the key for this install on every host; a missing or differing
+# marker is what makes the deps key authoritative.
+if [ -d "$mods" ]; then
+  printf '%s\n' "$key" > "$marker" 2>/dev/null || true
+fi
+
 # Promote this install for the next worktree (first writer wins).
 if [ -n "$tmpl" ] && [ "$(uname -s)" = "Darwin" ]; then
-  printf '%s\n' "$key" > "$mods/.forge-deps-key"
   mkdir -p "$(dirname "$tmpl")" 2>/dev/null || true
   promote_lock="$root/nm/.lock.$key"
   if lock_acquire "$promote_lock"; then

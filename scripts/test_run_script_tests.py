@@ -459,6 +459,40 @@ class RunClientTestGateTest(unittest.TestCase):
                 self.assertNotIn("client-test: cached", result.stdout)
                 self.assertEqual(self.markers(), [])
 
+    def test_5_node_modules_marker_and_manifest_changes_miss(self) -> None:
+        nm = self.root / "client" / "node_modules"
+        (nm / "vitest").mkdir(parents=True)
+
+        first = self.run_client()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(len(self.client_run_calls()), 1)
+        old_keys = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(old_keys), 1)
+
+        (nm / ".forge-deps-key").write_text("stale-key\n")
+        second = self.run_client()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertNotIn("client-test: cached", second.stdout)
+        self.assertEqual(len(self.client_run_calls()), 2)
+        keys = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(keys - old_keys), 1)
+
+        (nm / ".forge-deps-key").write_text("other-key\n")
+        third = self.run_client()
+        self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
+        self.assertNotIn("client-test: cached", third.stdout)
+        self.assertEqual(len(self.client_run_calls()), 3)
+        keys2 = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(keys2 - keys), 1)
+
+        shutil.rmtree(nm / "vitest")
+        fourth = self.run_client()
+        self.assertEqual(fourth.returncode, 0, fourth.stdout + fourth.stderr)
+        self.assertNotIn("client-test: cached", fourth.stdout)
+        self.assertEqual(len(self.client_run_calls()), 4)
+        keys3 = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(keys3 - keys2), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
