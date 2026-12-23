@@ -36,7 +36,7 @@ trap cleanup_fp_tmp EXIT
 trap 'cleanup_fp_tmp; exit 130' INT
 trap 'cleanup_fp_tmp; exit 143' TERM
 
-SCHEME="v2"
+SCHEME="v3"
 
 # Every converted cargo recipe compiles with RUSTFLAGS="-D warnings", CI's
 # workflow-level flag, so resolve it once here: seed, promote, status and gc
@@ -87,8 +87,33 @@ root_problem() {
   return 0
 }
 
+# Octal permission bits of a path (GNU stat, then BSD stat).
+file_mode() {
+  local out
+  out=$(stat -c '%a' "$1" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+  out=$(stat -f '%Lp' "$1" 2>/dev/null) && { printf '%s\n' "$out"; return 0; }
+  return 1
+}
+
+# Tighten a cache directory to 0700 when it grants any group or other
+# permission. A directory already owner-only (a deliberately read-only 0500
+# root, say) keeps its mode.
+tighten_dir() {
+  local path="$1" mode
+  mode=$(file_mode "$path") || return 1
+  case "$mode" in
+    ''|*[!0-7]*) return 1 ;;
+  esac
+  if [ "$((8#$mode & 8#77))" -ne 0 ]; then
+    chmod 700 "$path" 2>/dev/null || return 1
+  fi
+  return 0
+}
+
 # Create the cache root and its layout directories when absent, and refuse an
-# unsafe root. Every entry point calls this before touching the cache.
+# unsafe root. Every entry point calls this before touching the cache. Existing
+# directories are tightened from any group or other bits (a root created before
+# umask 077 was set is 0755) so another local user cannot read the cache.
 ensure_root() {
   local root reason dir
   root=$(cache_root)
@@ -101,6 +126,10 @@ ensure_root() {
   reason=$(root_problem "$root")
   if [ -n "$reason" ]; then
     printf 'check_cache: unsafe cache root %s: %s' "$root" "$reason" >&2
+    return 1
+  fi
+  if ! tighten_dir "$root"; then
+    printf 'check_cache: unsafe cache root %s: cannot set mode 700\n' "$root" >&2
     return 1
   fi
   for dir in w t nm results .locks; do
@@ -117,6 +146,10 @@ ensure_root() {
         printf 'check_cache: cannot create %s\n' "$root/$dir" >&2
         return 1
       fi
+    fi
+    if ! tighten_dir "$root/$dir"; then
+      printf 'check_cache: unsafe cache root %s: cannot set mode 700 on %s\n' "$root" "$dir" >&2
+      return 1
     fi
   done
   return 0
@@ -514,13 +547,21 @@ def read_lines(path):
         return [line for line in f.read().split(b"\n") if line]
 
 
-old = None
 src_file = os.path.join(tmpl, ".forge-template-src")
-if os.path.isfile(src_file):
-    with open(src_file, "rb") as f:
-        old = f.read().rstrip(b"\n")
+if os.path.islink(src_file) or not os.path.isfile(src_file):
+    sys.stderr.write(
+        "check_cache: template %s has no .forge-template-src metadata\n" % tmpl
+    )
+    sys.exit(2)
+with open(src_file, "rb") as f:
+    old = f.read().rstrip(b"\n")
+if not old:
+    sys.stderr.write(
+        "check_cache: template %s has empty .forge-template-src metadata\n" % tmpl
+    )
+    sys.exit(2)
 
-if old is not None and old != new:
+if old != new:
     for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
         if rel.startswith(b"/") or b".." in rel.split(b"/"):
             sys.stderr.write(
@@ -769,6 +810,17 @@ PY
   return 0
 }
 
+# A template is usable only when it is a real directory carrying the relocation
+# metadata that pre-relocation templates lacked. A template without that
+# metadata would seed embedded absolute paths pointing at a foreign or dead
+# target, so it is treated as absent.
+template_usable() {
+  local tmpl="$1"
+  [ ! -L "$tmpl" ] && [ -d "$tmpl" ] &&
+    [ ! -L "$tmpl/.forge-template-src" ] && [ -f "$tmpl/.forge-template-src" ] &&
+    [ -s "$tmpl/.forge-template-src" ]
+}
+
 seed() {
   local target="${1:-}" ws k top root tmpl marker lock tlock parent stage
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
@@ -785,7 +837,7 @@ seed() {
   # Never overwrite a real warm target that was built without a seed.
   if target_has_files "$target"; then return 0; fi
   tmpl="$root/t/$k"
-  if [ -L "$tmpl" ] || [ ! -d "$tmpl" ]; then return 0; fi
+  if ! template_usable "$tmpl"; then return 0; fi
   parent=$(dirname "$target")
   mkdir -p "$parent" || return 0
   # Serialize seeds of one target: `just check` runs four groups that each
@@ -796,7 +848,7 @@ seed() {
   # is reading it, and re-check the template once the lock is held.
   tlock="$root/t/.lock.$k"
   if ! lock_acquire "$tlock"; then lock_release "$lock"; return 0; fi
-  if [ -L "$tmpl" ] || [ ! -d "$tmpl" ]; then
+  if ! template_usable "$tmpl"; then
     lock_release "$tlock"; lock_release "$lock"; return 0
   fi
   if [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then
@@ -852,7 +904,8 @@ seed() {
 
 # Promote a cold build to the template slot for this key. The copy is cloned
 # and then stripped, so the template never holds path-package units; the live
-# target is untouched. The first promoter wins.
+# target is untouched. The first promoter wins; an existing directory without
+# relocation metadata is not a usable template and is replaced.
 promote() {
   local target="${1:-}" ws k top root lock tmp tmpl prof any_build
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
@@ -864,7 +917,7 @@ promote() {
   root=$(cache_root)
   ensure_root >/dev/null 2>&1 || return 0
   tmpl="$root/t/$k"
-  [ -e "$tmpl" ] || [ -L "$tmpl" ] && return 0
+  if [ -L "$tmpl" ] || template_usable "$tmpl"; then return 0; fi
   any_build=0
   while IFS= read -r prof; do
     [ -n "$prof" ] || continue
@@ -874,7 +927,12 @@ promote() {
   mkdir -p "$root/t" || return 0
   lock="$root/t/.lock.$k"
   lock_acquire "$lock" || return 0
-  if [ -e "$tmpl" ] || [ -L "$tmpl" ]; then lock_release "$lock"; return 0; fi
+  if [ -L "$tmpl" ]; then lock_release "$lock"; return 0; fi
+  if template_usable "$tmpl"; then lock_release "$lock"; return 0; fi
+  if [ -e "$tmpl" ]; then
+    find "$tmpl" -depth -delete 2>/dev/null || true
+    if [ -e "$tmpl" ] || [ -L "$tmpl" ]; then lock_release "$lock"; return 0; fi
+  fi
   tmp="$root/t/.tmp.$k.$$"
   find "$tmp" -depth -delete 2>/dev/null || true
   if ! /bin/cp -cRp "$target" "$tmp"; then

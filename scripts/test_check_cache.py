@@ -384,9 +384,9 @@ class CheckCacheTest(unittest.TestCase):
                     self.key(env=env_extra), base, f"{label} does not change the key"
                 )
 
-        alt_script = self.scratch / "check_cache_v3.sh"
+        alt_script = self.scratch / "check_cache_v4.sh"
         original = SCRIPT.read_text()
-        alt_text = original.replace('SCHEME="v2"', 'SCHEME="v3"', 1)
+        alt_text = original.replace('SCHEME="v3"', 'SCHEME="v4"', 1)
         self.assertNotEqual(alt_text, original, "SCHEME line not found in script")
         alt_script.write_text(alt_text)
         alt_script.chmod(0o755)
@@ -1011,6 +1011,7 @@ class CheckCacheTest(unittest.TestCase):
         real_tmpl = safe / "t" / key
         real_tmpl.mkdir()
         (real_tmpl / "payload.txt").write_text("template\n")
+        (real_tmpl / ".forge-template-src").write_text("/tmp/old-template-target\n")
         sc = self.clone_tree("trust-symmarker")
         sc_target = Path(self.target_dir(cwd=sc, cache=safe))
         sc_target.mkdir(parents=True)
@@ -1398,6 +1399,7 @@ class CheckCacheTest(unittest.TestCase):
         tmpl = cache / "t" / key
         tmpl.mkdir()
         (tmpl / "payload.txt").write_text("template\n")
+        (tmpl / ".forge-template-src").write_text("/tmp/old-template-target\n")
 
         # A regular file at the lock path makes acquisition fail at once.
         b = self.clone_tree("lock-b")
@@ -1618,6 +1620,7 @@ class CheckCacheTest(unittest.TestCase):
         tmpl = cache / "t" / key
         tmpl.mkdir(parents=True)
         (tmpl / "payload.txt").write_text("ok\n")
+        (tmpl / ".forge-template-src").write_text("/tmp/old-template-target\n")
         blocked = tmpl / "blocked"
         blocked.mkdir()
         (blocked / "secret").write_text("s\n")
@@ -1732,6 +1735,7 @@ class CheckCacheTest(unittest.TestCase):
         tmpl = cache / "t" / key
         tmpl.mkdir(parents=True)
         (tmpl / "payload.txt").write_text("template\n")
+        (tmpl / ".forge-template-src").write_text("/tmp/old-template-target\n")
 
         mism = self.clone_tree("guard-mismatch")
         mism_env = self.make_env(cache=cache, extra={"RUSTFLAGS": "-C opt-level=1"})
@@ -2121,6 +2125,140 @@ class CheckCacheTest(unittest.TestCase):
         self.assertEqual(marker(template(cache, shell_key)), "client-tauri-test")
         self.assertIn("workspace=root", (root_td.parent / "meta").read_text())
         self.assertIn("workspace=shell", (shell_td.parent / "meta").read_text())
+
+    def test_26_existing_root_mode_tightened(self) -> None:
+        cache = self.scratch / "legacy-mode-cache"
+        legacy_dirs = [
+            cache,
+            cache / "w",
+            cache / "t",
+            cache / "nm",
+            cache / "results",
+            cache / ".locks",
+        ]
+        cache.mkdir()
+        for path in legacy_dirs[1:]:
+            path.mkdir()
+        for path in legacy_dirs:
+            os.chmod(path, 0o755)
+
+        result = self.invoke("ensure-root", cache=cache)
+        self.assert_ok(result, "ensure-root over a 0755 root")
+        self.assertEqual(result.stdout.strip(), str(cache))
+        for path in legacy_dirs:
+            self.assertEqual(
+                stat.S_IMODE(path.stat().st_mode),
+                0o700,
+                f"{path.relative_to(self.scratch)} mode was not tightened to 0700",
+            )
+        # The tightened tree stays usable and a second ensure-root is a no-op.
+        for path in legacy_dirs:
+            probe = path / "probe"
+            probe.write_text("ok\n")
+            self.assertEqual(probe.read_text(), "ok\n")
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "second ensure-root")
+        for path in legacy_dirs:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+
+        # A failing chmod makes the root unsafe, for the root itself and for
+        # any standard child directory that still exposes group/other bits.
+        shim_dir = self.scratch / "chmod-fail-shim"
+        shim_dir.mkdir()
+        shim = shim_dir / "chmod"
+        shim.write_text("#!/usr/bin/env bash\nexit 1\n")
+        shim.chmod(0o755)
+
+        root_fail = self.scratch / "chmod-root-fail"
+        root_fail.mkdir()
+        os.chmod(root_fail, 0o755)
+        for name in ("w", "t", "nm", "results", ".locks"):
+            (root_fail / name).mkdir()
+            os.chmod(root_fail / name, 0o700)
+        root_env = self.make_env(cache=root_fail)
+        root_env["PATH"] = f"{shim_dir}:{root_env.get('PATH', '')}"
+        failed = self.invoke("ensure-root", cache=root_fail, env=root_env)
+        self.assertNotEqual(
+            failed.returncode, 0, "ensure-root accepted a root it could not tighten"
+        )
+        self.assertIn("unsafe", failed.stderr)
+        shell = self.invoke("shell-env", cwd=self.root, cache=root_fail, env=root_env)
+        self.assert_ok(shell, "shell-env on untightenable root")
+        self.assertEqual(shell.stdout, "", "shell-env used an untightenable root")
+
+        child_fail = self.scratch / "chmod-child-fail"
+        child_fail.mkdir()
+        os.chmod(child_fail, 0o700)
+        for name in ("w", "t", "nm", "results", ".locks"):
+            (child_fail / name).mkdir()
+            os.chmod(child_fail / name, 0o755)
+        child_env = self.make_env(cache=child_fail)
+        child_env["PATH"] = f"{shim_dir}:{child_env.get('PATH', '')}"
+        failed_child = self.invoke("ensure-root", cache=child_fail, env=child_env)
+        self.assertNotEqual(
+            failed_child.returncode,
+            0,
+            "ensure-root accepted a root with an untightenable child",
+        )
+        self.assertIn("unsafe", failed_child.stderr)
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_27_template_without_metadata_not_seeded_and_replaced(self) -> None:
+        cache = self.scratch / "meta-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        key = self.key(cache=cache)
+        tmpl = cache / "t" / key
+        tmpl.mkdir()
+        (tmpl / "payload.txt").write_text("pre-v3-template\n")
+
+        # A template without .forge-template-src is refused: no target or
+        # marker is created and the worktree builds cold.
+        fresh = self.clone_tree("meta-fresh")
+        fresh_target = Path(self.target_dir(cwd=fresh, cache=cache))
+        self.assert_ok(
+            self.invoke("seed", cwd=fresh, cache=cache),
+            "seed from a template missing .forge-template-src",
+        )
+        self.assertFalse(fresh_target.exists(), "seeded a metadata-less template")
+        self.assertFalse(
+            (fresh_target / ".forge-seed-key").exists(),
+            "seed marker created from a metadata-less template",
+        )
+
+        # Promote replaces the metadata-less template with a fresh one that
+        # carries the relocation metadata.
+        built = self.clone_tree("meta-built")
+        built_target = Path(self.target_dir(cwd=built, cache=cache))
+        build_dir = built_target / "debug" / "build" / "payload"
+        build_dir.mkdir(parents=True)
+        (build_dir / "out.txt").write_text("built\n")
+        self.assert_ok(
+            self.invoke("promote", cwd=built, cache=cache),
+            "promote over a metadata-less template",
+        )
+        self.assertTrue(tmpl.is_dir(), "template missing after promote")
+        src = tmpl / ".forge-template-src"
+        self.assertTrue(src.is_file(), "promoted template lacks .forge-template-src")
+        self.assertEqual(src.read_text().strip(), str(built_target))
+        self.assertFalse(
+            (tmpl / "payload.txt").exists(),
+            "metadata-less template contents survived promote",
+        )
+
+        # The replaced template seeds a later worktree.
+        seeded = self.clone_tree("meta-seeded")
+        seeded_target = Path(self.target_dir(cwd=seeded, cache=cache))
+        self.assert_ok(
+            self.invoke("seed", cwd=seeded, cache=cache),
+            "seed from promoted template",
+        )
+        self.assertTrue(
+            (seeded_target / ".forge-seed-key").is_file(),
+            "promoted template did not seed",
+        )
+        self.assertTrue(
+            (seeded_target / "debug" / "build" / "payload" / "out.txt").is_file(),
+            "seeded target missing promoted content",
+        )
 
 
 if __name__ == "__main__":
