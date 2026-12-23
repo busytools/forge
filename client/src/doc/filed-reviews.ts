@@ -43,3 +43,10 @@ export function forgetFiledReview(handoff: string): void {
   filedReviews.delete(handoff);
   rememberForgotten(handoff);
 }
+
+/** Reset the module state (the map and its tombstones): for tests, which
+ *  reuse the same hand-off ids across cases. */
+export function resetFiledReviews(): void {
+  filedReviews.clear();
+  forgotten.clear();
+}

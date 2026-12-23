@@ -125,6 +125,7 @@ import {
   forgetFiledReview,
   noteFiledReview,
 } from './comments';
+import { resetFiledReviews } from './filed-reviews';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
@@ -160,10 +161,10 @@ afterEach(async () => {
   document.body.innerHTML = '';
   pendingAsks = [];
   vi.restoreAllMocks();
-  // The filed-review map is page-wide by design and ask ids are unique in
-  // production; tests reuse these ids, so each case starts from none.
-  forgetFiledReview('h-1');
-  forgetFiledReview('h-2');
+  // The filed-review map and its tombstones are page-wide by design and ask
+  // ids are unique in production; tests reuse these ids, so each case starts
+  // from none.
+  resetFiledReviews();
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
   for (const scopePath of [PATH, HTML_PATH, SVG_PATH]) {
