@@ -410,8 +410,11 @@ export function clearDrafts(scope: string, ids: string[]): void {
 
 /** One draft as the store's own thread shape, anchored to the document.
  *
- *  The hash is the FIRST captured line's, the way a code anchor hashes its
- *  anchored line: that line is what a revision re-finds the thread by. */
+ *  `content_hash` hashes the first captured line - for a fence or table block
+ *  that is the fence opener or table header. The viewer's re-find scoring uses
+ *  the anchored identity line described above (the first content line for a
+ *  fence or table block), while the server's document resolver re-finds by the
+ *  first captured line's hash. */
 export function docThread(draft: DocDraft, path: string): ThreadPayload {
   const html = draft.html;
   const anchor: ThreadPayload['anchor'] =
