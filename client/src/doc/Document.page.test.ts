@@ -7632,6 +7632,17 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  it('attaches no pointer hover listeners for a reviewable markdown document', () => {
+    const added: string[] = [];
+    const originalAdd = window.addEventListener.bind(window);
+    vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, options) => {
+      if (type === 'pointermove') added.push(type);
+      originalAdd(type, listener, options);
+    });
+    drawReviewable();
+    expect(added, 'no HTML/SVG hover listener attaches for markdown').toEqual([]);
+  });
+
   it('marks a block only from real pointer movement and focus, and clears on scroll and pointerleave', () => {
     const para = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', para, { line: 2 })], wide: true });

@@ -608,7 +608,8 @@
   /** Hover provenance: one real pointer movement, a focused marker, or a
    *  hovered card moves the mark; scroll, pointer leave and blur clear it. */
   $effect(() => {
-    if (held.reviewable !== true) return;
+    const host = htmlHost;
+    if (held.reviewable !== true || htmlKind === null || host === null) return;
     let lastPointer: { x: number; y: number } | null = null;
     const clearHover = (): void => {
       if (hoverOrdinal !== null) hoverOrdinal = null;
