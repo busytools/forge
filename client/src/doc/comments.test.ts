@@ -353,7 +353,7 @@ describe('the document comment helpers', () => {
         [anchored],
         rowsOf(c.after, c.kind ?? 'markdown'),
         linesOf(c.after),
-        'markdown',
+        c.kind ?? 'markdown',
       );
       expect(placed[0], c.name).toMatchObject(c.expected);
     }
