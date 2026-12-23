@@ -4137,6 +4137,53 @@ describe("the block's own take", () => {
     expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
   });
 
+  /** **A block submit closes the composer's own panel, not an edit box's.**
+   *  Only the composer that owns the panel may close it; the edit box's
+   *  settings panel stays open with its box. */
+  it('keeps the edit box panel open when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    blockTarget('line two').click();
+    flushSync();
+
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a second note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "submitting the block comment closed the edit box's panel",
+    ).not.toBeNull();
+  });
+
   it('keeps focus off the page body when the panel loses its deep-link box', () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));

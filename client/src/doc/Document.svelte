@@ -2051,8 +2051,9 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
-    // The settings panel went with the box that owned it.
-    dictate.panel = false;
+    // Only the composer's own settings panel went with the box; an edit box's
+    // panel is still its box's.
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
     composerTrigger = null;
     if (hadKeyboard) {
       focusAfterPanel();
@@ -2242,8 +2243,9 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
-    // The settings panel went with the box that owned it.
-    dictate.panel = false;
+    // Only the composer's own settings panel went with the box; an edit box's
+    // panel is still its box's.
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
     if (hadKeyboard) {
       focusAfterPanel();
     }
