@@ -293,12 +293,18 @@
   /** The document's own lines, the numbering a comment anchors by. */
   const lines = $derived(linesOf(text));
 
+  /** The comment targets: rendered blocks for markdown, lines for text. */
+  const rows = $derived(
+    htmlKind !== null ? [] : held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'),
+  );
+
   /**
-   * Every thread where this version lets it draw: a landing the server
-   * re-found draws at its line, one the revision left nowhere draws stale
-   * at its captured line, and only a line the document no longer reaches
-   * has no place at all. HTML and SVG threads are placed by the client
-   * against the rendered DOM, key first then the scored quote.
+   * Every thread where this version lets it draw: the server's landing
+   * places when it has one; otherwise the viewer re-anchors onto the
+   * rendered block by content score, then by the block at the recorded line;
+   * a tie or a past-the-end anchor is outdated. HTML and SVG threads are
+   * placed by the client against the rendered DOM, key first then the scored
+   * quote.
    */
   const placements = $derived.by((): DocThreadPlacement[] => {
     if (htmlKind !== null) {
@@ -310,13 +316,8 @@
         why: spot.why === '' ? null : spot.why,
       }));
     }
-    return placeThreads(held.threads, lines.length);
+    return placeThreads(held.threads, rows, lines);
   });
-
-  /** The comment targets: rendered blocks for markdown, lines for text. */
-  const rows = $derived(
-    htmlKind !== null ? [] : held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'),
-  );
 
   /** The HTML/SVG drafts in this scope, drawn as drafted rail rows. */
   const htmlDrafts = $derived(drafts.filter((draft) => draft.html !== undefined));

@@ -2,13 +2,10 @@
  * The viewer's comment path, pure: where the document's lines are, what a
  * draft carries, and the two spellings the store takes.
  *
- * **A thread is placed by its first captured line's content**, the way a
- * code thread is placed by its anchored line: the server re-anchors each
- * document thread against the document it is read with, and this file
- * turns that landing into where the viewer draws it. A landing that moved
- * draws at its new line; one with no landing draws at its captured line,
- * marked stale; and one whose captured line is past the document has
- * nowhere to draw at all, with the reason said in words.
+ * **The server's landing places a thread when it has one; otherwise the
+ * viewer re-anchors it onto the rendered block by content score, then by
+ * the block at the recorded line.** A tie or a past-the-end anchor is
+ * outdated, with the reason said in words when it has nowhere to draw.
  *
  * **Drafts outlive the viewer.** They are held per scope, module-wide, so
  * a second hand-off that raises another document does not take unsent
@@ -165,20 +162,81 @@ export interface DocThreadPlacement {
   why: string | null;
 }
 
+function normalizedLine(line: string): string {
+  return line.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function tokenCounts(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const token of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+    counts.set(token, (counts.get(token) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function multisetOverlap(a: Map<string, number>, b: Map<string, number>): number {
+  let n = 0;
+  for (const [key, count] of a) n += Math.min(count, b.get(key) ?? 0);
+  return n;
+}
+
+function rowSource(row: DocRow, lines: readonly DocLine[]): string[] {
+  return lines.slice(row.line - 1, row.end).map((held) => held.text);
+}
+
+interface RowScore {
+  exact: number;
+  dice: number;
+}
+
+function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocLine[]): RowScore {
+  const source = rowSource(row, lines);
+  const remaining = new Map<string, number>();
+  for (const line of source.map(normalizedLine)) {
+    if (line !== '') remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  }
+  let exact = 0;
+  for (const line of captured.map(normalizedLine)) {
+    if (line === '') continue;
+    const count = remaining.get(line) ?? 0;
+    if (count > 0) {
+      exact += 1;
+      remaining.set(line, count - 1);
+    }
+  }
+  const a = tokenCounts(captured.join(' '));
+  const b = tokenCounts(source.join(' '));
+  const total =
+    [...a.values()].reduce((s, n) => s + n, 0) + [...b.values()].reduce((s, n) => s + n, 0);
+  const dice = total === 0 ? 0 : Math.round(((2 * multisetOverlap(a, b)) / total) * 1000) / 1000;
+  return { exact, dice };
+}
+
 /**
  * Every thread of the document, where this version lets it draw.
  *
- * **The server's landing decides, never the rendered row.** A `placed`
- * landing draws at the line it names; anything else is stale at its
- * captured line, because a thread the revision could not re-find is still
- * the reader's, and collecting it at the bottom would hide what it was
- * about. Only a captured line the document no longer reaches has nowhere
- * to draw, and that one carries the sentence saying so.
+ * **The server's landing places when it has one; otherwise the viewer
+ * re-anchors onto the rendered block by content score, then by the block at
+ * the recorded line.** A landing in range draws where it says, naming the
+ * line it moved from. A thread the revision left behind draws at the unique
+ * top-scoring row, or the row holding its recorded line when no row
+ * qualifies; a tie, or an anchor past the last line, stays outdated, and
+ * one past the last line with nowhere to draw carries the sentence saying
+ * so.
  */
 export function placeThreads(
   threads: ReviewThreadRecord[],
-  lineCount: number,
+  rows: readonly DocRow[],
+  lines: readonly DocLine[],
 ): DocThreadPlacement[] {
+  const lineCount = lines.length;
+  const pastEnd = (thread: ReviewThreadRecord, captured: number): DocThreadPlacement => ({
+    thread,
+    line: null,
+    movedFrom: null,
+    stale: true,
+    why: `line ${captured} is past this version's ${lineCount} lines`,
+  });
   return threads.map((thread) => {
     const resolution = thread.resolution;
     if (resolution?.state === 'placed' && resolution.line >= 1 && resolution.line <= lineCount) {
@@ -191,16 +249,41 @@ export function placeThreads(
       };
     }
     const captured = thread.anchor.line;
-    if (captured >= 1 && captured <= lineCount) {
-      return { thread, line: captured, movedFrom: null, stale: true, why: null };
+    const scored = rows
+      .map((row) => ({ row, ...scoreRow(row, thread.anchor.context, lines) }))
+      .filter((entry) => entry.exact >= 1 || entry.dice >= 0.5)
+      .sort((a, b) => b.exact - a.exact || b.dice - a.dice || a.row.line - b.row.line);
+    const best = scored[0];
+    if (best !== undefined) {
+      const next = scored[1];
+      const tied = next !== undefined && next.exact === best.exact && next.dice === best.dice;
+      if (!tied) {
+        return {
+          thread,
+          line: best.row.line,
+          movedFrom: best.row.line === captured ? null : captured,
+          stale: false,
+          why: null,
+        };
+      }
+      if (captured >= 1 && captured <= lineCount) {
+        return { thread, line: captured, movedFrom: null, stale: true, why: null };
+      }
+      return pastEnd(thread, captured);
     }
-    return {
-      thread,
-      line: null,
-      movedFrom: null,
-      stale: true,
-      why: `line ${captured} is past this version's ${lineCount} lines`,
-    };
+    if (captured >= 1 && captured <= lineCount) {
+      const row = rows.find((candidate) => captured >= candidate.line && captured <= candidate.end);
+      if (row !== undefined) {
+        return {
+          thread,
+          line: row.line,
+          movedFrom: row.line === captured ? null : captured,
+          stale: false,
+          why: null,
+        };
+      }
+    }
+    return pastEnd(thread, captured);
   });
 }
 

@@ -13,12 +13,14 @@ import {
   placeThreads,
   rowsOf,
   type DocDraft,
+  type DocThreadPlacement,
 } from './comments';
 
 function thread(
   id: string,
   line = 2,
   resolution: ReviewResolutionRecord | null = null,
+  context: string[] = ['^ # hi'],
 ): ReviewThreadRecord {
   return {
     id,
@@ -27,7 +29,7 @@ function thread(
       side: 'new',
       line,
       content_hash: '42',
-      context: ['^ # hi'],
+      context,
       base_ref: 'doc:/proj/docs/plan.md',
     },
     comments: [{ author: { kind: 'user' }, text: 'note', at: 'x', review_id: null }],
@@ -128,51 +130,154 @@ describe('the document comment helpers', () => {
   });
 
   /**
-   * **Where the server's landing puts a thread is where it draws.** A moved
-   * thread draws at its new line with the old one named; a thread the
-   * revision left nowhere draws at its captured line, marked stale; and one
-   * whose captured line is past the document has nowhere to draw at all,
-   * with the reason said in words.
+   * **The viewer re-anchors a thread onto the block its content now lives
+   * in.** An agent's edit to the anchored block should keep the thread on
+   * it rather than age it. The server's landing places first when it is in
+   * range; otherwise the content score picks the unique best row, then the
+   * row containing the recorded line, and only a tie or an anchor past the
+   * last line stays outdated.
    */
-  it('draws a thread where its landing places it, or stale at its captured line', () => {
-    const moved = thread('moved', 2, { state: 'placed', line: 5, moved_from: 2 });
-    const gone = thread('gone', 3, {
-      state: 'outdated',
-      reason: 'gone',
-    });
-    const past = thread('past', 42, {
-      state: 'outdated',
-      reason: 'gone',
-    });
-
-    const placements = placeThreads([moved, gone, past], 10);
-
-    expect(placements[0]).toMatchObject({
-      line: 5,
-      movedFrom: 2,
-      stale: false,
-    });
-    expect(placements[1]).toMatchObject({
-      line: 3,
-      movedFrom: null,
-      stale: true,
-      why: null,
-    });
-    expect(placements[2]).toMatchObject({ line: null, stale: true });
-    expect(placements[2]?.why).toContain('42');
-    expect(placements[2]?.why, 'the sentence names what it is past').toContain('10');
-  });
-
-  /** **A landing the document cannot reach still draws somewhere.** A
-   *  server's placed line outside this version's lines is treated like no
-   *  landing: the captured line holds if it exists, else the bottom. A
-   *  placed line trusted blindly would draw under no row and vanish. */
-  it('does not vanish a landing past the document', () => {
-    const beyond = thread('beyond', 2, { state: 'placed', line: 42, moved_from: null });
-
-    const [placement] = placeThreads([beyond], 10);
-
-    expect(placement).toMatchObject({ line: 2, stale: true, why: null });
+  it('re-anchors markdown and text threads by content score, then position, and leaves ties outdated', () => {
+    type Case = {
+      name: string;
+      document: string;
+      kind?: 'markdown' | 'text';
+      threads: ReviewThreadRecord[];
+      expected: (Pick<DocThreadPlacement, 'line' | 'movedFrom' | 'stale' | 'why'> & {
+        id: string;
+      })[];
+    };
+    const cases: Case[] = [
+      {
+        name: 'server landing in place',
+        document: '# hi\nline two\nline three',
+        threads: [thread('in-place', 1, { state: 'placed', line: 1, moved_from: null }, ['# hi'])],
+        expected: [{ id: 'in-place', line: 1, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'server landing moved',
+        document: '# hi\nline two\nline three',
+        threads: [thread('moved', 3, { state: 'placed', line: 2, moved_from: 3 }, ['line three'])],
+        expected: [{ id: 'moved', line: 2, movedFrom: 3, stale: false, why: null }],
+      },
+      {
+        name: 'server landing past the last line falls to content score',
+        document: '# hi\nline two\nline three',
+        threads: [
+          thread('past-landing', 2, { state: 'placed', line: 42, moved_from: null }, ['line two']),
+        ],
+        expected: [{ id: 'past-landing', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'server landing past the last line falls to position',
+        document: '# hi\nline two\nline three',
+        threads: [
+          thread('past-landing-row', 2, { state: 'placed', line: 42, moved_from: null }, [
+            '^ old line',
+          ]),
+        ],
+        expected: [{ id: 'past-landing-row', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'edited block keeping a captured line',
+        document: '# hi\nline two\nline three\nline four',
+        threads: [
+          thread('edited', 2, { state: 'outdated', reason: 'gone' }, ['line two', 'changed line']),
+        ],
+        expected: [{ id: 'edited', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'normalized match',
+        document: '# hi\n  Line   Two\nline three',
+        threads: [thread('normalized', 2, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'normalized', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'Dice-only match at 0.5',
+        document: '# hi\nalpha gamma',
+        threads: [thread('dice', 1, { state: 'outdated', reason: 'gone' }, ['alpha beta'])],
+        expected: [{ id: 'dice', line: 2, movedFrom: 1, stale: false, why: null }],
+      },
+      {
+        name: 'below threshold falls to the containing row',
+        document: '# hi\nline two\nline three',
+        threads: [thread('below-floor', 2, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [{ id: 'below-floor', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'fully rewritten block placed at the containing row line',
+        document: '# hi\nline two\nline three',
+        threads: [thread('rewritten', 3, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [{ id: 'rewritten', line: 2, movedFrom: 3, stale: false, why: null }],
+      },
+      {
+        name: 'block moved later by content',
+        document: '# hi\nintro paragraph\n\nline two\nline three',
+        threads: [
+          thread('later', 2, { state: 'outdated', reason: 'gone' }, ['line two', 'line three']),
+        ],
+        expected: [{ id: 'later', line: 4, movedFrom: 2, stale: false, why: null }],
+      },
+      {
+        name: 'anchor past the last line whose content moved earlier',
+        document: '# hi\nline two\nline three',
+        threads: [thread('moved-earlier', 42, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'moved-earlier', line: 2, movedFrom: 42, stale: false, why: null }],
+      },
+      {
+        name: 'top tie stays stale at the captured line',
+        document: '# hi\nline two\nline three\n\nline two\nline three',
+        threads: [thread('tied', 2, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'tied', line: 2, movedFrom: null, stale: true, why: null }],
+      },
+      {
+        name: 'tie with anchor past the last line is unplaceable',
+        document: '# hi\nline two\nline three\n\nline two\nline three',
+        threads: [thread('tied-past', 42, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [
+          {
+            id: 'tied-past',
+            line: null,
+            movedFrom: null,
+            stale: true,
+            why: "line 42 is past this version's 6 lines",
+          },
+        ],
+      },
+      {
+        name: 'text line edited placed at its line',
+        kind: 'text',
+        document: 'alpha\nbeta edited\ngamma',
+        threads: [thread('text', 2, { state: 'outdated', reason: 'gone' }, ['beta'])],
+        expected: [{ id: 'text', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'anchor past the last line with no match stays unplaceable',
+        document: '# hi\nline two\nline three',
+        threads: [thread('gone', 42, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [
+          {
+            id: 'gone',
+            line: null,
+            movedFrom: null,
+            stale: true,
+            why: "line 42 is past this version's 3 lines",
+          },
+        ],
+      },
+    ];
+    for (const c of cases) {
+      const lines = linesOf(c.document);
+      const rows = rowsOf(c.document, c.kind ?? 'markdown');
+      const got = placeThreads(c.threads, rows, lines).map((spot) => ({
+        id: spot.thread.id,
+        line: spot.line,
+        movedFrom: spot.movedFrom,
+        stale: spot.stale,
+        why: spot.why,
+      }));
+      expect(got, c.name).toEqual(c.expected);
+    }
   });
 
   it('drafts survive the viewer leaving the document and coming back', () => {

@@ -1032,9 +1032,9 @@ describe('the reviewable document', () => {
     });
     addDraft(docScope(PATH), {
       id: 't-5',
-      line: 5,
+      line: 7,
       text: 'past the document',
-      context: ['line two'],
+      context: ['^ old line'],
     });
     const suppressed = {
       ...placedThread('t-1', 2, { state: 'outdated', reason: 'gone' }, ['line two']),
@@ -1042,13 +1042,13 @@ describe('the reviewable document', () => {
     };
     const drifted = placedThread('d-9', 2, { state: 'outdated', reason: 'gone' }, ['line two']);
     const past = {
-      ...placedThread('t-5', 5, { state: 'outdated', reason: 'gone' }, ['line two']),
+      ...placedThread('t-5', 7, { state: 'outdated', reason: 'gone' }, ['^ old line']),
       comments: [{ author: 'User', text: 'past the document', at: 'x', review_id: null }],
     };
     const page = drawReviewable({
       kind: 'landed',
       document_kind: 'markdown',
-      bytes: enc('# hi\nline two\nline three'),
+      bytes: enc('# hi\nline two\nline three\n\nline two\nline three'),
       reviewable: true,
       content_hash: '42',
       threads: [suppressed, drifted, past],
@@ -1579,16 +1579,21 @@ describe('the reviewable document', () => {
   });
 
   /**
-   * **A thread the revision left nowhere still draws inline, marked.** Its
-   * captured line is the reader's, and collecting it below the document
-   * would hide what it was about; the mark says the content is gone.
+   * **A rewritten block still holds its thread at its recorded position.**
+   * When no rendered row matches the captured lines, the row containing the
+   * recorded line takes the thread, not a stale mark: an edit to the block
+   * keeps the comment on it.
    */
-  it('keeps a thread with no landing inline, marked outdated', () => {
+  it('places a rewritten block at its recorded position', () => {
     revision([placedThread('d9', 2, { state: 'outdated', reason: 'gone' }, ['^ old line'])]);
 
     const note = document.querySelector('.doc-note:not(.doc-quoted)');
     expect(note?.textContent, 'the thread stays where it was written').toContain('from before');
-    expect(note?.textContent, 'marked for what happened to it').toContain('outdated');
+    expect(note?.textContent, 'no longer marked for what happened to it').not.toContain('outdated');
+    expect(
+      blockTarget('line two').nextElementSibling?.classList.contains('doc-note'),
+      'the thread draws under the paragraph row',
+    ).toBe(true);
     expect(document.querySelector('.doc-stale'), 'still not the bottom section').toBeNull();
   });
 
@@ -1715,7 +1720,7 @@ describe('the reviewable document', () => {
     });
     const words = 'a `code` span and **emphasis**\nkept on its own line';
     const before = {
-      ...placedThread('d9', 42, { state: 'outdated', reason: 'gone' }, ['^ old line', 'old three']),
+      ...placedThread('d9', 42, { state: 'outdated', reason: 'gone' }, ['^ old line', 'old words']),
       comments: [{ author: 'User', text: words, at: 'x', review_id: null }],
     };
     const here = {
@@ -1759,13 +1764,13 @@ describe('the reviewable document', () => {
    */
   it('ages a drifted thread in the store while drawing it', () => {
     const drifted = (id: string, status: string, resolution: Record<string, unknown>) => ({
-      ...placedThread(id, 2, resolution, ['^ old line']),
+      ...placedThread(id, 2, resolution, ['line two']),
       status,
     });
     const page = drawReviewable({
       kind: 'landed',
       document_kind: 'markdown',
-      bytes: enc('# hi\nline two\nline three'),
+      bytes: enc('# hi\nline two\nline three\n\nline two\nline three'),
       reviewable: true,
       content_hash: '42',
       threads: [
