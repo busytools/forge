@@ -11328,6 +11328,193 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
+    /// **The end of a take returns the ring to the surface stored during
+    /// it.** A recording owns the layout, so a viewer's resize during the
+    /// take stores the owner's surface without asking the ring; the stop's
+    /// own restore is what puts the window back.
+    #[tokio::test]
+    async fn a_take_end_restores_the_surface_stored_during_the_take() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-take-end-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    match &parsed {
+                        crate::input::HostInput::RecordStart { .. } => {
+                            answers.send_replace(Some(super::RecordingState {
+                                started: true,
+                                seconds: 0,
+                                bytes: 0,
+                                capped: false,
+                                error: None,
+                            }));
+                        }
+                        crate::input::HostInput::RecordStop => {
+                            answers.send_replace(Some(super::RecordingState {
+                                started: false,
+                                seconds: 2,
+                                bytes: 2048,
+                                capped: false,
+                                error: None,
+                            }));
+                        }
+                        _ => {}
+                    }
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed);
+                }
+            })
+        };
+        service.call(&seat, "browser_record_start", json!({})).await.expect("the take starts");
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .insert(7);
+        service.resize(&profile.key, tab, 7, 1600, 1000, 2.0).await;
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (1600, 1000, 2.0),
+            "the take remembers the owner's surface",
+        );
+        assert_eq!(ring.requested().3, 0, "and the take owns the ring until it ends");
+        service.call(&seat, "browser_record_stop", json!({})).await.expect("the take stops");
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        assert_eq!(
+            ring.requested(),
+            (1600, 1000, 2_000, 1),
+            "the ring is asked for the surface stored during the take",
+        );
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize {
+                    tab: resized,
+                    width: 1600,
+                    height: 1000,
+                    scale_milli: 2000,
+                } if *resized == tab
+            )),
+            "and the tab returns to that surface: {seen:?}",
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A take that cannot reach the host still returns the ring to the
+    /// stored surface.** The start lays the tab out before its send fails,
+    /// so the failure clears the take and restores through the same path.
+    #[tokio::test]
+    async fn a_failed_take_start_restores_the_surface_when_the_host_takes_no_input() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-take-send-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        drop(input);
+        drop(lines);
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        let refused = service
+            .call(&seat, "browser_record_start", json!({}))
+            .await
+            .expect_err("the host takes no input");
+        assert!(refused.contains("is not taking a recording"), "{refused}");
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 1),
+            "the stored surface returns to the ring when the start fails",
+        );
+        assert!(
+            profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "no take is left recorded",
+        );
+        profile.state.lock().await.host = None;
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A writer that refuses to start returns both the tab and the ring to
+    /// the stored surface.** The host answered started=false, so the take is
+    /// cleared and the restore runs.
+    #[tokio::test]
+    async fn a_refused_take_start_restores_the_surface_and_tab() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-take-refuse-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
+                        answers.send_replace(Some(super::RecordingState {
+                            started: false,
+                            seconds: 0,
+                            bytes: 0,
+                            capped: false,
+                            error: Some("the writer did not open".to_owned()),
+                        }));
+                    }
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed);
+                }
+            })
+        };
+        let refused = service
+            .call(&seat, "browser_record_start", json!({}))
+            .await
+            .expect_err("the writer refuses the take");
+        assert!(refused.contains("the writer did not open"), "{refused}");
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 1),
+            "the stored surface is asked of the ring after the refusal",
+        );
+        assert!(
+            profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "no take is left recorded",
+        );
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize {
+                    tab: resized,
+                    width: 2000,
+                    height: 1400,
+                    scale_milli: 2000,
+                } if *resized == tab
+            )),
+            "the tab returns to the stored surface: {seen:?}",
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
     /// **A stop refuses by name when there is no take**, and never starts a
     /// browser to look for one.
     #[tokio::test]
