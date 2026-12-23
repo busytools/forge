@@ -2457,7 +2457,7 @@ fn the_hand_off_skills_name_the_required_reason() {
         ("forge-document", "`reason` (required), what the person should do with it"),
     ] {
         let text = body(skill).unwrap_or_else(|| panic!("{skill} ships SKILL.md"));
-        assert!(text.contains(sentence), "{skill} drops its hand-off's required reason: {text}",);
+        assert!(text.contains(sentence), "{skill} drops its hand-off's required reason: {text}");
     }
 }
 
