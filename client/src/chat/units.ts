@@ -1069,17 +1069,19 @@ function isNudgeId(id: string | null): boolean {
 }
 
 /**
- * The longer prefix the handoff procedure's prompt is minted under
- * (`next_handoff_prompt_id` in `crates/forge-sdk/src/request_id.rs`).
+ * The longer prefix the handoff procedure's prompts are minted under
+ * (`next_handoff_prompt_id` in `crates/forge-sdk/src/request_id.rs`): the
+ * judgment prompt and the successor's brief.
  *
  * **Under the machinery's prefix, not outside it.** Every check that tells the
  * machinery's words from the reader's keeps answering the same way; this
- * segment only picks the one prompt that opens the handoff turn, so a client
- * that does not know it still draws the row as the machinery's own.
+ * segment only picks the handoff's procedure prompts out of the machinery's
+ * own, so a client that does not know it still draws them as the machinery's
+ * own.
  */
 const PROCEDURE_ID_PREFIX = 'forge_nudge_handoff_';
 
-/** Whether `id` is the handoff procedure's own prompt. */
+/** Whether `id` is one of the handoff procedure's own prompts. */
 function isProcedureId(id: string | null): boolean {
   return id !== null && id.startsWith(PROCEDURE_ID_PREFIX);
 }
@@ -3878,13 +3880,14 @@ export function fold(
           // typing in the launch terminal, and the view this client replaced
           // filtered the same heads. A decided ignore, not a dropped frame.
           if (isLocalCommand(stripped)) continue;
-          // **The handoff brief opens the successor's turn.** It is the
-          // prompt that carried the two halves the session arrived by, and it
-          // is the transcript's own row for the handoff - the block forge
-          // used to insert above the exchange is gone, so this row is where
-          // the handoff draws. Keyed on the id forge minted, not the text,
-          // because a reader may type the same words and their own prompt
-          // must draw.
+          // **The handoff brief opens the successor's turn.** It is one of
+          // the handoff's two procedure prompts - the judgment prompt opens
+          // the session handing over - and it is the transcript's own row
+          // for the handoff: the block forge used to insert above the
+          // exchange is gone, so this row is where the handoff draws.
+          // Guarded on the `HANDOFF - ` prefix and a forge-minted id rather
+          // than the words alone, because a reader may type the same words
+          // and their own prompt must draw.
           if (stripped.startsWith('HANDOFF - ') && isNudgeId(promptIdOf(frame, block))) {
             pending.push({
               tag: 'procedure',
@@ -4282,8 +4285,15 @@ export function fold(
         // the way the text arm above strips them: one transform per row, or
         // the same words draw two ways depending on which carrier brought
         // them.
-        if (isProcedureId(promptIdOf(frame, block))) {
-          const procedure = stripEscapes(words);
+        // **The successor's brief draws the same by this carrier as by the
+        // text one.** A brief written under the machinery's short prefix
+        // (forge_nudge_<n>, before the brief minted under the procedure's
+        // own) is the handoff procedure printed open, not an ordinary nudge
+        // row. The guard needs the forge-minted id: a reader typing the same
+        // words carries a forge_prompt_ or plain id and stays a user row.
+        const carried = promptIdOf(frame, block);
+        const procedure = stripEscapes(words);
+        if (isProcedureId(carried) || (procedure.startsWith('HANDOFF - ') && isNudgeId(carried))) {
           pending.push({
             tag: 'procedure',
             key: keyOf(at, frame, blockAt),
@@ -4292,11 +4302,11 @@ export function fold(
           });
           continue;
         }
-        if (isNudgeId(promptIdOf(frame, block))) {
+        if (isNudgeId(carried)) {
           pending.push({
             tag: 'nudge',
             key: keyOf(at, frame, blockAt),
-            text: stripEscapes(words),
+            text: procedure,
           });
           continue;
         }

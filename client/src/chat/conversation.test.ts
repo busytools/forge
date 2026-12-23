@@ -764,6 +764,84 @@ function seededStore(data: unknown, state: 'ready' | 'refused' | 'loading' = 're
   });
 }
 
+/** The successor brief frame a swap hands the new chat, stamped at the swap. */
+const handoffBrief = (): unknown => ({
+  type: 'user',
+  uuid: 'forge_nudge_510_05f79150',
+  timestamp: '2026-12-23T05:54:10.079Z',
+  message: {
+    role: 'user',
+    content: [{ type: 'text', text: 'HANDOFF - old -> new\n\nPART 1: GROUND TRUTH' }],
+  },
+});
+
+/** The successor brief as the one turn an evicted-return seed carries. */
+const handoffBriefTurn = (): PageTurn => ({ key: null, messages: [handoffBrief()] });
+
+/**
+ * An evicted return seeded with `turns` and any `tail` frames replayed over
+ * the seed's store, started and shown (the caller hides it if it asks its
+ * pages itself).
+ */
+function evictedReturn(
+  turns: PageTurn[],
+  options: { tail?: SessionUpdate[]; inFlight?: boolean } = {},
+): { server: ReturnType<typeof fakeConnection>; chat: Chat; stop: () => void } {
+  const pushedData = {
+    header: { session_id: 'new-id', seq: 1, turn_in_flight: options.inFlight ?? true },
+    conversation: {
+      turns,
+      cursor: null,
+      compaction_count: 0,
+    },
+  };
+  const store = () => ({
+    snapshot: () => pushedData,
+    dropped: () => 0,
+    updates: () => options.tail ?? [],
+    state: () => ({ kind: 'ready' as const }),
+  });
+  const server = fakeConnection(store);
+  const { chat, stop } = startedChat(server, true);
+  return { server, chat, stop };
+}
+
+/** The two tail variants an evicted-return seed is driven under. */
+const EVICTED_RETURN_VARIANTS: ReadonlyArray<readonly [string, SessionUpdate[], boolean]> = [
+  [
+    'with the result edge replayed',
+    [
+      {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: stamped(endedAs('r-t11'), '2026-12-23T06:15:49.508Z'),
+        },
+      },
+    ],
+    false,
+  ],
+  ['with the brief left running', [], true],
+];
+
+/** The seeded brief after its tail replays: running, or settled by the result. */
+function expectEvictedSeed(chat: Chat, name: string, running: boolean): void {
+  const seeded = get(chat.value).turns[0];
+  if (running) {
+    expect(seeded?.running, `${name}: the seed is still running`).toBe(true);
+    expect(
+      seeded?.messages.some((message) => (message as { type?: string }).type === 'result'),
+      `${name}: the running seed carries no result frame`,
+    ).toBe(false);
+  } else {
+    expect(seeded?.messages, `${name}: the seed carries the replayed result`).toHaveLength(2);
+    expect(
+      seeded?.messages.filter((message) => (message as { type?: string }).type === 'result'),
+      `${name}: one result frame`,
+    ).toHaveLength(1);
+    expect(seeded?.running, `${name}: the settled seed is not running`).not.toBe(true);
+  }
+}
+
 /** The core's own turn for words nobody typed, carrying the prompt's id. */
 const forgedUnder = (text: string, id: string): unknown => ({
   type: 'user',
@@ -9075,6 +9153,611 @@ describe('the conversation the chat draws', () => {
       'and the row it was writing is still the live one',
     ).toBe(true);
     expect(get(chat.value).turns[0]?.key, 'and the older page still landed above').toBe('t0');
+  });
+
+  it('an older page lands below a held turn older than it', () => {
+    const { server, chat, stop } = startedChat();
+    // Hidden so the first landing's fresh-fill ask does not spend the slot the
+    // test drives itself.
+    chat.leaving();
+    server.send(
+      page(
+        [
+          {
+            key: null,
+            messages: [
+              {
+                type: 'user',
+                uuid: 'forge_nudge_510_05f79150',
+                timestamp: '2026-12-23T05:54:10.079Z',
+                message: {
+                  role: 'user',
+                  content: [{ type: 'text', text: 'HANDOFF - old -> new' }],
+                },
+              },
+            ],
+          },
+        ],
+        'c1',
+      ),
+    );
+    expect(chat.refresh()).toBe(true);
+    server.send(page([rowAt('piece', 'the newest piece', '2026-12-23T06:18:00.000Z')], 'c2'));
+    expect(chat.older()).toBe(true);
+    server.send(
+      page(
+        [
+          rowAt('t11', 't11', '2026-12-23T06:15:39.057Z'),
+          rowAt('t10', 't10', '2026-12-23T06:15:49.508Z'),
+        ],
+        'c1',
+      ),
+    );
+
+    expect(get(chat.value).turns.map((turn) => turn.key)).toEqual([
+      'turn-forge_nudge_510_05f79150',
+      't11',
+      't10',
+      'piece',
+    ]);
+    stop();
+  });
+
+  it('an ordinary older page still prepends above newer held turns', () => {
+    const { server, chat, stop } = startedChat();
+    // Hidden so the first landing's fresh-fill ask does not spend the slot the
+    // test drives itself.
+    chat.leaving();
+    server.send(page([rowAt('t15', 'newer', '2026-12-23T06:15:00.000Z')], 'c2'));
+    expect(chat.older()).toBe(true);
+    server.send(page([rowAt('t05', 'older', '2026-12-23T06:05:00.000Z')], 'c1'));
+
+    expect(get(chat.value).turns.map((turn) => turn.key)).toEqual(['t05', 't15']);
+    stop();
+  });
+
+  it('an unstamped held turn keeps its place under an older page', () => {
+    const { server, chat, stop } = startedChat();
+    // Hidden so the first landing's fresh-fill ask does not spend the slot the
+    // test drives itself.
+    chat.leaving();
+    server.send(page([turn('plain', 'no stamp')], 'c2'));
+    expect(chat.older()).toBe(true);
+    server.send(page([rowAt('older', 'older', '2026-12-23T06:05:00.000Z')], 'c1'));
+
+    expect(get(chat.value).turns.map((turn) => turn.key)).toEqual(['older', 'plain']);
+    stop();
+  });
+
+  it('an unstamped held turn before an old stamped turn keeps the held order', () => {
+    const cases: ReadonlyArray<readonly [string, PageTurn[], string[]]> = [
+      [
+        'an unstamped held turn before an old stamped one blocks the lift',
+        [turn('u', 'unstamped held'), rowAt('t', 'old held', '2026-12-23T05:54:10.079Z')],
+        ['p', 'u', 't'],
+      ],
+      [
+        'an unstamped held turn after an old stamped one stays behind it',
+        [rowAt('t', 'old held', '2026-12-23T05:54:10.079Z'), turn('u', 'unstamped held')],
+        ['t', 'p', 'u'],
+      ],
+    ];
+
+    for (const [name, held, order] of cases) {
+      const { server, chat, stop } = startedChat();
+      // Hidden so the first landing's fresh-fill ask does not spend the slot
+      // the test drives itself.
+      chat.leaving();
+      server.send(page(held, 'c2'));
+      expect(chat.older(), `${name}: precondition: the older page is asked`).toBe(true);
+      server.send(page([rowAt('p', 'older page', '2026-12-23T06:15:00.000Z')], 'c1'));
+
+      expect(
+        get(chat.value).turns.map((row) => row.key),
+        `${name}: the held order is kept around the older page`,
+      ).toEqual(order);
+      stop();
+    }
+  });
+
+  it('an unstamped held turn before a running brief keeps the held order on an older landing', () => {
+    const noticeFrame = {
+      type: 'system',
+      subtype: 'forge_notice',
+      severity: 'info',
+      text: 'notice',
+    };
+    const { server, chat, stop } = evictedReturn([
+      { key: null, messages: [noticeFrame] },
+      handoffBriefTurn(),
+    ]);
+    // Hidden so the seed's landing arms no walk and every ask is the test's own.
+    chat.leaving();
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('n1', 'n1')], 'c2'));
+    expect(chat.older(), 'the older page is asked').toBe(true);
+    server.send(page([rowAt('p10', 'p10', '2026-12-23T06:10:00.000Z')], 'c1'));
+
+    const turns = get(chat.value).turns;
+    expect(turns[0]?.key, 'the older page lands first').toBe('p10');
+    expect(
+      turns.map((row) => row.key).at(-1),
+      'the brief stays last rather than lifting over the page',
+    ).toBe('turn-forge_nudge_510_05f79150');
+    expect(
+      turns.some((row) => row.key === 'n1'),
+      'the unstamped newest-page row stays in held order',
+    ).toBe(true);
+    expect(turns.at(-1)?.running, 'the brief is not lifted and keeps its running mark').toBe(true);
+    stop();
+  });
+
+  it('lifts a held turn ahead only when its opening precedes the page oldest row', () => {
+    const cases: ReadonlyArray<readonly [string, PageTurn, PageTurn[], string[]]> = [
+      [
+        'the page oldest row bounds the split, not its newest',
+        rowAt('h', 'held at 06:10', '2026-12-23T06:10:00.000Z'),
+        [
+          rowAt('p05', 'p05', '2026-12-23T06:05:00.000Z'),
+          rowAt('p15', 'p15', '2026-12-23T06:15:00.000Z'),
+        ],
+        ['p05', 'p15', 'h'],
+      ],
+      [
+        'an opening equal to the page oldest row stays below the page',
+        rowAt('h', 'held at 06:05', '2026-12-23T06:05:00.000Z'),
+        [rowAt('p05', 'p05', '2026-12-23T06:05:00.000Z')],
+        ['p05', 'h'],
+      ],
+      [
+        'an unstamped page row is skipped when the page oldest is read',
+        rowAt('h', 'held at 06:04', '2026-12-23T06:04:00.000Z'),
+        [turn('pu', 'unstamped page row'), rowAt('p05', 'p05', '2026-12-23T06:05:00.000Z')],
+        ['h', 'pu', 'p05'],
+      ],
+      [
+        'a page with no stamp keeps the held turn below it',
+        rowAt('h', 'held at 05:54', '2026-12-23T05:54:10.079Z'),
+        [turn('p', 'no stamp')],
+        ['p', 'h'],
+      ],
+    ];
+
+    for (const [name, held, older, order] of cases) {
+      const { server, chat, stop } = startedChat();
+      // Hidden so the first landing's fresh-fill ask does not spend the slot
+      // the test drives itself.
+      chat.leaving();
+      server.send(page([held], 'c2'));
+      expect(chat.older(), `${name}: precondition: the older page is asked`).toBe(true);
+      server.send(page(older, 'c1'));
+
+      expect(
+        get(chat.value).turns.map((row) => row.key),
+        `${name}: the rows in order`,
+      ).toEqual(order);
+      stop();
+    }
+  });
+
+  it('an in-play held turn lifts only when a stamp opens before the page oldest row', () => {
+    const cases: ReadonlyArray<readonly [string, PageTurn]> = [
+      ['an unstamped running turn stays below the page', turn('r', 'running')],
+      [
+        'a running turn stamped equal to the page oldest stays below it',
+        rowAt('r', 'running', '2026-12-23T06:05:00.000Z'),
+      ],
+    ];
+
+    for (const [name, held] of cases) {
+      const { server, chat, stop } = evictedReturn([held]);
+      expect(server.more(), `${name}: the seed asks the newest page`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      ]);
+      expect(get(chat.value).turns[0]?.running, `${name}: the seeded turn is running`).toBe(true);
+      server.send(page([], '1'));
+      expect(server.more(), `${name}: the empty tail adopts its floor and reads below it`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+      server.send(page([rowAt('p', 'p', '2026-12-23T06:05:00.000Z')], null));
+
+      const turns = get(chat.value).turns;
+      expect(
+        turns.map((row) => row.key),
+        `${name}: the page stays above the turn`,
+      ).toEqual(['p', 'r']);
+      expect(turns.find((row) => row.key === 'r')?.running, `${name}: the running mark stays`).toBe(
+        true,
+      );
+      stop();
+    }
+  });
+
+  it("reads a running turn's opening from its oldest stamp on an older landing", () => {
+    const later = {
+      type: 'assistant',
+      uuid: 'a-later',
+      timestamp: '2026-12-23T06:15:00.000Z',
+      message: {
+        id: 'm-later',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'still working' }],
+      },
+    };
+    const { server, chat, stop } = evictedReturn([
+      { key: null, messages: [handoffBrief(), later] },
+    ]);
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    expect(get(chat.value).turns[0]?.running, 'the seeded turn is running').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'the empty tail adopts its floor and reads below it').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([rowAt('p10', 'p10', '2026-12-23T06:10:00.000Z')], null));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the oldest stamp lifts the turn above the page',
+    ).toEqual(['turn-forge_nudge_510_05f79150', 'p10']);
+    stop();
+  });
+
+  it('reads a held turn opening from its oldest stamp, not its first message', () => {
+    const { server, chat, stop } = startedChat();
+    chat.leaving();
+    server.send(
+      page(
+        [
+          {
+            key: 'h',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-h',
+                message: { role: 'user', content: [{ type: 'text', text: 'held' }] },
+              },
+              stamped(endedAs('r-h'), '2026-12-23T05:54:10.079Z'),
+            ],
+          },
+        ],
+        'c2',
+      ),
+    );
+    expect(chat.older(), 'precondition: the older page is asked').toBe(true);
+    server.send(page([rowAt('p05', 'p05', '2026-12-23T06:05:00.000Z')], 'c1'));
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the result stamp opens the turn and lifts it above the page',
+    ).toEqual(['h', 'p05']);
+    stop();
+  });
+
+  it('lifts a live frame-built turn ahead and clears its live mark', () => {
+    const { server, chat, stop } = startedChat();
+    // Hidden so the first landing's fresh-fill ask does not spend the slot the
+    // test drives itself.
+    chat.leaving();
+    server.send(page([rowAt('p05', 'p05', '2026-12-23T05:50:00.000Z')], 'c1'));
+    server.update({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'user',
+          uuid: 'u-live',
+          timestamp: '2026-12-23T05:54:10.079Z',
+          message: { role: 'user', content: [{ type: 'text', text: 'live words' }] },
+        },
+      },
+    });
+    // A lifted turn is always followed by drawn rows, so `answered()` already
+    // clears `running` on it; the `live` mark is what pins the clearing.
+    expect(chat.older(), 'precondition: the older page is asked').toBe(true);
+    expect(server.more().at(-1), 'precondition: the older ask names the page cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c1',
+      turns: MORE_TURNS,
+    });
+    server.send(page([rowAt('p10', 'p10', '2026-12-23T06:10:00.000Z')], null));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the live turn lifts ahead of the walked page',
+    ).toEqual(['p05', 'live:u-live', 'p10']);
+    const lifted = turns.find((row) => row.key === 'live:u-live');
+    expect(lifted?.live, 'the lifted live turn is not live').not.toBe(true);
+    expect(lifted?.running, 'and not running').not.toBe(true);
+    stop();
+  });
+
+  it('the evicted return keeps the handoff brief first above the pages', () => {
+    const olderPages: ReadonlyArray<readonly [string | null, PageTurn]> = [
+      ['c10', rowAt('t11', 't11', '2026-12-23T06:15:39.057Z')],
+      ['c9', rowAt('t10', 't10', '2026-12-23T06:14:29.323Z')],
+      ['c8', rowAt('t9', 't9', '2026-12-23T06:12:41.628Z')],
+      ['c7', rowAt('t8', 't8', '2026-12-23T06:10:47.534Z')],
+      ['c6', rowAt('t7', 't7', '2026-12-23T06:09:58.012Z')],
+      [null, rowAt('t6', 't6', '2026-12-23T06:05:12.363Z')],
+    ];
+
+    for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      // Hidden so the newest landing arms no walk of its own over the seeded
+      // turn and the test drives every older ask.
+      chat.leaving();
+      expect(server.more(), `${name}: the seed's one ask`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      ]);
+      expectEvictedSeed(chat, name, running);
+      server.send(page([rowAt('piece', 'the newest piece', '2026-12-23T06:18:00.000Z')], 'c11b'));
+      for (const [cursor, row] of olderPages) {
+        expect(chat.older(), `${name}: asks the page below`).toBe(true);
+        server.send(page([row], cursor));
+      }
+
+      const turns = get(chat.value).turns;
+      expect(
+        turns.map((turn) => turn.key),
+        `${name}: the brief stays first above the pages`,
+      ).toEqual(['turn-forge_nudge_510_05f79150', 't6', 't7', 't8', 't9', 't10', 't11', 'piece']);
+      const units = fold(turns[0]?.messages ?? [], null, false, true);
+      const rows = units.flatMap((unit) => (unit.kind === 'leaves' ? unit.rows : []));
+      const procedures = rows.filter((row) => row.tag === 'procedure');
+      expect(procedures, `${name}: the first turn folds to one procedure row`).toHaveLength(1);
+      expect(procedures[0]?.text, `${name}: carrying the brief`).toMatch(/^HANDOFF - /);
+      expect(procedures[0]?.open, `${name}: open`).toBe(true);
+      stop();
+    }
+  });
+
+  it('the evicted return clears an empty newest tail onto the floor and keeps the brief first', () => {
+    for (const [name, tail, running] of EVICTED_RETURN_VARIANTS) {
+      const { server, chat, stop } = evictedReturn([handoffBriefTurn()], { tail });
+      expect(server.more(), `${name}: the seed's newest ask`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      ]);
+      expectEvictedSeed(chat, name, running);
+      server.send(page([], '1'));
+      expect(server.more(), `${name}: the empty tail adopts its floor and reads below it`).toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+      server.send(
+        page(
+          [
+            rowAt('t6', 't6', '2026-12-23T06:05:12.363Z'),
+            rowAt('t10', 't10', '2026-12-23T06:14:29.323Z'),
+            rowAt('t11', 't11', '2026-12-23T06:15:39.057Z'),
+          ],
+          null,
+        ),
+      );
+
+      const turns = get(chat.value).turns;
+      expect(
+        turns.map((turn) => turn.key),
+        `${name}: the brief stays first above the below-floor page`,
+      ).toEqual(['turn-forge_nudge_510_05f79150', 't6', 't10', 't11']);
+      expect(turns[0]?.running, `${name}: the lifted seed is settled`).not.toBe(true);
+      expect(turns[0]?.live, `${name}: and not live`).not.toBe(true);
+      stop();
+    }
+  });
+
+  it('a late older answer keeps a stale held brief first ahead of its page', () => {
+    const briefTurn: PageTurn = {
+      key: null,
+      messages: [handoffBrief(), stamped(endedAs('r-t11'), '2026-12-23T06:15:49.508Z')],
+    };
+    const { server, chat, stop } = crossingBase(
+      [briefTurn],
+      'c1',
+      'older',
+      [rowAt('n1', 'newer', '2026-12-23T06:20:00.000Z')],
+      'c2',
+    );
+    expect(get(chat.value).cursor, 'precondition: the catch-up moved the held cursor').toBe('c2');
+
+    server.send(
+      page(
+        [
+          rowAt('t11', 't11', '2026-12-23T06:15:39.057Z'),
+          rowAt('t10', 't10', '2026-12-23T06:14:29.323Z'),
+        ],
+        'cx',
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the stale held brief stays first, once, above the late older page',
+    ).toEqual(['turn-forge_nudge_510_05f79150', 't11', 't10', 'n1']);
+    stop();
+  });
+
+  it('lifts the ahead turns on a walk landing when they are not in walkBelow', () => {
+    const tailRow = rowAt('tail', 'tail', '2026-12-23T06:30:00.000Z');
+    // Shown, so the newest page that does not reach the held turns arms the
+    // walk over the settled tail while the running brief stays in play.
+    const { server, chat, stop } = evictedReturn([tailRow, handoffBriefTurn()]);
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    const seeded = get(chat.value).turns;
+    expect(seeded[0]?.running, 'the settled tail is not running').not.toBe(true);
+    expect(seeded[1]?.running, 'the brief is the running seed').toBe(true);
+    // A newest landing opens no ahead lift; the walk arms below it, and the
+    // walked page's 06:35 oldest stamp follows tail's 06:30, n1's 05:00 and
+    // the brief's 05:54, so the leading run keeps tail, n1 and the brief.
+    server.send(page([rowAt('n1', 'n1', '2026-12-23T05:00:00.000Z')], 'c2'));
+    expect(server.more().at(-1), 'the newest page arms the walk below it').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c2',
+      turns: MORE_TURNS,
+    });
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the held turns keep their order under the newest page',
+    ).toEqual(['tail', 'n1', 'turn-forge_nudge_510_05f79150']);
+    expect(
+      get(chat.value).turns[2]?.running,
+      'the brief is still running after the newest page',
+    ).toBe(true);
+    server.send(page([rowAt('p35', 'p35', '2026-12-23T06:35:00.000Z')], 'c1'));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the lifted turns stand ahead of the walked page',
+    ).toEqual(['tail', 'n1', 'turn-forge_nudge_510_05f79150', 'p35']);
+    expect(
+      turns.find((row) => row.key === 'turn-forge_nudge_510_05f79150')?.running,
+      'the lifted brief is settled',
+    ).not.toBe(true);
+    expect(
+      turns.find((row) => row.key === 'turn-forge_nudge_510_05f79150')?.live,
+      'and not live',
+    ).not.toBe(true);
+    stop();
+
+    // Settled seed: the newest page leaves both settled turns above it and
+    // arms the walk below the carriable tail.
+    const settled = evictedReturn(
+      [handoffBriefTurn(), rowAt('tail', 'tail', '2026-12-23T06:40:00.000Z')],
+      { inFlight: false },
+    );
+    expect(settled.server.more(), 'the settled seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    settled.server.send(page([turn('n1', 'n1')], 'c-newest'));
+    expect(settled.server.more().at(-1), 'the settled newest page arms the walk below it').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c-newest',
+      turns: MORE_TURNS,
+    });
+    settled.server.send(page([rowAt('p20', 'p20', '2026-12-23T06:20:00.000Z')], 'c-walk'));
+
+    const settledTurns = get(settled.chat.value).turns;
+    expect(
+      settledTurns.map((row) => row.key),
+      'the lifted brief stands ahead of the walkBelow tail and the walked page',
+    ).toEqual(['turn-forge_nudge_510_05f79150', 'tail', 'p20', 'n1']);
+    settled.stop();
+
+    // A stale held brief that the newest page does not reach stays first once
+    // above the walked page.
+    const stale = evictedReturn(
+      [
+        {
+          key: null,
+          messages: [handoffBrief(), stamped(endedAs('r-t11'), '2026-12-23T06:15:49.508Z')],
+        },
+      ],
+      { inFlight: false },
+    );
+    // Shown, so the newest page that does not reach the brief arms the walk.
+    expect(stale.server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stale.server.send(page([rowAt('n1', 'a newer turn', '2026-12-23T06:20:00.000Z')], 'c-newest'));
+    expect(stale.server.more().at(-1), 'the newest page arms the walk below it').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c-newest',
+      turns: MORE_TURNS,
+    });
+    stale.server.send(
+      page(
+        [
+          rowAt('w10', 'walked ten', '2026-12-23T06:15:00.000Z'),
+          rowAt('w05', 'walked five', '2026-12-23T06:10:00.000Z'),
+        ],
+        'c-walk',
+      ),
+    );
+
+    const staleTurns = get(stale.chat.value).turns;
+    expect(
+      staleTurns.map((turn) => turn.key),
+      'the stale brief stays first, once, above the walked page',
+    ).toEqual(['turn-forge_nudge_510_05f79150', 'w10', 'w05', 'n1']);
+    stale.stop();
+  });
+
+  it('keeps a settled ahead turn before a lifted in-play one in held order', () => {
+    const turned = rowAt('a', 'a', '2026-12-23T05:50:00.000Z');
+    const { server, chat, stop } = evictedReturn([turned, handoffBriefTurn()]);
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the seed carries the settled turn before the running brief',
+    ).toEqual(['a', 'turn-forge_nudge_510_05f79150']);
+    expect(get(chat.value).turns[1]?.running, 'the brief is the running seed').toBe(true);
+    server.send(page([], '1'));
+    expect(server.more(), 'the empty tail adopts its floor and reads below it').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([rowAt('p05', 'p05', '2026-12-23T06:05:00.000Z')], null));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'both turns lift ahead in the order they were held',
+    ).toEqual(['a', 'turn-forge_nudge_510_05f79150', 'p05']);
+    expect(
+      turns.find((row) => row.key === 'turn-forge_nudge_510_05f79150')?.running,
+      'the lifted brief is settled',
+    ).not.toBe(true);
+    stop();
+  });
+
+  it('keeps a lifted turn ahead on a superseded crossing answer during a walk', () => {
+    // Shown, so the newest page arms the walk and its own step goes out.
+    const { server, chat, stop } = evictedReturn(
+      [rowAt('tail', 'tail', '2026-12-23T06:30:00.000Z')],
+      { inFlight: false },
+    );
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('n1', 'n1')], 'c2'));
+    expect(server.more().at(-1), 'the newest page arms the walk below it').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c2',
+      turns: MORE_TURNS,
+    });
+    // A pushed record moves the cursor and supersedes the walk's ask.
+    server.send(catchUp([rowAt('n2', 'n2', '2026-12-23T06:40:00.000Z')], 'c2b'));
+    expect(server.more().at(-1), 'the pushed record steps the walk from its cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c2b',
+      turns: MORE_TURNS,
+    });
+    // The superseded walk answer lands off-cursor with a row newer than tail.
+    server.send(page([rowAt('p35', 'p35', '2026-12-23T06:35:00.000Z')], 'c1'));
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the lifted turn stands first above the crossing page',
+    ).toEqual(['tail', 'n1', 'p35', 'n2']);
+    stop();
   });
 
   it('keeps a live turn a newest page was serialized without', () => {

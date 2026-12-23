@@ -2929,6 +2929,32 @@ mod tests {
         assert_eq!(user_prompt_count(&messages), 2, "only the two real prompts are turns");
     }
 
+    /// **The procedure prefix stays under the machinery's.** A row minted
+    /// under `forge_nudge_handoff_` is still forge's own prompt: the filter
+    /// reads the inner `forge_nudge_` prefix, so the extra segment cannot let
+    /// it slip past the filter.
+    #[test]
+    fn the_brief_procedure_prompt_is_still_the_machinerys() {
+        let forged = |text: &str, id: &str| {
+            let mut frame = user(text);
+            if let Message::User { uuid, .. } = &mut frame {
+                *uuid = Some(id.to_owned());
+            }
+            frame
+        };
+        assert!(
+            is_machine_prompt(&forged(
+                "the successor's first turn",
+                "forge_nudge_handoff_7_1a2b3c4d",
+            )),
+            "the prefix alone classifies a row whose text matches no machine opening",
+        );
+        assert!(
+            crate::conversation_turns::forge_minted(Some("forge_nudge_handoff_7_1a2b3c4d")),
+            "a view reads the procedure prefix as forge-minted",
+        );
+    }
+
     /// The CLI's own user rows are not prompts, and they are not turns a
     /// successor is measured by either.
     #[test]

@@ -4102,6 +4102,97 @@ describe('one turn folded into the units a view draws', () => {
     expect(proceduresOf(before[0])[0]?.open, 'the judgment prompt stays folded').not.toBe(true);
   });
 
+  it('draws the handoff brief by the queued carrier as it does by the text one', () => {
+    // **Both carriers draw the brief as the handoff procedure.** A brief the
+    // CLI recorded as a queued attachment while a turn ran (or one written
+    // under the machinery's short prefix before the procedure's own) is the
+    // same opening row as the live text frame: the procedure, printed open.
+    // The reader guard holds on both - a prompt the reader typed carries a
+    // forge_prompt_ or plain id and stays their own row (the text side of the
+    // guard is pinned in the seam test below). The ordinary nudge's queued
+    // carrier is pinned in the seam test above.
+    const brief = 'HANDOFF - old -> new\n\nPART 1: GROUND TRUTH\nseat: x';
+    const judgment = 'A handoff is starting for this session: run the handoff skill.';
+
+    const queued = (prompt: string, sourceUuid: string): Unit[] =>
+      fold([
+        heard(
+          [{ type: 'queued_command', commandMode: 'prompt', prompt, source_uuid: sourceUuid }],
+          {
+            uuid: 'c9351772-2ce7-4c28-88e1-6fcad33c0905',
+          },
+        ),
+      ]);
+
+    const current = queued(brief, 'forge_nudge_handoff_4_1a2b3c4d');
+    expect(kinds(current), "the queued brief is work, not the reader's own turn").toEqual([
+      'leaves',
+    ]);
+    expect(
+      proceduresOf(current[0]).map((row) => row.text),
+      'and draws as the handoff procedure',
+    ).toEqual([brief]);
+    expect(
+      proceduresOf(current[0]).map((row) => row.open),
+      'the current-id queued brief prints open',
+    ).toEqual([true]);
+    expect(
+      nudgesOf(current[0]),
+      'the current-id queued brief never draws an ordinary nudge row',
+    ).toEqual([]);
+
+    const legacy = queued(brief, 'forge_nudge_510_05f79150');
+    expect(kinds(legacy), 'the legacy id brief is work too').toEqual(['leaves']);
+    expect(
+      proceduresOf(legacy[0]).map((row) => row.text),
+      'and draws the whole brief as the procedure',
+    ).toEqual([brief]);
+    expect(
+      proceduresOf(legacy[0]).map((row) => row.open),
+      'the legacy-id queued brief prints open',
+    ).toEqual([true]);
+    expect(
+      nudgesOf(legacy[0]),
+      'the legacy-id queued brief never draws an ordinary nudge row',
+    ).toEqual([]);
+
+    const live = fold([heard([text(brief)], { uuid: 'forge_nudge_handoff_4_1a2b3c4d' })]);
+    expect(
+      proceduresOf(live[0]).map((row) => row.open),
+      'the text carrier opens the same brief',
+    ).toEqual([true]);
+
+    const typed = queued(brief, 'forge_prompt_13_99aa88bb');
+    expect(kinds(typed), "a reader's queued prompt keeps their own row").toEqual(['user']);
+    expect(proceduresOf(typed[0]), 'and draws no procedure').toEqual([]);
+
+    const folded = queued(judgment, 'forge_nudge_handoff_7_feedface');
+    expect(
+      proceduresOf(folded[0]).map((row) => row.text),
+      'the queued judgment prompt is the procedure',
+    ).toEqual([judgment]);
+    expect(proceduresOf(folded[0])[0]?.open, 'and stays folded').not.toBe(true);
+
+    // **The queued arm classifies on the stripped words.** A producer that
+    // stamps a sequence onto the brief's words must still draw the procedure,
+    // open, under no nudge row - the transform runs before the classifier,
+    // not only on the text it draws.
+    const escaped = queued(
+      '\u{1b}[2KHANDOFF - old -> new\n\nPART 1: GROUND TRUTH\nseat: x',
+      'forge_nudge_510_05f79150',
+    );
+    expect(kinds(escaped), 'the escaped queued brief is work').toEqual(['leaves']);
+    expect(
+      proceduresOf(escaped[0]).map((row) => row.text),
+      'the queued arm draws the stripped brief as the procedure',
+    ).toEqual([brief]);
+    expect(
+      proceduresOf(escaped[0]).map((row) => row.open),
+      'and prints it open',
+    ).toEqual([true]);
+    expect(nudgesOf(escaped[0]), 'with no nudge row').toEqual([]);
+  });
+
   it('draws no line for a task the wire did not say outlives its turn', () => {
     // A foreground call's own result is already on the row, and a dispatched
     // agent's report is the row's own body: the harness's summary under either

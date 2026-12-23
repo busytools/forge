@@ -47,9 +47,10 @@ pub fn next_forged_prompt_id() -> String {
     mint("forge_nudge")
 }
 
-/// Generate a prompt id for the handoff's procedure turn: the judgment prompt
+/// Generate a prompt id for a handoff's procedure prompts: the judgment prompt
 /// forge itself writes, which asks the handing-over session to run the handoff
-/// skill.
+/// skill, and the successor brief forge writes as the new session's first
+/// turn.
 ///
 /// **The extra segment sits under the machinery's prefix on purpose.** Every
 /// row that reads `forge_nudge_` to tell the machinery's words from the
