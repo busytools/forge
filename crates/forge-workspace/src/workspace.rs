@@ -512,7 +512,8 @@ holds; a row whose holding thread is gone - failed or despawned; a sleeping thre
 nudged at its next start and is not gone - or an ask on an unowned row - a row with no \
 owner, never a row that was never minted, which `tasks__wait` refuses until taken - is \
 taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
-it; an ask you need answered now is minted with `tasks__wait` first: on a row you hold \
+it; an ask you need answered now - the answer changes what this turn does and nothing \
+else can run - is minted with `tasks__wait` first: on a row you hold \
 you ask it directly at once with `AskUserQuestion` and record its answer on the row \
 with `tasks__answer`, while on a thread's row you mint it and tell the holding thread \
 to ask, and that thread asks directly at once, records the answer on the row itself \
@@ -25951,9 +25952,10 @@ mod thread_respawn_tests {
         );
         assert!(
             ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
-                "an ask you need answered now is minted with `tasks__wait` first: on a row you \
-                 hold you ask it directly at once with `AskUserQuestion` and record its answer \
-                 on the row with `tasks__answer`, while on a thread's row you mint it and tell \
+                "an ask you need answered now - the answer changes what this turn does and \
+                 nothing else can run - is minted with `tasks__wait` first: on a row you hold \
+                 you ask it directly at once with `AskUserQuestion` and record its answer on \
+                 the row with `tasks__answer`, while on a thread's row you mint it and tell \
                  the holding thread to ask, and that thread asks directly at once, records the \
                  answer on the row itself with `tasks__answer`, and messages you the outcome \
                  with `agents__send_message`"

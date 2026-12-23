@@ -502,7 +502,8 @@ brainstorm the thread owns - are asked directly in its own chat with `AskUserQue
 not raised as board rows; the orchestrator mints every other ask on the person with \
 `tasks__wait` on the row that holds it, a thread's own row included, with its waiting \
 period: its `due` (24h escalate by default), which stays on the wait when parked. A \
-needed-now ask is minted first, then asked directly at once by the seat holding the row: \
+needed-now ask - its answer changes what this turn does and nothing else can run - is \
+minted first, then asked directly at once by the seat holding the row: \
 the orchestrator on its row uses `AskUserQuestion` and records the answer on the ask's \
 board row (`tasks__answer`); on a thread's row the orchestrator tells the holding thread \
 to ask, and the thread asks directly, records the answer itself with `tasks__answer`, \
@@ -5358,7 +5359,8 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "A needed-now ask is minted first, then asked directly at once by the seat \
+                "A needed-now ask - its answer changes what this turn does and nothing else can \
+                 run - is minted first, then asked directly at once by the seat \
                  holding the row: the orchestrator on its row uses `AskUserQuestion` and records \
                  the answer on the ask's board row (`tasks__answer`); on a thread's row the \
                  orchestrator tells the holding thread to ask, and the thread asks directly, \
@@ -5375,8 +5377,11 @@ mod tests {
             "the waiting period is pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("A needed-now ask is minted first"),
-            "the needed-now ask mints its row before the direct ask",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A needed-now ask - its answer changes what this turn does and nothing else \
+                 can run - is minted first"
+            ),
+            "the needed-now ask defines itself and mints its row before the direct ask",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(

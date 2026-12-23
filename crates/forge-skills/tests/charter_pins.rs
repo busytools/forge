@@ -1991,10 +1991,11 @@ fn the_charter_carries_the_zero_waits_goal() {
              the direct cases",
         ),
         (
-            "A needed-now ask is minted first: on a row you hold you ask it directly at once \
-             and record the answer with `tasks__answer`; on a thread's row you mint it and \
-             tell the holding thread to ask it, and that thread asks directly at once, records \
-             the answer itself with `tasks__answer`, and messages you the outcome with \
+            "A needed-now ask - the answer changes what this turn does and nothing else can \
+             run - is minted first: on a row you hold you ask it directly at once and record \
+             the answer with `tasks__answer`; on a thread's row you mint it and tell the \
+             holding thread to ask it, and that thread asks directly at once, records the \
+             answer itself with `tasks__answer`, and messages you the outcome with \
              `agents__send_message`",
             "a needed-now ask is minted first and asked directly by the row's holder",
         ),

@@ -1607,7 +1607,8 @@ impl Tool for Wait {
          answer puts the ask on a board row rather than in prose, because prose is not a \
          surface. **Urgency picks the channel**: a thread's four direct cases are asked \
          directly in its own chat, not minted here; every other user ask is minted by the \
-         orchestrator here with `tasks__wait` first, even for an ask needed now. A needed-now \
+         orchestrator here with `tasks__wait` first, even for an ask needed now (the answer \
+         changes what this turn does and nothing else can run). A needed-now \
          ask is asked directly at once by the seat holding the row - the orchestrator on its \
          row, which records the answer with `tasks__answer`; on a thread's row the orchestrator \
          tells the holding thread to ask, and the thread asks directly, records the answer \
@@ -6452,7 +6453,8 @@ mod tests {
              default), which stays on the wait when parked",
             "**Urgency picks the channel**: a thread's four direct cases are asked directly in \
              its own chat, not minted here; every other user ask is minted by the orchestrator \
-             here with `tasks__wait` first, even for an ask needed now. A needed-now ask is \
+             here with `tasks__wait` first, even for an ask needed now (the answer changes \
+             what this turn does and nothing else can run). A needed-now ask is \
              asked directly at once by the seat holding the row - the orchestrator on its row, \
              which records the answer with `tasks__answer`; on a thread's row the orchestrator \
              tells the holding thread to ask, and the thread asks directly, records the answer \
