@@ -545,7 +545,8 @@ cases are asked directly in its own chat, not raised as board rows, and the orch
 raises every other ask on the person - a choice, a fact, a disposition, a lesson, or a \
 manual step only they can perform such as running a release or a restart - as a board \
 row waiting on the user when it arises, never only chat or handoff prose; a thread hands \
-every other ask to its orchestrator, which mints it on the thread's own row. The \
+every other ask to its orchestrator, which mints it on the board row that holds it, a \
+thread's own row included. The \
 orchestrator's re-surface is `tasks__raise` on the row, never a report \
 line alone. When your next step is blocked on your orchestrator's \
 answer, park the row with `tasks__wait` `kind: orchestrator` and its \
@@ -5327,7 +5328,8 @@ mod tests {
                  choice, a fact, a disposition, a lesson, or a manual step only they can \
                  perform such as running a release or a restart - as a board row waiting on the \
                  user when it arises, never only chat or handoff prose; a thread hands every \
-                 other ask to its orchestrator, which mints it on the thread's own row"
+                 other ask to its orchestrator, which mints it on the board row that holds it, \
+                 a thread's own row included"
             ),
             "the mint-all-asks rule and the thread's direct-case carve-out are pinned",
         );
