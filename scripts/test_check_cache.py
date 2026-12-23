@@ -1017,11 +1017,12 @@ class CheckCacheTest(unittest.TestCase):
         bad_ensure = self.invoke("ensure-root", cache=bad)
         self.assertNotEqual(bad_ensure.returncode, 0, "ensure-root accepted 0777 root")
         self.assertIn("writable", bad_ensure.stderr)
-        bad_target = Path(self.target_dir(cwd=b, cache=bad))
         self.assert_ok(self.invoke("seed", cwd=b, cache=bad), "seed on unsafe root")
-        self.assertFalse(
-            (bad_target / ".forge-seed-key").exists(), "seed served an unsafe root"
-        )
+        if sys.platform == "darwin":
+            bad_target = Path(self.target_dir(cwd=b, cache=bad))
+            self.assertFalse(
+                (bad_target / ".forge-seed-key").exists(), "seed served an unsafe root"
+            )
         self.assert_ok(self.invoke("promote", cache=bad), "promote on unsafe root")
         self.assertEqual(sorted(p.name for p in (bad / "t").iterdir()), ["deadbeefdeadbeef"])
         bad_gc = self.invoke("gc", cache=bad)
@@ -1034,6 +1035,9 @@ class CheckCacheTest(unittest.TestCase):
         bad_status = self.invoke("status", cache=bad)
         self.assert_ok(bad_status, "status on unsafe root")
         self.assertIn("(unsafe)", bad_status.stdout)
+
+        if sys.platform != "darwin":
+            self.skipTest("seeding is macOS-only")
 
         # A symlinked template directory is never used.
         safe = self.scratch / "safe-cache"
@@ -1491,6 +1495,7 @@ class CheckCacheTest(unittest.TestCase):
                 )
                 self.assertNotEqual(base_key, result.stdout.strip())
 
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
     def test_16_lock_and_readonly_root(self) -> None:
         cache = self.scratch / "lock-cache"
         self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
