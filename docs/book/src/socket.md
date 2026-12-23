@@ -787,8 +787,11 @@ The page closes the socket on its own deadline (65 seconds; worst-case
 detection is about 80) and lets the ordinary reconnect
 run. The server clears its own keepalive on it like any other frame and
 answers with `pong`. **The client probes every connection that has received
-the greeting**, whatever number the greeting named; a connection has greeted
-once its greeting frame has been read, not merely once the socket opened.
+the greeting**, whatever number the greeting named. The quiet beat is armed
+when the socket opens and re-armed on every inbound frame, so an open
+connection is probed after 15 seconds of quiet whether or not a greeting has
+arrived; a return probe waits for this connection to have received the
+greeting, that is, to have read its greeting frame.
 
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for

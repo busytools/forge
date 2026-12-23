@@ -3465,8 +3465,8 @@ describe('the liveness probe', () => {
 
   /**
    * **A low-protocol greeting still gets the timed probe.** No protocol
-   * number gates liveness: the quiet beat is armed on any greeted link, and
-   * an unanswered probe still reaps the socket.
+   * number gates liveness: the quiet beat is armed when the socket opens,
+   * and an unanswered probe still reaps the socket.
    */
   it('probes a server that greets with a low protocol', async () => {
     vi.useFakeTimers();
