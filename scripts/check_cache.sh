@@ -1019,6 +1019,7 @@ status() {
   k_root=$(template_key root 2>/dev/null || true)
   k_shell=$(template_key shell 2>/dev/null || true)
   max_gb="${FORGE_CHECK_CACHE_MAX_GB:-25}"
+  case "$max_gb" in ''|*[!0-9]*) max_gb=25 ;; esac
   echo "cache root: $root (cap ${max_gb} GB)"
   if [ ! -e "$root" ] && [ ! -L "$root" ]; then echo "  (absent)"; return 0; fi
   if ! ensure_root >/dev/null 2>&1; then echo "  (unsafe)"; return 0; fi

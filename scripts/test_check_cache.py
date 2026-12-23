@@ -38,7 +38,17 @@ CLEARED_ENV = (
     "RUSTFLAGS",
     "RUSTC_WRAPPER",
     "CARGO_BUILD_TARGET",
+    "RUSTUP_TOOLCHAIN",
 )
+
+
+def repo_toolchain_channel() -> str | None:
+    if not REPO_TOOLCHAIN.is_file():
+        return None
+    match = re.search(
+        r'^\s*channel\s*=\s*"([^"]+)"', REPO_TOOLCHAIN.read_text(), re.MULTILINE
+    )
+    return match.group(1) if match else None
 
 CARGO_A_MANIFEST = """\
 [package]
@@ -106,6 +116,7 @@ class CheckCacheTest(unittest.TestCase):
         self.scratch = Path(self._scratch.name)
         self.root = self.scratch / "repo"
         self.cache = self.scratch / "cache"
+        self.rustup_toolchain = repo_toolchain_channel()
         self.root.mkdir()
         (self.root / "Cargo.toml").write_text(CARGO_WORKSPACE)
         (self.root / ".gitignore").write_text("target/\n")
@@ -123,9 +134,13 @@ class CheckCacheTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+        lock_env = {k: v for k, v in os.environ.items() if k not in CLEARED_ENV}
+        if self.rustup_toolchain:
+            lock_env["RUSTUP_TOOLCHAIN"] = self.rustup_toolchain
         subprocess.run(
             ["cargo", "generate-lockfile", "--offline"],
             cwd=self.root,
+            env=lock_env,
             check=True,
             capture_output=True,
             text=True,
@@ -168,6 +183,8 @@ class CheckCacheTest(unittest.TestCase):
     ) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k not in CLEARED_ENV}
         env["FORGE_CHECK_CACHE"] = str(self.cache if cache is None else cache)
+        if self.rustup_toolchain:
+            env["RUSTUP_TOOLCHAIN"] = self.rustup_toolchain
         if extra:
             for key, value in extra.items():
                 env[key] = value
@@ -321,6 +338,68 @@ class CheckCacheTest(unittest.TestCase):
                 self.assertNotEqual(
                     self.key(env=env_extra), base, f"{rel} does not change the key"
                 )
+
+        real = {
+            name: shutil.which(name) or f"/usr/bin/{name}"
+            for name in ("uname", "rustc", "cargo")
+        }
+        shims = [
+            (
+                "uname -m",
+                "uname",
+                f'if [ "${{1:-}}" = "-m" ]; then echo fake-arch; '
+                f'else exec {shlex.quote(real["uname"])} "$@"; fi',
+            ),
+            (
+                "uname -r",
+                "uname",
+                f'if [ "${{1:-}}" = "-r" ]; then echo 424242.1.0-fake; '
+                f'else exec {shlex.quote(real["uname"])} "$@"; fi',
+            ),
+            (
+                "rustc -vV",
+                "rustc",
+                f'if [ "${{1:-}}" = "-vV" ]; then '
+                'printf "rustc 0.0.0-fake\\nhost: fake\\n"; '
+                f'else exec {shlex.quote(real["rustc"])} "$@"; fi',
+            ),
+            (
+                "cargo -V",
+                "cargo",
+                f'if [ "${{1:-}}" = "-V" ]; then echo "cargo 0.0.0-fake"; '
+                f'else exec {shlex.quote(real["cargo"])} "$@"; fi',
+            ),
+        ]
+        for label, tool, body in shims:
+            with self.subTest(input=label):
+                shim_dir = self.scratch / f"key-shim-{label.replace(' ', '-')}"
+                shim_dir.mkdir()
+                shim = shim_dir / tool
+                shim.write_text("#!/usr/bin/env bash\n" + body + "\n")
+                shim.chmod(0o755)
+                env_extra = self.make_env()
+                env_extra["PATH"] = f"{shim_dir}:{env_extra.get('PATH', '')}"
+                self.assertNotEqual(
+                    self.key(env=env_extra), base, f"{label} does not change the key"
+                )
+
+        alt_script = self.scratch / "check_cache_v3.sh"
+        original = SCRIPT.read_text()
+        alt_text = original.replace('SCHEME="v2"', 'SCHEME="v3"', 1)
+        self.assertNotEqual(alt_text, original, "SCHEME line not found in script")
+        alt_script.write_text(alt_text)
+        alt_script.chmod(0o755)
+        alt = subprocess.run(
+            [str(alt_script), "key"],
+            cwd=str(self.root),
+            env=self.make_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assert_ok(alt, "key with changed SCHEME")
+        alt_key = alt.stdout.strip()
+        self.assertRegex(alt_key, r"^[0-9a-f]{16}$")
+        self.assertNotEqual(alt_key, base, "SCHEME change does not change the key")
 
     def test_2_shell_workspace_rustflags_and_untracked_manifest(self) -> None:
         base = self.key()
@@ -640,11 +719,44 @@ class CheckCacheTest(unittest.TestCase):
             )
             for _ in range(2)
         ]
+        promoted_lines = []
         for proc in procs:
             out, err = proc.communicate(timeout=120)
             self.assertEqual(proc.returncode, 0, out + err)
+            promoted_lines.extend(
+                line for line in err.splitlines() if "[cache] template promoted" in line
+            )
+        self.assertEqual(
+            len(promoted_lines), 1, f"promote lines: {promoted_lines}"
+        )
         entries = sorted(p.name for p in (cache3 / "t").iterdir())
         self.assertEqual(entries, [key], f"concurrent promote left {entries}")
+        tmpl3 = cache3 / "t" / key
+        tmp_nested = [p for p in tmpl3.rglob("*") if p.name.startswith(".tmp.")]
+        self.assertEqual(tmp_nested, [], f"staging path nested in template: {tmp_nested}")
+        self.assertEqual(
+            sorted(str(p.relative_to(tmpl3)) for p in tmpl3.rglob("*")),
+            snapshot,
+            "concurrent promote template differs from a single promote",
+        )
+
+        # A dead-owner template lock is reclaimed promptly instead of waiting.
+        cache5 = self.scratch / "cache5"
+        build = self.shell_run(self.root, cache5, "cargo", "build")
+        self.assert_ok(build, "build for dead-lock promote")
+        key5 = self.key(cache=cache5)
+        lock5 = cache5 / "t" / f".lock.{key5}"
+        lock5.mkdir(parents=True)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        (lock5 / "pid").write_text(f"{dead.pid}\n")
+        start = time.monotonic()
+        self.assert_ok(self.invoke("promote", cache=cache5), "promote dead lock")
+        self.assertLess(time.monotonic() - start, 5.0, "dead-owner lock stalled promote")
+        self.assertTrue(
+            (cache5 / "t" / key5).is_dir(), "promote did not reclaim the dead lock"
+        )
+        self.assertFalse(lock5.exists(), "dead-owner lock kept after promote")
 
         # Two shell-env calls on an absent target leave one complete target,
         # with its marker and no nested template path.
@@ -1572,6 +1684,180 @@ class CheckCacheTest(unittest.TestCase):
         self.assertNotEqual(
             fp_link_a, fp_link_b, "retargeting a symlink did not change the fingerprint"
         )
+
+    def test_22_guards_branches_seed_promote(self) -> None:
+        for var in ("CI", "GITHUB_ACTIONS"):
+            with self.subTest(guard=var):
+                cache = self.scratch / f"guard-{var}"
+                b = self.clone_tree(f"guard-tree-{var}")
+                env = self.make_env(cache=cache, extra={var: "true"})
+                seed = self.invoke("seed", cwd=b, env=env)
+                self.assert_ok(seed, "seed under CI guard")
+                self.assertEqual(seed.stdout, "")
+                self.assertEqual(seed.stderr, "")
+                promote = self.invoke("promote", env=env)
+                self.assert_ok(promote, "promote under CI guard")
+                self.assertEqual(promote.stdout, "")
+                self.assertFalse(cache.exists(), f"{var} guard touched the cache root")
+
+        real_uname = shutil.which("uname") or "/usr/bin/uname"
+        shim_dir = self.scratch / "guard-uname"
+        shim_dir.mkdir()
+        shim = shim_dir / "uname"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "-s" ]; then echo Linux; '
+            f'else exec {shlex.quote(real_uname)} "$@"; fi\n'
+        )
+        shim.chmod(0o755)
+        cache_lin = self.scratch / "guard-linux"
+        env_lin = self.make_env(cache=cache_lin)
+        env_lin["PATH"] = f"{shim_dir}:{env_lin.get('PATH', '')}"
+        b_lin = self.clone_tree("guard-linux-tree")
+        seed = self.invoke("seed", cwd=b_lin, env=env_lin)
+        self.assert_ok(seed, "seed under Linux guard")
+        self.assertEqual(seed.stdout, "")
+        promote = self.invoke("promote", env=env_lin)
+        self.assert_ok(promote, "promote under Linux guard")
+        self.assertEqual(promote.stdout, "")
+        self.assertFalse(cache_lin.exists(), "Linux guard touched the cache root")
+
+        if sys.platform != "darwin":
+            return
+
+        cache = self.scratch / "guard-seed-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        key = self.key(cache=cache)
+        tmpl = cache / "t" / key
+        tmpl.mkdir(parents=True)
+        (tmpl / "payload.txt").write_text("template\n")
+
+        mism = self.clone_tree("guard-mismatch")
+        mism_env = self.make_env(cache=cache, extra={"RUSTFLAGS": "-C opt-level=1"})
+        self.assert_ok(
+            self.invoke("seed", cwd=mism, env=mism_env), "mismatched key seed"
+        )
+        mism_target = Path(self.target_dir(cwd=mism, cache=cache))
+        self.assertFalse(mism_target.exists(), "mismatched key seeded a target")
+        self.assertTrue((mism_target.parent / "meta").is_file())
+
+        empty = self.clone_tree("guard-empty")
+        empty_target = Path(self.target_dir(cwd=empty, cache=cache))
+        empty_target.mkdir(parents=True)
+        self.assert_ok(self.invoke("seed", cwd=empty, cache=cache), "empty target seed")
+        self.assertEqual((empty_target / "payload.txt").read_text(), "template\n")
+        self.assertTrue((empty_target / ".forge-seed-key").is_file())
+
+        no_tmpl_cache = self.scratch / "guard-no-template"
+        self.assert_ok(
+            self.invoke("ensure-root", cache=no_tmpl_cache), "ensure-root no template"
+        )
+        no_tmpl = self.clone_tree("guard-no-template-tree")
+        nt_target = Path(self.target_dir(cwd=no_tmpl, cache=no_tmpl_cache))
+        self.assert_ok(
+            self.invoke("seed", cwd=no_tmpl, cache=no_tmpl_cache),
+            "seed without template",
+        )
+        self.assertTrue((nt_target.parent / "meta").is_file())
+        self.assertFalse(nt_target.exists())
+        self.assertFalse(
+            (no_tmpl_cache / "t" / self.key(cache=no_tmpl_cache)).exists()
+        )
+
+    def test_23_status_roots_and_shell_env_exports(self) -> None:
+        cache = self.scratch / "status-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        key_root = self.key("root")
+        key_shell = self.key("shell")
+        for key in (key_root, key_shell):
+            d = cache / "t" / key
+            d.mkdir()
+            (d / "payload").write_text("x" * 100)
+        nm = cache / "nm" / "nm-key"
+        nm.mkdir(parents=True)
+        (nm / "pkg").write_text("nm\n")
+        w = cache / "w" / "111111111111"
+        target = w / "target"
+        target.mkdir(parents=True)
+        (target / "file").write_text("live\n")
+        (w / "meta").write_text(
+            f"worktree={self.root}\nworkspace=root\ntarget={target}\ncreated=1\n"
+        )
+        results = cache / "results" / "script-tests"
+        results.mkdir(parents=True)
+        (results / "key.ok").write_text("marker\n")
+        status_env = self.make_env(
+            cache=cache, extra={"FORGE_CHECK_CACHE_MAX_GB": "abc"}
+        )
+        status = self.invoke("status", env=status_env)
+        self.assert_ok(status, "status with invalid cap")
+        out = status.stdout
+        self.assertIn(f"cache root: {cache} (cap 25 GB)", out)
+        self.assertRegex(out, r"(?m)^  total: \d+ MB$")
+        self.assertIn(f"template key (root): {key_root}", out)
+        self.assertIn(f"template key (shell): {key_shell}", out)
+        self.assertIn(f"  template {key_root} (", out)
+        self.assertIn(f"  template {key_shell} (", out)
+        self.assertIn(f"  worktree target {w} (", out)
+        self.assertIn(f"ws=root {self.root}", out)
+        self.assertIn("  node_modules nm-key (", out)
+        self.assertIn("  result markers: 1", out)
+
+        absent = self.scratch / "absent-status-cache"
+        absent_status = self.invoke("status", env=self.make_env(cache=absent))
+        self.assert_ok(absent_status, "status absent root")
+        self.assertIn(f"cache root: {absent} (cap 25 GB)", absent_status.stdout)
+        self.assertIn("  (absent)", absent_status.stdout)
+        self.assertFalse(absent.exists(), "status created an absent cache root")
+
+        real_uname = shutil.which("uname") or "/usr/bin/uname"
+
+        def root_for(system: str, extra: dict[str, str]) -> str:
+            shim_dir = self.scratch / f"root-uname-{system}"
+            shim_dir.mkdir()
+            shim = shim_dir / "uname"
+            shim.write_text(
+                "#!/usr/bin/env bash\n"
+                f'if [ "${{1:-}}" = "-s" ]; then echo {system}; '
+                f'else exec {shlex.quote(real_uname)} "$@"; fi\n'
+            )
+            shim.chmod(0o755)
+            env = {k: v for k, v in os.environ.items() if k not in CLEARED_ENV}
+            env["PATH"] = f"{shim_dir}:{env.get('PATH', '')}"
+            for key, value in extra.items():
+                env[key] = value
+            result = self.invoke("root", env=env)
+            self.assert_ok(result, f"root for {system}")
+            return result.stdout.strip()
+
+        self.assertEqual(root_for("Darwin", {}), "/private/tmp/forge-cache")
+        xdg = self.scratch / "xdg-cache"
+        self.assertEqual(
+            root_for("Linux", {"XDG_CACHE_HOME": str(xdg)}),
+            f"{xdg}/forge-check-cache",
+        )
+
+        if sys.platform == "darwin":
+            custom = self.scratch / "custom-target"
+            for extra, label in (
+                ({}, "unset RUSTFLAGS"),
+                ({"RUSTFLAGS": "-D warnings"}, "default RUSTFLAGS"),
+            ):
+                with self.subTest(rustflags=label):
+                    env = self.make_env(
+                        cache=cache,
+                        extra={"CARGO_TARGET_DIR": str(custom), **extra},
+                    )
+                    shell = self.invoke("shell-env", cwd=self.root, env=env)
+                    self.assert_ok(shell, "shell-env exact lines")
+                    self.assertEqual(
+                        shell.stdout.splitlines(),
+                        [
+                            "export FORGE_CHECK_CACHE_WS=root",
+                            f"export CARGO_TARGET_DIR={custom}",
+                            "export RUSTFLAGS=-D\\ warnings",
+                        ],
+                    )
 
 
 if __name__ == "__main__":
