@@ -18,9 +18,10 @@
    * landing in range places the thread; otherwise the viewer re-anchors by
    * the anchored line's content score (its first content line for a
    * markdown code block or table), then by the row at the recorded line. A
-   * thread draws outdated only on a content tie in range or a past-the-end
-   * anchor with no qualifying content match, which collects at the end with
-   * the reason.
+   * thread draws outdated on a content tie (in range at its captured line,
+   * or past the last line collected in the end section) or on a past-the-end
+   * anchor with no qualifying content match; one with nowhere to draw
+   * collects at the end with the reason.
    *
    * **The door is the hand-off's answer.** The drafts are filed as one
    * review through the same commands a code review rides, and the parked
