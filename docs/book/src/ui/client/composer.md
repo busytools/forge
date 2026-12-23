@@ -67,7 +67,7 @@ card shows is a bundled default; every list it opens is a live read.
 | Live row | the running turn's figures (mark, clock, thinking, tokens, cached, written, cost) and the seat's segment chips, one line, never wrapping; the ask that waits, and the reader's draft chip | the seat's record, the board's project row, and the segment stores |
 | Body | exactly one of: the field (with its notice and its pasted images above it), an ask's dock, a take's card, a blocked line | the host's composer store, `pending_asks`, the dictate subject |
 | Menu | one popover above the card: the five lists below | the CLI's advertised commands, this seat's file index, the subagent catalogue, the bundle's emoji set, the sessions this seat can resume |
-| Dialog | the dictation panel: the axes, the models each role runs, the input device | the greeting's dictate axes; `dictate_models` subject |
+| Dialog | the dictation panel: the model each dictation role runs read-only (naming its `forge.toml` key when set), the axes, the input device | the greeting's dictate axes; `dictate_models` subject |
 
 **The live row is the strip, moved onto the card.** It mounts the same segment components the
 strip drew - browser, terminal, subagents, processes, connectors, schedules, MCPs, files, git,
@@ -567,20 +567,23 @@ holes in it, then resubscribes the switch if this client still wants voice.
 The mic sits at the body row's end; a take runs `ready` (the capture is
 open, nothing said yet), `recording` from the first real sample, and
 `transcribing` after the release. The take's card draws in the body's own row in every phase - a
-dot while it records, a spinner while it transcribes, the clock, the level graph or the section
+dot while it records, a spinner while it transcribes, the clock, the level graph or section
 bar, the counts and the way out - except a take begun in the send-back box, whose card draws in
 the send-back row in place of its field. There is no second take shape anywhere, no pill or
 badge on the live row. Push-to-talk is `forge.toml`'s own
 binding (right or left Cmd, or off), in one of three modes: a clean
 press-release under 300ms is a tap, and whether a tap keeps recording or
 finishes is the mode's business. The panel opens from the mic: the three
-axes - styling, structure, context - the models each role runs, and the
-input device. The axes are per seat and remembered on this machine, so a
-reload returns what the reader chose rather than the config's value.
+axes - styling, structure, context - the model each dictation role runs,
+read-only (naming its `forge.toml` key when set), and the input device. A
+refused models read draws the server's refusal in the models block instead,
+and with no connection the panel omits that block. The axes are per seat and
+remembered on this machine, so a reload returns the reader's choice rather
+than the config's value.
 
-**The panel hangs off the input row, not the card above it.** The live row changes height with
+**The panel hangs off the input row, not the card above.** The live row changes height with
 every turn, so a panel anchored to the card would move and re-cap as a turn starts and ends;
-anchored to the row, the row grows under it and the panel stays where it is. Its models read is
+anchored to the row, the row grows under it and the panel stays put. Its models read is
 held for the connection rather than remade whenever the page hands the composer its props
 again, so a record frame never blinks the rows back to "reading".
 

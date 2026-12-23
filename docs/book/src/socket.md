@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 63,
+  "version": 64,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v63. v59
+`version` is the protocol the server speaks; this revision is v64. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -211,7 +211,22 @@ asking session's own words for what the reader should do, on
 `documents__hand_off` requires it; `dictate_stream`'s `surface` also accepts
 `terminal`, the seat's terminal page (the full set - `composer`, `review`,
 `files`, `doc`, `share`, `board`, `terminal` - is in the `dictate_stream`
-section below); nothing else changes shape.
+section below); nothing else changes shape. From v64: the models read is a
+status view only - `dictate_models` carries `enabled`, `models_dir`,
+`in_use` (each row without `at`, and `from` carries the config key
+(`[dictate]`/`[tts]`) and the model variant the key names, or the compiled
+default (the compiled pin) - the runtime-pick value
+(`installed` with its `variant`) is gone alongside `at`) and `speaking`
+(`enabled`, `models_dir`, `voices`, `voice`) - and the `check`, `updates`,
+`rows`, `install`, `activate`, `installed`, `bench`, `results`,
+`speaking_bench`, `speaking_results` and `read_aloud` fields are gone with
+the thirteen
+model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
+`dictate_activate`, `dictate_deactivate`, `dictate_uninstall`,
+`dictate_bench`, `dictate_bench_stop`, `dictate_bench_delete`,
+`voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
+`dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
+changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -222,7 +237,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v63. A server that predates either message would answer it as a
+around this v64. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -765,10 +780,9 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 68
-variants, 63 of them struct variants; the five unit variants,
-`dictate_catalogue_check`, `dictate_bench_stop`, `voice_bench_start`,
-`voice_bench_stop` and `vault_lock`, cross as the name alone. An update is
+A command's variant is its name around its field bag - `Command` has 55
+variants, 54 of them struct variants; the one unit variant,
+`vault_lock`, crosses as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
 and 72 of `SessionUpdate`'s 74 variants are struct variants too. The other
@@ -2076,44 +2090,31 @@ not a feed: no update announces that a transcript's tokens moved, so a
 subscription is answered once and then hears nothing. A client that wants
 the current numbers asks again by subscribing again.
 
-**`dictate_models`** is the models page's read: the pinned models, the
-catalogue check, every catalogue row, and what the feed proposes adopting.
-It is a subject of its own rather than a field of `home` because the rows
-are the whole catalogue and only the models page draws them.
+**`dictate_models`** is the models page's read: the models forge runs, what
+each role is, and where its choice came from. It is a subject of its own
+rather than a field of `home` because the models page draws the whole read
+and home carries only the enabled flag, the preflight snapshot and the model
+directory, without the in-use rows, joins or speaking status.
 
-| Field                 | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`             | Whether `[dictate] enabled` is set. Carried rather than inferred from an empty `in_use`, which a failed preflight empties while a switched-off section still carries the speaking row when `[tts]` is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `models_dir`          | Where the dictation models land, or `null` when the platform has no usable cache directory and none was configured.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `speaking`            | The speaking role's own read: `enabled`, `models_dir`, `speaking_model` (the model's own name), `snapshot` (the role's own model row and its state), `active` (the variant that runs, with its `variant`, `file`, `quant`, `size`, `installed` and `active`), `from` (a bare name: a `[tts]` `speaking_model` pin, an installed pick, or the compiled pin), `variants` (every ONNX variant with whether it is installed and whether it runs), `voices` (the installed voice ids) and `voice` (the configured id, or `null` for the engine's default). |
-| `in_use`              | One row per model the role runs: `role`, `file`, `size`, `sha256` (the declared digest, or `null` for an installed model that publishes none), the preflight `state` for a dictation row (`pending`, `downloading`, `verifying`, `fetched`, `loading`, `ready`, `failed`) or the speaking row's own state (`pending`, `downloading`, `ready`, `failed`) from its install, `facts` - what the pin declares about the checkpoint (quant, parameters, licence, runtime) - `catalogue`, the feed's entry for this file joined by file name, with the pin's byte length as the witness, when the feed carries one, and `from` / `at`, where the choice came from (a `[dictate]` or `[tts]` config key, an installed pick, or the compiled pin) and when a runtime pick chose it. The speaking row follows `[tts] speaking_model`, the installed pick or the compiled pin, and its `catalogue` is `null` because the Hub, not the feed, carries it. |
-| `check`               | The last catalogue check, tagged on `state`: `never`, `checking`, `fresh` (`at`, `release`, `skipped`) or `unreachable` (`error`). The rows stand through an `unreachable`: a failed check costs the freshness line, not the feed.                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `updates`             | One entry per in-service model the feed can read against: `role`, `file`, `current` (the in-use model's own catalogue numbers, `speed_x` and `fleurs_en_wer`) and `candidates`, every comparable row ranked, each with the rule's verdict on it and which one the rule picks.                                                                                                                                                                                                                                                                                                                                                                 |
-| `rows`                | The whole feed, one row per variant: display identity, parameters, licence, languages, streaming, `download` (the preferred quant and its size), `speed` (the m4-max Metal row), `wer` (FLEURS English where the feed carries it, else the entry's own headline), `kind` (which role's list the row belongs in), `url` (the entry's own page, where the feed names one) and `download_count` (the Hub's own count for a cleanup candidate, absent from the speech feed).                                                                                                                                                                      |
-| `install`, `activate` | Where the last model download and the last role swap got to, tagged on `state` (`idle`, `downloading` with its bytes, `activating` with its role, `failed` with the core's own reason).                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `installed`           | Every model this machine downloaded from the feed: `variant`, `file`, `url`, `size`, `facts` and when it landed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `bench`, `results`    | The bench in flight - its target, its tier, its clip count and the agreement so far - and every finished run, each with its metrics, its tier, its target and the corpus it scored (clips, audio seconds, digest). Only runs sharing one tier and one corpus are comparable.                                                                                                                                                                                                                                                                                                                                                                  |
-| `speaking_bench`, `speaking_results` | The speaking loop's own run - its clip count and progress, or its failure - and every finished run, each with its round-trip word error, first-audio latency, realtime factor, `peak_rss_bytes` (the process's peak resident set above the run's baseline), the model file and the corpus it scored.                                                                                                                                                                                                                                                                               |
-| `read_aloud`          | The read-aloud set: the recordings kept here (id, duration, bytes, digest, when), whether one is being recorded right now, the passage they are read from, the terms a run scores them on, and the last write's failure when there was one.                                                                                                                                                                                                                                                                                                                                                                                                   |
+| Field        | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`    | Whether `[dictate] enabled` is set. Carried rather than inferred from an empty `in_use`, which `[dictate] enabled` unset with `[tts]` off empties, while a switched-off section still carries the speaking row when `[tts]` is on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `models_dir` | Where the dictation models land, or `null` when the platform has no usable cache directory and none was configured.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `speaking`   | The speaking role's own status: `enabled` (whether `[tts]` is on), `models_dir`, `voices` (the installed voice ids) and `voice` (the reply voice id - the configured one, else the engine default).                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `in_use`     | One row per model the role runs: `role`, `file`, `size`, `sha256` (what the resolved spec declares: the pin's digest, the cleanup feed's published sha256, the speaking record's digest, or the active speaking variant's compiled digest when no install record exists, or `null` for a dictation role resolved from its installed record (which keeps none) or for a feed-resolved file with no published digest - the transcribe feed publishes none), the preflight `state` for a dictation row (`pending`, `downloading`, `verifying`, `fetched`, `loading`, `ready`, `failed`) or the speaking row's own state (`pending`, `downloading`, `ready`, `failed`) from its install, `facts` - what the resolved spec declares about the checkpoint (quant, parameters, licence, runtime) - `catalogue`, the catalogue's entry for this file from either listing joined by file name alone, carrying that entry's own byte length beside the spec's, and `from`, where the choice came from (a `[dictate]` or `[tts]` config key, or the compiled pin). The speaking row follows `[tts] speaking_model` or the compiled pin, and its `catalogue` is `null` because neither listing carries the Hub file's name. |
 
-**A candidate beats the model in use on both measured axes or it is not
-one**: lower FLEURS English word error rate and higher m4-max Metal
-wall-clock realtime factor, both from the feed's own rows. The entry must
-also carry English and must not be the variant already in use. An entry
-whose file name matches the pin at a different byte length has been
-rebuilt, and is never a comparison. Among the entries that clear all of it,
-the fastest wins; a non-commercial licence is a fact on the row rather than
-a filter, because what an adoption does now is download a model onto this
-machine. **Nothing is adopted without a press**: the page proposes, and the
-person presses - the core only ever does what a `dictate_activate` names.
-
-**The check's landing is a patch.** `dictate_catalogue_check` starts a
-fetch, and the record is patched when it answers; a refresh due at boot lands
-the same way, so a page that attached mid-check hears the result without
-asking. `dictate_availability` reaches this subject too: when the preflight
-finishes loading the models - which it announces with that update alone - the
-record is patched, so a page never draws `pending` chips until the next
-check.
+**The boot's catalogue landing and the preflight's load signal.** The core
+fetches the feed at boot when `[dictate]` is enabled and its cache is stale,
+and the `dictate_models_changed` update carries the whole snapshot when it
+answers (and when the boot's model resolution lands, or the speaking install
+moves),
+while the subject's patch carries only the fields that moved, so a page that
+attached mid-fetch hears the result without asking. `dictate_availability`
+reaches this subject too: when the preflight finishes loading the dictation
+models - which it announces with that update alone, on success only - the
+subject is marked dirty and its patch carries only the fields that moved, so
+a page that read while the preflight was still fetching draws the loaded
+chips without asking. A dictation model's per-state move sends nothing.
 
 **Two representations of one conversation cross, and they agree.** A
 settled turn arrives by `settled_turns` as the rows added since the previous

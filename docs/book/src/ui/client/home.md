@@ -52,8 +52,8 @@ while a seat chip opens its own seat and `open board` opens the
 click, as a sleeping seat is from a session page's rail.
 
 **Two cards are ways in.** The dictation card opens the
-[models page](./models.md), where the pins, the catalogue check and
-the feed are drawn; and the server card opens the connect screen (below).
+[models page](./models.md), where the models in use and their status
+are drawn; and the server card opens the connect screen (below).
 Both are links at rest - a chevron on the card's title line, drawn dim
 rather than uncovered by the pointer, because an affordance only the hover
 uncovers is one a touch reader cannot find - and both take Enter and Space.

@@ -25,7 +25,7 @@ forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictat
 forge-browser    ───→ primitives + paths + supervise + mcp
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
-forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depends on nothing here)
+forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path depends on nothing here)
 ```
 
 - **`forge-primitives`** - every type that crosses a forge-* crate
@@ -219,15 +219,18 @@ forge-dictate-bench ─→ dictate + workspace (dev-only; the runtime path depen
 - **`forge-test-harness`** - wire-conformance harness for the session
   socket's recorded contract and the opt-in engine parity matrix.
   Dev tooling, not a published crate.
-- **`forge-dictate-bench`** - the offline dictation tooling: the weekly
-  exploration sweep (the feed's candidates, the download budget, the load
-  smoke and the three comparison questions), the fixture-corpus bench that
-  writes the committed trend file, and the live-role resolution both run
-  on. Dev-only: nothing in the runtime path depends on it, `just bench`
-  and the `dictate-sweep*` recipes run it, it reads the workspace's
-  testing-gated config read, and it calls the role resolver this change
-  makes public in the workspace's runtime API. Its own tested-state and
-  results files live under the bench cache; it owns no forge store.
+- **`forge-dictate-bench`** - the dev-only model-exploration tooling the
+  monthly `model-portfolio-review` skill runs: live-role resolution off a
+  copy of the live store, the STT exploration sweep (the feed's candidates,
+  the download budget, the load smoke and the three comparison questions),
+  the speaking-loop bench (the Kokoro ONNX variants the engine loads,
+  scored over the bundled public corpus), and the fixture-corpus bench that
+  writes the committed trend file. Dev-only: nothing in the runtime path
+  depends on it, `just bench`, the `dictate-sweep*` and `voice-sweep*`
+  recipes run it, it reads the workspace's testing-gated config read, and
+  it calls the role resolver the workspace's runtime API exposes. Its own
+  tested-state and results files live under the bench cache; it owns no
+  forge store.
 
 **The client** lives in `client/` - a Svelte page (`client/src/`) inside
 a thin Tauri shell (`client/src-tauri/`) - and is its own workspace root,
@@ -402,9 +405,10 @@ Work top-down; first match wins.
     leaf: it may not depend on any forge-* crate, and nothing there may
     read the launch directory (hard rule 14). A crate that needs no
     other sdk surface depends on this rather than on `forge-sdk`.
-18. **Offline dictation tooling?** (the exploration sweep, the
-    fixture-corpus bench, the live-role resolution they share) ->
-    `forge-dictate-bench`, a dev-only crate. Nothing in the runtime path
+18. **Dev-only model-exploration tooling?** (the STT exploration sweep, the
+    speaking-loop bench, the fixture-corpus drift bench, and the live-role
+    resolution they share) -> `forge-dictate-bench`, a dev-only crate the
+    monthly `model-portfolio-review` skill runs. Nothing in the runtime path
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
 
@@ -1455,6 +1459,14 @@ shape belongs in its own cut's review.
   memory, defined in `docs/book/src/configuration.md` under
   `document_roots`). The
   orchestrator owns the monthly cron created with `cron__create` and recreates it
+  when the skill's own check finds it missing or stale.
+- `.claude/skills/model-portfolio-review/` - the monthly review of the STT
+  and TTS models: it explores and benches transcribing and speaking candidates
+  (the cleanup role is measured as the live normalizer and switched by its
+  key; its sweeps refresh the feed and fetch candidates), and records every
+  cycle in `reports/model-portfolio-ledger.md`
+  under the project documents directory. The orchestrator owns the monthly
+  cron created with `cron__create` (schedule `30 15 1 * *`) and recreates it
   when the skill's own check finds it missing or stale.
 - `.claude/skills/dev-stack/` - the per-feature scratch stack: a second
   `forge` under `/tmp` with its own config, ports and store, plus a dev
