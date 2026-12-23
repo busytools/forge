@@ -158,11 +158,16 @@ worktree. The root workspace and the shell crate have separate targets
 (`w/<hash>/target` and `w/<hash>/shell/target`) and keys. The first cold
 build on a machine promotes its target to the template. `eval "$(just
 shell-env)"` exports the same `CARGO_TARGET_DIR` and `RUSTFLAGS` for raw
-cargo commands. `just check-cache-status` shows the cache and
-`just check-cache-gc` reclaims dead worktree targets and templates no live
-seed references; `FORGE_CHECK_CACHE_MAX_GB` (default 25) caps it and gc
-exits non-zero naming what still holds the cache over the cap (live
-worktree targets are never removed). `just script-tests` runs the suites in
+cargo commands. `just check-cache-status` shows the cache;
+`just check-cache-gc` is manual - nothing runs it automatically - so run
+it after worktrees end: it reclaims dead worktree targets, result
+markers older than 14 days, templates no live seed references, stale
+staging dirs and node_modules templates beyond the newest two, and never
+removes live worktree targets or the current-key templates.
+`FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live
+worktrees can exceed until they end: when gc finishes over it, it names
+the live worktree targets and current-key templates holding the space
+and exits non-zero. `just script-tests` runs the suites in
 parallel and reuses an all-pass result only while its exact inputs
 (scripts/**, justfile, Cargo.toml, the git_command source, the two
 forge-browser focus sources, the ui-word-count script and the tool

@@ -670,11 +670,16 @@ socket's contract is recorded under
    worktree. `eval "$(just shell-env)"` exports the same CARGO_TARGET_DIR
    and RUSTFLAGS for raw cargo commands; `just seed-target` seeds without
    building. The cache root is `/private/tmp/forge-cache` (`FORGE_CHECK_CACHE`
-   overrides), `FORGE_CHECK_CACHE_MAX_GB` (default 25) caps it and
-   `just check-cache-gc` enforces the cap while reclaiming dead worktree
-   targets, old markers and templates no live seed references (it exits
-   non-zero naming what still holds the cache over the cap; live worktree
-   targets are never removed), and `just check-cache-status` reports it.
+   overrides) and `just check-cache-status` reports it. `just check-cache-gc`
+   is manual - nothing runs it automatically - so run it after worktrees
+   end: it reclaims dead worktree targets, result markers older than 14
+   days, templates no live seed references, stale staging dirs and
+   node_modules templates beyond the newest two, and it never removes live
+   worktree targets or the current-key templates.
+   `FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live
+   worktrees can exceed until they end: when gc finishes over it, it names
+   the live worktree targets and current-key templates holding the space
+   and exits non-zero.
    `just script-tests` runs the suites in parallel and reuses a green
    result only while its exact inputs (scripts/**, justfile, Cargo.toml,
    crates/forge-env/src/git_command.rs, crates/forge-browser/src/host.rs,

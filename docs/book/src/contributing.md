@@ -58,8 +58,15 @@ template under `/private/tmp/forge-cache` (override with
 `FORGE_CHECK_CACHE`; separate targets and keys for the root workspace and
 the shell crate), reusing dependencies and native build-script output while
 every workspace crate rebuilds from the worktree; `just check-cache-status`
-shows it and `just check-cache-gc` reclaims dead targets and stays under
-`FORGE_CHECK_CACHE_MAX_GB` (default 25). `just script-tests` and
+shows it. `just check-cache-gc` is manual - nothing runs it automatically -
+so run it after worktrees end: it reclaims dead worktree targets, result
+markers older than 14 days, templates no live seed references, stale
+staging dirs and node_modules templates beyond the newest two, and never
+removes live worktree targets or the current-key templates.
+`FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live worktrees
+can exceed until they end: when gc finishes over it, it names the live
+worktree targets and current-key templates holding the space and exits
+non-zero. `just script-tests` and
 `just client-test` reuse a green result only while their exact inputs are
 unchanged (`FORGE_NO_CHECK_CACHE=1` forces a run); none of this applies in
 CI. With several worktrees building at once, export `CARGO_BUILD_JOBS=4`
