@@ -3316,6 +3316,30 @@ impl BrowserService {
             // so a chooser event cannot publish an ask for a controller who
             // has already gone.
             let _decision = profile.file_decision.lock().await;
+            // **Only a tab whose owner is leaving has a layout to hand
+            // over**: a watcher who owned nothing leaving moves nothing.
+            let owner_before: HashSet<u16> = {
+                let controls =
+                    profile.controls.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let viewers =
+                    profile.viewers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                let mut owned: HashSet<u16> = viewers
+                    .iter()
+                    .filter(|(tab, watchers)| {
+                        watchers.contains(&viewer)
+                            && layout_owner(controls.get(*tab).map(|(holder, _)| *holder), watchers)
+                                == Some(viewer)
+                    })
+                    .map(|(tab, _)| *tab)
+                    .collect();
+                owned.extend(
+                    controls
+                        .iter()
+                        .filter(|(_, (holder, _))| *holder == viewer)
+                        .map(|(tab, _)| *tab),
+                );
+                owned
+            };
             let mut left: HashSet<u16> = HashSet::new();
             let mut removed = false;
             {
@@ -3365,7 +3389,9 @@ impl BrowserService {
                     profile.cancel_files_on(tab).await;
                 }
                 profile.publish_view(tab);
-                restore_owner_layout(&profile, tab).await;
+                if owner_before.contains(&tab) {
+                    restore_owner_layout(&profile, tab).await;
+                }
             }
             if removed || released {
                 self.publish_rows(&profile.key).await;
@@ -11959,6 +11985,43 @@ mod tests {
         service.release_control(&profile.key, tab, 7).await;
         service.resize(&profile.key, other, 9, 800, 600, 1.0).await;
         assert_eq!(ring.requested(), (800, 600, 1_000, 2), "unheld, the watcher's surface applies");
+        // A non-owner watcher leaving never re-applies its tab's owner over
+        // another controlled tab's window.
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .insert(8);
+        {
+            let mut controls = profile.controls.lock().unwrap_or_else(PoisonError::into_inner);
+            controls.insert(tab, (7, 0));
+            controls.insert(other, (9, 0));
+        }
+        service.resize(&profile.key, tab, 7, 1200, 800, 1.0).await;
+        assert_eq!(
+            ring.requested(),
+            (1200, 800, 1_000, 3),
+            "the first tab's controller lays it out"
+        );
+        service.resize(&profile.key, other, 9, 1000, 700, 1.0).await;
+        assert_eq!(
+            ring.requested(),
+            (1000, 700, 1_000, 4),
+            "the second controlled tab's surface is the window"
+        );
+        service.detach(8).await;
+        assert_eq!(
+            ring.requested(),
+            (1000, 700, 1_000, 4),
+            "a watcher who owned nothing leaving moves nothing"
+        );
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (1000, 700, 1.0),
+            "and the second tab's surface stands"
+        );
         crate::osr::Ring::unlink(&ring_name);
     }
 
