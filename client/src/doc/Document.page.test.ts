@@ -4724,6 +4724,7 @@ describe("the block's own take", () => {
     flushSync();
     pushAsk('h-1');
     push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
 
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
@@ -4740,11 +4741,47 @@ describe("the block's own take", () => {
 
     props.handoff = 'h-2';
     pushAsk('h-2', 'a second look at the plan');
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: pendingAsks }, refused: null });
     flushSync();
 
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "the old ask's lingering take draws no card under the new ask's deck",
+    ).toBeNull();
     expect(page.sent, 'a take outlived the ask it was spoken into').toEqual([
       { dictate_stop: { key: SLOT, submit: false } },
     ]);
+  });
+
+  /** **The ask leaving clears the deck's take binding even with a deep-link
+   *  box drawn.** A draft keeps the bottom feedback box on the page, and the
+   *  record's lingering take must not draw a card there after the ask left. */
+  it('draws no take card for the deck take once the ask leaves with drafts on the page', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      'the old take draws no card in the deep-link box',
+    ).toBeNull();
   });
 
   /** **A feedback take goes with the deck.** The ask leaving unmounts the
