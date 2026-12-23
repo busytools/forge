@@ -11005,6 +11005,10 @@ describe('the HTML and SVG document viewer', () => {
     expect(first.defaultPrevented, 'the feedback settings panel claims Escape').toBe(true);
     expect(document.querySelector('.hf-ask .pop'), 'the settings panel closed').toBeNull();
     expect(
+      document.activeElement,
+      'the caret returns to the feedback box, not the block composer',
+    ).toBe(document.querySelector('.hf-ask textarea'));
+    expect(
       document.querySelector('.doc-html-overlay > .doc-html-compose'),
       'the wide composer stays open',
     ).not.toBeNull();
