@@ -1487,17 +1487,43 @@ describe('adopting into a shadow host', () => {
     expect(appCss).toContain('--doc-line: var(--line)');
     expect(appCss).toContain('--doc-accent: var(--accent)');
     expect(appCss).toContain('--doc-bg: var(--s1)');
-    expect(appCss).toContain('[data-forge-active]');
-    expect(appCss).toContain('background-color: var(--doc-s2) !important');
-    expect(appCss).toContain('box-shadow: 0 0 0 4px var(--doc-s2) !important');
-    expect(appCss).toContain('border-radius: 8px');
-    expect(appCss).toContain('background-color: var(--doc-s3) !important');
-    expect(appCss).toContain('box-shadow: 0 0 0 4px var(--doc-s3) !important');
-    expect(appCss).toContain('[data-forge-active]:is(tr, td, th) { box-shadow: none !important; }');
-    expect(appCss).toContain(
-      'svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }',
+    // The band rules are pinned by selector and property, not by one
+    // formatted block, so a reflowed stylesheet still satisfies them.
+    expect(appCss).toMatch(
+      /\[data-forge-active\]\s*\{[^}]*background-color:\s*var\(--doc-s2\)\s*!important/,
     );
-    expect(appCss).toContain('svg [data-forge-band] { fill: var(--doc-s3); }');
+    expect(appCss).toMatch(
+      /\[data-forge-active\]\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--doc-s2\)\s*!important/,
+    );
+    expect(appCss).toMatch(/\[data-forge-active\]\s*\{[^}]*border-radius:\s*8px/);
+    expect(appCss).toMatch(
+      /\[data-forge-active\]:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s*\{[^}]*background-color:\s*var\(--doc-s3\)\s*!important/,
+    );
+    expect(appCss).toMatch(
+      /\[data-forge-active\]:is\(\.d-tldr,\s*\.d-callout,\s*\.d-kpi,\s*\.d-step,\s*\.d-figure,\s*\.d-code,\s*details\)\s*\{[^}]*box-shadow:\s*0 0 0 4px var\(--doc-s3\)\s*!important/,
+    );
+    expect(appCss).toMatch(
+      /\[data-forge-active\]:is\(tr,\s*td,\s*th\)\s*\{[^}]*box-shadow:\s*none\s*!important/,
+    );
+    expect(appCss).toMatch(
+      /(?:^|\})\s*svg\s+\[data-forge-band\]\s*\{[^}]*fill:\s*var\(--doc-s2\)[^}]*pointer-events:\s*none/,
+    );
+    const ancestorBand = /:is\(([^)]*)\)\s+svg\s+\[data-forge-band\]\s*\{([^}]*)\}/.exec(appCss);
+    expect(ancestorBand, 'the ancestor-scoped SVG band rule exists').not.toBeNull();
+    for (const name of [
+      '.d-figure',
+      '.d-callout',
+      '.d-kpi',
+      '.d-step',
+      '.d-tldr',
+      '.d-code',
+      'details',
+    ]) {
+      expect(ancestorBand?.[1], `${name} scopes the stronger band`).toContain(name);
+    }
+    expect(ancestorBand?.[2], 'the scoped band takes the s3 fill').toMatch(
+      /fill:\s*var\(--doc-s3\)/,
+    );
     expect(appCss).not.toContain('outline: 2px solid var(--doc-accent)');
     expect(appCss).toMatch(/svg,\s*img,\s*pre,\s*table\s*\{\s*max-width:\s*100%;\s*\}/);
     expect(styles[1]?.textContent).toBe(DESIGN_STYLE);
