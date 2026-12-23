@@ -9561,6 +9561,44 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(false);
   });
 
+  it('clears a hovered card mark when the wide rail closes from the bar count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+    const root = shadowRoot();
+    const target = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    const control = commentsControl();
+    if (target === null || card === null || control === null) {
+      throw new Error('no target, card or comment count');
+    }
+    card.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 20,
+        clientY: 30,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'precondition: the card hover marks its block',
+    ).toBe(true);
+
+    control.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-track'), 'the rail closed').toBeNull();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'the card hover mark cleared with the rail',
+    ).toBe(false);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'and no marker stays active',
+    ).toHaveLength(0);
+  });
+
   it('bands the marked HTML target inline with important styles and clears them on unmark', () => {
     mountHtml(
       '<article>' +

@@ -664,14 +664,19 @@
   });
 
   /** A hovered card that leaves the list - deleted, or unplaced by a
-   *  revision - takes its hover mark with it. The card key names the exact
-   *  card, so a sibling at the same ordinal does not inherit its hover. */
+   *  revision - takes its hover mark with it, and so does one whose rail or
+   *  sheet is hidden: the cards stay in state after the surface closes, so
+   *  the shown state is part of whether the mark survives. The card key
+   *  names the exact card, so a sibling at the same ordinal does not inherit
+   *  its hover. */
   $effect(() => {
     if (cardHoverOrdinal === null && cardHoverKey === null) return;
+    const shown = layoutWide ? trackOpen && htmlCards.length > 0 : panelOpen;
     const survived =
-      cardHoverKey !== null
+      shown &&
+      (cardHoverKey !== null
         ? htmlCards.some((card) => card.key === cardHoverKey)
-        : htmlCards.some((card) => card.ordinal === cardHoverOrdinal);
+        : htmlCards.some((card) => card.ordinal === cardHoverOrdinal));
     if (survived) return;
     cardHoverOrdinal = null;
     cardHoverKey = null;
