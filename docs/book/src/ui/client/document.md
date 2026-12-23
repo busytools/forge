@@ -590,10 +590,11 @@ discarded so the other box's words are not filed against the take's target.
 A target a revision removed or left ambiguous drops the take's binding
 explicitly - the words are dropped and not appended, and no composer is
 reopened for it. The edit and feedback boxes are not reopened: a take begun
-in the edit box still lands in the page's edit text after that box closes.
-An open edit box shows its words appended; with no edit box open they sit
-in the page's edit text, and the next edit box opened starts from its own
-text. A take begun at the feedback box lands in its note. Words from a take this page did
+in the edit box still lands in the page's edit draft after that box closes.
+An open edit box shows its words appended; with no edit box open they sit in
+the page's edit draft and are not drawn anywhere, and opening another edit
+box starts from its own text, replacing the draft. A take begun at the
+feedback box lands in its note. Words from a take this page did
 not begin - another view's take, or one from before a reload - are not
 placed here at all. The push-to-talk key is honoured while a box is open,
 the same press and release the composer's box reads.
