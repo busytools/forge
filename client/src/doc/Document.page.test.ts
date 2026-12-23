@@ -6137,6 +6137,10 @@ describe('the HTML and SVG document viewer', () => {
     const panel = document.querySelector('.doc-html-panel');
     expect(panel, 'the control opens the panel').not.toBeNull();
     expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(3);
+    expect(
+      panel?.querySelector('.doc-sheet-count')?.textContent?.trim(),
+      'the sheet head counts every card in the sheet',
+    ).toBe('3 comments');
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
@@ -8504,12 +8508,22 @@ describe('the HTML and SVG document viewer', () => {
 
     const panel = document.querySelector<HTMLElement>('.doc-html-panel');
     expect(panel, 'the sheet opens from the block press').not.toBeNull();
+    const head = panel?.querySelector<HTMLElement>('.doc-sheet-head') ?? null;
+    expect(head, 'the sheet draws a head row').not.toBeNull();
+    expect(
+      head?.querySelector('.doc-sheet-count')?.textContent?.trim(),
+      'the head counts the sheet comments',
+    ).toBe('1 comment');
+    expect(
+      head?.querySelector('.doc-html-panel-close'),
+      'the close control sits in the head row',
+    ).not.toBeNull();
     const compose = panel?.querySelector<HTMLElement>('.doc-html-compose') ?? null;
     expect(compose, 'the composer draws at the top of the sheet').not.toBeNull();
     expect(
       compose?.previousElementSibling,
-      'the composer follows the close control, above the cards',
-    ).toBe(panel?.querySelector('.doc-html-panel-close'));
+      'the composer follows the sheet head, above the cards',
+    ).toBe(head);
     const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
     expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
     expect(document.activeElement, 'the sheet composer takes the caret').toBe(box);

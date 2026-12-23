@@ -325,6 +325,24 @@ describe('the document sheet', () => {
     expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
     expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
     expect(panel?.body, 'above the document').toMatch(/z-index:\s*40/);
+    const head = rulesFor('.doc-page .doc-sheet-head').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-sheet-head',
+    );
+    expect(head, 'the sheet head rule exists').toBeDefined();
+    expect(head?.body, 'the head is a flex row').toMatch(/display:\s*flex/);
+    expect(head?.body, 'centred vertically').toMatch(/align-items:\s*center/);
+    expect(head?.body, 'count and close at opposite ends').toMatch(
+      /justify-content:\s*space-between/,
+    );
+    expect(head?.body, 'with a small gap').toMatch(/gap:\s*8px/);
+    const count = rulesFor('.doc-page .doc-sheet-count').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-sheet-count',
+    );
+    expect(count, 'the sheet count rule exists').toBeDefined();
+    expect(count?.body, 'the count is muted').toMatch(/color:\s*var\(--dim\)/);
+    expect(count?.body, 'the count uses mono').toMatch(/font-family:\s*var\(--mono\)/);
+    expect(count?.body, 'the count takes the label size').toMatch(/font-size:\s*var\(--fs-label\)/);
+    expect(count?.body, 'the count keeps the label line height').toMatch(/line-height:\s*1\.6/);
     const cards = rulesFor('.doc-html-track .doc-note').find(
       (rule) =>
         rule.selector.includes('.doc-html-track .doc-note') &&

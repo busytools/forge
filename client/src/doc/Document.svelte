@@ -3275,9 +3275,16 @@
               tabindex="-1"
               bind:this={panelEl}
             >
-              <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
-                >close</button
-              >
+              <div class="doc-sheet-head">
+                <span class="doc-sheet-count"
+                  >{panelCards.length} {panelCards.length === 1 ? 'comment' : 'comments'}</span
+                >
+                <button
+                  class="doc-cancel-btn doc-html-panel-close"
+                  type="button"
+                  onclick={closePanel}>close</button
+                >
+              </div>
               {#if composing !== null && composingHtml !== null}
                 <div class="doc-html-compose" bind:this={composerEl}>
                   {@render docComposer(writeHtmlComment, `comment on ${composingHtml.label}`, true)}
