@@ -219,15 +219,34 @@ class ReleaseSshTest(unittest.TestCase):
         work = self.root / "work"
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
+        real_git = shutil.which("git")
+        self.assertIsNotNone(real_git, "git is not on PATH")
+        fixture_env = {
+            "PATH": os.pathsep.join(
+                [
+                    str(Path(real_git).parent),
+                    os.environ.get("PATH", "/usr/bin:/bin"),
+                ]
+            ),
+            "HOME": str(self.home),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
         subprocess.run(
             ["git", "init", "--bare", "-b", "main", str(origin)],
             check=True,
             capture_output=True,
+            env=fixture_env,
+            timeout=30,
         )
         subprocess.run(
             ["git", "clone", "--quiet", str(origin), str(work)],
             check=True,
             capture_output=True,
+            env=fixture_env,
+            timeout=30,
         )
         (work / "scripts").mkdir()
         shutil.copyfile(REQUIRE_MAIN, work / "scripts" / "require-main.sh")
@@ -239,38 +258,50 @@ class ReleaseSshTest(unittest.TestCase):
             "user.name=forge test",
             "-c",
             "user.email=test@forge.invalid",
+            "-c",
+            "commit.gpgsign=false",
         ]
         subprocess.run(
             [*git, "add", "scripts/require-main.sh", "a.txt"],
             cwd=work,
+            env=fixture_env,
             check=True,
             capture_output=True,
+            timeout=30,
         )
         subprocess.run(
             [*git, "commit", "--quiet", "-m", "first"],
             cwd=work,
+            env=fixture_env,
             check=True,
             capture_output=True,
+            timeout=30,
         )
         subprocess.run(
             [*git, "push", "--quiet", "origin", "main"],
             cwd=work,
+            env=fixture_env,
             check=True,
             capture_output=True,
+            timeout=30,
         )
         status = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=work,
+            env=fixture_env,
             check=True,
             capture_output=True,
             text=True,
+            timeout=30,
         )
         self.assertEqual(status.stdout, "")
         subprocess.run(
             ["git", "remote", "set-url", "origin", "ssh://example.invalid/repo.git"],
             cwd=work,
+            env=fixture_env,
             check=True,
             capture_output=True,
+            timeout=30,
         )
 
         log = self.root / "ssh.log"
