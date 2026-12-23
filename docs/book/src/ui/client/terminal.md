@@ -118,13 +118,13 @@ ending. A send that never crosses draws `Not sent - the connection
 is down.` in the deck's own line, keeps the words in the field and leaves the
 ask and the surface up for the retry. **The deck's mic is the composer's
 own**: a press starts or ends a take, a hold opens the dictation settings
-panel, Escape closes it and returns focus to the note field (or to the take
-card's cancel door, else the deck root, while a take card owns the row), the
-touch key bar's Esc closes the open panel too, and the take's words land at
-the end of the field. With the panel closed, Escape reaches the PTY as
-before. A running take replaces the field with the shared take card, and
-the answer row waits until the card leaves. Every answer lowers the surface;
-the shell, its scrollback and its state stay running behind it.
+panel, Escape closes it and returns focus to the note field (or, while a take
+card owns the row, to the card's ✕ that abandons the take, else to the deck
+itself), the touch key bar's Esc closes the open panel too, and the take's
+words land at the end of the field. With the panel closed, Escape reaches the
+PTY as before. A running take replaces the field with the shared take card,
+and the answer row waits until the card leaves. Every answer lowers the
+surface; the shell, its scrollback and its state stay running behind it.
 
 **Accessibility is honest about its limit.** xterm.js's `screenReaderMode`
 exposes the buffer as an accessibility tree, so a reader who cannot use a
