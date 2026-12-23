@@ -481,6 +481,14 @@ describe('the dock approve files the viewer drafts', () => {
     approve.click();
     approve.click();
     flushSync();
+    expect(
+      document.querySelector('.dock .hc-live')?.textContent?.trim(),
+      'the live line says what is happening',
+    ).toBe('filing your comments...');
+    expect(
+      document.querySelector('.dock .hc-acts'),
+      'the card actions stand down while filing',
+    ).toBeNull();
     release();
     await vi.waitFor(() => {
       expect(variants()).toContain('answer_document_hand_off');
