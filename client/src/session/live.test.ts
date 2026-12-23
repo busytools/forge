@@ -3438,6 +3438,60 @@ describe('the record a page holds over an update stream', () => {
 
   /**
    * **A fresh seat record that drops a document ask forgets its filed
+   * review even when the drop happened while the seat was refused.** A
+   * refusal publishes no record and sets the wire null, so the pending asks
+   * parked before it must be remembered for the fresh record's sweep; without
+   * that, the dropped ask's review stays in the map for the page life.
+   */
+  it('forgets a filed document review dropped while the seat was refused', () => {
+    const id = 'h-refused-drop';
+    const ask = {
+      kind: 'document_hand_off',
+      request: { id, path: '/proj/docs/plan.md', reviewable: true },
+    };
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, pending_asks: [ask] },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+    try {
+      page.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+      paint();
+      expect(page.read().refused, 'precondition: the refusal published').not.toBeNull();
+      expect(filedReviewFor(id), 'the refusal tombstoned the still-parked ask').not.toBeNull();
+
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, pending_asks: [] },
+          { epoch: 'A', seq: 2 },
+        ),
+      );
+      paint();
+      expect(
+        filedReviewFor(id),
+        'the ask dropped while the seat was refused kept its filed review',
+      ).toBeNull();
+    } finally {
+      page.stop();
+      forgetFiledReview(id);
+    }
+  });
+
+  /**
+   * **A fresh seat record that drops a document ask forgets its filed
    * review.** A whole read carries no resolution frame, so the record sweep
    * is what forgets the review of an ask it no longer lists.
    */
