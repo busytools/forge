@@ -1873,9 +1873,10 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
-             every open ask stays on its own board row; when a user wait's deadline default \
-             has run (escalate or reask), or an acknowledgement was forgotten while the ask is \
-             not parked (or is past its due) and no snooze is active, the seat \
+             every open ask stays on its own board row; once the waiting period has passed \
+             (its `due` has run, parked or not, snoozed or not) with a default of `escalate` \
+             or `reask`, or a forgotten acknowledgement arrives while the ask is not parked \
+             (or is past its due) and no snooze is active, the seat \
              holding the row puts the question to the user directly with `AskUserQuestion` \
              (the row's question and its options; a look takes approve or send back on the \
              board and `tasks__approve`); the holding seat records an ask's answer with \
@@ -1971,6 +1972,10 @@ fn the_charter_carries_the_zero_waits_goal() {
     assert!(
         !DEFAULT_ORCHESTRATOR_CHARTER.contains("a parked wait is left alone"),
         "the retired parked-wait exemption must not come back",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains("deadline default has run (escalate or reask)"),
+        "the retired deadline-default trigger must not come back beside the waiting-period rule",
     );
 }
 
