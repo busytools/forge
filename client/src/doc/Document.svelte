@@ -6,7 +6,7 @@
    * hand-off's Open raises this page and a thread's deep link reopens it.
    * What it draws is the read's answer: markdown as the chat's own prose,
    * text as text, a PDF in the surface's viewer, anything else as itself,
-   * and a refusal in the server's own sentence.
+   * and a refusal in its own sentence.
    *
    * **A reviewable document draws as its rendered BLOCKS, each one a
    * comment target with a hover `+` on its own line**: a press on the block
