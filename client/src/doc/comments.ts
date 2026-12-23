@@ -433,11 +433,13 @@ export function clearDrafts(scope: string, ids: string[]): void {
 
 /** One draft as the store's own thread shape, anchored to the document.
  *
- *  `content_hash` hashes the first captured line - for a fence or table block
- *  that is the fence opener or table header. The viewer's re-find scoring uses
- *  the anchored identity line described above (the first content line for a
- *  fence or table block), while the server's document resolver re-finds by the
- *  first captured line's hash. */
+ *  A markdown or text draft's `content_hash` hashes the first captured line -
+ *  for a fence or table block that is the fence opener or table header - and
+ *  the server's document resolver re-finds it by that hash; the viewer's own
+ *  re-find scoring uses the anchored identity line described above (the first
+ *  content line for a fence or table block). An HTML or SVG draft hashes its
+ *  `html.key` (else its quote) and the client places it by key, then by scored
+ *  quote; the server skips document placement for those kinds. */
 export function docThread(draft: DocDraft, path: string): ThreadPayload {
   const html = draft.html;
   const anchor: ThreadPayload['anchor'] =
