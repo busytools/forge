@@ -102,6 +102,31 @@ pub const FORGOTTEN_ACK_SECS: u64 = 4 * 3_600;
 /// carry one.
 const REASK_PERIOD_SECS: u64 = 30 * 60;
 
+/// The direct-ask instruction the drive delivers with its escalate, reask and
+/// forgotten-acknowledgement texts: what the holding seat does for an ask, the
+/// takeover of a gone holder's or an unowned row, the look's procedure, and how
+/// the answer is recorded. Each text leads with the trigger that fired and
+/// closes with what the recipient still owes; the block between them is the
+/// same everywhere.
+const DIRECT_ASK_INSTRUCTION: &str = " For an ask, the seat holding the row puts the \
+question to the user directly with `AskUserQuestion` now (the row's question and options) - you \
+when you hold the row; a thread holding the row asks the user directly, records the answer on \
+the row itself with `tasks__answer`, and messages you the outcome, and you record nothing for a \
+row a thread holds. A row whose holding thread is gone - failed or despawned; a sleeping thread \
+is nudged at its next start and is not gone - or an ask on an unowned row - a row with no owner, \
+never a row that was never minted, which `tasks__wait` refuses until taken - is taken by you \
+with `tasks__update` `owner: \"orchestrator\"` before you ask and record it. For a look, the \
+orchestrator holding a look puts it to the user directly with `AskUserQuestion` (approve or \
+send back) and records the user's approve with `tasks__approve` (a send-back updates the row as \
+before); a thread holding a look messages its orchestrator; a parked look stays exempt. Record \
+an answer you asked on the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
+send-back: the user's words appended to the row's detail and the row moved back to in_progress \
+with `tasks__update`, then the owner told to resume with `agents__send_message`)";
+
+/// The ending every direct-ask text closes with.
+const DIRECT_ASK_CLOSE: &str =
+    " - never a report line alone. Run forge-board-sweep to work the board.";
+
 /// One seat's drive clock, held in memory so a restart re-arms every seat.
 /// The map is keyed by seat slot and carries the orchestrator's clock plus
 /// each waiting thread's while it holds a reach-out.
@@ -1140,30 +1165,8 @@ impl Workspace {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its waiting period; the \
                              default is escalate, so the seat holding the row asks the user \
-                             directly. For an \
-                             ask, the seat holding the row puts the question to the user \
-                             directly with `AskUserQuestion` now (the row's question and \
-                             options) - you when you hold the row; a thread holding the row \
-                             asks the user directly, records the answer on the row itself with \
-                             `tasks__answer`, and messages you the outcome, and you record \
-                             nothing for a row a thread holds. A row whose holding thread is \
-                             gone - failed or despawned; a sleeping thread is nudged at its \
-                             next start and is not gone - or an ask on an unowned row - a row \
-                             with no owner, never a row that was never minted, which \
-                             `tasks__wait` refuses until taken - is taken by you with \
-                             `tasks__update` `owner: \"orchestrator\"` before you ask and \
-                             record it. For a look, the orchestrator \
-                             holding a look puts it to the user directly with \
-                             `AskUserQuestion` (approve or send back) and records the user's \
-                             approve with `tasks__approve` (a send-back updates the row as \
-                             before); a thread holding a look messages its orchestrator; a \
-                             parked look stays exempt. Record an answer you asked on the row \
-                             (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
-                             send-back: the user's words appended to the row's detail and the \
-                             row moved back to in_progress with `tasks__update`, then the owner \
-                             told to resume with `agents__send_message`), or withdraw it with \
-                             the reason - never a report line alone. Run forge-board-sweep to \
-                             work the board.",
+                             directly.{DIRECT_ASK_INSTRUCTION}, or withdraw it with the reason\
+                             {DIRECT_ASK_CLOSE}",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -1180,29 +1183,7 @@ impl Workspace {
                         let text = format!(
                             "task board: \"{}\" went unanswered past its waiting period; the \
                              default is reask, so ask the user again: the seat holding the row \
-                             asks the user directly. For an ask, the seat holding the row puts the question \
-                             to the user directly with `AskUserQuestion` now (the row's \
-                             question and options) - you when you hold the row; a thread \
-                             holding the row asks the user directly, records the answer on the \
-                             row itself with `tasks__answer`, and messages you the outcome, and \
-                             you record nothing for a row a thread holds. A row whose holding \
-                             thread is gone - failed or despawned; a sleeping thread is nudged \
-                             at its next start and is not gone - or an ask on an unowned row - \
-                             a row with no owner, never a row that was never minted, which \
-                             `tasks__wait` refuses until taken - is taken by you with \
-                             `tasks__update` `owner: \"orchestrator\"` before you ask and \
-                             record it. For a look, the \
-                             orchestrator holding a look puts it to the user directly with \
-                             `AskUserQuestion` (approve or send back) and records the user's \
-                             approve with `tasks__approve` (a send-back updates the row as \
-                             before); a thread holding a look messages its orchestrator; a \
-                             parked look stays exempt. Record an \
-                             answer you asked on the row (`tasks__answer` for an ask, \
-                             `tasks__approve` for an approve, a send-back: the user's words \
-                             appended to the row's detail and the row moved back to in_progress \
-                             with `tasks__update`, then the owner told to resume with \
-                             `agents__send_message`) - never a report line alone. Run \
-                             forge-board-sweep to work the board.",
+                             asks the user directly.{DIRECT_ASK_INSTRUCTION}{DIRECT_ASK_CLOSE}",
                             task.subject,
                         );
                         if deliver.to_seat(&orchestrator, &text).accepted() {
@@ -1253,32 +1234,14 @@ impl Workspace {
             // the compare and the stamp - otherwise they never match and the
             // nudge fires on every pass.
             if let Some(acknowledged) = wait.acknowledged_at.map(whole_secs)
-                && age_secs(acknowledged, now) >= FORGOTTEN_ACK_SECS
+                && ack_forgotten(wait, now)
                 && self.ack_named(&view.name, &task.id) != Some(acknowledged)
             {
                 let text = format!(
                     "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
                      drive names the acknowledgement as forgotten, so the seat holding the row \
-                     asks the user directly. For an ask, the seat holding the row puts \
-                     the question to the user directly with `AskUserQuestion` (the row's \
-                     question and options) - you when you hold the row; a thread holding the \
-                     row asks the user directly, records the answer on the row itself with \
-                     `tasks__answer`, and messages you the outcome, and you record nothing for \
-                     a row a thread holds. A row whose holding thread is gone - failed or \
-                     despawned; a sleeping thread is nudged at its next start and is not gone \
-                     - or an ask on an unowned row - a row with no owner, never a row that was \
-                     never minted, which `tasks__wait` refuses until taken - is taken by you \
-                     with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
-                     it. For a look, the orchestrator holding a look puts it \
-                     to the user directly with `AskUserQuestion` (approve or send back) and \
-                     records the user's approve with `tasks__approve` (a send-back updates the \
-                     row as before); a thread holding a look messages its orchestrator; a \
-                     parked look stays exempt. Record an answer you asked on the row (`tasks__answer` \
-                     for an ask, `tasks__approve` for an approve, a send-back: the user's \
-                     words appended to the row's detail and the row moved back to in_progress \
-                     with `tasks__update`, then the owner told to resume with \
-                     `agents__send_message`), withdraw it with a reason, or leave it and say \
-                     why - never a report line alone. Run forge-board-sweep to work the board.",
+                     asks the user directly.{DIRECT_ASK_INSTRUCTION}, withdraw it with a \
+                     reason, or leave it and say why{DIRECT_ASK_CLOSE}",
                     task.subject,
                     fmt_secs(age_secs(acknowledged, now)),
                 );
