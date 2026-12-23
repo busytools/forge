@@ -1486,14 +1486,17 @@
    *  cleared with it. While an ask is parked on this route the deck's
    *  feedback box belongs to the deck: its feedback take keeps its binding,
    *  its dictation settings panel stays where the reader put it, and its
-   *  failed-take line stays with the deck. Any bottom box that is not the
-   *  parked deck's - a deep link's or an unparked hand-off route's - belongs
-   *  to the document, as every composer or edit box does, and goes with it.
-   *  The narrow sheet (`panelOpen` and its token) closes. */
+   *  failed-take line stays with the deck. A refused seat read keeps a parked
+   *  ask's deck state - binding, note, panel, line - until the seat answers,
+   *  since the asks cannot be read. Any bottom box that is not the parked
+   *  deck's - a deep link's or an unparked hand-off route's - belongs to the
+   *  document, as every composer or edit box does, and goes with it. The
+   *  narrow sheet (`panelOpen` and its token) closes. */
   function resetDocumentState(): void {
-    // Only the parked deck's feedback box is the deck's; a deep link's
-    // bottom-box feedback take, or one spoken into an ask this route does
-    // not hold parked, belongs to the document it was spoken on.
+    // Only the parked deck's feedback box is the deck's, including through a
+    // refused seat read until the seat answers; a deep link's bottom-box
+    // feedback take, or one spoken into an ask this route does not hold
+    // parked, belongs to the document it was spoken on.
     const deckFeedback =
       takeIn === 'feedback' && takeAsk !== null && takeAsk === handoff && deckHere;
     const forgotTake = takeIn !== null && !deckFeedback;
