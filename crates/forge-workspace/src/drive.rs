@@ -578,8 +578,9 @@ impl Claims {
              move every one of these now - continue it, hand it to a thread, message a live \
              thread without a row or assign it a row, or despawn it only once the purpose it \
              was spawned for is finished or the cut closes, answer an \
-             orchestrator wait, advance a dependency or resource wait, re-raise a user wait \
-             with `tasks__raise` while its waiting period runs, withdraw or park it, or mint \
+             orchestrator wait, advance a dependency or resource wait, re-raise an unparked, \
+             unsnoozed user wait with `tasks__raise` while its waiting period runs, withdraw \
+             or park it, or mint \
              a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
              any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
              re-surfaced, and every user ask past its waiting period (parked or not, snoozed \
@@ -1772,9 +1773,9 @@ mod tests {
         assert!(
             text.contains(
                 "answer an orchestrator wait, advance a dependency or resource wait, \
-                 re-raise a user wait with `tasks__raise` while its waiting period runs, \
-                 withdraw or park it, or mint a user wait on a blocked row with \
-                 `tasks__wait` `kind: user`"
+                 re-raise an unparked, unsnoozed user wait with `tasks__raise` while its \
+                 waiting period runs, withdraw or park it, or mint a user wait on a blocked \
+                 row with `tasks__wait` `kind: user`"
             ),
             "the ask names each wait's door: {text}",
         );

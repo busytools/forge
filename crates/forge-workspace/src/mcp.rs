@@ -479,8 +479,9 @@ review, or a review owed on return), dependency (other tasks, ids in `on`), reso
 close); ask: decision, clarification, exception, teaching. Ack and snooze are the person's acts; \
 no tool writes them. An orchestrator who can continue but wants the person's review raises the \
 same wait - prose is not a surface; the orchestrator puts every ask on the person (manual steps \
-too) on a board row with its waiting period (`due`, kept on park); while it runs re-surface with \
-`tasks__raise`; once it passes (parked or not, snoozed or not): escalate/reask: holding seat \
+too) on a board row with its waiting period (`due`, kept on park); while it runs re-surface an \
+unparked, unsnoozed ask with `tasks__raise`; once it passes (parked or not, snoozed or not): \
+escalate/reask: holding seat \
 asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; when the drive \
 names an ack forgotten it asks the same; `tasks__approve` a look; send-back: \
 `tasks__update` detail+in_progress, `agents__send_message` owner. **Urgency**: mint \
@@ -692,8 +693,8 @@ mod tests {
                 "the board rows carry every ask",
             ),
             (
-                "while it runs re-surface with `tasks__raise`",
-                "re-surfacing is a tool call, not report-line prose",
+                "while it runs re-surface an unparked, unsnoozed ask with `tasks__raise`",
+                "re-surfacing is a tool call on an unparked, unsnoozed ask, not report-line prose",
             ),
             (
                 "once it passes (parked or not, snoozed or not): escalate/reask: holding seat \

@@ -494,9 +494,9 @@ approval; ordinary delivery is ungated. The orchestrator prepares the merge and 
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
 kept when parked; a parked look stays exempt past its due, never runs a default, \
-and is never asked directly); while the period runs it is re-surfaced with \
-`tasks__raise`, \
-and once the period passes (parked or not, snoozed or not) its default runs: \
+and is never asked directly); while the period runs an unparked, unsnoozed \
+ask is re-surfaced with `tasks__raise`, and once the period passes (parked or \
+not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
 user directly with `AskUserQuestion` and records the answer on the row \
 (`tasks__answer`), and `expire` ends the row canceled; when the drive names an \
@@ -25939,6 +25939,13 @@ mod thread_respawn_tests {
                  before you ask and record it"
             ),
             "the preamble defines a gone holder and an unowned row",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "while the period runs an unparked, unsnoozed ask is re-surfaced with \
+                 `tasks__raise`"
+            ),
+            "the preamble qualifies the re-surface duty",
         );
         assert!(
             !ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
