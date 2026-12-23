@@ -563,8 +563,10 @@
    *  open on the target it was opened on - placement refuses to choose among
    *  tied candidates, and the composer keeps the reader's draft rather than
    *  closing or moving it to an arbitrary match. An active take's captured
-   *  target and ordinals follow the same re-resolution, so a revision that
-   *  renumbers the block does not cancel the live take. */
+   *  target and ordinals follow the same re-resolution only while the open
+   *  composer is the take's own box (`takeAt === at`); a foreign composer at
+   *  the take's stale ordinal never rewrites the take's binding, so a
+   *  revision that renumbers the block does not cancel the live take. */
   $effect(() => {
     const at = composingHtml;
     const result = htmlResult;
@@ -581,9 +583,9 @@
     if (takeAt === at) {
       takeAt = found.target;
       takeAnchor = nextAnchor;
+      if (takeIn === at.ordinal) takeIn = found.target.ordinal;
+      if (takeLine === at.ordinal) takeLine = found.target.ordinal;
     }
-    if (takeIn === at.ordinal) takeIn = found.target.ordinal;
-    if (takeLine === at.ordinal) takeLine = found.target.ordinal;
     composingHtml = found.target;
     composing = { row: found.target.ordinal, line: found.target.ordinal, target: 'block' };
     composingAnchor = nextAnchor;
@@ -591,12 +593,15 @@
 
   /** **The markdown/text composer's anchored line belongs to the revision it
    *  was opened on.** A content revision re-resolves its row by the captured
-   *  line text, moves the box and any take binding onto the row that holds
-   *  it, and closes the box - cancelling its own unsubmitted take - when no
-   *  row resolves. Every write is guarded so the effect converges. A read that
-   *  is not a landed markdown or text document leaves the box and its take
-   *  alone, so a reading gap or a refusal cannot close either; the effect
-   *  re-resolves when the rows return. */
+   *  line text, moves the box onto the row that holds it, and closes the box
+   *  - cancelling its own unsubmitted take - when no row resolves. The
+   *  take's binding follows its own row by identity only: a foreign composer
+   *  opened at the take's stale ordinal leaves the take alone, and a take on
+   *  a row whose line is edited in place keeps its captured text in step.
+   *  Every write is guarded so the effect converges. A read that is not a
+   *  landed markdown or text document leaves the box and its take alone, so a
+   *  reading gap or a refusal cannot close either; the effect re-resolves
+   *  when the rows return. */
   $effect(() => {
     if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
     const at = composing;
@@ -629,13 +634,19 @@
     }
     const nextText = lines[row.line - 1]?.text ?? null;
     if (composingLineText !== nextText) composingLineText = nextText;
+    // The take is bound to this box only when the take's own row resolves to
+    // the row this composer followed: a foreign composer opened at the take's
+    // stale ordinal never rewrites the take's binding.
+    const takeRow =
+      typeof takeIn === 'number' ? findTakeRow(takeLine ?? takeIn, takeLineText) : null;
+    const bound = takeRow !== null && takeRow.line === row.line && takeTarget === at.target;
     if (at.row !== row.line || at.line !== row.line) {
       composing = { row: row.line, line: row.line, target: at.target };
-      if (takeIn === at.row) {
-        if (takeLine === at.line && takeLine !== row.line) takeLine = row.line;
-        if (takeIn !== row.line) takeIn = row.line;
-        if (takeLineText !== nextText) takeLineText = nextText;
-      }
+    }
+    if (bound) {
+      if (takeIn !== row.line) takeIn = row.line;
+      if (takeLine !== row.line) takeLine = row.line;
+      if (takeLineText !== nextText) takeLineText = nextText;
     }
   });
 

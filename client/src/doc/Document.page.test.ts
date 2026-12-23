@@ -5998,6 +5998,90 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A foreign composer at a stale take ordinal never inherits the take.**
+   *  The take's binding follows its own row by identity: after two insertions
+   *  move a composer opened at the take's old ordinal, the words still land
+   *  and file against the taken row, not the inserted row. */
+  it('keeps a submitted take bound to its own line after a foreign composer moves', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the inserted row draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the inserted row drew no composer field');
+    box.value = 'a draft on the inserted row';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nnew top\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'precondition: the foreign composer followed the inserted row',
+    ).toBe(true);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replaced the foreign draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'the inserted row does not keep the box',
+    ).toBe(false);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 7, context: ['line two'] });
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
@@ -8235,6 +8319,132 @@ describe('the HTML and SVG document viewer', () => {
     expect(page.sent, 'Escape cancels the composer own take').toContainEqual({
       dictate_stop: { key: SLOT, submit: false },
     });
+  });
+
+  /** **A foreign composer at the take's stale ordinal is not the take's
+   *  box.** Escape on the moved composer closes it without cancelling the
+   *  submitted take, and the landing reopens on the block the take was
+   *  spoken into. */
+  it('keeps a submitted HTML take on its own block after a foreign composer moves', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the foreign composer is open in the sheet',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="new">New</h2>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the foreign composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'the foreign composer closes with Escape',
+    ).toBeNull();
+    expect(
+      JSON.stringify(page.sent),
+      'the foreign box does not cancel the submitted take',
+    ).not.toContain('dictate_stop');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the reopened composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the taken block').toBe(4);
+    expect(thread?.anchor.html['key'], 'the anchor names the taken block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
   });
 
   it('reopens the narrow sheet composer on the block a revision moved the take to', async () => {
