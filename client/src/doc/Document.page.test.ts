@@ -10840,21 +10840,10 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  /** **An edit box's settings panel goes with the document too.** Reset with
-   *  the edit box, it cannot own the next document's Escape ahead of the
-   *  composer the reader opened there. */
-  it('drops the edit box settings panel on a document change so Escape closes the new composer', () => {
-    Object.defineProperty(window, 'innerWidth', {
-      configurable: true,
-      writable: true,
-      value: 1600,
-    });
-    addDraft(docScope(PATH), {
-      id: 'd-edit-panel-move',
-      line: 2,
-      text: 'a note to edit',
-      context: ['line two'],
-    });
+  /** **The deck's feedback settings panel stays with the deck across a
+   *  document change.** A parked feedback take keeps its binding and its
+   *  open dictation settings panel when the route moves to another document. */
+  it('keeps the parked feedback take and its settings panel across a document address change', async () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
       slot: typeof SLOT;
@@ -10867,12 +10856,13 @@ describe('the HTML and SVG document viewer', () => {
       slot: SLOT,
       path: PATH,
       reviewable: true,
-      handoff: null,
+      handoff: 'h-1',
       connection: page.connection,
       dictation: true,
     });
     app = mount(Document, { target: document.body, props });
     flushSync();
+    pushAsk('h-1');
     push(dictateSeat(DICTATE_IDLE));
     flushSync();
     page.emit({
@@ -10887,14 +10877,8 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
-    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
-      (button) => button.textContent?.trim() === 'edit',
-    );
-    if (edit === undefined) throw new Error('the draft drew no edit act');
-    edit.click();
-    flushSync();
-    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
-    if (mic === null) throw new Error('the edit box drew no mic');
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
     mic.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Enter',
@@ -10905,9 +10889,18 @@ describe('the HTML and SVG document viewer', () => {
     );
     flushSync();
     expect(
-      document.querySelector('.doc-editbox .pop'),
-      'precondition: the edit settings panel is open',
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
     ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
 
     props.path = '/proj/docs/b.md';
     flushSync();
@@ -10923,24 +10916,29 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
-    blockTarget('line two').click();
-    flushSync();
-    expect(
-      document.querySelector('.doc-compose'),
-      'precondition: the new document composer is open',
-    ).not.toBeNull();
-    const escape = new KeyboardEvent('keydown', {
-      key: 'Escape',
-      bubbles: true,
-      cancelable: true,
+    expect(page.sent, 'the feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
     });
-    window.dispatchEvent(escape);
-    flushSync();
-    expect(escape.defaultPrevented, 'the composer claims Escape').toBe(true);
     expect(
-      document.querySelector('.doc-compose'),
-      'the stale edit panel does not keep the composer open',
-    ).toBeNull();
+      document.querySelector('.hf-ask .tc'),
+      "the deck's take card stays drawn",
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel stays open with its take",
+    ).not.toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck note',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
   });
 
   /** **A parked feedback take is the deck's, not a document's.** Its binding
