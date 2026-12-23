@@ -189,17 +189,18 @@ the target anchors at the block's first line with the block's source lines
 captured as its context, capped at 12 - the blank lines it owns up to the
 next target are not in it; a press on the `+` anchors at the line pressed,
 with that line FIRST in its captured context, capped at 12 lines - the line
-and the ones after it. The anchored identity line is the first captured
-line, the line the server hashes and what the thread is re-found by across a
-revision (below), except that a markdown block opening with a code fence
-(three backticks or three tildes) or a table header is scored on its first
-content line - a fence's first non-blank code line, a table's first body
-row - so a delimiter cannot tie blocks. The lines after the anchored line
-are the outdated quote and display context and are never scored. The
-anchor's `content_hash` hashes the first captured line - the fence opener or
-table header for those blocks - with the same FNV-1a a code anchor hashes
-its line with, while the viewer's re-find scores the anchored identity line
-described above: the first content line for fence and table blocks. The highlight is a neutral ground, never an accent bar, and the
+and the ones after it. The anchored identity line is what the viewer's
+re-find scores: the first captured line, except that a markdown block
+opening with a code fence (three backticks or three tildes) or a table
+header is scored on its first content line - a fence's first non-blank code
+line, a table's first body row - so a delimiter cannot tie blocks. The lines
+after the anchored line are the outdated quote and display context and are
+never scored. The anchor's `content_hash` hashes the first captured line -
+the fence opener or table header for those blocks - with the same FNV-1a a
+code anchor hashes its line with, and the server re-finds a document thread
+by that hash across a revision; the viewer's re-find scores the anchored
+identity line described above: the first content line for fence and table
+blocks. The highlight is a neutral ground, never an accent bar, and the
 `+` is a plain mark in the margin rather than a chip. The composer and the
 open comment cards under a block start at the block's text start, its content
 edge: at wide the block's 12px left padding cancels its -12px margin, so the
