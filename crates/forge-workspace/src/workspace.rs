@@ -492,8 +492,16 @@ exception. Every outward-facing write - a PR or issue \
 comment, a review reply, a Slack post, a published draft - is held for the user's \
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
-answer is raised as a wait on the task board; an ask you need answered now goes \
-to the user directly.";
+answer is raised as a wait on the task board with its waiting period (its `due`, \
+kept when parked); while the period runs it is re-surfaced with `tasks__raise`, \
+and once the period passes (parked or not) the seat holding the row puts the \
+question to the user directly with `AskUserQuestion` and records the answer on \
+the row (`tasks__answer`) - you on a row you hold; a thread holding the row asks \
+directly, records the answer on the row itself with `tasks__answer`, and messages \
+you the outcome with `agents__send_message`, and you record nothing for a row a \
+thread holds; a row whose holding thread is gone, or an ask on an unowned row, \
+you take (`tasks__update` `owner: \"orchestrator\"`) before you ask and record \
+it; an ask you need answered now goes to the user directly.";
 
 /// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
@@ -25890,6 +25898,28 @@ mod thread_respawn_tests {
                 "the delegation preamble must not name the blocked CLI tool {tool}",
             );
         }
+    }
+
+    /// The preamble's closing sentence carries the waiting-period rule: the
+    /// holder asks and records, and the orchestrator records nothing for a
+    /// thread-held row.
+    #[test]
+    fn the_orchestrator_preamble_carries_the_waiting_period_rule() {
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "a thread holding the row asks directly, records the answer on the row itself \
+                 with `tasks__answer`, and messages you the outcome with `agents__send_message`, \
+                 and you record nothing for a row a thread holds"
+            ),
+            "the preamble carries the holder-asks rule",
+        );
+        assert!(
+            !ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "An ask the user must answer is raised as a wait on the task board; an ask you \
+                 need answered now goes to the user directly"
+            ),
+            "the retired sentence is gone",
+        );
     }
 
     /// A respawn rebuilds both of an orchestrator's blocks. They are stamped at spawn
