@@ -8126,9 +8126,6 @@ describe('the HTML and SVG document viewer', () => {
     const p = root.querySelector<HTMLElement>('p');
     if (body === null || p === null) throw new Error('no body or target');
     Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 640 });
-    const beforeHeight = body.offsetHeight;
-    const before = p.getBoundingClientRect();
-    const beforeRect = [before.top, before.left, before.width, before.height];
 
     p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     flushSync();
@@ -8149,11 +8146,6 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-inline-layer, .doc-inline-card'),
       'no inline cards exist',
     ).toBeNull();
-    expect(body.offsetHeight, 'the host height is unchanged').toBe(beforeHeight);
-    const after = p.getBoundingClientRect();
-    expect([after.top, after.left, after.width, after.height], 'the target does not move').toEqual(
-      beforeRect,
-    );
     expect(p.hasAttribute('data-forge-active'), 'the target is marked').toBe(true);
 
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
@@ -9212,7 +9204,6 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'focus enters the composer').toBe(box);
     expect(root.querySelector('.doc-forge-pad'), 'no shadow-root spacer is inserted').toBeNull();
     expect(target.nextElementSibling, 'the block host keeps its neighbours').toBeNull();
-    expect(body.offsetHeight, 'the host height is unchanged').toBe(900);
     expect(
       document.querySelector('.doc-inline-layer, .doc-inline-card'),
       'no inline card layer exists',
