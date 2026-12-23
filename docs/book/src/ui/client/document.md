@@ -67,7 +67,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves any composer as it was - shut when none was open | the browser selection inside the shadow root and the target containing its start |
 | The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns on cancel to the block's margin marker (a block or pill press) or the marker itself (a marker press); the anchor is captured at open, re-captured on a revision, and the composer closes only when no candidate target matches (a tie between duplicate candidates keeps the box open on its target with the draft intact). It re-clamps when it grows; opening, cancelling, switching or growing the composer inserts no spacer and changes no block position, while writing a comment that places the first card at the wide layout adds the 340px comments rail once - only with the track open (a rail closed from the bar's comment count stays closed) - narrowing the main column; once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
 | The margin track | the margin track IS the comments rail (`.doc-html-track`), and its open state is the `trackOpen` toggle the bar's comment count flips at the wide layout. At the container's wide layout (at least 1100px), the 340px rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
-| The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card in document order (a thread before a draft at the same target), while a block or marker press opens the sheet filtered to that target's cards with the composer at its top; the sheet's head row names its own list's count (`N comment` / `N comments`) on the left and `close` on the right, then the composer when one is open, then the cards. `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the block's margin marker for a block press, the marker itself for a marker press, or - for a pill press, whose pill is gone with the selection - the bar's comment count or the focusable shell; the composer cancel returns to the block's margin marker (a block or pill press) or the marker itself (a marker press); a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
+| The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card in document order (a thread before a draft at the same target), while a block or marker press opens the sheet filtered to that target's cards with the composer at its top; the sheet's head row names its own list's count (`N comment` / `N comments`) on the left and `close` on the right, then the composer when one is open, then the cards. `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the block's margin marker for a block press, the marker itself for a marker press, the bar's comment count for a press on that control (or the focusable shell when it is gone), or - for a pill press, whose pill is gone with the selection - the bar's comment count or the focusable shell; the composer cancel returns to the block's margin marker (a block or pill press) or the marker itself (a marker press); a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
 | A comment on a line   | for markdown and text, the `+` is the line target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context, in the flow at the block text start | the target's own source line                                                                                                 |
@@ -483,18 +483,19 @@ fixed sheet listing every card, a block or marker press opens the composer at
 the top of the sheet and opens the sheet without reflowing the document, and
 `close`, Escape - closing the composer first, then the sheet - and hardware
 Back all close it and return focus to the block's margin marker for a block
-press, the marker itself for a marker press, or - for a pill press, whose
-pill is gone with the selection - the bar's comment count or the focusable
-shell; the composer cancel returns to the block's margin marker (a block or
-pill press) or the marker itself (a marker press). A card press in the sheet
-closes the sheet, opens any closed details hiding the target, and marks and
-scrolls it. A thread or draft card whose target sits in a closed `details`
-disclosure (or draws no rect) is listed all the same, labelled `Show <label>
-on the page (hidden in this view)`, with a dashed muted left edge: no margin
-marker draws for it, and a press opens any closed details hiding it, marks
-the target and scrolls to it. A collapsed resolved thread on such a target
-draws the same dashed edge and expanding it opens only the thread (not the
-target).
+press, the marker itself for a marker press, the bar's comment count for a
+press on that control (or the focusable shell when it is gone), or - for a
+pill press, whose pill is gone with the selection - the bar's comment count
+or the focusable shell; the composer cancel returns to the block's margin
+marker (a block or pill press) or the marker itself (a marker press). A card
+press in the sheet closes the sheet, opens any closed details hiding the
+target, and marks and scrolls it. A thread or draft card whose target sits in
+a closed `details` disclosure (or draws no rect) is listed all the same,
+labelled `Show <label> on the page (hidden in this view)`, with a dashed muted
+left edge: no margin marker draws for it, and a press opens any closed details
+hiding it, marks the target and scrolls to it. A collapsed resolved thread on
+such a target draws the same dashed edge and expanding it opens only the
+thread (not the target).
 
 **A wide block earns its own sideways door, not a sideways sheet.** The
 canvas stays vertical: `svg`, `img`, `pre` and `table` cap at
@@ -806,13 +807,14 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   on the left and `close` on the right, then the composer when one is open,
   then the cards. `close`, Escape - closing the composer first, then the
   sheet - and hardware Back close it and return focus to the block's margin
-  marker for a block press, the marker itself for a marker press, or - for a
-  pill press, whose pill is gone with the selection - the bar's comment count
-  or the focusable shell; the composer cancel returns to the block's margin
-  marker (a block or pill press) or the marker itself (a marker press); a
-  card press (or Enter or Space on it) closes the sheet, opens
-  any closed details hiding the target, and marks and scrolls it; hovering a
-  card never scrolls.
+  marker for a block press, the marker itself for a marker press, the bar's
+  comment count for a press on that control (or the focusable shell when it
+  is gone), or - for a pill press, whose pill is gone with the selection -
+  the bar's comment count or the focusable shell; the composer cancel returns
+  to the block's margin marker (a block or pill press) or the marker itself
+  (a marker press); a card press (or Enter or Space on it) closes the sheet,
+  opens any closed details hiding the target, and marks and scrolls it;
+  hovering a card never scrolls.
 - **A moved HTML or SVG thread**: drawn in the rail or the bottom sheet
   with `moved from N` when its key or quote placed at a different ordinal,
   its turns intact and its margin marker at the new target.
@@ -983,12 +985,13 @@ sheet's `close` control carry the same floor. The bottom comments sheet is
 pushed onto history so hardware Back closes it; the close button and Escape
 do too, Escape closing a composer at the top of the sheet first, and focus
 returns to the block's margin marker for a block press, the marker itself
-for a marker press, and - for a pill press, whose pill is gone with the
-selection - the bar's comment count or the focusable shell. At the narrow
-layout a block or marker press opens the composer at the top of the bottom
-sheet with focus in its textarea, and cancel or Escape returns focus to the
-block's margin marker (a block or pill press) or the marker itself (a marker
-press).
+for a marker press, the bar's comment count for a press on that control (or
+the focusable shell when it is gone), and - for a pill press, whose pill is
+gone with the selection - the bar's comment count or the focusable shell. At
+the narrow layout a block or marker press opens the composer at the top of
+the bottom sheet with focus in its textarea, and cancel or Escape returns
+focus to the block's margin marker (a block or pill press) or the marker
+itself (a marker press).
 The margin markers are
 buttons named for their target, reached in the tab order, with Enter or
 Space opening the composer on that target; cards are focusable groups whose
