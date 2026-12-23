@@ -233,6 +233,12 @@ describe('the document comment helpers', () => {
         expected: [{ id: 'tied', line: 2, movedFrom: null, stale: true, why: null }],
       },
       {
+        name: 'non-exact equal-dice top tie stays stale at the captured line',
+        document: '# hi\nalpha gamma\n\nalpha delta',
+        threads: [thread('dice-tied', 2, { state: 'outdated', reason: 'gone' }, ['alpha beta'])],
+        expected: [{ id: 'dice-tied', line: 2, movedFrom: null, stale: true, why: null }],
+      },
+      {
         name: 'tie with anchor past the last line is unplaceable',
         document: '# hi\nline two\nline three\n\nline two\nline three',
         threads: [thread('tied-past', 42, { state: 'outdated', reason: 'gone' }, ['line two'])],
