@@ -830,12 +830,22 @@ describe('the raised terminal bar and deck', () => {
     openParked(true);
     link.input.mockClear();
     vi.useFakeTimers();
+    const bar = document.querySelector<HTMLElement>('.tn .tn-keys[role="toolbar"]');
+    expect(bar, 'the touch key bar drew its toolbar').not.toBeNull();
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'precondition: the key bar reads disabled to a viewer',
+    ).toBe('true');
     const mic = document.querySelector<HTMLElement>('.tn .mic');
     expect(mic, 'the deck drew its mic').not.toBeNull();
     mic?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
     vi.advanceTimersByTime(450);
     flushSync();
     expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'the key bar is not disabled while Esc can close the panel',
+    ).toBe('false');
 
     const esc = buttonNamed('Esc');
     expect(esc, 'the touch key bar drew its Esc key').not.toBeNull();
@@ -845,6 +855,10 @@ describe('the raised terminal bar and deck', () => {
 
     expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
     expect(sentEscape(), 'the Esc press did not reach the PTY').toBe(false);
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'the key bar reads disabled again once the panel closed',
+    ).toBe('true');
   });
 
   /**

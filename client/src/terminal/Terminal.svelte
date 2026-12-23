@@ -595,7 +595,12 @@
   {/if}
 
   {#if touch && phase === 'live'}
-    <div class="tn-keys" role="toolbar" aria-label="terminal keys" aria-disabled={!typing}>
+    <div
+      class="tn-keys"
+      role="toolbar"
+      aria-label="terminal keys"
+      aria-disabled={!typing && !(dictate.panel && pressedNotes)}
+    >
       <button
         type="button"
         aria-pressed={ctrlArmed}
