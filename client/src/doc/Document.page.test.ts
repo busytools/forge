@@ -3772,6 +3772,109 @@ describe("the block's own take", () => {
     expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
   });
 
+  /** **A panel belongs to the box that opened it.** A feedback mic pressed
+   *  once and its panel closed must leave no flag behind that closes an edit
+   *  box's settings panel when the parked ask later resets. */
+  it('keeps an edit box panel open when the ask resets after a closed feedback panel', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const feedbackMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (feedbackMic === null) throw new Error('the deck drew no mic');
+    feedbackMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: feedback panel open',
+    ).not.toBeNull();
+    const close = document.querySelector<HTMLButtonElement>(
+      '.hf-ask .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the feedback panel drew no close button');
+    close.click();
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'the feedback panel closed').toBeNull();
+
+    draftOneComment();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "the edit box's panel stays open when the parked ask leaves",
+    ).not.toBeNull();
+  });
+
+  /** **Submitting a comment closes the box's settings panel for good.** A
+   *  panel flag left standing after the box went would swallow the next
+   *  Escape on its own stale branch. */
+  it('closes the composer panel state when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    const mic = composeMic();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-compose .pop'), 'precondition: panel open').not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+  });
+
   it('keeps focus off the page body when the panel loses its deep-link box', () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));

@@ -1048,9 +1048,11 @@
     },
     press: () => {
       pressedEdit = true;
+      pressedFeedback = false;
     },
     hold: () => {
       pressedEdit = true;
+      pressedFeedback = false;
     },
     field: (el: HTMLElement | null) => {
       editField = el;
@@ -1248,6 +1250,7 @@
         event.preventDefault();
         event.stopPropagation();
         dictate.panel = false;
+        pressedEdit = false;
         // The settings hang off the edit box, so its field gets the caret back.
         editField?.focus();
         return;
@@ -1271,8 +1274,10 @@
         event.preventDefault();
         event.stopPropagation();
         dictate.panel = false;
+        const wasFeedback = pressedFeedback;
+        pressedFeedback = false;
         // The box the take's mic belongs to gets the caret back.
-        const target = pressedFeedback ? feedbackField : field;
+        const target = wasFeedback ? feedbackField : field;
         if (target !== null) target.focus();
         else focusAfterPanel();
         return;
@@ -1456,7 +1461,7 @@
         // binding so its words reach the box, and a row or edit take is not
         // the deck's to clear.
         if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
-        const deckPanel = pressedFeedback;
+        const deckPanel = pressedFeedback && dictate.panel;
         pressedFeedback = false;
         // A comment or edit panel is not the deck's to close.
         if (deckPanel) dictate.panel = false;
@@ -1477,7 +1482,7 @@
     filedReview = null;
     promptedWords = null;
     dictateLine = null;
-    const deckPanel = pressedFeedback;
+    const deckPanel = pressedFeedback && dictate.panel;
     pressedFeedback = false;
     if (deckPanel) dictate.panel = false;
   });
@@ -1957,12 +1962,22 @@
     composerTrigger = trigger instanceof HTMLElement ? trigger : null;
   }
 
+  /** Whether the keyboard is in the block composer that a submit is about to
+   *  unmount, so the box's close hands it back rather than dropping it to the
+   *  page body. */
+  function keyboardInComposer(): boolean {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === field) return true;
+    return active instanceof Element && active.closest('.doc-compose') !== null;
+  }
+
   /** Write one HTML comment: a draft carrying its captured hybrid anchor. */
   function writeHtmlComment(): void {
     const written = commentText.trim();
     const at = composingHtml;
     const html = composingAnchor;
     if (written === '' || held.path === null || at === null || html === null) return;
+    const hadKeyboard = keyboardInComposer();
     const draft: DocDraft = {
       id: mintPromptId(),
       line: at.ordinal,
@@ -1985,7 +2000,12 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
+    // The settings panel went with the box that owned it.
+    dictate.panel = false;
     composerTrigger = null;
+    if (hadKeyboard) {
+      focusAfterPanel();
+    }
   }
 
   /** **The overlay markers start past the target's right edge**, so a tall
@@ -2149,6 +2169,7 @@
     const written = commentText.trim();
     const at = composing;
     if (written === '' || held.path === null || at === null) return;
+    const hadKeyboard = keyboardInComposer();
     const draft: DocDraft = {
       id: mintPromptId(),
       line: at.line,
@@ -2170,6 +2191,11 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
+    // The settings panel went with the box that owned it.
+    dictate.panel = false;
+    if (hadKeyboard) {
+      focusAfterPanel();
+    }
   }
 
   /** The page's refusal line for the edit and delete writes. */
@@ -2562,6 +2588,7 @@
       ondevice={setDevice}
       onclose={() => {
         dictate.panel = false;
+        pressedFeedback = false;
         feedbackField?.focus();
       }}
     />
@@ -2582,8 +2609,14 @@
       edit.draftId = null;
       edit.draft = '';
     }}
-    onpress={() => (pressedEdit = true)}
-    onhold={() => (pressedEdit = true)}
+    onpress={() => {
+      pressedEdit = true;
+      pressedFeedback = false;
+    }}
+    onhold={() => {
+      pressedEdit = true;
+      pressedFeedback = false;
+    }}
     field={(el: HTMLElement | null) => {
       editField = el;
       el?.focus();
