@@ -206,9 +206,11 @@ fn orchestrator_charter_hands_the_users_review_a_document() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
             "when a plan or spec YOU write is for the USER's own review, deliver it \
-             through `documents__hand_off` with `reviewable: true`"
+             through `documents__hand_off` with `reviewable: true` and `reason`: what the \
+             person should do with it"
         ),
-        "the plan step hands the USER's review a document: {DEFAULT_ORCHESTRATOR_CHARTER}",
+        "the plan step hands the USER's review a document, with the required reason: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains("a path in chat is not a hand-off"),
@@ -219,10 +221,6 @@ fn orchestrator_charter_hands_the_users_review_a_document() {
             .contains("the review comes back to the session that handed it off"),
         "the review returns to the hander, never the orchestrator by default: \
          {DEFAULT_ORCHESTRATOR_CHARTER}",
-    );
-    assert!(
-        DEFAULT_ORCHESTRATOR_CHARTER.contains("`reason`: what the person should do with it"),
-        "the required reason is named: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
 }
 
@@ -2048,10 +2046,10 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
         (
             "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
              relative to that directory (the hand-off resolves cwd first, then the project \
-             documents directory)",
-            "the thread places and hands off its own document by relative path",
+             documents directory) and `reason`: what the person should do with it",
+            "the thread places and hands off its own document by relative path, with the \
+             required reason",
         ),
-        ("and `reason`: what the person should do with it", "the required reason is named"),
         (
             "a document under a configured `document_roots` entry is equally accepted",
             "a configured root stays an accepted home",

@@ -2428,12 +2428,36 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
 /// instruction missing what the person should do with it.
 #[test]
 fn the_hand_off_skills_name_the_required_reason() {
-    for skill in ["forge-thread", "forge-brainstorming", "forge-ui-research"] {
+    for (skill, sentence) in [
+        (
+            "forge-thread",
+            "hand it off yourself with the path relative to that directory (e.g. \
+             `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the project \
+             documents directory) and `reason`: what the person should do with it",
+        ),
+        (
+            "forge-brainstorming",
+            "hand it off with documents__hand_off using `reason`: what the person should do \
+             with it",
+        ),
+        (
+            "forge-brainstorming",
+            "goes under `mockups/` via forge-document and documents__hand_off with \
+             `reviewable: true` and `reason`: what the person should do with it",
+        ),
+        (
+            "forge-ui-research",
+            "and hand it off with `documents__hand_off` and `reason`: what the person should \
+             do with it",
+        ),
+        (
+            "forge-writing-plans",
+            "hand it off by relative path with `reason`: what the person should do with it",
+        ),
+        ("forge-document", "`reason` (required), what the person should do with it"),
+    ] {
         let text = body(skill).unwrap_or_else(|| panic!("{skill} ships SKILL.md"));
-        assert!(
-            text.contains("`reason`: what the person should do with it"),
-            "{skill} drops the required reason: {text}",
-        );
+        assert!(text.contains(sentence), "{skill} drops its hand-off's required reason: {text}",);
     }
 }
 

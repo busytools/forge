@@ -5717,9 +5717,10 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "When you produce a spec, plan or design document the user is meant to review, \
-                 deliver it through `documents__hand_off` with `reviewable: true`"
+                 deliver it through `documents__hand_off` with `reviewable: true` and `reason`: \
+                 what the person should do with it"
             ),
-            "the moment, the tool and its flag are pinned",
+            "the moment, the tool, its flag and the required reason are pinned",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
@@ -5766,11 +5767,6 @@ mod tests {
                  document off, then tell your orchestrator it is waiting"
             ),
             "both output tools are named so neither can be dropped silently",
-        );
-        assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
-                .contains("`reason`: what the person should do with it"),
-            "the hand-off's required reason is named",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
