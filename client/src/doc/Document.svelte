@@ -1292,13 +1292,23 @@
     // The words were submitted: a box closed or moved between the release
     // and the landing is opened again at the row that began the take, where
     // the reader sees them, rather than the drop being silent.
-    if (composing?.row !== takeIn) {
+    const still =
+      composing?.row === takeIn && composing.line === takeLine && composing.target === takeTarget;
+    if (!still) {
       const line = takeLine ?? takeIn;
       composing = { row: takeIn, line, target: takeTarget };
       if (htmlKind !== null) {
         const target = htmlTargets.find((candidate) => candidate.ordinal === line) ?? null;
         composingHtml = target;
         composingAnchor = target === null ? null : captureAnchor(target, htmlTargets);
+        selectedOrdinal = line;
+        revealPending = true;
+        if (!layoutWide && target !== null) {
+          const opener = document.querySelector<HTMLElement>(
+            `.doc-html-add[data-ordinal="${line}"]`,
+          );
+          openPanel(line, opener, false);
+        }
       }
     }
     commentText = joined(commentText, words);
