@@ -5704,8 +5704,9 @@ details[open] > summary .arw { opacity: 1; }
 @media (max-width: 760px) {
   .doc-page .doc-canvas .doc-body { padding: 28px 20px 30px; }
   /* The overlay markers sit outside their target's right edge; the main
-     column reserves that gutter so the page stays unclipped on a phone. */
-  .doc-page .doc-canvas .doc-html-main { padding-right: 56px; }
+     column takes the phone's 20px left gutter and reserves that marker
+     gutter so the page stays unclipped on a phone. */
+  .doc-page .doc-canvas .doc-html-main { padding: 28px 56px 30px 20px; }
   .doc-page .doc-blocks { --doc-text-inset: 2.1rem; }
   .doc-page .doc-block { padding-left: 2.1rem; margin-left: 0; }
   .doc-page .doc-add { left: 0; }

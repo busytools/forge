@@ -290,9 +290,10 @@ describe('the document sheet', () => {
     expect(phone, 'the phone body padding is widened to the narrower inset').toMatch(
       /\.doc-page \.doc-canvas \.doc-body\s*\{[^}]*padding:\s*28px 20px 30px/,
     );
-    expect(phone, 'the main column keeps the marker gutter').toMatch(
-      /\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding-right:\s*56px/,
-    );
+    expect(
+      phone,
+      'the main column takes the 20px phone gutter and keeps the marker gutter',
+    ).toMatch(/\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding:\s*28px 56px 30px 20px/);
     expect(phone, 'the block keeps room for its +').toMatch(
       /\.doc-page \.doc-block\s*\{[^}]*padding-left:\s*2\.1rem/,
     );
