@@ -34,7 +34,7 @@
 //! every user ask past its waiting period (parked or not, snoozed or not)
 //! whose default is `escalate` or `reask`, or with a forgotten acknowledgement
 //! when the ask is not parked (or is past its due), quiet under an active
-//! snooze only until its due passes,
+//! snooze until the snooze lapses or its due passes, whichever comes first,
 //! has its holding seat put the question to the user directly with
 //! `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you
 //! when you hold the row; a thread holding it asks and records itself and
@@ -60,7 +60,8 @@
 //! never a resting state. A thread holding a user ask inside its waiting
 //! period is not nudged for the period alone; a forgotten acknowledgement
 //! with no active snooze nudges it, while a parked ask is skipped until its
-//! due passes and an active snooze quiets it until then; once the period
+//! due passes and an active snooze quiets it until the snooze lapses or its
+//! due passes, whichever comes first; once the period
 //! passes unanswered (parked or not, snoozed or not) with a default that
 //! initiates the direct ask (`escalate` or `reask`), it is nudged to put the
 //! question to the user directly with `AskUserQuestion`, record the answer on
