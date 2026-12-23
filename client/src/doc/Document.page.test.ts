@@ -3667,6 +3667,51 @@ describe("the block's own take", () => {
     expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
   });
 
+  it('starts a feedback take on a deep link when the push-to-talk key is held', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const start = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => command['dictate_stream'] !== undefined,
+    );
+    expect(start?.['dictate_stream'], 'the take names this page').toMatchObject({
+      surface: 'doc',
+    });
+
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback?.value, 'the words land in the deep-link box').toBe(
+      'the second line reads well',
+    );
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */

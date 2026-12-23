@@ -1173,6 +1173,7 @@
     if (takeIn !== null) {
       return takeIn === 'feedback' ? 'feedback' : takeIn === 'edit' ? 'edit' : 'composing';
     }
+    if (feedbackBox) return 'feedback';
     return parkedHandoff !== null && finishState.kind !== 'done' ? 'feedback' : null;
   }
 
