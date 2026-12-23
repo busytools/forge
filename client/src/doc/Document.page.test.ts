@@ -11285,6 +11285,127 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('');
   });
 
+  /** **A held hand-off id does not outlive the route that named it.** Once
+   *  the route moves to another hand-off, the old ask is no longer the route's
+   *  to hold: a refusal after the route names the old id again does not revive
+   *  the deck, so the document-owned bottom box keeps its typed note across
+   *  the refusal and drops it on a document change. */
+  it('does not hold a hand-off ask after the route names another id', () => {
+    addDraft(docScope(PATH), {
+      id: 'd-held-old-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-held-old-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: the route holds the parked deck',
+    ).not.toBeNull();
+
+    props.handoff = 'h-2';
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the document bottom box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    props.handoff = 'h-1';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the refusal did not wipe the document bottom-box note',
+    ).toBe('note from A');
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
   /** **A refused seat read does not cancel the Not now beat for an ask that
    *  already left.** The ask is gone from the readable asks before the
    *  refusal lands, so the route holds no parked deck for the refusal to

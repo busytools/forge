@@ -1224,19 +1224,21 @@
 
   /** The route's hand-off id last observed parked in the seat's pending
    *  asks. A refused read cannot prove that ask left, but only an ask seen
-   *  parked before the refusal is the route's to hold. */
+   *  parked before the refusal is the route's to hold. The held id clears
+   *  whenever the route no longer names it, and on any readable read with no
+   *  parked ask: a hold is only the route's own ask across a refusal, never
+   *  a previous route's id to revive if the route names it again later. */
   let parkedAskId = $state<string | null>(null);
   $effect(() => {
     if (parkedHandoff !== null) {
       parkedAskId = parkedHandoff.id;
       return;
     }
-    if (
-      session.wire !== null &&
-      session.refused === null &&
-      handoff !== null &&
-      parkedAskId === handoff
-    ) {
+    if (handoff !== parkedAskId) {
+      parkedAskId = null;
+      return;
+    }
+    if (session.wire !== null && session.refused === null) {
       parkedAskId = null;
     }
   });
