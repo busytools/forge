@@ -1432,8 +1432,11 @@
   /** **Composer state belongs to one document.** A route address change
    *  reuses this instance for another document, so every bit of composer and
    *  composer-take state captured on the old rows, blocks or sheet is dropped
-   *  rather than re-homed onto the new document. A feedback or edit take
-   *  belongs to the deck or the thread cards and keeps its binding and panel. */
+   *  rather than re-homed onto the new document. The edit box and an edit
+   *  take are cleared with it. A feedback take belongs to the deck and so
+   *  keeps its binding and its dictation settings panel (`dictate.panel`
+   *  while its box is pressed), while the narrow sheet (`panelOpen` and its
+   *  token) closes. */
   function resetDocumentState(): void {
     if (takeIn !== null && takeIn !== 'feedback') {
       const live = dictate.take;
