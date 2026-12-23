@@ -622,7 +622,16 @@
     const row = findTakeRow(at.line, composingLineText);
     if (row === null) {
       const live = dictate.take;
-      if (takeIn === at.row) {
+      // The take belongs to this box only when its own line, text and target
+      // are the ones this composer was opened on: a foreign composer sitting
+      // at the take's stale ordinal does not own it.
+      const owns =
+        typeof takeIn === 'number' &&
+        takeIn === at.row &&
+        takeLine === at.line &&
+        takeLineText === composingLineText &&
+        takeTarget === at.target;
+      if (owns) {
         if (dictate.opening || (live !== null && !live.submitted)) {
           landing.drop();
           dictate.act('cancel');

@@ -6207,6 +6207,72 @@ describe("the block's own take", () => {
     expect(filedThread(page)?.anchor).toMatchObject({ line: 3, context: ['line two'] });
   });
 
+  /** **A vanished foreign composer's row leaves another box's take bound.**
+   *  The take's binding follows its own line, not a composer at the take's
+   *  stale ordinal: when that composer's row vanishes, the submitted take is
+   *  neither cancelled nor forgotten, and the landing reopens on the row its
+   *  line resolves to. */
+  it('keeps a submitted take bound when a foreign composer row vanishes', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'precondition: the foreign composer is open at the take old row',
+    ).toBe(true);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('line two\n\n'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the vanished row closed its box').toBeNull();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the take still lands after the foreign row vanished',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 1, context: ['line two'] });
+  });
+
   /** **A vanished markdown composer's row leaves another box's take and panel
    *  alone.** The deck's live feedback take stays on its card with its
    *  settings panel open, is not cancelled, and its words reach its box. */
