@@ -4002,6 +4002,10 @@ impl BrowserService {
                 ),
             }]),
             Some(state) => {
+                // **The failed start's restore is a resize's business too**:
+                // hold the serial across the clear and both restores, so a
+                // viewer resize cannot land between them.
+                let _serial = profile.resize.lock().await;
                 *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) = None;
                 restore_tab_surface(&profile, &input, tab);
                 restore_profile_ring(&profile).await;
