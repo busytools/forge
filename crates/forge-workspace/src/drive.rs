@@ -1173,9 +1173,10 @@ impl Workspace {
     /// session, and the ids whose due default initiated a direct ask
     /// (escalate and reask; an expire ends the row canceled instead) so the
     /// same pass sees those rows as past their waiting period even after a
-    /// reask re-arms the deadline. Only asks are returned: a look's due
-    /// default still runs (`escalate`/`reask` deliver their text, `expire`
-    /// cancels the row), but a look is never past-period.
+    /// reask re-arms the deadline. Only asks are returned: an unparked look's
+    /// due default still runs (`escalate`/`reask` send the orchestrator their
+    /// message and spend or re-arm the deadline; `expire` cancels the row) but
+    /// the look never becomes a past-period direct ask.
     fn run_ask_lifecycle(
         &self,
         deliver: &dyn Deliver,
@@ -1208,17 +1209,26 @@ impl Workspace {
                 match due.default {
                     DefaultIfIgnored::Expire => {
                         let reason = "expired: no answer within its deadline, and the default was \
-                                      expire - the ask and its record stay on the row";
+                                      expire - the wait and its record stay on the row";
                         self.expire_ask_at_version(&view.name, &task.id, now, reason, task.version);
                     }
                     DefaultIfIgnored::Escalate => {
-                        let text = format!(
-                            "task board: \"{}\" went unanswered past its waiting period; the \
-                             default is escalate, so the seat holding the row asks the user \
-                             directly.{DIRECT_ASK_INSTRUCTION}, or withdraw it with the reason\
-                             {DIRECT_ASK_CLOSE}",
-                            task.subject,
-                        );
+                        let text = if wait.verification {
+                            format!(
+                                "task board: \"{}\" went unanswered past its waiting period; the \
+                                 default is escalate.{DIRECT_ASK_INSTRUCTION}, or withdraw it \
+                                 with the reason{DIRECT_ASK_CLOSE}",
+                                task.subject,
+                            )
+                        } else {
+                            format!(
+                                "task board: \"{}\" went unanswered past its waiting period; the \
+                                 default is escalate, so the seat holding the row asks the user \
+                                 directly.{DIRECT_ASK_INSTRUCTION}, or withdraw it with the reason\
+                                 {DIRECT_ASK_CLOSE}",
+                                task.subject,
+                            )
+                        };
                         // **Only a delivered default is spent.** An orchestrator with
                         // no session leaves the row due, so the next pass
                         // tries again rather than dropping the escalation.
@@ -1235,12 +1245,22 @@ impl Workspace {
                         }
                     }
                     DefaultIfIgnored::Reask => {
-                        let text = format!(
-                            "task board: \"{}\" went unanswered past its waiting period; the \
-                             default is reask, so ask the user again: the seat holding the row \
-                             asks the user directly.{DIRECT_ASK_INSTRUCTION}{DIRECT_ASK_CLOSE}",
-                            task.subject,
-                        );
+                        let text = if wait.verification {
+                            format!(
+                                "task board: \"{}\" went unanswered past its waiting period; the \
+                                 default is reask, so ask the user again.{DIRECT_ASK_INSTRUCTION}\
+                                 {DIRECT_ASK_CLOSE}",
+                                task.subject,
+                            )
+                        } else {
+                            format!(
+                                "task board: \"{}\" went unanswered past its waiting period; the \
+                                 default is reask, so ask the user again: the seat holding the \
+                                 row asks the user directly.{DIRECT_ASK_INSTRUCTION}\
+                                 {DIRECT_ASK_CLOSE}",
+                                task.subject,
+                            )
+                        };
                         if deliver.to_seat(&orchestrator, &text).accepted() {
                             delivered += 1;
                             // The re-arm period is the deadline's own; only
@@ -1293,14 +1313,24 @@ impl Workspace {
                 && ack_forgotten(wait, now)
                 && self.ack_named(&view.name, &task.id) != Some(acknowledged)
             {
-                let text = format!(
-                    "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
-                     drive names the acknowledgement as forgotten, so the seat holding the row \
-                     asks the user directly.{DIRECT_ASK_INSTRUCTION}, withdraw it with a \
-                     reason, or leave it and say why{DIRECT_ASK_CLOSE}",
-                    task.subject,
-                    fmt_secs(age_secs(acknowledged, now)),
-                );
+                let text = if wait.verification {
+                    format!(
+                        "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
+                         drive names the acknowledgement as forgotten.{DIRECT_ASK_INSTRUCTION}, \
+                         withdraw it with a reason, or leave it and say why{DIRECT_ASK_CLOSE}",
+                        task.subject,
+                        fmt_secs(age_secs(acknowledged, now)),
+                    )
+                } else {
+                    format!(
+                        "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
+                         drive names the acknowledgement as forgotten, so the seat holding the \
+                         row asks the user directly.{DIRECT_ASK_INSTRUCTION}, withdraw it with a \
+                         reason, or leave it and say why{DIRECT_ASK_CLOSE}",
+                        task.subject,
+                        fmt_secs(age_secs(acknowledged, now)),
+                    )
+                };
                 // An orchestrator with no session leaves the row unnamed, so the next
                 // pass says it rather than losing it.
                 if deliver.to_seat(&orchestrator, &text).accepted() {
