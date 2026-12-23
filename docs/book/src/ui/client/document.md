@@ -38,10 +38,11 @@ code extension - an extension in `crates/forge-env/src/documents.rs`'s
 `TEXT_EXTENSIONS` list: `rs`, `ts`, `mts`, `cts`, `tsx`, `js`, `mjs`, `cjs`,
 `jsx`, `svelte`, `py`, `go`, `json`, `toml`, `yaml`, `yml`, `sh`, `bash`,
 `zsh`, `css`, `xml`, `sql`, `kt`, `kts`, `ini` (the list also carries `md`,
-`markdown` and `txt`), and false for a PDF or any other kind. The viewer
-draws comment targets and comment chrome only for markdown, text, HTML and
-SVG: any other kind, a commentable code extension included, draws read-only
-as the unrendered line - `This is a .rs document; the viewer draws HTML,
+`markdown` and `txt`), and false for a PDF and any kind not listed. The
+viewer draws comment targets and comment chrome only for markdown, text,
+HTML and SVG: a kind outside the viewer's drawn set - HTML, SVG, markdown,
+PDFs and text - a commentable code extension included, draws read-only as
+the unrendered line - `This is a .rs document; the viewer draws HTML,
 SVG, markdown, PDFs and text.` (the path's own extension in place of `.rs`),
 or `This document has no extension, and the viewer draws HTML, SVG,
 markdown, PDFs and text.` when the path carries no extension. A commentable
