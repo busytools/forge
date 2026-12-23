@@ -6083,6 +6083,84 @@ describe("the block's own take", () => {
     ).toBe(outside);
   });
 
+  /** **A same-row target switch at landing leaves no caret request behind.**
+   *  The landing replaces a line-target box on the same row (no remount), and
+   *  the existing field is focused directly; after the reader moves focus
+   *  outside, a later row move does not steal it back into the moved box. */
+  it('does not steal focus on a later row move after a same-row landing switched the target', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-compose textarea'),
+          'the field returns while the notice is still on its way',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const add = blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add');
+    if (add === null) throw new Error('the row drew no line target');
+    add.click();
+    flushSync();
+    expect(
+      document
+        .querySelector<HTMLTextAreaElement>('.doc-compose textarea')
+        ?.getAttribute('aria-label'),
+      'precondition: the same row switched to its line target',
+    ).toBe('comment on line 3');
+    const beforeLanding = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.getAttribute('aria-label'), 'the landing returned the box to the block').toBe(
+          'comment on this part of the document',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the same-row target switch did not remount the field',
+    ).toBe(beforeLanding);
+
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field remounted on the moved row').not.toBe(beforeLanding);
+    expect(
+      document.querySelector('.doc-block.target')?.textContent,
+      'the box sits on the row that now holds the taken line',
+    ).toContain('line two');
+    expect(
+      document.activeElement,
+      'the moved field does not take a caret the reader left outside',
+    ).toBe(outside);
+  });
+
   /** **A row inserted at the taken line's number does not capture a landing.**
    *  The take resolves by its captured text, so the composer moves to the
    *  block that moved and the draft on the inserted row is discarded. */

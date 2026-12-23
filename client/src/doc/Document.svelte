@@ -1614,10 +1614,12 @@
         composing.line === row.line &&
         composing.target === takeTarget;
       if (!onTake) {
+        const remounts = composing === null || composing.row !== row.line;
         composing = { row: row.line, line: row.line, target: takeTarget };
         composingLineText = lines[row.line - 1]?.text ?? null;
-        // The reopened or replaced box takes the caret when its field mounts.
-        focusComposerPending = true;
+        // The reopened or replaced box takes the caret when its field mounts;
+        // a same-row target switch keeps the mounted field, focused below.
+        focusComposerPending = remounts;
         // A composer displaced from another row loses its typed draft: the
         // box is the take's, and only its words belong in it.
         commentText = '';
