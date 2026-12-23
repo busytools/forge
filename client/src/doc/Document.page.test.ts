@@ -11628,6 +11628,157 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(false);
   });
 
+  /** **A bottom-box note belongs to its document.** A note typed into a deep
+   *  link's feedback box is not re-homed onto the next document the route
+   *  opens, and cannot ride that document's filing as its review summary. */
+  it('clears a document-owned bottom-box note on a document address change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-note-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-note-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the deep-link feedback box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(
+      () => {
+        expect(JSON.stringify(page.sent), 'the new document filed its draft').toContain(
+          'submit_review',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown; branch?: unknown } | undefined;
+    expect(submit?.summary, "the old document's note did not become the new summary").toBeNull();
+    expect(submit?.branch, 'filed under the new document scope').toBe(`doc:${HTML_PATH}`);
+  });
+
+  /** **The parked deck's note stays with the deck.** A note typed into the
+   *  deck's feedback box survives a document address change while the ask
+   *  stays parked. */
+  it('keeps the parked deck note across a document address change', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (note === null) throw new Error('the deck feedback box drew no note field');
+    note.value = 'note for the deck';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      "the deck's note stays with its box",
+    ).toBe('note for the deck');
+  });
+
   /** **A deep link's feedback take belongs to its document, not the deck.**
    *  A live take from the bottom box is cancelled and forgotten when the
    *  route moves to another document, its settings panel closes, and no

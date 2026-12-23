@@ -1508,7 +1508,12 @@
     // The deck's settings panel and failed-take line stay with its box while
     // it still draws; a composer, edit or bottom-box take's line goes with
     // the document whose reset cancelled or forgot it.
-    if (!deckHere) pressedFeedback = false;
+    if (!deckHere) {
+      pressedFeedback = false;
+      feedbackText = '';
+      feedbackHint = false;
+      feedbackLanded = false;
+    }
     if (!deckFeedback) dictateLine = null;
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
   }
