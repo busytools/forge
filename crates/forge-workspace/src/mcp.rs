@@ -472,27 +472,26 @@ pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
 The board is for running work: a landed row with no children or epic above is deleted, not \
 completed; a landed epic child (open/terminal) stays completed so the epic reads `to close` \
 (verify=user child waits). Claim unassigned rows; one in progress per thread. tasks__update \
-each change, link PRs. tasks__wait `kind`: user (question for the user, orchestrator-only \
-mint: a requested hold, ambiguous after the decision model/peers/review, or review owed on \
-return), dependency (other tasks, ids in `on`), resource (account/CI/box), orchestrator (a \
-thread's block, or hand-over wait held to the cut's merge/close); ask: decision, \
-clarification, exception, teaching. Ack and snooze are the person's acts; no tool writes \
-them. An orchestrator who can continue but wants the person's review raises the same wait - \
-prose is not a surface; a thread's four direct cases (named in its system prompt) are asked \
-directly in its own chat, not minted; the orchestrator puts every other ask (manual steps \
-too) on a board row with its waiting period (`due`, kept on park); while it runs re-surface \
-an unparked, unsnoozed ask with `tasks__raise`; once it passes (parked or not, snoozed or \
-not): escalate/reask: the row's owner asks directly (`AskUserQuestion`), records \
-`tasks__answer`; expire cancels; a drive-named forgotten ack likewise; `tasks__approve` a \
-look; send-back: `tasks__update` detail+in_progress, `agents__send_message` owner. \
-**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask; the row's \
-owner asks directly at once (`AskUserQuestion`, `tasks__answer`); others wait - blocked, \
-not annotated. tasks__create, except a cut-scope defect (its thread fixes it); other \
-defects -> issues; nothing deferred. A verify=user row completes on the user's look: \
-completing or moving into waiting mints the park; record the quoted look with \
-tasks__approve (not a decision); gate minted on the row, not inherited from an epic; \
-completing the ROOT row closes it, archiving the tree. Chase an over-estimate once; \
-answer with an update.";
+each change, link PRs. tasks__wait `kind`: user (question for the user, orchestrator-only: \
+a requested hold, ambiguous after decision model/peers/review, or a review owed on return), \
+dependency (tasks, ids in `on`), resource (account/CI/box), orchestrator (a thread's block, \
+or hand-over wait held to its cut's merge/close); ask: decision, clarification, exception, \
+teaching. Ack and snooze are the person's acts; no tool writes them. An orchestrator who can \
+continue but wants the person's review raises the same wait - prose is not a surface; a \
+thread's four direct cases (named in its system prompt) are asked directly, not minted; the \
+orchestrator puts every other ask (manual steps too) on a board row with its waiting period \
+(`due`, kept on park); while it runs re-surface an unparked, unsnoozed ask with \
+`tasks__raise`; once it passes (parked or not, snoozed or not): escalate/reask: the row's \
+owner asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a \
+drive-named forgotten ack too; `tasks__approve` a look; send-back: `tasks__update` \
+detail+in_progress, `agents__send_message` owner. **Urgency**: the orchestrator mints \
+`tasks__wait` first for a needed-now ask, telling the holding thread on a thread's row to \
+ask; the row's owner asks directly at once (`AskUserQuestion`, `tasks__answer`); others \
+wait - blocked, not annotated. tasks__create, except a cut-scope defect (its thread fixes \
+it); others -> issues; nothing deferred. A verify=user row completes on the user's look: \
+completing or moving into waiting mints the park; record the quoted look with tasks__approve \
+(not a decision); gate minted on the row, not from an epic; completing the ROOT row closes \
+it, archiving the tree. Chase an over-estimate once; answer with an update.";
 
 #[cfg(test)]
 mod tests {
@@ -670,12 +669,12 @@ mod tests {
         );
         let clauses = [
             (
-                "a requested hold, ambiguous after the decision model/peers/review, or review \
+                "a requested hold, ambiguous after decision model/peers/review, or a review \
                  owed on return",
                 "the parking test rides the kind: user clause, channels and bar together",
             ),
             (
-                "user (question for the user, orchestrator-only mint",
+                "user (question for the user, orchestrator-only:",
                 "the user wait is the orchestrator's to mint",
             ),
             (
@@ -684,14 +683,18 @@ mod tests {
                 "the at-convenience channel rides the same rule",
             ),
             (
-                "a thread's four direct cases (named in its system prompt) are asked directly \
-                 in its own chat, not minted",
-                "a thread's four direct cases are asked directly in its own chat, not raised on \
-                 the board",
+                "a thread's four direct cases (named in its system prompt) are asked directly, \
+                 not minted",
+                "a thread's four direct cases are asked directly, not raised on the board",
+            ),
+            (
+                "the orchestrator puts every other ask (manual steps too) on a board row with \
+                 its waiting period",
+                "the board rows carry every other ask with its waiting period",
             ),
             (
                 "orchestrator (a thread's block, or hand-over wait held \
-                 to the cut's merge/close)",
+                 to its cut's merge/close)",
                 "the wait-kind list names every kind, the hand-over wait included",
             ),
             (
@@ -701,7 +704,7 @@ mod tests {
             (
                 "once it passes (parked or not, snoozed or not): escalate/reask: the row's owner \
                  asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a \
-                 drive-named forgotten ack likewise",
+                 drive-named forgotten ack too",
                 "a passed waiting period runs its default and a named forgotten ack has the \
                  row's owner ask directly",
             ),
@@ -711,19 +714,16 @@ mod tests {
                 "the approve and send-back verbs are named",
             ),
             (
-                "**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask; \
-                 the row's owner asks directly at once (`AskUserQuestion`, `tasks__answer`); \
-                 others wait - blocked, not annotated",
-                "the urgency rule names the minting actor and the row's owner as the asker",
+                "**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask, \
+                 telling the holding thread on a thread's row to ask; the row's owner asks \
+                 directly at once (`AskUserQuestion`, `tasks__answer`); others wait - blocked, \
+                 not annotated",
+                "the urgency rule names the minting actor, the holding-thread tell, and the \
+                 row's owner as the asker",
             ),
             (
                 "on a board row with its waiting period (`due`, kept on park)",
                 "the board rows carry the waiting period",
-            ),
-            (
-                "the orchestrator puts every other ask (manual steps too) on a board row with \
-                 its waiting period",
-                "the board rows carry every other ask with its waiting period",
             ),
             (
                 "A verify=user row completes on the user's look",
@@ -744,7 +744,7 @@ mod tests {
             ("ask: decision, clarification, exception, teaching", "the four ask kinds are named"),
             (
                 "except a cut-scope defect (its thread fixes it); \
-                 other defects -> issues",
+                 others -> issues",
                 "the filing clause carries the authoring-thread carve-out",
             ),
             ("nothing deferred", "the deferral ban covers everything outside the cut"),
@@ -759,17 +759,14 @@ mod tests {
                 "the instructions state the archive that closes an epic",
             ),
             (
-                "gate minted on the row, not inherited from an epic",
+                "gate minted on the row, not from an epic",
                 "the instructions state where the user gate lives",
             ),
             (
                 "Claim unassigned rows; one in progress per thread",
                 "the instructions scope the claim to unassigned rows",
             ),
-            (
-                "dependency (other tasks, ids in `on`)",
-                "the instructions state the blocker-set shape",
-            ),
+            ("dependency (tasks, ids in `on`)", "the instructions state the blocker-set shape"),
         ];
         for (clause, reason) in clauses {
             assert!(
