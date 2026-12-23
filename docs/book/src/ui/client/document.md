@@ -194,9 +194,11 @@ revision (below), except that a markdown block opening with a code fence
 (three backticks or three tildes) or a table header is scored on its first
 content line - a fence's first non-blank code line, a table's first body
 row - so a delimiter cannot tie blocks. The lines after the anchored line
-are the outdated quote and display context and are never scored. The anchor
-also carries the line's own hash, the same FNV-1a a code anchor hashes its
-line with. The highlight is a neutral ground, never an accent bar, and the
+are the outdated quote and display context and are never scored. The
+anchor's `content_hash` hashes the first captured line - the fence opener or
+table header for those blocks - with the same FNV-1a a code anchor hashes
+its line with, while the viewer's re-find scores the anchored identity line
+described above: the first content line for fence and table blocks. The highlight is a neutral ground, never an accent bar, and the
 `+` is a plain mark in the margin rather than a chip. The composer and the
 open comment cards under a block start at the block's text start, its content
 edge: at wide the block's 12px left padding cancels its -12px margin, so the
