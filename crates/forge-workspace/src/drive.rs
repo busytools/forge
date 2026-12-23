@@ -2426,16 +2426,21 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
     }
 
-    /// **A snoozed unparked look past its due is not driven.** The due
-    /// default still fires for the two defaults tested (`escalate` and
+    /// **A snoozed unparked look past its due gets only the look default.**
+    /// The due default still fires for the two defaults tested (`escalate` and
     /// `reask`), but a look is never treated as past its waiting period: the
     /// pass delivers only that default text (no waiting-set nudge) and gets
     /// no thread reach-out; reask re-arms the deadline.
     #[test]
-    fn a_snoozed_unparked_look_past_its_due_is_not_driven() {
-        for (default, expected, again) in [
-            (DefaultIfIgnored::Escalate, "the default is escalate.", false),
-            (DefaultIfIgnored::Reask, "the default is reask, so ask the user again.", true),
+    fn a_snoozed_unparked_look_past_its_due_gets_only_the_look_default() {
+        for (default, expected, again, withdraw) in [
+            (
+                DefaultIfIgnored::Escalate,
+                "the default is escalate.",
+                false,
+                Some("or withdraw it with the reason"),
+            ),
+            (DefaultIfIgnored::Reask, "the default is reask, so ask the user again.", true, None),
         ] {
             let dir = tempdir().expect("tempdir");
             let ws = fixture(dir.path());
@@ -2469,6 +2474,27 @@ mod tests {
             assert_eq!(seen[0].0, orchestrator(), "the default text reaches the orchestrator");
             assert!(seen[0].1.contains(expected), "{}", seen[0].1);
             assert!(
+                seen[0].1.contains(
+                    "For a look, the orchestrator holding a look puts it to the user directly"
+                ),
+                "{:?}: {}",
+                default,
+                seen[0].1,
+            );
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{:?}: {}",
+                default,
+                seen[0].1,
+            );
+            if let Some(withdraw) = withdraw {
+                assert!(
+                    seen[0].1.contains(withdraw),
+                    "the escalate look lead offers withdrawal: {}",
+                    seen[0].1,
+                );
+            }
+            assert!(
                 !seen[0].1.contains("the seat holding the row asks the user directly"),
                 "the look lead is not the ask's: {}",
                 seen[0].1,
@@ -2497,8 +2523,10 @@ mod tests {
     }
 
     /// **A look with a forgotten acknowledgement gets the look lead.** The
-    /// delivered text carries the look's procedure, not the ask's
-    /// direct-ask phrasing.
+    /// delivered text leads with the look's acknowledgement sentence and
+    /// carries the look's procedure; the ask-only lead sentence is absent,
+    /// while the shared instruction block still states the ask procedure under
+    /// its ask clause.
     #[test]
     fn a_look_with_a_forgotten_acknowledgement_gets_the_look_lead() {
         let dir = tempdir().expect("tempdir");
