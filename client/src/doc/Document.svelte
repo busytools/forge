@@ -2405,9 +2405,11 @@
 
   /**
    * Answer the parked hand-off: **approve** or **send feedback**, each with
-   * the feedback box's words and the review the finish filed. Done is not
-   * one of them - a reader who presses neither leaves the call parked, and
-   * the agent learns nothing it could read as approval.
+   * the feedback box's words and the review the document's filing produced -
+   * the viewer's Approve or send feedback, or the dock card's Approve with
+   * unsent comments. Done is not one of them - a reader who presses neither
+   * leaves the call parked, and the agent learns nothing it could read as
+   * approval.
    *
    * **Send feedback needs words**, and the button says so rather than
    * disabling: a native disabled button leaves the tab order and explains
