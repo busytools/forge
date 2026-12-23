@@ -7454,6 +7454,46 @@ describe('the HTML and SVG document viewer', () => {
     ).toHaveLength(0);
   });
 
+  it('keeps focus off the textarea when a revision re-resolves an open composer', () => {
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const cancel = document.querySelector<HTMLButtonElement>(
+      '.doc-html-overlay > .doc-html-compose .doc-cancel-btn',
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (cancel === null || box === null) throw new Error('the composer did not draw');
+    cancel.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the control holds focus').toBe(cancel);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the composer control').toBe(cancel);
+    expect(document.activeElement, 'the textarea is not refocused').not.toBe(box);
+  });
+
   it('opens the composer on a keyless target whose text repeats, by click and by its + door', () => {
     mountHtml('<article><p>Same words.</p><p>Same words.</p></article>');
     const paragraphs = [...shadowRoot().querySelectorAll('p')];

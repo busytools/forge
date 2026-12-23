@@ -909,12 +909,16 @@
 
   /** **A wide composer moved to another target keeps the caret.** The
    *  field's mount focus runs once, so a switch would otherwise leave focus
-   *  on the marker that was pressed; narrow keeps its panel effect above. */
+   *  on the marker that was pressed; narrow keeps its panel effect above.
+   *  A revision replaces the target object even when the same block
+   *  re-resolves, so focus already inside the composer stays where it is. */
   $effect(() => {
     const at = composingHtml;
     const node = composerEl;
     const wide = layoutWide;
     if (!wide || at === null || node === null) return;
+    const active = document.activeElement;
+    if (active instanceof Node && node.contains(active)) return;
     node.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
   });
 
