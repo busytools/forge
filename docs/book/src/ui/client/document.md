@@ -489,12 +489,13 @@ the same press and release the composer's box reads.
 **One feedback box is the summary and the note.** A single box sits when a
 hand-off is parked - the docked deck, the shared `HandoffAsk`, with the reason
 row above the box - or when a deep link has a review to file: on a deep link
-the box stacks above the `done (n)` row once a draft waits, with its take
-card and the mic at the far end of the done row, and no hint line (there is
-no send feedback to require words); the done button stands disabled while a
-take owns the box. On a parked hand-off its words ride the submit, when the
-drafts file a round, as the round's summary (`submit_review`'s `summary`),
-and the `answer_document_hand_off` as the note, so the reader's words reach
+the box (its take card replacing it while a take runs) stacks above the
+`done (n)` row once a draft waits, and the mic sits at the far end of the
+done row, with no hint line (there is no send feedback to require words);
+the done button stands disabled while a take owns the box. On a parked
+hand-off its words ride the submit, when the drafts file a round, as the
+round's summary (`submit_review`'s `summary`), and the
+`answer_document_hand_off` as the note, so the reader's words reach
 the agent on approve or send feedback - and on a **Not now** with words, as
 a prompt under the answer before the decline. On a deep link the box's
 words ride only the submit, as the round's summary (`submit_review`'s
