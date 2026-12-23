@@ -1581,7 +1581,7 @@
     // **A composer take needs the landed read to resolve its target; edit
     // and feedback takes place without one.** An unlanded read has no
     // document rows for the take and no HTML targets to resolve against (a
-    // reading state draws only the pending line; a refusal draws the server's
+    // reading state draws only the pending line; a refusal draws its
     // sentence), and the derived `rows` for markdown/text is one raw fallback
     // row from `rowsOf('')` (line 1) that `findTakeRow` would match for a
     // line-1 take, so the notice waits for the landed read; `held.state` and
