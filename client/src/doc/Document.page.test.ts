@@ -3947,6 +3947,75 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **A live take owns the first Escape, the panel the second.** The panel
+   *  may be open while a take records: one Escape cancels the take and leaves
+   *  the panel drawn, the next closes the panel and returns the caret to the
+   *  feedback box the take was spoken into. */
+  it('cancels a live take before closing the dictation panel on Escape', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    const mic = feedbackMic();
+    mic.focus();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>(
+      '.doc-bottom .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the panel drew no close button');
+    close.focus();
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    close.dispatchEvent(first);
+    flushSync();
+
+    expect(page.sent, 'the first Escape cancels the unsubmitted take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-bottom .tc'), "the take's card is gone").toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the take owns the first Escape, so the panel stays open',
+    ).not.toBeNull();
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    close.dispatchEvent(second);
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the second Escape closes the panel',
+    ).toBeNull();
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback, 'the feedback box remounts once the take is cancelled').not.toBeNull();
+    expect(document.activeElement, 'focus returns to the feedback box').toBe(feedback);
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */
