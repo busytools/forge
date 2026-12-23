@@ -559,6 +559,22 @@ function newestStampMs(messages: readonly unknown[]): number | null {
 }
 
 /**
+ * The oldest stamp in a list of messages, or `null` when none carries one.
+ *
+ * Read against a page's rows, a held turn's oldest stamp is its opening: a
+ * turn that opened before every row the page carries is older than the page.
+ */
+function oldestStampMs(messages: readonly unknown[]): number | null {
+  let oldest: number | null = null;
+  for (const message of messages as Array<{ timestamp?: unknown }>) {
+    const at = wireStampMs((message as { timestamp?: unknown } | null)?.timestamp);
+    if (at === null) continue;
+    if (oldest === null || at < oldest) oldest = at;
+  }
+  return oldest;
+}
+
+/**
  * Place a superseded crossing page's turns into the held order by origin,
  * stamp and key.
  *
@@ -5138,12 +5154,17 @@ export class Chat {
       // older than the live turn (a read serialized before its frames) does not.
       const pageNewest =
         direction === 'newest' ? newestStampMs(pageRows.flatMap((row) => messagesOf(row))) : null;
+      const pageOldest =
+        direction === 'older' ? oldestStampMs(pageRows.flatMap((row) => messagesOf(row))) : null;
       const heldNewest =
         crossing && direction === 'newest'
           ? newestStampMs(held.turns.flatMap((turn) => turn.messages))
           : null;
+      const aheadFloor = direction === 'older' ? pageOldest : null;
       const loose: Turn[] = [];
       const overtaken: Turn[] = [];
+      const ahead: Turn[] = [];
+      const settledAhead: Turn[] = [];
       /**
        * The in-play turns a newest page cannot place, kept in held order.
        *
@@ -5159,17 +5180,38 @@ export class Chat {
        */
       const unordered = direction === 'newest' && pageNewest === null && drawn.length === 0;
       const restrained: Turn[] = [];
+      let leading = aheadFloor !== null;
       for (const turn of healed.turns) {
-        if (!inPlay(turn) || inPage.has(turn.key)) continue;
-        if (absorbed(turn)) continue;
-        const end = newestStampMs(turn.messages);
-        if (pageNewest !== null && end !== null && end < pageNewest) {
-          overtaken.push({ ...turn, live: false, running: false });
-        } else if (unordered) {
-          restrained.push(turn);
-        } else {
-          loose.push(turn);
+        const onPage = inPage.has(turn.key);
+        if (inPlay(turn)) {
+          if (onPage) continue;
+          if (absorbed(turn)) continue;
+          const end = newestStampMs(turn.messages);
+          const opening = aheadFloor !== null ? oldestStampMs(turn.messages) : null;
+          if (pageNewest !== null && end !== null && end < pageNewest) {
+            overtaken.push({ ...turn, live: false, running: false });
+          } else if (leading && aheadFloor !== null && opening !== null && opening < aheadFloor) {
+            ahead.push({ ...turn, live: false, running: false });
+          } else {
+            leading = false;
+            if (unordered) {
+              restrained.push(turn);
+            } else {
+              loose.push(turn);
+            }
+          }
+          continue;
         }
+        if (onPage) continue;
+        if (leading && aheadFloor !== null) {
+          const opening = oldestStampMs(turn.messages);
+          if (opening !== null && opening < aheadFloor) {
+            settledAhead.push(turn);
+            ahead.push(turn);
+            continue;
+          }
+        }
+        leading = false;
       }
       // **The turns a newest page does not carry keep the order they were
       // held in.** A settled turn and one still in play are not two ranks
@@ -5178,14 +5220,19 @@ export class Chat {
       // turn over the one it follows (#2639). The seam is one stretch of
       // held order.
       //
-      // **An older landing needs no such rule.** Its page is older than
-      // every held turn, so the recorded seam sits wholly below it; the one
-      // way an older landing can order the two is a record capped shorter
-      // than the page's copy (a turn past the ceiling), where the settle does
-      // not fire and the live turn outlives its row. That is bounded by the
-      // cap and left as the older landing's own order. The adopted-floor
-      // landing is the exception to the older-page assumption and places its
-      // page into the held order through `placeCrossing` below.
+      // **An older landing's page is normally older than every held turn,
+      // but an evicted-return seed can be older than the pages fetched
+      // after it**: its successor's brief is stamped at the swap, so the
+      // pages walked are newer than the seed and the brief must draw above
+      // them, not sink below them. The opening-based ahead rule lifts such
+      // held turns - settled or still in play, settled like `overtaken` -
+      // above the arriving page on every older landing, and takes only a
+      // leading run of the held turns the page does not carry: an unstamped
+      // turn, or one opening at or after the page oldest, ahead of a stamped
+      // one keeps the held order and stops the lift for what follows. The
+      // adopted-floor landing still places the rest of its page into the
+      // held order through `placeCrossing` below.
+      const behind = rest.slice(settledAhead.length);
       const keptByKey = new Map(
         [...rest, ...overtaken, ...restrained].map((turn) => [turn.key, turn]),
       );
@@ -5211,14 +5258,14 @@ export class Chat {
         direction === 'older'
           ? this.walkTo !== null && this.walkBelow !== null
             ? [
-                ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
-                ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                ...behind.filter((turn) => this.walkBelow?.has(turn.key) === true),
+                ...behind.filter((turn) => this.walkBelow?.has(turn.key) !== true),
                 ...loose,
               ]
-            : [...rest, ...loose]
+            : [...behind, ...loose]
           : [...aboveHeld, ...loose];
       const turns = crossingMismatch
-        ? placeCrossing(heldForPage, drawn, healed.turns)
+        ? [...ahead, ...placeCrossing(heldForPage, drawn, healed.turns)]
         : direction === 'older'
           ? adoptedFloorLanding
             ? [
@@ -5228,10 +5275,11 @@ export class Chat {
                 // older than some or all held rows (which land above them), or
                 // carry stamped rows newer than the held rows (which land
                 // after them); a clockless page row lands before the unstamped
-                // held rows it cannot be ordered against. The landing places
-                // its rows into the held order, and in-play rows stay at the
-                // tail.
-                ...placeCrossing(rest, drawn, healed.turns, true),
+                // held rows it cannot be ordered against. An older held turn
+                // (ahead) is placed above the page, and an in-play turn
+                // already lifted ahead does not stay at the tail.
+                ...ahead,
+                ...placeCrossing(behind, drawn, healed.turns, true),
                 ...loose,
               ]
             : this.walkTo !== null && this.walkBelow !== null
@@ -5243,12 +5291,13 @@ export class Chat {
                   // tail it walks toward). The tail's keys split the held
                   // turns, and the page lands between them - so the recovered
                   // stretch draws where it happened, not above the history.
-                  ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
+                  ...ahead,
+                  ...behind.filter((turn) => this.walkBelow?.has(turn.key) === true),
                   ...drawn,
-                  ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                  ...behind.filter((turn) => this.walkBelow?.has(turn.key) !== true),
                   ...loose,
                 ]
-              : [...drawn, ...rest, ...loose]
+              : [...ahead, ...drawn, ...behind, ...loose]
           : [...aboveHeld, ...drawn, ...loose];
       // **A newest page that landed whole pays a standing cut.** It was asked
       // for with no cursor (or arrived in a snapshot), so the page as it
