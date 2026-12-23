@@ -253,7 +253,8 @@
   let composerBox = $state<{ top: number; left: number; right: number } | null>(null);
   /** Whether the open composer still owes its one nearest reveal scroll. */
   let revealPending = false;
-  /** The open HTML overlay composer, measured as its height changes. */
+  /** The open HTML composer, measured as its height changes: bound in the
+   *  wide overlay and at the top of the narrow sheet. */
   let composerEl = $state<HTMLElement | null>(null);
   let mainEl = $state<HTMLElement | null>(null);
   let trackEl = $state<HTMLElement | null>(null);
