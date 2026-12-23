@@ -64,16 +64,16 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The chmod-000 tests rely on the kernel refusing reads to an unreadable
-/// file; root bypasses that check, so those tests skip under uid 0.
-fn running_as_root() -> bool {
-    let Ok(output) = Command::new("id").arg("-u").output() else {
-        return false;
-    };
-    let Ok(stdout) = String::from_utf8(output.stdout) else {
-        return false;
-    };
-    stdout.trim() == "0"
+/// A stub `awk` first on PATH that exits `status`: 2 stubs a read failure,
+/// 1 a normal miss. Returns the PATH to run with.
+fn path_with_failing_awk(dir: &Path, status: i32) -> TestResult<String> {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin)?;
+    let awk = bin.join("awk");
+    std::fs::write(&awk, format!("#!/bin/sh\nexit {status}\n"))?;
+    std::fs::set_permissions(&awk, std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var("PATH")?;
+    Ok(format!("{}:{path}", bin.display()))
 }
 
 /// A stub `gh` that reports signed in and fails one write command. Returns the
@@ -179,23 +179,24 @@ fn ask_prompts_when_the_key_is_absent() {
 /// awk status is the only thing between a failed read and an emptied file.
 #[test]
 fn write_env_stops_when_it_cannot_read_the_env_file() {
-    if running_as_root() {
-        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
-        return;
-    }
     let scratch = tempfile::tempdir().expect("tempdir");
     let env_file = scratch.path().join(".env");
     std::fs::write(&env_file, "A=keep\n").expect("write");
     let before = std::fs::read(&env_file).expect("read");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    let path = path_with_failing_awk(scratch.path(), 2).expect("a failing awk on PATH");
 
-    let output = run(scratch.path(), "write_env FOO new", &[]).expect("run bash");
-    std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o644)).expect("mode");
+    let output =
+        run(scratch.path(), "write_env FOO new", &[("PATH", path.as_str())]).expect("run bash");
 
     assert!(!output.status.success(), "the write stops: {}", stdout(&output));
     assert!(
         stdout(&output).contains("could not read"),
         "the read failure is named: {}",
+        stdout(&output),
+    );
+    assert!(
+        stdout(&output).contains("awk exit 2"),
+        "the read failure names awk's status: {}",
         stdout(&output),
     );
     assert_eq!(std::fs::read(&env_file).expect("read"), before, "the file is byte-identical");
@@ -274,18 +275,13 @@ fn confirm_accepts_yes() {
 /// same way.
 #[test]
 fn an_unreadable_env_file_stops_ask_with_its_own_message() {
-    if running_as_root() {
-        // Root reads a mode-000 file, so the unreadable-permission premise does not hold.
-        return;
-    }
     for command in ["ask FOO \"value:\"", "ask_secret FOO \"value:\""] {
         let scratch = tempfile::tempdir().expect("tempdir");
         let env_file = scratch.path().join(".env");
         std::fs::write(&env_file, "A=1\n").expect("write");
-        std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        let path = path_with_failing_awk(scratch.path(), 2).expect("a failing awk on PATH");
 
-        let output = run(scratch.path(), command, &[]).expect("run bash");
-        std::fs::set_permissions(&env_file, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        let output = run(scratch.path(), command, &[("PATH", path.as_str())]).expect("run bash");
 
         assert!(!output.status.success(), "{command}: ask stops: {}", stdout(&output));
         assert!(
@@ -294,4 +290,16 @@ fn an_unreadable_env_file_stops_ask_with_its_own_message() {
             stdout(&output),
         );
     }
+
+    // An exit 1 is awk's normal miss, not a read failure, so the prompt proceeds.
+    let scratch = tempfile::tempdir().expect("tempdir");
+    std::fs::write(scratch.path().join(".env"), "A=1\n").expect("write");
+    let path = path_with_failing_awk(scratch.path(), 1).expect("a failing awk on PATH");
+    let output =
+        run(scratch.path(), "ask FOO \"value:\"", &[("PATH", path.as_str())]).expect("run bash");
+    assert!(
+        output.status.success(),
+        "exit 1 is a normal miss, not a read failure: {}",
+        stdout(&output),
+    );
 }
