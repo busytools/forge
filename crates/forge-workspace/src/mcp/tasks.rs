@@ -1621,8 +1621,12 @@ impl Tool for Wait {
          orchestrator's recorded deferral, not this move.) Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
          orchestrator, which mints it on the board row with `tasks__wait` - a thread's own row \
-         included; the holding thread, once the wait is past its waiting period, asks the user \
-         directly and records the answer with `tasks__answer`. A wait on the user that has gone \
+         included; the holding thread records any answer to an ask whenever the user gives it, \
+         and once the waiting period passes unanswered with a default that initiates the direct \
+         ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten - it \
+         puts the question to the user directly and records the answer with `tasks__answer`, \
+         while an `expire` default ends the row canceled; a look stays the orchestrator's to \
+         attest, and a thread holding a look messages its orchestrator. A wait on the user that has gone \
          moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
          why. Re-stating the same wait - the same kind, detail, question, blocker set (in any \
@@ -2047,9 +2051,11 @@ impl Tool for Answer {
          a teaching also writes the project policy note, so the class stops recurring. A \
          caller is the orchestrator or the thread holding the row: the orchestrator may \
          record any ask in its project; the workflow leaves a live thread's row to the \
-         holding thread, which asks the person directly once the waiting period has passed, \
-         records the answer here, and messages its orchestrator the outcome with \
-         `agents__send_message`. The orchestrator takes a row whose holding thread is gone \
+         holding thread, which records any answer to an ask here whenever the user gives it, \
+         and once the waiting period passes unanswered with a default that initiates the direct \
+         ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten - \
+         asks the person directly and messages its orchestrator the outcome with \
+         `agents__send_message`; an `expire` default ends the row canceled. The orchestrator takes a row whose holding thread is gone \
          - failed or despawned; a sleeping thread is nudged at its next start and is not \
          gone - or an ask on an unowned row - a row with no owner, never a row that was \
          never minted, which `tasks__wait` refuses until taken - with `tasks__update` \
@@ -6036,6 +6042,11 @@ mod tests {
         for clause in [
             "the orchestrator may record any ask in its project",
             "the workflow leaves a live thread's row to the holding thread",
+            "records any answer to an ask here whenever the user gives it",
+            "once the waiting period passes unanswered with a default that initiates the direct \
+             ask (`escalate` or `reask`) - or the drive names the acknowledgement as forgotten \
+             - asks the person directly",
+            "an `expire` default ends the row canceled",
             "The orchestrator takes a row whose holding thread is gone - failed or despawned; a \
              sleeping thread is nudged at its next start and is not gone - or an ask on an \
              unowned row - a row with no owner, never a row that was never minted, which \
@@ -6399,8 +6410,13 @@ mod tests {
             "a thread that believes the call is the person's hands it to its orchestrator",
             "a thread that believes the call is the person's hands it to its orchestrator, \
              which mints it on the board row with `tasks__wait` - a thread's own row included; \
-             the holding thread, once the wait is past its waiting period, asks the user \
-             directly and records the answer with `tasks__answer`",
+             the holding thread records any answer to an ask whenever the user gives it, and \
+             once the waiting period passes unanswered with a default that initiates the \
+             direct ask (`escalate` or `reask`) - or the drive names the acknowledgement as \
+             forgotten - it puts the question to the user directly and records the answer with \
+             `tasks__answer`, while an `expire` default ends the row canceled; a look stays \
+             the orchestrator's to attest, and a thread holding a look messages its \
+             orchestrator",
             "The row must be yours - the orchestrator may put a user ask (`kind: user`) on \
              any owned row in its project, a thread's row included, and the row stays its \
              owner's",

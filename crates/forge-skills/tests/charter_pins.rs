@@ -702,8 +702,10 @@ fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
 
 /// A user-decision wait or a `verify: user` gate is the orchestrator's to
 /// mint. A user wait on a thread's row is minted by the orchestrator; the
-/// holder is the row's owner, which records the answer whenever the user
-/// gives it and asks directly once the waiting period passes.
+/// holder is the row's owner, which records the answer to an ask whenever
+/// the user gives it and asks directly once a waiting period passes
+/// unanswered with a default that initiates the direct ask, or an
+/// acknowledgement the drive names as forgotten.
 #[test]
 fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [
@@ -711,8 +713,16 @@ fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
         "a thread hands the ask to you instead",
         "You mint a user wait on any owned row, a thread's own row included. The holder is \
          the session that owns the row: the orchestrator when it owns the row, otherwise the \
-         row's thread. The holder records any answer whenever the user gives it; once the \
-         waiting period passes, the holder puts the question to the user directly",
+         row's thread. The definition covers asks, not looks: a look stays yours to attest, \
+         and a thread holding a look messages its orchestrator. For an ask, the holder records \
+         any answer whenever the user gives it; once the waiting period passes unanswered \
+         with a default that initiates the direct ask (`escalate` or `reask`) - or when the \
+         drive names the acknowledgement as forgotten - the holder puts the question to the \
+         user directly; an `expire` default ends the row canceled",
+        "and once a user ask's waiting period passes unanswered (its `due` has run, parked or \
+         not) with a default that initiates the direct ask (`escalate` or `reask`), or the \
+         drive names its acknowledgement as forgotten, its holding seat asks the user directly \
+         and records the answer on the row, while an `expire` default ends the row canceled",
         "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
          at its next start and is not gone - or an ask on an unowned row - a row with no \
          owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
