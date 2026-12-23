@@ -10256,6 +10256,78 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A same-path read that changes the document kind resets what was
+   *  captured on the old one even with no HTML composer open.** A live edit
+   *  take running on an HTML draft's box is cancelled and the edit box
+   *  cleared when the same path re-reads as text, so the take cannot keep
+   *  capturing or land hidden on the new rows. */
+  it('cancels a live edit take and clears the edit box when a same-path read switches to text', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-edit-kind',
+      line: 2,
+      text: 'an existing note',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box is open',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-raw')?.textContent,
+      'precondition: the document is now text',
+    ).toContain('first line');
+    expect(page.sent, 'the live edit take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the old edit box does not reopen under the text rows',
+    ).toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'nothing lands hidden on the text document',
+    ).toBe(false);
+  });
+
   /** **A take's landing branch follows the take's kind, not the read's.** An
    *  HTML take whose same-path read flips to text has no HTML targets to
    *  resolve against; it drops its binding instead of marking a text row with

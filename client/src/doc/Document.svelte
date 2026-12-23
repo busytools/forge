@@ -632,6 +632,32 @@
     composingAnchor = nextAnchor;
   });
 
+  /** **A landed kind change on the same path is another document.** A re-read
+   *  of the same address that answers a different document kind swaps the
+   *  whole body under the page without an address change, so every bit of
+   *  state captured on the old kind - an HTML composer, an edit box or take,
+   *  a composer take - is reset when the new kind lands. The first landed
+   *  read records its kind; a reading gap in between leaves the last landed
+   *  kind standing. */
+  let lastLandedKind: string | null = null;
+  $effect(() => {
+    const state = held.state;
+    const kind = held.kind;
+    if (state !== 'landed') return;
+    let key = 'none';
+    if (typeof kind === 'string') key = kind;
+    else if (kind !== null) key = `other:${kind.other}`;
+    if (lastLandedKind === null) {
+      lastLandedKind = key;
+      return;
+    }
+    if (lastLandedKind === key) return;
+    lastLandedKind = key;
+    untrack(() => {
+      resetDocumentState();
+    });
+  });
+
   /** **The markdown/text composer's anchored line belongs to the revision it
    *  was opened on.** A content revision re-resolves its row by the captured
    *  line text, moves the box onto the row that holds it, and closes the box
@@ -645,15 +671,6 @@
    *  when the rows return. */
   $effect(() => {
     if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
-    // An HTML/SVG composer's state cannot belong to a markdown/text read
-    // (a same-path kind change): treat it as foreign rather than re-homing
-    // its ordinal onto one of this document's rows.
-    if (composingHtml !== null) {
-      untrack(() => {
-        resetDocumentState();
-      });
-      return;
-    }
     const at = composing;
     if (at === null) return;
     void rows;
