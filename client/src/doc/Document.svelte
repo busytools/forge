@@ -2976,10 +2976,13 @@
             if (el === null) return;
             // Clicking the target opens a box that is already ready to
             // type: the reader types and presses Enter (the maintainer,
-            // 2026-11-05). **The overlay composer is positioned by the
+            // 2026-11-05). **The wide overlay composer is positioned by the
             // measure pass after this mount**, so the browser's own
             // scroll-to-focus would jump the canvas to the element's stale
-            // top 0; its reveal scroll runs once it is placed instead.
+            // top 0; its one nearest reveal scroll runs once it is placed
+            // instead. At the narrow sheet top the box is already in view:
+            // preventScroll keeps the sheet's own scroll position and no
+            // reveal scroll runs.
             if (overlay) el.focus({ preventScroll: true });
             else el.focus();
           }}
