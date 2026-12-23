@@ -216,9 +216,13 @@ visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
 rail footer carries both halves' build and socket numbers, and a mismatch
 raises the notice beside them. Connection is never refused over a version.
-**No protocol number gates either message**: a client sends its liveness `ping` and its
-`vault_enrolment_claim` whatever number the greeting names, because both
-messages predate the shipped revision by a wide margin (see below).
+**No protocol number gates either message**: a client sends its liveness
+`ping` and its `vault_enrolment_claim` whatever number the greeting names.
+Both messages predate the shipped revision by a wide margin (`ping`/`pong`
+since v20, the claim since v40); the skew forge supports is one release
+around this v63. A server older than the protocol that added either message
+would answer it as a message it does not know, booked as described under
+`subscribe` below.
 **Nothing is negotiated in either direction**: the server reads no version
 from a client, because nothing a client sends carries one.
 
