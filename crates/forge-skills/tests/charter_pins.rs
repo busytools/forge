@@ -1878,13 +1878,15 @@ fn the_charter_carries_the_zero_waits_goal() {
              or `reask`, or a forgotten acknowledgement arrives while the ask is not parked \
              (or is past its due) and no snooze is active, the seat \
              holding the row puts the question to the user directly with `AskUserQuestion` \
-             (the row's question and its options; a look takes approve or send back on the \
-             board and `tasks__approve`); the holding seat records an ask's answer with \
+             (the row's question and its options); the holding seat records an ask's answer with \
              `tasks__answer` - you on a row you hold; a thread holding the row asks directly, \
              records the answer on the row itself with `tasks__answer`, and messages you the \
              outcome with `agents__send_message`, and you record nothing for a row a thread \
-             holds; a thread holding a look messages you and you record the attestation with \
-             `tasks__approve`; an approve is recorded with `tasks__approve`, and a send-back: \
+             holds; the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt; an approve is recorded with \
+             `tasks__approve`, and a send-back: \
              the user's words appended to the row's detail and the row moved back to \
              in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -1902,8 +1904,11 @@ fn the_charter_carries_the_zero_waits_goal() {
              canceled - you on a row \
              you hold, the holding thread on its own row with `tasks__answer` and the outcome \
              messaged to you with `agents__send_message`, while you record nothing for a row \
-             a thread holds; a thread holding a look messages you and you record the \
-             attestation with `tasks__approve`; a row whose holding thread is gone, or an ask \
+             a thread holds; the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt; a row whose holding thread \
+             is gone, or an ask \
              on an unowned row, you take (`tasks__update` `owner: \"orchestrator\"`) before \
              you ask and record it; an approve is `tasks__approve`, a send-back: the user's \
              words appended to the row's detail and the row moved back to in_progress with \

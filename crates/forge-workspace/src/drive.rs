@@ -1109,15 +1109,18 @@ impl Workspace {
                              options) - you when you hold the row; a thread holding the row \
                              asks the user directly, records the answer on the row itself with \
                              `tasks__answer`, and messages you the outcome, and you record \
-                             nothing for a row a thread holds. For a look, the orchestrator asks \
-                             the user to approve or send back on the board and records the \
-                             attestation with `tasks__approve`. Record an answer you asked on \
-                             the row (`tasks__answer` for an ask, `tasks__approve` for an \
-                             approve, a send-back: the user's words appended to the row's \
-                             detail and the row moved back to in_progress with `tasks__update`, \
-                             then the owner told to resume with `agents__send_message`), or \
-                             withdraw it with the reason - never a report line alone. Run \
-                             forge-board-sweep to work the board.",
+                             nothing for a row a thread holds. For a look, the orchestrator \
+                             holding a look puts it to the user directly with \
+                             `AskUserQuestion` (approve or send back) and records the user's \
+                             approve with `tasks__approve` (a send-back updates the row as \
+                             before); a thread holding a look messages its orchestrator; a \
+                             parked look stays exempt. Record an answer you asked on the row \
+                             (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
+                             send-back: the user's words appended to the row's detail and the \
+                             row moved back to in_progress with `tasks__update`, then the owner \
+                             told to resume with `agents__send_message`), or withdraw it with \
+                             the reason - never a report line alone. Run forge-board-sweep to \
+                             work the board.",
                             task.subject,
                         );
                         // **Only a delivered default is spent.** An orchestrator with
@@ -1140,8 +1143,11 @@ impl Workspace {
                              holding the row asks the user directly, records the answer on the \
                              row itself with `tasks__answer`, and messages you the outcome, and \
                              you record nothing for a row a thread holds. For a look, the \
-                             orchestrator asks the user to approve or send back on the board \
-                             and records the attestation with `tasks__approve`. Record an \
+                             orchestrator holding a look puts it to the user directly with \
+                             `AskUserQuestion` (approve or send back) and records the user's \
+                             approve with `tasks__approve` (a send-back updates the row as \
+                             before); a thread holding a look messages its orchestrator; a \
+                             parked look stays exempt. Record an \
                              answer you asked on the row (`tasks__answer` for an ask, \
                              `tasks__approve` for an approve, a send-back: the user's words \
                              appended to the row's detail and the row moved back to in_progress \
@@ -1208,9 +1214,11 @@ impl Workspace {
                      question and options) - you when you hold the row; a thread holding the \
                      row asks the user directly, records the answer on the row itself with \
                      `tasks__answer`, and messages you the outcome, and you record nothing for \
-                     a row a thread holds. For a look, the orchestrator asks the user to \
-                     approve or send back on the board and records the attestation with \
-                     `tasks__approve`. Record an answer you asked on the row (`tasks__answer` \
+                     a row a thread holds. For a look, the orchestrator holding a look puts it \
+                     to the user directly with `AskUserQuestion` (approve or send back) and \
+                     records the user's approve with `tasks__approve` (a send-back updates the \
+                     row as before); a thread holding a look messages its orchestrator; a \
+                     parked look stays exempt. Record an answer you asked on the row (`tasks__answer` \
                      for an ask, `tasks__approve` for an approve, a send-back: the user's \
                      words appended to the row's detail and the row moved back to in_progress \
                      with `tasks__update`, then the owner told to resume with \
@@ -2190,8 +2198,10 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
-            "For a look, the orchestrator asks the user to approve or send back on the board \
-             and records the attestation with `tasks__approve`",
+            "For a look, the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
@@ -4531,8 +4541,10 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
-            "For a look, the orchestrator asks the user to approve or send back on the board \
-             and records the attestation with `tasks__approve`",
+            "For a look, the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -4578,8 +4590,10 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
-            "For a look, the orchestrator asks the user to approve or send back on the board \
-             and records the attestation with `tasks__approve`",
+            "For a look, the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -4864,8 +4878,10 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
-            "For a look, the orchestrator asks the user to approve or send back on the board \
-             and records the attestation with `tasks__approve`",
+            "For a look, the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",

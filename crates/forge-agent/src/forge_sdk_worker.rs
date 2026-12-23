@@ -511,9 +511,8 @@ and `reask` initiate the direct ask, and `expire` ends the row canceled; a \
 forgotten acknowledgement initiates the direct ask once the ask is not parked \
 (or is past its due) and no snooze is active. The seat holding the row puts \
 the question to the person directly with \
-`AskUserQuestion` (the row's question and options; a look takes approve \
-or send back on the board and `tasks__approve`, the orchestrator \
-attesting it) and records the answer on the row. The orchestrator asks \
+`AskUserQuestion` (the row's question and options) and records the answer \
+on the row. The orchestrator asks \
 and records the asks on rows it holds (an ask's with `tasks__answer`, an \
 approve with `tasks__approve`, a send-back: the user's words appended to \
 the row's detail and the row moved back to in_progress with \
@@ -523,9 +522,11 @@ and takes a row whose holding thread is gone (`tasks__update` \
 holding a row asks the user directly, records the answer on the row \
 itself with `tasks__answer`, and messages its orchestrator the outcome \
 with `agents__send_message`; the orchestrator records nothing for a row \
-a thread holds. A look stays the orchestrator's to attest: a thread \
-holding a look messages its orchestrator, which records the attestation \
-with `tasks__approve`. A parked user ask stays exempt only until its `due` \
+a thread holds. A look stays the orchestrator's to attest: the orchestrator \
+holding a look puts it to the user directly with `AskUserQuestion` (approve \
+or send back) and records the user's approve with `tasks__approve` (a \
+send-back updates the row as before); a thread holding a look messages its \
+orchestrator; a parked look stays exempt. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
 stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; \
 the orchestrator raises every ask on the person - a choice, a fact, a \
@@ -5375,8 +5376,7 @@ mod tests {
                  forgotten acknowledgement initiates the direct ask once the ask is not parked \
                  (or is past its due) and no snooze is active. The seat holding the row puts \
                  the question to the person directly with `AskUserQuestion` (the row's question \
-                 and options; a look takes approve or send back on the board and `tasks__approve`, \
-                 the orchestrator attesting it) and records the answer on the row"
+                 and options) and records the answer on the row"
             ),
             "the deadline-forgotten direct ask and its recording are pinned",
         );
@@ -5387,10 +5387,12 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "a thread holding a look messages its orchestrator, which records the \
-                 attestation with `tasks__approve`"
+                "the orchestrator holding a look puts it to the user directly with \
+                 `AskUserQuestion` (approve or send back) and records the user's approve with \
+                 `tasks__approve` (a send-back updates the row as before); a thread holding a \
+                 look messages its orchestrator; a parked look stays exempt"
             ),
-            "the thread-held look's route to the attestation is pinned",
+            "the look's direct-ask procedure is pinned",
         );
         // A thread blocked on its orchestrator parks the row as data and
         // reaches out in the same turn: a waiting state is never a resting
