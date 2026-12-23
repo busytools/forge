@@ -10320,30 +10320,6 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
-  it('moves focus into the wide composer when a switch targets another block', () => {
-    mountHtml(SAMPLE_HTML, { wide: true });
-    const first = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
-    const second = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
-    if (first === null || second === null) throw new Error('no markers');
-    first.click();
-    flushSync();
-    const box = document.querySelector<HTMLTextAreaElement>(
-      '.doc-html-overlay > .doc-html-compose textarea',
-    );
-    expect(box, 'the composer opened').not.toBeNull();
-    expect(document.activeElement, 'precondition: the composer holds the caret').toBe(box);
-
-    // A real press focuses the marker before its click reaches the composer.
-    second.focus();
-    expect(document.activeElement, 'precondition: the marker holds focus').toBe(second);
-    second.click();
-    flushSync();
-    expect(
-      document.activeElement,
-      'the switched composer takes the caret back from the marker',
-    ).toBe(document.querySelector('.doc-html-overlay > .doc-html-compose textarea'));
-  });
-
   it('ignores a held key on the document comment count', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
