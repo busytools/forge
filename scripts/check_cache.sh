@@ -236,6 +236,176 @@ lock_acquire() {
 
 lock_release() { find "$1" -depth -delete 2>/dev/null || true; }
 
+# Absolute spelling of a path, preserving a symlinked spelling as cargo saw
+# it in CARGO_TARGET_DIR (cargo embeds the literal value it was given).
+abs_target() {
+  case "$1" in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s/%s\n' "$(pwd)" "$1" ;;
+  esac
+}
+
+# Record the promoter's target path in the template and the files that
+# reference it. Build-script outputs, dep-info files and generated build trees
+# carry absolute paths; a seed rewrites the text references to its own target
+# and records binary references as their owning crate so its build script is
+# rerun. The metadata files stay in the template and are removed from a
+# seeded target.
+record_template_paths() {
+  local tmp="$1" src="$2"
+  python3 - "$tmp" "$src" <<'PY'
+import os
+import re
+import sys
+
+root = sys.argv[1]
+old = sys.argv[2].encode()
+refs = []
+rerun = set()
+hash_re = re.compile(r"^(.*)-[0-9a-f]{16}$")
+
+
+def owner_of(rel):
+    parts = rel.split("/")
+    for i, part in enumerate(parts):
+        if part in ("build", ".fingerprint") and i + 1 < len(parts):
+            m = hash_re.match(parts[i + 1])
+            return m.group(1) if m else parts[i + 1]
+    return None
+
+
+for dirpath, _dirnames, filenames in os.walk(root):
+    for name in filenames:
+        path = os.path.join(dirpath, name)
+        if os.path.islink(path):
+            continue
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if old not in data:
+            continue
+        rel = os.path.relpath(path, root)
+        text = b"\0" not in data
+        if text:
+            try:
+                data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = False
+        if text:
+            refs.append(rel)
+        else:
+            owner = owner_of(rel)
+            if owner is None:
+                sys.stderr.write(
+                    "check_cache: binary reference to the target path in %s has no owning crate\n"
+                    % rel
+                )
+                sys.exit(2)
+            rerun.add(owner)
+
+with open(os.path.join(root, ".forge-template-src"), "wb") as f:
+    f.write(old + b"\n")
+with open(os.path.join(root, ".forge-template-refs"), "wb") as f:
+    for rel in sorted(refs):
+        f.write(rel.encode() + b"\n")
+with open(os.path.join(root, ".forge-template-rerun"), "wb") as f:
+    for crate in sorted(rerun):
+        f.write(crate.encode() + b"\n")
+PY
+}
+
+# Rewrite the template's recorded path references in a freshly seeded target
+# to the seeded target's own path, verify none of the old path remains in the
+# listed files, and remove the template metadata from the seeded target.
+relocate_seeded() {
+  local target="$1" tmpl="$2" new_src
+  new_src=$(abs_target "$target")
+  python3 - "$target" "$tmpl" "$new_src" <<'PY'
+import os
+import sys
+
+target = sys.argv[1]
+tmpl = sys.argv[2]
+new = sys.argv[3].encode()
+meta = (".forge-template-src", ".forge-template-refs", ".forge-template-rerun")
+
+
+def read_lines(path):
+    if not os.path.isfile(path):
+        return []
+    with open(path, "rb") as f:
+        return [line for line in f.read().split(b"\n") if line]
+
+
+old = None
+src_file = os.path.join(tmpl, ".forge-template-src")
+if os.path.isfile(src_file):
+    with open(src_file, "rb") as f:
+        old = f.read().rstrip(b"\n")
+
+if old is not None and old != new:
+    for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
+        if rel.startswith(b"/") or b".." in rel.split(b"/"):
+            sys.stderr.write(
+                "check_cache: refusing unsafe template reference %r\n" % rel
+            )
+            sys.exit(2)
+        path = os.path.join(target.encode(), rel)
+        if os.path.islink(path) or not os.path.isfile(path):
+            sys.stderr.write(
+                "check_cache: template reference missing or symlinked: %r\n" % rel
+            )
+            sys.exit(2)
+        st = os.stat(path)
+        with open(path, "rb") as f:
+            data = f.read()
+        updated = data.replace(old, new)
+        if updated != data:
+            with open(path, "wb") as f:
+                f.write(updated)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        with open(path, "rb") as f:
+            if old in f.read():
+                sys.stderr.write(
+                    "check_cache: stale template path remains in %r\n" % rel
+                )
+                sys.exit(2)
+
+for name in meta:
+    path = os.path.join(target, name)
+    if os.path.lexists(path):
+        os.unlink(path)
+PY
+}
+
+# Remove a crate's build-script output and fingerprint-from-run entries under
+# every profile root, both the old `build/<pkg>-<hash>` and the new
+# `build/<pkg>/<hash>` cargo layouts, so its build script reruns.
+drop_crate_artifacts() {
+  local target="$1" crate="$2" raw us prof d base suf f
+  raw="$crate"
+  us=$(printf '%s' "$crate" | tr '-' '_')
+  while IFS= read -r prof; do
+    [ -n "$prof" ] || continue
+    for d in "$prof/build/$raw" "$prof/build/$us"; do
+      [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
+    done
+    for d in "$prof/build/$raw"-* "$prof/build/$us"-*; do
+      [ -d "$d" ] || continue
+      base=$(basename "$d")
+      suf="${base##*-}"
+      [ "${#suf}" -eq 16 ] || continue
+      case "$suf" in *[!0-9a-f]*) continue ;; esac
+      find "$d" -depth -delete 2>/dev/null
+    done
+    for f in "$prof/.fingerprint/$raw"-*/run "$prof/.fingerprint/$us"-*/run; do
+      [ -f "$f" ] && rm -f "$f"
+    done
+  done <<< "$(profile_roots "$target")"
+}
+
 # Write a file atomically with a mode-0600 temp file in the destination
 # directory, so a symlink planted at the destination is replaced rather than
 # followed and a killed writer leaves no half-written file.
@@ -396,6 +566,13 @@ seed() {
   else
     if ! /bin/cp -cRp "$tmpl" "$target"; then lock_release "$lock"; return 0; fi
   fi
+  if ! relocate_seeded "$target" "$tmpl"; then lock_release "$lock"; return 0; fi
+  if [ -f "$tmpl/.forge-template-rerun" ]; then
+    while IFS= read -r crate; do
+      [ -n "$crate" ] || continue
+      drop_crate_artifacts "$target" "$crate"
+    done < "$tmpl/.forge-template-rerun"
+  fi
   if ! printf '%s|%s\n' "$k" "$tmpl" | write_atomic "$marker"; then
     lock_release "$lock"; return 0
   fi
@@ -437,6 +614,11 @@ promote() {
     return 0
   fi
   if ! clean_strip "$tmp" "$top"; then
+    find "$tmp" -depth -delete 2>/dev/null
+    lock_release "$lock"
+    return 0
+  fi
+  if ! record_template_paths "$tmp" "$(abs_target "$target")"; then
     find "$tmp" -depth -delete 2>/dev/null
     lock_release "$lock"
     return 0

@@ -672,8 +672,14 @@ class CheckCacheTest(unittest.TestCase):
         b_target = Path(self.target_dir(cwd=b, cache=cache4))
         marker = b_target / ".forge-seed-key"
         self.assertEqual(marker.read_text().strip().split("|"), [key, str(tmpl4)])
-        tmpl_names = {p.name for p in tmpl4.iterdir()}
+        template_meta = {
+            ".forge-template-src",
+            ".forge-template-refs",
+            ".forge-template-rerun",
+        }
+        tmpl_names = {p.name for p in tmpl4.iterdir()} - template_meta
         self.assertTrue(tmpl_names <= {p.name for p in b_target.iterdir()})
+        self.assertFalse(template_meta & {p.name for p in b_target.iterdir()})
         self.assertFalse((b_target / key).exists(), "nested template path in target")
         nested = list(b_target.rglob(key))
         self.assertEqual(nested, [], f"nested template path entries: {nested}")
@@ -970,6 +976,91 @@ class CheckCacheTest(unittest.TestCase):
                 (cache / "t" / key).is_dir(),
                 "a build under <triple>/debug was not promoted",
             )
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_11_seed_relocates_template_paths(self) -> None:
+        buildrs = self.root / "crates" / "a" / "build.rs"
+        buildrs.write_text(
+            "fn main() {\n"
+            '    let out = std::env::var("OUT_DIR").unwrap();\n'
+            '    println!("cargo:rustc-link-search=native={}", out);\n'
+            '    println!("cargo:rerun-if-changed=build.rs");\n'
+            "}\n"
+        )
+        self.git_commit("add build script")
+        cache = self.scratch / "cache-reloc"
+        tree_a = self.clone_tree("tree-a")
+        a_target = Path(self.target_dir(cwd=tree_a, cache=cache))
+        build = self.shell_run(tree_a, cache, "cargo", "build")
+        self.assert_ok(build, "build tree A")
+        text_out = (
+            a_target / "debug" / "build" / "textcrate" / "0000000000000000" / "out"
+        )
+        bin_out = (
+            a_target / "debug" / "build" / "bincrate" / "1111111111111111" / "out"
+        )
+        text_out.mkdir(parents=True)
+        bin_out.mkdir(parents=True)
+        (text_out / "info.txt").write_text(
+            f"out={a_target}/debug/build/textcrate\n"
+        )
+        (bin_out / "bin.dat").write_bytes(b"\0" + str(a_target).encode() + b"\0")
+        old_fp_run = a_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef"
+        old_fp_run.mkdir(parents=True)
+        (old_fp_run / "run").write_text("stale\n")
+        key = self.key(cwd=tree_a, cache=cache)
+        self.assert_ok(
+            self.invoke("promote", cwd=tree_a, cache=cache), "promote tree A"
+        )
+        tmpl = cache / "t" / key
+        self.assertTrue(tmpl.is_dir(), "template missing after promote")
+        self.assertEqual(
+            (tmpl / ".forge-template-src").read_text().strip(), str(a_target)
+        )
+        text_rel = "debug/build/textcrate/0000000000000000/out/info.txt"
+        refs = (tmpl / ".forge-template-refs").read_text().splitlines()
+        self.assertIn(text_rel, refs)
+        self.assertNotIn(".forge-template-src", refs)
+        self.assertIn(
+            "bincrate", (tmpl / ".forge-template-rerun").read_text().splitlines()
+        )
+
+        shutil.rmtree(tree_a)
+        shutil.rmtree(a_target)
+        tree_b = self.clone_tree("tree-b")
+        b_target = Path(self.target_dir(cwd=tree_b, cache=cache))
+        self.assertNotEqual(b_target, a_target)
+        self.assert_ok(self.invoke("seed", cwd=tree_b, cache=cache), "seed tree B")
+        self.assertTrue((b_target / ".forge-seed-key").is_file(), "tree B not seeded")
+        self.assertTrue((tmpl / ".forge-template-src").is_file())
+        for meta in (
+            ".forge-template-src",
+            ".forge-template-refs",
+            ".forge-template-rerun",
+        ):
+            self.assertFalse(
+                (b_target / meta).exists(), f"{meta} leaked into the seeded target"
+            )
+        old_b = str(a_target).encode()
+        for path in b_target.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(
+                    old_b, path.read_bytes(), f"stale tree A path in {path}"
+                )
+        info = b_target / text_rel
+        self.assertTrue(info.is_file(), "text reference file missing")
+        self.assertIn(str(b_target), info.read_text())
+        self.assertFalse(
+            (b_target / "debug" / "build" / "bincrate").exists(),
+            "rerun crate build dir kept",
+        )
+        self.assertFalse(
+            (b_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run").exists(),
+            "old-layout fingerprint run kept",
+        )
+        test = self.shell_run(tree_b, cache, "cargo", "test")
+        self.assert_ok(test, "cargo test in seeded tree B")
+        self.assertIn("b_is_8", test.stdout)
 
 
 if __name__ == "__main__":
