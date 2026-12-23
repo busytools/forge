@@ -962,6 +962,13 @@
    *  was - a line comment must not come back as a section comment. */
   let takeLine = $state<number | null>(null);
   let takeTarget = $state<'block' | 'line'>('block');
+  /** The HTML target and captured anchor the open composer was on when the
+   *  take started: a landing resolves the target through them rather than
+   *  the ordinal stamped at take start, which a revision never updates. */
+  let takeAt = $state.raw<HtmlTarget | null>(null);
+  let takeAnchor = $state.raw<HtmlAnchor | null>(null);
+  /** The source line text a markdown/text take began on, for the same reason. */
+  let takeLineText = $state<string | null>(null);
   /** The route hand-off id the feedback take was spoken into, so neither its
    *  card nor its landed words ever reach another ask's box. */
   let takeAsk = $state<string | null>(null);
@@ -1103,6 +1110,10 @@
       takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
       takeTarget = composing?.target ?? 'block';
+      takeAt = htmlKind !== null && composingHtml !== null ? composingHtml : null;
+      takeAnchor = takeAt === null ? null : captureAnchor(takeAt, htmlTargets);
+      takeLineText =
+        htmlKind === null && takeLine !== null ? (lines[takeLine - 1]?.text ?? null) : null;
       dictateLine = null;
       // **A refused answer is not this take's line.** The deck's own line
       // belongs to the take the reader just began, so the stale refusal clears
@@ -1238,6 +1249,37 @@
     edit.line = pressedEdit || takeIn === 'edit' ? blockLine : null;
   });
 
+  /** Drop an unplaceable take's binding: the box is not reopened and no
+   *  stale target or words are left for a later landing. */
+  function forgetTake(): void {
+    takeIn = null;
+    takeLine = null;
+    takeTarget = 'block';
+    takeAt = null;
+    takeAnchor = null;
+    takeLineText = null;
+    takeAsk = null;
+  }
+
+  function normalizedSource(text: string): string {
+    return text.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  /** The row in this version holding a markdown/text take's line: the row
+   *  whose line at the taken number or whose span carries the taken text,
+   *  else the row whose span covers the taken line. */
+  function findTakeRow(takenLine: number, takenText: string | null): DocRow | null {
+    const rowAt = rows.find((row) => takenLine >= row.line && takenLine <= row.end) ?? null;
+    const wanted = takenText === null ? '' : normalizedSource(takenText);
+    if (wanted !== '') {
+      const carrying = rows.find((row) =>
+        lines.slice(row.line - 1, row.end).some((held) => normalizedSource(held.text) === wanted),
+      );
+      if (carrying !== undefined) return carrying;
+    }
+    return rowAt;
+  }
+
   /**
    * A landed take puts its words at the end of the box that began it, once.
    *
@@ -1292,25 +1334,46 @@
       return;
     }
     // The words were submitted: a box closed or moved between the release
-    // and the landing is opened again at the row that began the take, where
-    // the reader sees them, rather than the drop being silent.
+    // and the landing is opened again on the target that began the take,
+    // resolved against this revision's targets rather than the ordinal
+    // stamped at take start, where the reader sees them. A target the
+    // revision removed or left ambiguous drops the take's binding instead
+    // of reopening an invisible or wrong box.
     const still =
       composing?.row === takeIn && composing.line === takeLine && composing.target === takeTarget;
     if (!still) {
-      const line = takeLine ?? takeIn;
-      composing = { row: takeIn, line, target: takeTarget };
       if (htmlKind !== null) {
-        const target = htmlTargets.find((candidate) => candidate.ordinal === line) ?? null;
-        composingHtml = target;
-        composingAnchor = target === null ? null : captureAnchor(target, htmlTargets);
-        selectedOrdinal = line;
-        revealPending = true;
-        if (!layoutWide && target !== null) {
-          const opener = document.querySelector<HTMLElement>(
-            `.doc-html-add[data-ordinal="${line}"]`,
-          );
-          openPanel(line, opener, false);
+        // The composer is still open on the target the anchor effect
+        // re-resolved after the revision: keep it as it stands.
+        if (composing === null || composingHtml === null) {
+          const found =
+            takeAt === null
+              ? ({ kind: 'missing' } as const)
+              : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
+          if (found.kind !== 'matched') {
+            forgetTake();
+            return;
+          }
+          const line = found.target.ordinal;
+          composing = { row: line, line, target: 'block' };
+          composingHtml = found.target;
+          composingAnchor = captureAnchor(found.target, htmlTargets);
+          selectedOrdinal = line;
+          revealPending = true;
+          if (!layoutWide) {
+            const opener = document.querySelector<HTMLElement>(
+              `.doc-html-add[data-ordinal="${line}"]`,
+            );
+            openPanel(line, opener, false);
+          }
         }
+      } else {
+        const row = findTakeRow(takeLine ?? takeIn, takeLineText);
+        if (row === null) {
+          forgetTake();
+          return;
+        }
+        composing = { row: row.line, line: row.line, target: takeTarget };
       }
     }
     commentText = joined(commentText, words);

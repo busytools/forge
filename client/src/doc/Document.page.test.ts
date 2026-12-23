@@ -5276,6 +5276,64 @@ describe("the block's own take", () => {
     });
   });
 
+  it('reopens a markdown composer under the row now holding the take line after a revision', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error("the block's box drew no cancel");
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the landed words are in the composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const opened = document.querySelector<HTMLElement>('.doc-block.target');
+    expect(opened?.textContent, 'the box reopens under the row that now holds line two').toContain(
+      'line two',
+    );
+    expect(opened?.textContent, 'not under the inserted row').not.toContain('inserted paragraph');
+  });
+
   /** **A feedback take goes with the ask it was spoken into.** A new parked
    *  ask replaces the deck's box, so an unsubmitted capture must not outlive
    *  it and record into a box nothing draws. */
@@ -6817,6 +6875,279 @@ describe('the HTML and SVG document viewer', () => {
         back.mockRestore();
       }
     }
+  });
+
+  it('reopens the wide composer on the block a revision moved the take to', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'precondition: the composer closed',
+    ).toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the moved target is marked').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+  });
+
+  it('keeps an open composer on the block a revision moved the take to', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the open composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the re-resolved target is marked').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+  });
+
+  it('reopens the narrow sheet composer on the block a revision moved the take to', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const page = mountHtml(SAMPLE_HTML, { dictation: true });
+      push(dictateSeat(DICTATE_IDLE));
+      flushSync();
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+      if (door === null) throw new Error('no marker');
+      door.click();
+      flushSync();
+      const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+      if (mic === null) throw new Error('the sheet composer drew no mic');
+      mic.click();
+      await vi.waitFor(
+        () => {
+          expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      push(dictateSeat(DICTATE_TAKE));
+      flushSync();
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+      push(dictateSeat(DICTATE_TRANSCRIBING));
+      flushSync();
+      document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+      flushSync();
+      expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+      page.emit({
+        kind: 'document_read',
+        session: SLOT,
+        path: HTML_PATH,
+        document_kind: 'html',
+        bytes: btoa(
+          '<article><h1 data-anchor="title">Pricing</h1>' +
+            '<p data-anchor="inserted">Inserted above.</p>' +
+            '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+        ),
+        reviewable: true,
+        content_hash: '43',
+        threads: [],
+        reviews: [],
+      });
+      flushSync();
+
+      push(dictateSeat(DICTATE_LANDED));
+      flushSync();
+      await vi.waitFor(
+        () => {
+          const field = document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-panel .doc-html-compose textarea',
+          );
+          expect(field?.value, 'the sheet composer reopens with the words').toBe(
+            'the second line reads well',
+          );
+        },
+        { timeout: 2000 },
+      );
+      const moved = [...shadowRoot().querySelectorAll('p')].find(
+        (para) => para.textContent === 'The model bills per seat.',
+      );
+      expect(moved?.hasAttribute('data-forge-active'), 'the moved target is marked').toBe(true);
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+        'the marker on the moved ordinal is active',
+      ).toBe(true);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  it('leaves no composer and no take state when a revision removed the taken target', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="support">Support is extra.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'nothing reopens').toBeNull();
+    expect(
+      shadowRoot().querySelectorAll('[data-forge-active]'),
+      'no target is marked',
+    ).toHaveLength(0);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'no marker is active',
+    ).toHaveLength(0);
+
+    // A fresh press opens an empty box: the dropped take left nothing behind.
+    const support = shadowRoot().querySelector('p[data-anchor="support"]');
+    support?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          )?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
   });
 
   it('drives the HTML rail card flow through the same commands as markdown', async () => {
