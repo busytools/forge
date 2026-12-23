@@ -1927,8 +1927,10 @@ describe('the connection', () => {
    * **A rotation claim is remembered and re-sent on every reconnect**, because
    * the server's claim is per connection: a device that holds an enrolment
    * states it once, and a drop must not silently stop its rotations arriving.
+   * The claim waits for the greeting rather than the open, whatever protocol
+   * number the greeting names.
    */
-  it('holds the enrolment claim for a v40 greeting, and re-sends it after a reconnect', async () => {
+  it('holds the enrolment claim until the greeting, sends it for a low-protocol greeting, and re-sends it after a reconnect', async () => {
     const { server, conn } = await connected();
     const claims = (): Extract<ClientMessage, { kind: 'vault_enrolment_claim' }>[] =>
       server.received.filter(
@@ -1937,21 +1939,19 @@ describe('the connection', () => {
       );
 
     conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000cc', 'vault');
-    // **A v39 server does not speak the claim**, and sending it would book a
-    // refusal on a subscription still waiting for its own answer.
-    server.send({
-      kind: 'greeting',
-      // Hardcoded rather than derived from the constant under test: the
-      // server on the other end is 39, and the test proves the hold.
-      version: 39,
-      settings: DEFAULT_SETTINGS,
-    });
+    // Before the greeting there is nothing to send on.
     await quiet(ABSENCE_MS);
-    expect(claims(), 'a v39 server was sent a claim').toHaveLength(0);
+    expect(claims(), 'a claim was sent before the greeting').toHaveLength(0);
 
-    // The v40 greeting is what sends it.
-    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
+    // A low-protocol greeting still gets the claim: once this connection has
+    // greeted, a held claim goes out whatever version the greeting names.
+    server.send({ kind: 'greeting', version: 39, settings: DEFAULT_SETTINGS });
     await until(() => claims().length === 1, 'the claim to arrive');
+    expect(claims()[0], 'a low-protocol greeting was not sent the claim').toEqual({
+      kind: 'vault_enrolment_claim',
+      enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
+      purpose: 'vault',
+    });
 
     server.drop();
     await untilStatus(conn, 'open', 'the reconnect');
@@ -1959,7 +1959,9 @@ describe('the connection', () => {
     // status of `open` can beat the server's own connection handler.
     await until(() => server.dials.length === 2, 'the second dial');
     // **A reconnect starts ungreeted**: the claim waits for the new greeting.
-    server.send({ kind: 'greeting', version: PROTOCOL_VERSION, settings: DEFAULT_SETTINGS });
+    await quiet(ABSENCE_MS);
+    expect(claims(), 'a reconnect claim was sent before its greeting').toHaveLength(1);
+    server.send({ kind: 'greeting', version: 39, settings: DEFAULT_SETTINGS });
     await until(() => claims().length === 2, 'the reconnect to re-send the claim');
     expect(claims().at(-1), 'the reconnect did not re-send the claim').toEqual({
       kind: 'vault_enrolment_claim',
@@ -3387,11 +3389,8 @@ describe('the liveness probe', () => {
     expect(DIAL_BOUND_MS, 'a dial abandoned at 10 s').toBe(10_000);
   });
 
-  /**
-   * **A server that speaks the probe is asked on the timed beat.** The v20
-   * half of the gate: only the older branch had a test.
-   */
-  it('probes a server that speaks the protocol', async () => {
+  /** **A greeted link is asked on the timed beat.** */
+  it('probes a greeted server on the timed beat', async () => {
     vi.useFakeTimers();
     const { connection, socket } = live();
     socket.deliver({ kind: 'greeting', version: 20, settings: DEFAULT_SETTINGS });
@@ -3427,8 +3426,7 @@ describe('the liveness probe', () => {
 
   /**
    * **The page's own probe waits for a greeting.** A return can land before
-   * the greeting is read; asking a server that never said it speaks the probe
-   * would book its error on a subscribe.
+   * the greeting is read; there is nothing for the probe to ask yet.
    */
   it('does not probe on a return before the greeting is read', () => {
     vi.useFakeTimers();
@@ -3437,16 +3435,16 @@ describe('the liveness probe', () => {
     connection.probe();
     expect(pings(socket), 'nothing is asked before the greeting').toHaveLength(0);
 
-    socket.deliver({ kind: 'greeting', version: 20, settings: DEFAULT_SETTINGS });
+    socket.deliver({ kind: 'greeting', version: 19, settings: DEFAULT_SETTINGS });
     connection.probe();
-    expect(pings(socket), 'and a v20 greeting unlocks it').toHaveLength(1);
+    expect(pings(socket), 'a greeting unlocks it whatever its protocol').toHaveLength(1);
     connection.close();
   });
 
   /**
-   * **The previous connection's greeting does not carry over.** A page on v20
-   * whose server is rolled back to v19 while it sleeps must not probe the
-   * reconnected socket on the stale number.
+   * **The previous connection's greeting does not carry over.** A reconnect
+   * dials a fresh socket that has not greeted, and a return before that
+   * greeting probes nothing.
    */
   it('does not probe a reconnect on the previous greeting', async () => {
     vi.useFakeTimers();
@@ -3461,26 +3459,29 @@ describe('the liveness probe', () => {
     next?.open();
     connection.probe();
 
-    expect(pings(next as FakeSocket), "the stale v20 is not the new server's").toHaveLength(0);
+    expect(
+      pings(next as FakeSocket),
+      "the previous connection's greeting is not the new server's",
+    ).toHaveLength(0);
     connection.close();
   });
 
   /**
-   * **A server older than the probe is not asked.** Its answer would be a
-   * `client_message` error, which the refusal arm books on the oldest waiting
-   * subscribe - a healthy subject marked refused every quiet spell.
+   * **A low-protocol greeting still gets the timed probe.** No protocol
+   * number gates liveness: the quiet beat is armed on any greeted link, and
+   * an unanswered probe still reaps the socket.
    */
-  it('does not probe a server older than the probe', async () => {
+  it('probes a server that greets with a low protocol', async () => {
     vi.useFakeTimers();
     const { connection, socket } = live();
     socket.deliver({ kind: 'greeting', version: 19, settings: DEFAULT_SETTINGS });
 
     await vi.advanceTimersByTimeAsync(LIVENESS_EVERY_MS);
-    expect(pings(socket), 'a pre-liveness server is never asked').toHaveLength(0);
+    expect(pings(socket), 'a low-protocol greeting still earns a probe').toHaveLength(1);
 
     await vi.advanceTimersByTimeAsync(LIVENESS_DEAD_MS);
-    expect(socket.closed, 'and nothing reaps it for the silence').toBe(false);
-    expect(connection.status()).toBe('open');
+    expect(socket.closed, 'the unanswered probe reaps it').toBe(true);
+    expect(connection.status()).toBe('connecting');
     connection.close();
   });
 
@@ -3577,7 +3578,7 @@ describe('the liveness probe', () => {
   it('probes at once on a return, and closes when the probe goes unanswered', async () => {
     vi.useFakeTimers();
     const { connection, socket } = live();
-    // The page asks only a server that has said it speaks the probe.
+    // A greeted page probes at once.
     socket.deliver({ kind: 'greeting', version: 20, settings: DEFAULT_SETTINGS });
 
     connection.probe();

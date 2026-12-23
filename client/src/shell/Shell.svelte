@@ -485,7 +485,6 @@
       ? null
       : silenceOf({
           status: connectionStatus,
-          protocol: connection.serverProtocol(),
           heardAt,
           now: nowAt,
         }),

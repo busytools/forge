@@ -13,7 +13,7 @@
  * a reader gets that nothing has been heard for a bound.
  */
 
-import { LIVENESS_PROTOCOL, type ConnectionStatus } from './socket';
+import type { ConnectionStatus } from './socket';
 
 /**
  * How long an open link may be quiet before the page calls it silent.
@@ -34,22 +34,15 @@ export const SILENCE_MS = 90_000;
  *
  * - `status` is the link's own: a `connecting` or `closed` link already has
  *   its reconnect line, and this is not a second sentence about it.
- * - `protocol` gates the rule to a server that can answer the probe. A
- *   pre-liveness server's quiet is not evidence of anything, so it is never
- *   reported as a fault. `null` is a server that has not greeted: a link that
- *   has carried no frame at all for the bound is dead whatever it would have
- *   spoken.
  * - `heardAt` is when the link last delivered, stamped by the connection at
  *   each open and on every inbound frame.
  */
 export function silenceOf(input: {
   status: ConnectionStatus;
-  protocol: number | null;
   heardAt: number | null;
   now: number;
 }): number | null {
   if (input.status !== 'open') return null;
-  if (input.protocol !== null && input.protocol < LIVENESS_PROTOCOL) return null;
   if (input.heardAt === null) return null;
   const quiet = input.now - input.heardAt;
   return quiet >= SILENCE_MS ? quiet : null;
