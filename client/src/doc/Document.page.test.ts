@@ -5677,6 +5677,74 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A row inserted at the taken line's number does not capture a landing.**
+   *  The take resolves by its captured text, so the composer moves to the
+   *  block that moved and the draft on the inserted row is discarded. */
+  it('moves a markdown landing off a same-line revision insert onto the taken row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted line\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted line').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the inserted row draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer field on the inserted row');
+    box.value = 'a draft on the inserted row';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replace the inserted row's draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-block.target')?.textContent,
+      'the composer moved to the row that moved',
+    ).toContain('line two');
+    expect(
+      blockTarget('inserted line').classList.contains('target'),
+      'the inserted row does not keep the composer',
+    ).toBe(false);
+    buttonByText('comment').click();
+    flushSync();
+    const thread = filedThread(page);
+    expect(thread?.anchor).toMatchObject({ line: 5, context: ['line two'] });
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
@@ -7411,6 +7479,113 @@ describe('the HTML and SVG document viewer', () => {
     expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
       'the second line reads well',
     );
+  });
+
+  it('moves an HTML landing off a same-ordinal revision insert onto the taken block', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          ),
+          'the inserted block draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer field on the inserted block');
+    box.value = 'a draft on the inserted block C';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer moves to the moved block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, "the take's words replace the inserted block's draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the moved block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the moved block A, not the inserted C').toBe(3);
+    expect(thread?.anchor.html['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
   });
 
   it('reopens the narrow sheet composer on the block a landed take was spoken into', async () => {
