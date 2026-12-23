@@ -2100,6 +2100,88 @@ describe('the reviewable document', () => {
     expect(document.activeElement, 'focus stays on the block outside the composer').toBe(outside);
   });
 
+  /** **A field the reader blurred deliberately does not claim the caret back
+   *  on a later remount.** Clicking onto the page body leaves the field, and
+   *  a revision that moves the composer's row then keeps focus out rather
+   *  than pulling it back into the moved textarea. */
+  it('does not steal focus on a row move after the field was blurred to the body', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+    box.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: the blur left the field').toBe(document.body);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field is a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the blurred field does not claim the caret back').not.toBe(
+      moved,
+    );
+  });
+
+  /** **A window that lost focus takes the caret claim with it.** Returning to
+   *  the window after a revision moved the composer's row does not pull focus
+   *  into the moved textarea. */
+  it('does not steal focus on a row move after the window lost focus', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field is a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the window blur drops the caret claim').not.toBe(moved);
+  });
+
   /** **A row move whose old row key disappears keeps the caret in the box.**
    *  The old field unmounts with its row, and the field that mounts on the
    *  row the composer moved to takes the caret the old one held. */

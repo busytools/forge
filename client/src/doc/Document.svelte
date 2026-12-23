@@ -254,17 +254,34 @@
    *  writes it on every focus change. */
   let composerFieldFocused = false;
   $effect(() => {
+    const inFlowComposerField = (target: EventTarget | null): target is HTMLTextAreaElement =>
+      target instanceof HTMLTextAreaElement &&
+      target.closest('.doc-compose') !== null &&
+      target.closest('.doc-html-compose') === null;
     const onFocusIn = (event: FocusEvent): void => {
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target === document.body || target === document.documentElement) return;
-      composerFieldFocused =
-        target instanceof HTMLTextAreaElement &&
-        target.closest('.doc-compose') !== null &&
-        target.closest('.doc-html-compose') === null;
+      composerFieldFocused = inFlowComposerField(target);
+    };
+    const onFocusOut = (event: FocusEvent): void => {
+      const target = event.target;
+      // A focusout from the field while it is still in the document is a
+      // deliberate blur (or window switch); a field removed by a row move or
+      // a reading gap drops out without clearing the caret claim.
+      if (inFlowComposerField(target) && target.isConnected) composerFieldFocused = false;
+    };
+    const onWindowBlur = (): void => {
+      composerFieldFocused = false;
     };
     document.addEventListener('focusin', onFocusIn);
-    return () => document.removeEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   });
   /** The element the HTML composer was opened from, refocused on cancel. */
   let composerTrigger: HTMLElement | null = null;
