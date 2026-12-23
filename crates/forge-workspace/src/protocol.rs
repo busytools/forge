@@ -2260,17 +2260,18 @@ pub enum SessionUpdate {
         models: crate::catalogue::DictateModelsSnapshot,
     },
     /// A session handed the reader a document: the ask a client draws -
-    /// **open** or **not now** - with the resolved path it opens at.
+    /// **Open document**, **Approve** or **Not now** - with the resolved
+    /// path it opens at.
     ///
     /// **The call parks on this**, like the browser hand-off: `id` names the
     /// parked call, and the reader's answer releases it - `NotNow` here, or
-    /// `Approve` / `Feedback` when the viewer's Approve or send feedback
-    /// files the reading. `path` is the resolved absolute path, the viewer's
-    /// stable address; `reviewable` is what the hand-off asked for - the
-    /// ask's own fact rather than the document's, because a readable
-    /// document offers its review either way; `reason` is what the asking
-    /// session needs done, in its own words, drawn verbatim while the reader
-    /// decides.
+    /// `Approve` / `Feedback` (the viewer's Approve or send feedback, or the
+    /// dock card's Approve with unsent comments, files the reading). `path`
+    /// is the resolved absolute path, the viewer's stable address;
+    /// `reviewable` is what the hand-off asked for - the ask's own fact
+    /// rather than the document's, because a readable document offers its
+    /// review either way; `reason` is what the asking session needs done, in
+    /// its own words, drawn verbatim while the reader decides.
     DocumentHandOffPending {
         key: SessionSlot,
         id: Uuid,
