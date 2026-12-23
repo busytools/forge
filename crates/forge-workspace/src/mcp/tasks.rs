@@ -2026,24 +2026,26 @@ impl Tool for Answer {
     }
 
     fn description(&self) -> &'static str {
-        "The orchestrator or the thread holding the row. Record the person's answer to a row \
-         waiting on an ask, with the ONE value that ask's kind needs: `choice` for a decision \
-         (one of the row's options), `text` for a clarification (the fact, in their words) and \
-         for a teaching (the lesson, with `lesson` stating the policy text its class is settled \
-         by), or `disposition` for an exception (retry, rescope, drop or diagnose). `note` is \
-         the short note they left with it. The answer is stored as the row's request record \
-         and the row resumes in progress; a teaching also writes the project policy note, so \
-         the class stops recurring. The orchestrator records any ask in its project, including \
-         a row whose holding thread is gone after it takes the row (`tasks__update` \
-         `owner: \"orchestrator\"`); a thread records only an ask on a row it holds - the \
-         holding thread asks the person directly once the waiting period has passed, records \
-         the answer here, and messages its orchestrator the outcome with \
-         `agents__send_message`. **Never answer with your own opinion**: the ask is the \
-         person's to answer, and if they have not answered the row stays waiting for them. A \
-         look is not an ask - that door is tasks__approve. A task is named by its full id or \
-         any unique prefix of one. Refused when the row is not waiting on an ask for the \
-         person, when the value's shape does not fit the kind, when the choice is not one of \
-         its options, or when the caller is neither the orchestrator nor the row's holder."
+        "Record the person's answer to a row waiting on an ask, with the ONE value that ask's \
+         kind needs: `choice` for a decision (one of the row's options), `text` for a \
+         clarification (the fact, in their words) and for a teaching (the lesson, with \
+         `lesson` stating the policy text its class is settled by), or `disposition` for an \
+         exception (retry, rescope, drop or diagnose). `note` is the short note they left with \
+         it. The answer is stored as the row's request record and the row resumes in progress; \
+         a teaching also writes the project policy note, so the class stops recurring. A \
+         caller is the orchestrator or the thread holding the row: the orchestrator may \
+         record any ask in its project, and the workflow puts a live thread's ask in the \
+         holding thread's hands - the holding thread asks the person directly once the \
+         waiting period has passed, records the answer here, and messages its orchestrator \
+         the outcome with `agents__send_message`, while the orchestrator records a row a \
+         thread holds only after taking it (`tasks__update` `owner: \"orchestrator\"`), as \
+         it does a row whose holding thread is gone; a thread records only an ask on a row it \
+         holds. **Never answer with your own opinion**: the ask is the person's to answer, \
+         and if they have not answered the row stays waiting for them. A look is not an ask - \
+         that door is tasks__approve. A task is named by its full id or any unique prefix of \
+         one. Refused when the row is not waiting on an ask for the person, when the value's \
+         shape does not fit the kind, when the choice is not one of its options, or when the \
+         caller is neither the orchestrator nor the row's holder."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -5984,7 +5986,10 @@ mod tests {
         assert_eq!(calls.len(), 1, "the facade records the thread's answer: {calls:?}");
         assert_eq!(calls[0].1, TaskId::from("t-1"), "the row it named reaches the facade");
         for clause in [
-            "The orchestrator or the thread holding the row",
+            "the orchestrator may record any ask in its project",
+            "the workflow puts a live thread's ask in the holding thread's hands",
+            "the orchestrator records a row a thread holds only after taking it (`tasks__update` \
+             `owner: \"orchestrator\"`)",
             "a thread records only an ask on a row it holds",
         ] {
             assert!(
