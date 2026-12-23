@@ -25,8 +25,8 @@ comment chrome. The parked call is the only thing the hand-off adds. **The
 viewer is a full-window shell** shared with the browser and the terminal:
 the hand-off bar at the top, the document canvas filling the window between,
 and a bottom slot carrying the parked ask's deck, the finish line after an
-answer, or a deep link's one done row. The bar names the file and returns to
-chat; the canvas is the document.
+answer, or a deep link's feedback box and done row. The bar names the file
+and returns to chat; the canvas is the document.
 
 A readable markdown, text, HTML or SVG document draws as its rendered
 targets and can carry comments, whoever opened it. HTML and SVG documents
@@ -54,7 +54,7 @@ PDF opens read-only, with no comment affordance anywhere.
 
 | Region                | Shows                                                                                                                                                                                                                                                       | Read from                                                                                                                    |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| The ask               | the dock's shared hand-off card: `document hand-off · <name>`, the reason, the description (`Open reads it in the viewer`, with the comments note when the session asked for them), **Open document**, **Approve** and **Not now**. Approve answers without opening; Not now tells the session the document is not being read | the `document_hand_off_pending` update, and the seat's `pending_asks` read, for a client that attached while the ask waited |
+| The ask               | the dock's shared hand-off card: `document hand-off · <name>`, the reason, the description (`Open reads it in the viewer`, with the comments note when the session asked for them), **Open document**, **Approve** and **Not now**. Approve answers without opening, files any unsent comments on the document as one round first (clearing them and sending the review-ready line) and answers with the review id, with no review id when none wait; while the round files the card draws `filing your comments...` in place of its actions; a refused filing keeps the drafts and draws its sentence on the dock, and a retry after a refused answer reuses the filed review id; Not now tells the session the document is not being read | the `document_hand_off_pending` update, and the seat's `pending_asks` read, for a client that attached while the ask waited |
 | The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, pressed while the margin track (wide) or the comments list (narrow) is open | the route, the read's path, and the placed, unplaced and resolved comments |
 | The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred 1400px column, no outer margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
@@ -78,9 +78,9 @@ PDF opens read-only, with no comment affordance anywhere.
 | Could not be placed   | for markdown and text, only a thread whose captured line is past this version's last line; for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the anchor's line against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
-| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link, the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
+| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link, the feedback box (`feedback on the document...`, two rows) and its mic while drafts wait, beside the one `done` row naming the drafts it would file | the parked ask, the page's finish state and the drafts |
 | The answer            | **Approve** and **send feedback**, with the one feedback box beside them in the row. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; approve or send feedback files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
-| The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
+| The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts with the feedback box's words as the round's summary, pushes the review-ready line and returns                                                                                                                               | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
 | A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
@@ -115,6 +115,14 @@ released, its parked ask clears too, but the released seat's updates no longer
 arrive: an open document page on that seat keeps the deck it last held until
 the reader leaves or reloads, while the waiter-drop case above still draws the
 `done` row; a seat with no page draws nothing.
+
+**The dock's Approve files drafts too.** When unsent comments wait for the
+document's scope, Approve files them as one round first, clears them, sends
+the review-ready line and answers with the review id; with none waiting it
+answers with no review id. While the round files the card draws `filing your
+comments...` in place of its actions; a refused filing keeps the drafts and
+draws its sentence on the dock, and a retry after a refused answer names the
+review the first press filed.
 
 **The loop lives in the text the agent reads.** The `documents__hand_off`
 tool description and the session's system prompt both state it: feedback
@@ -470,10 +478,12 @@ not begin - another view's take, or one from before a reload - are not
 placed here at all. The push-to-talk key is honoured while a box is open,
 the same press and release the composer's box reads.
 
-**One feedback box is the summary and the note.** The docked deck carries
-one box alongside the answers when a hand-off is parked; the deck itself is
-the shared `HandoffAsk`, with the reason row above the box. Its words ride
-the submit, when the drafts file a round, as the round's summary
+**One feedback box is the summary and the note.** A single box sits when a
+hand-off is parked - the docked deck, the shared `HandoffAsk`, with the reason
+row above the box - or when a deep link has a review to file: on a deep link
+the box draws beside the `done (n)` row once a draft waits, with its mic and
+take card and no hint line (there is no send feedback to require words). Its
+words ride the submit, when the drafts file a round, as the round's summary
 (`submit_review`'s `summary`), and the `answer_document_hand_off` as the
 note, so the reader's words reach the agent on approve or send feedback - and
 on a **Not now** with words, as a prompt under the answer before the decline.
@@ -666,7 +676,8 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   composer.
 - **The feedback box**: `feedback on the document...` with `Approve`, `send
   feedback` and `Not now` in the bottom deck while a call is parked; on a
-  deep link the bottom slot carries only the `done` row.
+  deep link with drafts, the same box, its take card and its mic draw beside
+  the `done (n)` row, with no hint line and no answer buttons.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,

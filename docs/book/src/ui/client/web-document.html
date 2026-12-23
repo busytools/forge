@@ -76,7 +76,7 @@
         min-height: 28px; background: var(--s3); color: var(--text);
         font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
       .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
-      .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+      .hf-btn.p { background: var(--accent); border-color: var(--accent); color: var(--bg);
         font-weight: 500; }
       .hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
       .hf-btn:disabled { opacity: .45; }
@@ -224,9 +224,13 @@
         color: var(--muted); background: var(--bg); border: 1px solid var(--line);
         border-radius: 8px; padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-      /* the bottom slot: deck, finish line, or the deep link's done row */
+      /* the bottom slot: deck, finish line, or the deep link's box and done row */
       .doc-bottom { display: flex; gap: 8px; align-items: center; padding: 10px 12px;
         border-top: 1px solid var(--line); background: var(--s2); flex: none; }
+      .doc-bottom.doc-deep { flex-direction: column; align-items: stretch; }
+      .doc-bottom.doc-deep .rv-finishacts { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+      .doc-bottom.doc-deep .line { width: 100%; }
+      .doc-bottom.doc-deep .hf-field { flex: none; width: 100%; box-sizing: border-box; }
       .doc-left { color: var(--ok); font-family: var(--ui); font-size: var(--fs-base);
         margin: 0; padding: 10px 12px; border-top: 1px solid var(--line);
         background: var(--s2); flex: none; }
@@ -410,7 +414,7 @@
       <h1>a document</h1>
       <p class="sub">The document viewer as a full-window shell: the shared hand-off bar on top, the document
         canvas filling the window between, and a bottom slot carrying the parked ask's deck, the finish line after
-        an answer, or a deep link's one done row. No centred sheet, no desk and no rounded card: prose is capped at
+        an answer, or a deep link's box and done row. No centred sheet, no desk and no rounded card: prose is capped at
         a reading measure, structured blocks span the column, and a reviewable HTML document draws the comment
         track beside its anchors, the selection pill above a selection and the composer at the anchor.</p>
       <div class="legend">
@@ -1134,15 +1138,11 @@
               <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
             </div>
             <div class="doc-canvas"><article class="doc-body doc-blocks"><div class="doc-block prose"><div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div></div></article></div>
-            <div class="doc-bottom">
-              <button class="hf-btn p">done (2)</button>
-            </div>
+            <div class="doc-bottom doc-deep"><div class="line"><textarea class="hf-field typed" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea></div><div class="rv-finishacts"><button class="hf-btn p">done (2)</button><span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 24 24"><use href="#i-mic" /></svg></span></div></div>
           </div>
-          <p class="tnote">a deep link has no call to answer and no feedback box: its bottom slot carries the one
-            <b>done</b> row, naming the drafts it would file (<b>done (2)</b>; <b>done</b> with none). It files the round,
-            leaves the review-ready line in the chat and returns to the session. A parked hand-off draws the deck in
-            the same slot; a refused answer keeps the drafts and any filed review, and draws its words in the deck's
-            line with the buttons live again.</p>
+          <p class="tnote">a deep link has no call to answer and no send feedback: its bottom slot carries the feedback
+            box and its mic once drafts wait, beside the one done row naming the drafts it would file (done (2); done
+            with none); the box's words are the round's summary.</p>
         </div>
       </div>
 
