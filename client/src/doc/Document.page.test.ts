@@ -8354,6 +8354,91 @@ describe('the HTML and SVG document viewer', () => {
     expect(field?.value, 'with the draft intact').toBe('a draft on pricing');
   });
 
+  /** **A markdown row that removes an open HTML composer's state leaves no
+   *  HTML composer behind.** A later HTML read resolves nothing to reopen:
+   *  no empty composer comes back to take the caret. */
+  it('clears the HTML composer state when a markdown document takes over the viewer', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'precondition: the HTML composer is open',
+    ).not.toBeNull();
+
+    props.path = PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the markdown row does not hold the HTML composer',
+    ).toBeNull();
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'no empty composer reopens on the HTML read',
+    ).toBeNull();
+  });
+
   it('leaves no composer and no take state when a revision removed the taken target', async () => {
     const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
     push(dictateSeat(DICTATE_IDLE));

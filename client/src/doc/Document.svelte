@@ -615,7 +615,13 @@
       }
       composing = null;
       composingLineText = null;
+      composingHtml = null;
+      composingAnchor = null;
+      composerTrigger = null;
       commentText = '';
+      selectedOrdinal = null;
+      revealPending = false;
+      focusComposerPending = false;
       // Only the composer's own settings panel went with the box; an edit box's
       // panel is still its box's.
       if (!pressedEdit && !pressedFeedback) dictate.panel = false;
