@@ -718,9 +718,9 @@ impl std::fmt::Display for MoveError {
             Self::NotOwner => write!(f, "you do not own this row"),
             Self::UserAskOwnerOrchestratorOnly => write!(
                 f,
-                "a row waiting on a user ask keeps its owner: only the project orchestrator \
-                 takes it over with `owner: \"orchestrator\"`, and the row's holder asks the \
-                 user directly and records the answer"
+                "only the project orchestrator may change the owner of a row waiting on a user \
+                 ask - it may take the row over with `owner: \"orchestrator\"` or reassign it; \
+                 the row's holder asks the user directly and records the answer"
             ),
             Self::NotFound => write!(f, "no such row"),
             Self::Ambiguous(candidates) => write!(f, "{}", ambiguous_words(candidates)),
