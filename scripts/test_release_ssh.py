@@ -28,7 +28,21 @@ from pathlib import Path
 JUSTFILE = Path(__file__).resolve().parent.parent / "justfile"
 REQUIRE_MAIN = Path(__file__).resolve().parent / "require-main.sh"
 
-REMOTE_GIT = re.compile(r"\bgit\b(?:\s+-c\s+\S+)*\s+(fetch|push|pull|clone|ls-remote)\b")
+_GIT_OPTION_VALUE = r"(?:'[^']*'|\"[^\"]*\"|\S+)"
+_GIT_GLOBAL_OPTION = (
+    r"(?:"
+    r"--(?:git-dir|work-tree|namespace|config-env|super-prefix|attr-source)"
+    r"(?:=" + _GIT_OPTION_VALUE + r"|\s+" + _GIT_OPTION_VALUE + r")"
+    r"|-[cC]\s*" + _GIT_OPTION_VALUE +
+    r"|--[A-Za-z][A-Za-z0-9-]*(?:=" + _GIT_OPTION_VALUE + r")?"
+    r"|-(?![cC])[A-Za-z]+"
+    r")"
+)
+REMOTE_GIT = re.compile(
+    r"\bgit\b(?:\s+" + _GIT_GLOBAL_OPTION + r")*\s+"
+    r"(fetch|push|pull|clone|ls-remote)\b"
+)
+RECIPE_HEADER = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)(?:[^:\n]*):(?!=)")
 ISOLATED_HTTPS = "https://github.com/busytools/forge.git"
 CHECKED_REMOTE_RECIPES = {
     "release-guards": 2,
@@ -108,16 +122,16 @@ class ReleaseSshTest(unittest.TestCase):
             with self.subTest(recipe=recipe):
                 script = self.render(recipe, *RENDER_ARGS[recipe])
                 lines = script.splitlines()
-                calls = [
-                    index
-                    for index, line in enumerate(lines)
-                    if REMOTE_GIT.search(line)
-                ]
+                counts = [len(REMOTE_GIT.findall(line)) for line in lines]
+                total = sum(counts)
                 self.assertEqual(
-                    len(calls),
+                    total,
                     expected,
-                    f"{recipe}: expected {expected} remote git calls, rendered {len(calls)}",
+                    f"{recipe}: expected {expected} remote git calls, rendered {total}",
                 )
+                calls = [
+                    index for index, count in enumerate(counts) if count
+                ]
                 shebang = bool(lines and lines[0].startswith("#!"))
                 if shebang:
                     syntax = subprocess.run(
@@ -138,6 +152,8 @@ class ReleaseSshTest(unittest.TestCase):
                         f'ls-remote "{ISOLATED_HTTPS}"' in line
                         and "GIT_TERMINAL_PROMPT=0" in line
                         and "GIT_CONFIG_GLOBAL=/dev/null" in line
+                        and "GIT_CONFIG_SYSTEM=/dev/null" in line
+                        and "GIT_CEILING_DIRECTORIES=" in line
                         and "GIT_DIR=/dev/null" in line
                         and self.ssh_command_text not in line
                     ):
@@ -171,23 +187,55 @@ class ReleaseSshTest(unittest.TestCase):
                     )
 
     def test_every_remote_git_in_the_justfile_source_is_a_checked_recipe(self) -> None:
+        physical = JUSTFILE.read_text().splitlines()
+        logical: list[tuple[int, str]] = []
+        index = 0
+        while index < len(physical):
+            start = index + 1
+            line = physical[index]
+            index += 1
+            while line.endswith("\\") and index < len(physical):
+                line = line[:-1] + " " + physical[index].lstrip()
+                index += 1
+            logical.append((start, line))
         recipe = None
         seen: dict[str, int] = {}
-        for number, line in enumerate(JUSTFILE.read_text().splitlines(), 1):
+        for number, line in logical:
             if line.lstrip().startswith("#"):
                 continue
-            if line and not line[0].isspace() and line.rstrip().endswith(":"):
-                recipe = line.split()[0]
+            header = RECIPE_HEADER.match(line)
+            if header:
+                recipe = header.group(1)
                 continue
-            if not REMOTE_GIT.search(line):
+            matches = REMOTE_GIT.findall(line)
+            if not matches:
                 continue
             self.assertIn(
                 recipe,
                 CHECKED_REMOTE_RECIPES,
                 f"justfile:{number} is a remote git call in unchecked recipe {recipe}",
             )
-            seen[recipe] = seen.get(recipe, 0) + 1
+            seen[recipe] = seen.get(recipe, 0) + len(matches)
         self.assertEqual(seen, CHECKED_REMOTE_RECIPES)
+
+    def test_the_remote_git_matcher_accepts_global_options(self) -> None:
+        for command in (
+            "git fetch origin",
+            "git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch origin",
+            'git -c "user.name = forge" push origin main',
+            "git -c 'user.name = forge' ls-remote origin",
+            "git -C repo --no-pager fetch origin",
+            "git --git-dir=/tmp/repo.git --work-tree /tmp/w push origin main",
+            'git --namespace "ns" --bare pull',
+            "git --config-env=http.sslVerify=ENV clone url",
+            "git --super-prefix=pre/ --attr-source=HEAD ls-remote origin",
+            "git -p -xy fetch origin",
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(REMOTE_GIT.search(command))
+        for command in ("git remote get-url --push origin", "git status --porcelain"):
+            with self.subTest(command=command):
+                self.assertIsNone(REMOTE_GIT.search(command))
 
     def test_the_require_main_fetch_is_matched_by_the_remote_git_matcher(self) -> None:
         joined = re.sub(r"\\\n", " ", REQUIRE_MAIN.read_text())
