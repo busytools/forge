@@ -4920,7 +4920,6 @@ async fn restore_profile_ring(profile: &Arc<Profile>) {
     }
 }
 
-/// Put the controller's last requested view back after a take.
 /// Put one tab back on the profile's surface after a take ends.
 fn restore_tab_surface(profile: &Profile, input: &spawn::InputSender, tab: u16) {
     let (width, height, scale) = *profile.surface.lock().unwrap_or_else(PoisonError::into_inner);
@@ -4954,9 +4953,9 @@ async fn apply_surface(profile: &Arc<Profile>, size: (u32, u32, f64)) {
 }
 
 /// Lay `tab` out to its current owner's last requested surface: the
-/// controller's, else the longest-watching viewer's. **No remembered size
-/// moves nothing.** Takes the resize serial so a role change and its layout
-/// are one step.
+/// controller's, else the longest-watching viewer's.
+/// **With no remembered size, nothing moves.** Takes the resize serial so a
+/// role change and its layout are one step.
 async fn restore_owner_layout(profile: &Arc<Profile>, tab: u16) {
     let _serial = profile.resize.lock().await;
     let (controller, controlling) = {
