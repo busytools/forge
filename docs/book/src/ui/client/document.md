@@ -99,22 +99,23 @@ box go as a prompt under the decline before the call is answered. Neither
 **approve** nor **send feedback** is a bare done: **a reader who presses
 neither leaves the call parked**, and nothing a press on the body releases
 it. Both carry the one feedback box's words, which reach the agent verbatim
-with the answer, and the review the finish filed; approval is the one signal
-the agent may proceed on, and send feedback sends the document back to be
-revised and handed off again. An empty press on send feedback draws the
-requirement and sends nothing rather than disabling the button. A failed
-**Not now** send draws `Not sent - the connection is down.` in the deck's own
-line; a failed **Approve** or **send feedback** draws the dispatch's own error
-text (`the socket is not open`, say) or the core's refusal sentence. Either
-way the viewer and the ask stay up. A detached client leaves the call parked,
-and the ask is re-readable when a client returns; the same holds for a
-hand-off raised with no client attached at all. If the agent's waiting call
-goes away before an answer (the waiter drops), the ask clears - the deck
-leaves and the bottom slot draws the `done` row. When the seat is stopped or
-released, its parked ask clears too, but the released seat's updates no longer
-arrive: an open document page on that seat keeps the deck it last held until
-the reader leaves or reloads, while the waiter-drop case above still draws the
-`done` row; a seat with no page draws nothing.
+with the answer, and the review the document's filing produced - the viewer's
+Approve or send feedback, or the dock card's Approve with unsent comments;
+approval is the one signal the agent may proceed on, and send feedback sends
+the document back to be revised and handed off again. An empty press on send
+feedback draws the requirement and sends nothing rather than disabling the
+button. A failed **Not now** send draws `Not sent - the connection is down.`
+in the deck's own line; a failed **Approve** or **send feedback** draws the
+dispatch's own error text (`the socket is not open`, say) or the core's
+refusal sentence. Either way the viewer and the ask stay up. A detached client
+leaves the call parked, and the ask is re-readable when a client returns; the
+same holds for a hand-off raised with no client attached at all. If the
+agent's waiting call goes away before an answer (the waiter drops), the ask
+clears - the deck leaves and the bottom slot draws the `done` row. When the
+seat is stopped or released, its parked ask clears too, but the released
+seat's updates no longer arrive: an open document page on that seat keeps the
+deck it last held until the reader leaves or reloads, while the waiter-drop
+case above still draws the `done` row; a seat with no page draws nothing.
 
 **The dock's Approve files drafts too.** The document's scope is the scope
 the viewer recorded for that hand-off when it opened from the ask, else a
