@@ -795,6 +795,22 @@ async fn a_killed_host_publishes_no_tabs_and_its_successor_starts_empty() {
     let seat = SessionSlot::orchestrator("TestOrg", "proj");
     service.call(&seat, "browser_snapshot", json!({})).await.expect("the first tab opens");
     let page = listed_page_id(&service, &seat).await;
+    // **A viewer's surface is the profile's layout**: the successor host
+    // must come back on it, not the boot default.
+    let attachment = service.attach(7, &seat, None).await.expect("the seat's profile attaches");
+    let (key, tab) = (attachment.key.clone(), attachment.tab);
+    service.take_control(&key, tab, 7).await.expect("the viewer takes control");
+    service.resize(&key, tab, 7, 2880, 2128, 2.0).await;
+    wait_for_layout(
+        &service,
+        &seat,
+        "the viewer's resize paints the page at its own size and ratio",
+        json!({
+            "innerWidth": 1440, "innerHeight": 1064,
+            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+        }),
+    )
+    .await;
     service.hand_off_started(&seat, &page).await.expect("the tab is parked");
     assert_eq!(
         service.tabs(&seat).await.expect("rows").rows[0].state,
@@ -834,6 +850,19 @@ async fn a_killed_host_publishes_no_tabs_and_its_successor_starts_empty() {
         forge_primitives::browser::BrowserTabState::Idle,
         "the old park is not carried onto the successor",
     );
+
+    // **The successor is born on the profile's stored surface**, not the
+    // 1440x900 boot default: the page settles at the viewer's 1440x1064 CSS @2.
+    wait_for_layout(
+        &service,
+        &seat,
+        "the successor comes back on the profile's stored surface",
+        json!({
+            "innerWidth": 1440, "innerHeight": 1064,
+            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+        }),
+    )
+    .await;
 
     service.end_host(&seat).await.expect("the host ends");
 }
