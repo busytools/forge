@@ -167,7 +167,28 @@ with open(os.fsencode(out), "wb") as f:
     for path in kept:
         f.write(path + b"\n")
 PY
-    git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin || exit 1
+    git hash-object --stdin-paths < "$list" | python3 -c '
+import os
+import sys
+
+with open(os.fsencode(sys.argv[1]), "rb") as f:
+    paths = [p for p in f.read().split(b"\n") if p]
+hashes = [h for h in sys.stdin.buffer.read().split(b"\n") if h]
+if len(hashes) != len(paths):
+    sys.exit(1)
+out = sys.stdout.buffer
+for path, digest in zip(paths, hashes):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        sys.exit(1)
+    mode = ("%o" % st.st_mode).encode()
+    if os.path.islink(path):
+        target = os.readlink(path)
+    else:
+        target = b""
+    out.write(b"\0".join((path, mode, target, digest)) + b"\n")
+' "$list" | sha256_stdin || exit 1
   ) || { rm -f "$list"; FP_TMP_FILE=""; return 1; }
   rm -f "$list"
   FP_TMP_FILE=""

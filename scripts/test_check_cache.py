@@ -1537,6 +1537,42 @@ class CheckCacheTest(unittest.TestCase):
         )
         self.assertEqual((d_target / "payload.txt").read_text(), "ok\n")
 
+    def test_21_fingerprint_mode_and_symlink(self) -> None:
+        def fingerprint() -> str:
+            result = self.invoke("fingerprint")
+            self.assert_ok(result, "check_cache fingerprint")
+            value = result.stdout.strip()
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+            return value
+
+        script = self.root / "run.sh"
+        script.write_text("#!/bin/sh\necho hi\n")
+        os.chmod(script, 0o755)
+        self.git_commit("add executable script")
+        fp_exec = fingerprint()
+        os.chmod(script, 0o644)
+        try:
+            fp_plain = fingerprint()
+            self.assertNotEqual(fp_exec, fp_plain, "chmod -x did not change the fingerprint")
+        finally:
+            os.chmod(script, 0o755)
+        self.assertEqual(fingerprint(), fp_exec, "restoring mode did not restore fingerprint")
+
+        same_a = self.root / "a.txt"
+        same_b = self.root / "b.txt"
+        same_a.write_text("same content\n")
+        same_b.write_text("same content\n")
+        link = self.root / "link.txt"
+        link.symlink_to("a.txt")
+        self.git_commit("add symlink and targets")
+        fp_link_a = fingerprint()
+        link.unlink()
+        link.symlink_to("b.txt")
+        fp_link_b = fingerprint()
+        self.assertNotEqual(
+            fp_link_a, fp_link_b, "retargeting a symlink did not change the fingerprint"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
