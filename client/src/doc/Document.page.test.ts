@@ -6435,9 +6435,10 @@ describe("the block's own take", () => {
   });
 
   /** **A foreign composer at a stale take ordinal never inherits the take.**
-   *  The take's binding follows its own row by identity: after two insertions
-   *  move a composer opened at the take's old ordinal, the words still land
-   *  and file against the taken row, not the inserted row. */
+   *  The take's binding follows its own row by identity: after the first
+   *  insertion moves the taken row off its ordinal and a second moves a
+   *  foreign composer opened at the take's old ordinal, the words still
+   *  land and file against the taken row, not the inserted row. */
   it('keeps a submitted take bound to its own line after a foreign composer moves', async () => {
     const page = drawTakeDoc('# hi\n\nline two\n\nline three');
     blockTarget('line two').click();
