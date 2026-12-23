@@ -1382,8 +1382,8 @@
   /** The row in this version holding a markdown/text take's line. A row
    *  whose span carries the captured line's normalized text is preferred:
    *  the row covering the taken line first, else the carrying row nearest
-   *  that line (lowest row on a tie); a line whose text moved away falls back
-   *  to the row covering the taken line. */
+   *  that line (lowest row on a tie); a line whose text no row carries falls
+   *  back to the row covering the taken line. */
   function findTakeRow(takenLine: number, takenText: string | null): DocRow | null {
     const rowAt = rows.find((row) => takenLine >= row.line && takenLine <= row.end) ?? null;
     const wanted = takenText === null ? '' : normalizedSource(takenText);
