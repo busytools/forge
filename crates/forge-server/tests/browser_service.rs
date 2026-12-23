@@ -1382,18 +1382,14 @@ async fn wait_for_layout(
     }
 }
 
-/// **An agent's `browser_resize` moves the painted surface, and the page
-/// follows it.** The tool used to go to the driver's `page.setViewportSize`:
-/// the page was told one size while the host painted another, and the device
-/// pixel ratio was left at 1 for the rest of the host's life. It now moves
-/// the profile's ring, the same path a viewer's own resize takes, so the
-/// viewport, the outer size and the ratio all move together.
-///
-/// **That window is then the person's to replace**: their own surface report
-/// is a resize like any other, and the last one wins.
+/// **The browser window follows the viewer, not the agent.** An agent's
+/// `browser_resize` moves the profile's ring while nobody is viewing the
+/// profile; a viewer who controls or watches a tab owns the layout and the
+/// call is refused without moving the page. Once the viewer leaves, the
+/// tool's window is the layout again until a viewer reports its own surface.
 #[ignore = "needs the built host bundle and the vendored driver stack; run with --run-ignored ignored-only"]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_agent_resize_is_the_window_until_the_next_resize() {
+async fn an_agent_resize_is_the_window_only_while_nobody_views_it() {
     let stack = stack();
     assert!(
         stack.join("node/bin/node").is_file(),
@@ -1416,8 +1412,7 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     let attachment = service.attach(7, &seat, None).await.expect("the seat's profile attaches");
     let (key, tab) = (attachment.key.clone(), attachment.tab);
 
-    // **A viewer's surface first**, so the page is painted at a ratio of 2
-    // the way a Retina surface paints it.
+    // **A viewer's surface first**: the page paints at 1440x1064 CSS @2.
     service.take_control(&key, tab, 7).await.expect("the viewer takes control");
     service.resize(&key, tab, 7, 2880, 2128, 2.0).await;
     wait_for_layout(
@@ -1431,16 +1426,47 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     )
     .await;
 
-    // **The agent's resize is the same window.** The page's viewport, its
-    // outer size and its ratio move together, and the ratio stays 2.
-    service
+    // **The agent's resize is refused while the viewer controls the tab**,
+    // and the page does not move.
+    let refused = service
         .call(&seat, "browser_resize", json!({ "width": 1120, "height": 760 }))
         .await
-        .expect("the agent resizes the window");
+        .expect_err("a viewer owns the layout, so the tool is refused");
+    assert!(refused.contains("browser window follows"), "{refused}");
+    assert!(refused.contains("profile 'TestOrg/default'"), "{refused}");
+    assert_eq!(
+        page_layout(&service, &seat).await,
+        json!({
+            "innerWidth": 1440, "innerHeight": 1064,
+            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+        }),
+        "the controlled page keeps the viewer's layout",
+    );
+
+    // **The viewer's report after a refused call changes nothing.**
+    service.resize(&key, tab, 7, 2880, 2128, 2.0).await;
     wait_for_layout(
         &service,
         &seat,
-        "an agent's resize moves the painted surface and keeps the ratio",
+        "the viewer's window stands",
+        json!({
+            "innerWidth": 1440, "innerHeight": 1064,
+            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+        }),
+    )
+    .await;
+
+    // **With nobody viewing the profile the tool is the window**, at the
+    // stored ratio (2x).
+    service.detach(7).await;
+    service
+        .call(&seat, "browser_resize", json!({ "width": 1120, "height": 760 }))
+        .await
+        .expect("an unviewed window is the agent's");
+    wait_for_layout(
+        &service,
+        &seat,
+        "with no viewer the agent's resize moves the painted surface",
         json!({
             "innerWidth": 1120, "innerHeight": 760,
             "outerWidth": 1120, "outerHeight": 760, "dpr": 2,
@@ -1448,14 +1474,15 @@ async fn an_agent_resize_is_the_window_until_the_next_resize() {
     )
     .await;
 
-    // **The person's own surface report is a resize, and the last one wins.**
-    // The client re-sends its region on a layout change and when it takes
-    // control; either puts its own window back.
+    // **A viewer re-attaching is the only viewer (hence longest watcher)**;
+    // attach itself does not restore a surface - the viewer's re-sent resize
+    // below is what lays the page out at its own size again.
+    let _ = service.attach(7, &seat, None).await.expect("the viewer attaches again");
     service.resize(&key, tab, 7, 2880, 2128, 2.0).await;
     wait_for_layout(
         &service,
         &seat,
-        "a viewer's report after the tool's resize puts the viewer's window back",
+        "a viewer's surface replaces the agent's window",
         json!({
             "innerWidth": 1440, "innerHeight": 1064,
             "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,

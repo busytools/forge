@@ -2228,6 +2228,13 @@ pub fn run(args: &Args) -> ExitCode {
             }
         });
     }
+    // **The marks are read before LIVE is published.** The server writes a
+    // surface request or a key cue only after it sees LIVE, so a mark taken
+    // afterwards would count that write as already applied.
+    // SAFETY: the header is mapped for this process's whole life.
+    let mut last_request = unsafe { (*ring.header()).request_seq.load(Ordering::Acquire) };
+    // SAFETY: as above.
+    let mut last_key = unsafe { (*ring.header()).key_seq.load(Ordering::Acquire) };
     ring.set_state(STATE_LIVE);
     ring.set_visible(true, true);
     // **stderr, which the server redirects into this profile's
@@ -2251,10 +2258,6 @@ pub fn run(args: &Args) -> ExitCode {
     // this process owns or closes it.
     let watch = args.parent.map(|fd| unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) });
     let mut parent = ParentWatch::new(watch);
-    // SAFETY: the header is mapped for this process's whole life.
-    let mut last_request = unsafe { (*ring.header()).request_seq.load(Ordering::Acquire) };
-    // SAFETY: as above.
-    let mut last_key = unsafe { (*ring.header()).key_seq.load(Ordering::Acquire) };
     loop {
         if let Some(why) = stopping(&STOP, &mut parent, elapsed_ms()) {
             if why == Stop::ServerGone {

@@ -6,20 +6,22 @@
 //! the arguments this family adds or moves: `force`, `expression`, the
 //! hand-off's `tab`, and `browser_tabs`' page-id `tab`, which replaces
 //! upstream's position `index`. The descriptions are upstream's except the
-//! four named below. A prompt written against a
+//! five named below. A prompt written against a
 //! Playwright MCP server names `browser_navigate`
 //! and passes a snapshot's `target` ref, so a renamed tool or a moved
 //! argument is a prompt that resolves to something else. The additions this
 //! family carries beyond upstream are marked as such, and each names an
 //! argument upstream does not have - `force`, `expression`, the hand-off's
-//! `tab` - or stands as a tool of its own built from the same driver. Four
+//! `tab` - or stands as a tool of its own built from the same driver. Five
 //! descriptions differ too: `browser_snapshot` gains the sentences on a ref's
 //! lifetime and the route that fits a page still changing, neither of which
 //! upstream states; `browser_close`'s is this family's own, naming the
 //! session's current tab because that is what a close means here;
 //! `browser_tabs` states the one-tab rule this family enforces; and
 //! `browser_handle_dialog` names the session's own tab as the one it can
-//! clear, which upstream does not.
+//! clear, which upstream does not; and `browser_resize` names the window the
+//! tool resizes and the refusal while a viewer is attached, which upstream's
+//! page viewport resize has no notion of.
 //!
 //! Kept apart from the tools themselves so the surface a model reads is one
 //! table rather than a struct apiece: a shape is edited here and nowhere
@@ -54,7 +56,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "browser_resize",
-            description: "Resize the browser window",
+            description: "Resize the browser window. The window follows the browser a person has attached, so the call is refused while someone is watching or controlling the profile; with nobody viewing it the window is resized to this size.",
             schema: json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",

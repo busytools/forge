@@ -712,6 +712,7 @@ impl BrowserService {
             editable_focus: Mutex::new(HashMap::new()),
             controls: Mutex::new(HashMap::new()),
             viewers: Mutex::new(HashMap::new()),
+            layouts: Mutex::new(HashMap::new()),
             views: Mutex::new(HashMap::new()),
             call_locks: Mutex::new(HashMap::new()),
             adopt_turn: AsyncMutex::new(()),
@@ -760,12 +761,7 @@ impl BrowserService {
                 .map(|(key, profile)| Candidate {
                     key: key.clone(),
                     touch: *profile.touch.lock().unwrap_or_else(PoisonError::into_inner),
-                    viewed: !profile
-                        .viewers
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .values()
-                        .all(HashSet::is_empty),
+                    viewed: profile.viewed(),
                     restarted: profile.restarted.load(Ordering::Acquire),
                 })
                 .collect::<Vec<_>>()
@@ -801,12 +797,7 @@ impl BrowserService {
         let gate = self.gate(key);
         let _held = gate.lock().await;
         let Some(profile) = self.profiles.lock().await.get(key).map(Arc::clone) else { return };
-        let viewed = !profile
-            .viewers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .all(HashSet::is_empty);
+        let viewed = profile.viewed();
         if viewed || !self.held_tabs(key).is_empty() {
             return;
         }
@@ -2701,13 +2692,7 @@ impl BrowserService {
 
     /// The host encodes only while some tab has a viewer.
     async fn pause_unwatched(&self, profile: &Arc<Profile>) {
-        let watched = !profile
-            .viewers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .all(HashSet::is_empty);
-        if watched {
+        if profile.viewed() {
             return;
         }
         let state = profile.state.lock().await;
@@ -3369,6 +3354,10 @@ impl BrowserService {
                     );
                 }
             }
+            profile.layouts.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, by| {
+                by.remove(&viewer);
+                !by.is_empty()
+            });
             for tab in left {
                 // **The person driving it is gone**: a chooser they were
                 // being asked is not the next viewer's to answer.
@@ -3376,6 +3365,7 @@ impl BrowserService {
                     profile.cancel_files_on(tab).await;
                 }
                 profile.publish_view(tab);
+                restore_owner_layout(&profile, tab).await;
             }
             if removed || released {
                 self.publish_rows(&profile.key).await;
@@ -3506,6 +3496,7 @@ impl BrowserService {
         profile.controls.lock().unwrap_or_else(PoisonError::into_inner).insert(tab, (viewer, 0));
         profile.cancel_files_on(tab).await;
         profile.publish_view(tab);
+        restore_owner_layout(&profile, tab).await;
         // **A person driving a tab is using it**, so the strip says so.
         self.publish_rows(&profile.key).await;
         self.focus(&profile, tab).await;
@@ -3537,6 +3528,7 @@ impl BrowserService {
                 );
                 profile.cancel_files_on(tab).await;
                 profile.publish_view(tab);
+                restore_owner_layout(&profile, tab).await;
                 // The tab is nobody's to drive now, so it is idle again.
                 self.publish_rows(&profile.key).await;
             }
@@ -3560,44 +3552,45 @@ impl BrowserService {
         scale: f64,
     ) {
         let Ok(profile) = self.find(profile).await else { return };
-        let controller = profile
-            .controls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&tab)
-            .map(|(holder, _)| *holder);
-        let watchers = profile
-            .viewers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&tab)
-            .cloned()
-            .unwrap_or_default();
-        let Some((width, height, scale)) =
-            owner_size(controller, &watchers, viewer, width, height, scale)
-        else {
-            return;
-        };
-        // **The surface and the request are one step**: two resizes
-        // interleaving would leave the ring painting one size while the
-        // stored surface named the other, which is what a take restores.
+        // **The role and the request are one step.** A role change holds the
+        // resize serial while it applies the new owner's surface, so a viewer's
+        // check against the role cannot land on the other side of that change.
         let _serial = profile.resize.lock().await;
-        // **A take owns the layout**: the controller's resize is remembered
-        // and applied again when the recording ends.
-        {
-            let mut surface = profile.surface.lock().unwrap_or_else(PoisonError::into_inner);
-            if *surface == (width, height, scale) {
-                return;
-            }
-            *surface = (width, height, scale);
-        }
-        if profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+        let (controller, controlling, watchers) = {
+            let controls = profile.controls.lock().unwrap_or_else(PoisonError::into_inner);
+            let controller = controls.get(&tab).map(|(holder, _)| *holder);
+            let controlling = !controls.is_empty();
+            drop(controls);
+            let watchers = profile
+                .viewers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&tab)
+                .cloned()
+                .unwrap_or_default();
+            (controller, controlling, watchers)
+        };
+        if controller != Some(viewer) && !watchers.contains(&viewer) {
             return;
         }
-        let state = profile.state.lock().await;
-        if let Some(host) = state.host.as_ref() {
-            host.ring.request(width, height, scale);
+        let size = normalized_size(width, height, scale);
+        profile
+            .layouts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .insert(viewer, size);
+        if layout_owner(controller, &watchers) != Some(viewer) {
+            return;
         }
+        // **A controller on any tab holds the profile's one window**: a watcher
+        // who owns another tab's layout still cannot move the page under its
+        // driver.
+        if controller.is_none() && controlling {
+            return;
+        }
+        apply_surface(&profile, size).await;
     }
 
     /// Resize the browser's painted surface from a session's own tool call.
@@ -3629,6 +3622,18 @@ impl BrowserService {
                 profile.key,
                 crate::record::WIDTH,
                 crate::record::HEIGHT,
+            ));
+        }
+        // **The window follows an attached viewer.** The ring is the
+        // profile's one window, so a viewer on any tab has a stake in it:
+        // a controller owns the layout and the longest watcher does when the
+        // role is unheld, so the tool moves nothing under either.
+        if profile.viewed() {
+            return Err(format!(
+                "the browser window follows the browser a person has open on profile '{}', so \
+                 it cannot be resized while they are viewing it; the window can be resized again \
+                 once no viewer is attached",
+                profile.key,
             ));
         }
         let scale = profile.surface.lock().unwrap_or_else(PoisonError::into_inner).2;
@@ -4341,6 +4346,10 @@ struct SlotChooser {
 type ChooserFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<BrowserPart>, String>> + Send + 'a>>;
 
+/// One profile's remembered surfaces: tab -> viewer -> device pixels and
+/// scale, the size a role change lays that tab out to.
+type Layouts = HashMap<u16, HashMap<u64, (u32, u32, f64)>>;
+
 /// The MCP call one chooser decision makes. **A seam for the race tests**:
 /// the real driver answers through `browser_file_upload`, and a test gates
 /// that call to prove the decision lock spans it.
@@ -4447,6 +4456,9 @@ pub struct Profile {
     controls: Mutex<HashMap<u16, (u64, u64)>>,
     /// The viewer ids attached to each tab right now.
     viewers: Mutex<HashMap<u16, HashSet<u64>>>,
+    /// Each tab's remembered surface per viewer: the size an attached viewer
+    /// last asked for, applied when that viewer becomes the layout's owner.
+    layouts: Mutex<Layouts>,
     /// Each tab's viewer state, published when a role or the count moves.
     views: Mutex<HashMap<u16, watch::Sender<BrowserViewState>>>,
     /// **One call at a time per slot**, in arrival order: each slot drives
@@ -4874,6 +4886,59 @@ fn restore_tab_surface(profile: &Profile, input: &spawn::InputSender, tab: u16) 
     let _ = input.send(line);
 }
 
+/// Put the profile's window on `size`, storing it as the surface a take
+/// restores. **A running take owns the layout**: the surface is remembered
+/// and put back when the recording ends. The caller holds `profile.resize`.
+async fn apply_surface(profile: &Arc<Profile>, size: (u32, u32, f64)) {
+    {
+        let mut surface = profile.surface.lock().unwrap_or_else(PoisonError::into_inner);
+        if *surface == size {
+            return;
+        }
+        *surface = size;
+    }
+    if profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+        return;
+    }
+    let state = profile.state.lock().await;
+    if let Some(host) = state.host.as_ref() {
+        host.ring.request(size.0, size.1, size.2);
+    }
+}
+
+/// Lay `tab` out to its current owner's last requested surface: the
+/// controller's, else the longest-watching viewer's. **No remembered size
+/// moves nothing.** Takes the resize serial so a role change and its layout
+/// are one step.
+async fn restore_owner_layout(profile: &Arc<Profile>, tab: u16) {
+    let _serial = profile.resize.lock().await;
+    let (controller, controlling) = {
+        let controls = profile.controls.lock().unwrap_or_else(PoisonError::into_inner);
+        (controls.get(&tab).map(|(holder, _)| *holder), !controls.is_empty())
+    };
+    let watchers = profile
+        .viewers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&tab)
+        .cloned()
+        .unwrap_or_default();
+    let Some(owner) = layout_owner(controller, &watchers) else { return };
+    // **Another tab's controller holds the profile's one window**: an unheld
+    // tab's longest watcher does not move it while someone drives the profile.
+    if controller.is_none() && controlling {
+        return;
+    }
+    let size = profile
+        .layouts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&tab)
+        .and_then(|by_viewer| by_viewer.get(&owner).copied());
+    let Some(size) = size else { return };
+    apply_surface(profile, size).await;
+}
+
 /// The bytes free under `path`, when the kernel reports them.
 fn free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt as _;
@@ -5103,6 +5168,11 @@ impl Profile {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&tab)
             .map(|(holder, _)| *holder)
+    }
+
+    /// Whether any viewer is attached to any tab of this profile.
+    fn viewed(&self) -> bool {
+        !self.viewers.lock().unwrap_or_else(PoisonError::into_inner).values().all(HashSet::is_empty)
     }
 
     /// Every slot's chooser state, guarded as one map.
@@ -5449,6 +5519,7 @@ impl Profile {
     fn forget_tab(&self, tab: u16) {
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
         self.viewers.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
+        self.layouts.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
         self.views.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
         self.nav.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).remove(&tab);
@@ -6197,6 +6268,13 @@ impl Profile {
                 return Err(launch_error(&why, &tail));
             }
         };
+        // **A host is born on the profile's own surface.** `VIEW_WIDTH x
+        // VIEW_HEIGHT` is only the first host's default; a successor must come
+        // back at the size the last owner asked for rather than shrink the
+        // page to the boot size. The host reads this request on its first pump
+        // after LIVE.
+        let (width, height, scale) = *self.surface.lock().unwrap_or_else(PoisonError::into_inner);
+        ring.request(width, height, scale);
         // **A launch that came up clears the failure**, so the next cold start
         // gets the short bound and the door no longer reports a failed launch.
         *self.last_launch_failure.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -6486,6 +6564,7 @@ impl Profile {
         *self.boot.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.controls.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.viewers.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.layouts.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.views.lock().unwrap_or_else(PoisonError::into_inner).clear();
         // **A stale popup event must not pair against the successor.**
         self.deferred_tab_events.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -7911,12 +7990,26 @@ fn tool_tab(args: &Value) -> Result<&str, String> {
     }
 }
 
+/// The viewer a tab's layout belongs to: its controller when one holds the
+/// role, else its longest-watching viewer (the smallest id).
+fn layout_owner(controller: Option<u64>, watchers: &HashSet<u64>) -> Option<u64> {
+    controller.or_else(|| watchers.iter().copied().min())
+}
+
+/// A requested surface, bounded: a nonsense ratio draws at 1, a zero size is
+/// one pixel and an extreme ratio is clamped.
+fn normalized_size(width: u32, height: u32, scale: f64) -> (u32, u32, f64) {
+    let scale = if scale.is_finite() && scale > 0.0 { scale.clamp(0.1, 8.0) } else { 1.0 };
+    (width.max(1), height.max(1), scale)
+}
+
 /// The view a resize asks for, when the caller owns the tab's layout: its
 /// controller while the role is held, else its longest-watching viewer.
 ///
 /// **One owner, never whoever asks**: two viewers sizing the same unheld tab
 /// would move the page under each other, and a page with no shell still lays
 /// its own view out while it is the only one watching.
+#[cfg(test)]
 fn owner_size(
     controller: Option<u64>,
     watchers: &HashSet<u64>,
@@ -7925,12 +8018,10 @@ fn owner_size(
     height: u32,
     scale: f64,
 ) -> Option<(u32, u32, f64)> {
-    let owner = controller.or_else(|| watchers.iter().copied().min());
-    if owner != Some(viewer) {
+    if layout_owner(controller, watchers) != Some(viewer) {
         return None;
     }
-    let scale = if scale.is_finite() && scale > 0.0 { scale.clamp(0.1, 8.0) } else { 1.0 };
-    Some((width.max(1), height.max(1), scale))
+    Some(normalized_size(width, height, scale))
 }
 
 /// One window dimension in CSS pixels, bounded to what the ring can hold at
@@ -7967,7 +8058,7 @@ fn device_pixels(css: u32, scale: f64) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::server_guards::install_tab_new_host;
+    use super::server_guards::{install_tab_new_host, text_of};
     use super::{
         BrowserService, Call, ChooserAnswer, ChooserFuture, ChooserLedger, DeadDriverOutcome,
         DeadHost, DeadPageOutcome, DeferredTabEvent, Driven, HostEnd, Profile, State,
@@ -11562,6 +11653,331 @@ mod tests {
             *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
             (2880, 2128, 2.0),
             "and the surface a take restores is that same request",
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **An agent's resize is refused while any viewer is attached**, watcher
+    /// or controller: the window follows the person's browser and nothing
+    /// moves.
+    #[tokio::test]
+    async fn an_agent_resize_is_refused_while_a_viewer_is_attached() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        service.install_fake(&seat, FakeDriver::with_blank("T1")).await;
+        let profile = service.find("TestOrg/default").await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-agent-resize-{}", std::process::id());
+        let (_input, _rx) = install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+
+        // Nobody attached: the tool is still the window, at the stored ratio.
+        let ok = service
+            .call(&seat, "browser_resize", json!({ "width": 1120, "height": 760 }))
+            .await
+            .expect("the tool resizes a window nobody views");
+        assert!(text_of(&ok).contains("1120x760"), "{ok:?}");
+        assert_eq!(ring.requested(), (1120, 760, 1_000, 1), "the ring is asked for the window");
+
+        // One watcher attached: the layout belongs to the longest watcher, so
+        // the agent's resize is refused and moves nothing. The wire size is
+        // device pixels: 1600x1000 CSS @2.
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .insert(9);
+        service.resize(&profile.key, tab, 9, 3200, 2000, 2.0).await;
+        assert_eq!(ring.requested(), (3200, 2000, 2_000, 2), "the watcher's surface applies");
+        let refused = service
+            .call(&seat, "browser_resize", json!({ "width": 430, "height": 900 }))
+            .await
+            .expect_err("a viewer owns the layout");
+        assert!(refused.contains("browser window follows"), "{refused}");
+        assert!(refused.contains("TestOrg/default"), "{refused}");
+        assert_eq!(ring.requested(), (3200, 2000, 2_000, 2), "the ring is not moved");
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (3200, 2000, 2.0),
+            "and the stored surface keeps the viewer's size",
+        );
+
+        // A controller attached: the same refusal holds over the role holder.
+        service.take_control(&profile.key, tab, 9).await.expect("the role");
+        let refused = service
+            .call(&seat, "browser_resize", json!({ "width": 430, "height": 900 }))
+            .await
+            .expect_err("a controller owns the layout");
+        assert!(refused.contains("browser window follows"), "{refused}");
+        assert_eq!(ring.requested(), (3200, 2000, 2_000, 2), "still unmoved under control");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A role change lays the tab out to the new owner's remembered
+    /// surface**, and a departing viewer's memory goes with it.
+    #[tokio::test]
+    async fn a_role_change_applies_the_new_owners_remembered_surface() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-role-layout-{}", std::process::id());
+        let (_input, _rx) = install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .extend([5, 7]);
+
+        // Device pixels: viewer 5 asks 1600x1000 CSS @2, viewer 7 asks 1000x700 @2.
+        // Viewer 5 is the longest watcher; 7's report is remembered only.
+        service.resize(&profile.key, tab, 5, 3200, 2000, 2.0).await;
+        service.resize(&profile.key, tab, 7, 2000, 1400, 2.0).await;
+        assert_eq!(
+            ring.requested(),
+            (3200, 2000, 2_000, 1),
+            "only the longest watcher moves the page"
+        );
+
+        // 7 takes control: its own remembered surface is applied at once.
+        service.take_control(&profile.key, tab, 7).await.expect("the role");
+        assert_eq!(ring.requested(), (2000, 1400, 2_000, 2), "the taker's surface applies");
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (2000, 1400, 2.0)
+        );
+
+        // 5 resizes while watching to 900x650 CSS @2: remembered, not applied.
+        service.resize(&profile.key, tab, 5, 1800, 1300, 2.0).await;
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 2),
+            "a watcher's resize is remembered only"
+        );
+
+        // 7 releases: the longest watcher (5) owns the layout again from its memory.
+        service.release_control(&profile.key, tab, 7).await;
+        assert_eq!(
+            ring.requested(),
+            (1800, 1300, 2_000, 3),
+            "the longest watcher's surface returns"
+        );
+
+        // 7 takes the role back, then leaves: 5's remembered surface returns again.
+        service.take_control(&profile.key, tab, 7).await.expect("the role again");
+        assert_eq!(ring.requested(), (2000, 1400, 2_000, 4), "the taker's surface returns");
+        service.detach(7).await;
+        assert_eq!(
+            ring.requested(),
+            (1800, 1300, 2_000, 5),
+            "the departing controller hands the layout over"
+        );
+        assert!(
+            !profile
+                .layouts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&tab)
+                .is_some_and(|by| by.contains_key(&7)),
+            "the departed viewer's remembered surface is gone",
+        );
+
+        // The last viewer leaving moves nothing and clears the memory.
+        service.detach(5).await;
+        assert_eq!(ring.requested(), (1800, 1300, 2_000, 5), "no viewer, no move");
+        assert!(profile.layouts.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
+
+        // The longest watcher leaving while nobody holds the role hands the
+        // layout to the next watcher's remembered surface.
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .extend([5, 7]);
+        service.resize(&profile.key, tab, 5, 3200, 2000, 2.0).await;
+        service.resize(&profile.key, tab, 7, 2000, 1400, 2.0).await;
+        assert_eq!(
+            ring.requested(),
+            (3200, 2000, 2_000, 6),
+            "the longest watcher's surface applies"
+        );
+        service.detach(5).await;
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 7),
+            "the longest watcher leaving hands the layout to the next watcher's remembered surface",
+        );
+        {
+            let layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            let by_viewer = layouts.get(&tab).expect("the next watcher's remembered surface");
+            assert!(!by_viewer.contains_key(&5), "the departed watcher's entry is gone");
+            assert!(by_viewer.contains_key(&7), "and the remaining watcher's is kept");
+        }
+        service.detach(7).await;
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 7),
+            "the last watcher leaving moves nothing"
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A host is born on the profile's stored surface**, not the boot
+    /// default.
+    #[tokio::test]
+    async fn a_started_host_is_asked_for_the_stored_surface() {
+        let (dir, service) = test_service();
+        let seat = test_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        std::fs::create_dir_all(&profile.dir).expect("the profile dir");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2880, 2128, 2.0);
+        crate::spawn::set_port_range_for_test(9370..9380);
+        let stub = dir.path().join("surface-host.sh");
+        write_exec(
+            &stub,
+            "#!/bin/sh\nprintf '{\"kind\":\"tab_created\",\"tab\":1,\"opener\":null,\"url\":\"about:blank\"}\\n'\nexec sleep 30\n",
+        );
+        let ring_name = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured = Arc::clone(&ring_name);
+        crate::spawn::set_test_spawn(Box::new(move |args| {
+            *captured.lock().unwrap_or_else(PoisonError::into_inner) = args.ring.clone();
+            let (pid, input, events) = crate::spawn::spawn_with(
+                &stub,
+                &args.profile,
+                args.port,
+                &args.ring,
+                args.width,
+                args.height,
+                args.profile_id,
+                args.encoding,
+                &args.frames,
+            )?;
+            let ring = crate::osr::Ring::create(&args.ring, 4, 4)
+                .map_err(|why| format!("the stand-in ring: {why}"))?;
+            ring.set_pid(pid);
+            ring.set_state(crate::osr::STATE_LIVE);
+            let listener = std::net::TcpListener::bind(("127.0.0.1", args.port))
+                .map_err(|why| format!("the stand-in endpoint: {why}"))?;
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let body = r#"{"Browser":"stub"}"#;
+                let _ = std::io::Write::write_all(
+                    &mut stream,
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+            Ok((pid, input, events))
+        }));
+
+        service.warm(&seat).await;
+        let name = ring_name.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let ring = crate::osr::Ring::open(&name).expect("the host's ring");
+        assert_eq!(
+            ring.requested(),
+            (2880, 2128, 2_000, 1),
+            "the new host is born on the stored surface"
+        );
+        service.stop_all().await;
+        crate::osr::Ring::unlink(&name);
+    }
+
+    /// **The profile's one window follows its controller**: a watcher on
+    /// another tab is remembered only.
+    #[tokio::test]
+    async fn a_watcher_on_another_tab_does_not_move_the_controlled_window() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let other = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, seat.clone(), "T2", "", "about:blank").expect("the second tab")
+        };
+        assert_ne!(other, tab);
+        let ring_name = format!("/forge-cross-tab-{}", std::process::id());
+        let (_input, _rx) = install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        {
+            let mut viewers = profile.viewers.lock().unwrap_or_else(PoisonError::into_inner);
+            viewers.entry(tab).or_default().insert(7);
+            viewers.entry(other).or_default().insert(9);
+        }
+        profile.controls.lock().unwrap_or_else(PoisonError::into_inner).insert(tab, (7, 0));
+
+        // The controller's surface is the window.
+        service.resize(&profile.key, tab, 7, 3200, 2000, 2.0).await;
+        assert_eq!(ring.requested(), (3200, 2000, 2_000, 1), "the controller owns the window");
+
+        // The sole watcher of the other tab owns that tab's layout, but the
+        // profile's one window follows the controller, so its report is
+        // remembered and does not move the page.
+        service.resize(&profile.key, other, 9, 800, 600, 1.0).await;
+        assert_eq!(
+            ring.requested(),
+            (3200, 2000, 2_000, 1),
+            "another tab's watcher does not move it"
+        );
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (3200, 2000, 2.0),
+            "and the controller's surface stands",
+        );
+
+        // With the control released, that tab's longest watcher owns the window.
+        service.release_control(&profile.key, tab, 7).await;
+        service.resize(&profile.key, other, 9, 800, 600, 1.0).await;
+        assert_eq!(ring.requested(), (800, 600, 1_000, 2), "unheld, the watcher's surface applies");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A take owns the layout across a role change**: the owner's surface
+    /// is stored, the ring is not asked, and the recording refusal comes
+    /// first.
+    #[tokio::test]
+    async fn a_role_change_during_a_recording_stores_the_owners_surface_without_moving_the_ring() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-recording-layout-{}", std::process::id());
+        let (_input, _rx) = install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(tab)
+            .or_default()
+            .extend([5, 7]);
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tab, profile.dir.join("take.mp4")));
+        // The take's refusal comes before the attached-viewer refusal.
+        let refused = service
+            .call(&seat, "browser_resize", json!({ "width": 430, "height": 900 }))
+            .await
+            .expect_err("a take owns the layout");
+        assert!(refused.contains("a recording is running"), "{refused}");
+        assert_eq!(ring.requested().3, 0, "the refused call moves nothing");
+        service.resize(&profile.key, tab, 5, 3200, 2000, 2.0).await;
+        service.resize(&profile.key, tab, 7, 2000, 1400, 2.0).await;
+        assert_eq!(ring.requested().3, 0, "a take owns the layout, so the ring is not asked");
+        service.take_control(&profile.key, tab, 7).await.expect("the role");
+        assert_eq!(ring.requested().3, 0, "the take still owns the layout");
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (2000, 1400, 2.0),
+            "the owner's surface is stored for the take's restore",
         );
         crate::osr::Ring::unlink(&ring_name);
     }
@@ -16392,7 +16808,7 @@ mod server_guards {
     }
 
     /// The text of a host-answered call's parts, joined.
-    fn text_of(parts: &[BrowserPart]) -> String {
+    pub(crate) fn text_of(parts: &[BrowserPart]) -> String {
         parts
             .iter()
             .filter_map(|part| match part {

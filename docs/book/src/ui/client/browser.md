@@ -220,10 +220,20 @@ attached viewer holds the controller role on it**, and only its gestures and
 history arrows reach the page. **The layout follows the role, and with nobody
 holding it it belongs to the tab's longest-watching viewer** - so a page
 still lays its own view out while it is the only one watching, and a
-second watcher never moves the page under the first. The bar's **take
-control** moves the role to this surface (the previous holder becomes a
-watcher at that moment), and **release control** gives it back with nobody
-holding it. A watcher's
+second watcher never moves the page under the first. **The browser resize
+tool follows the same rule**: an agent's `browser_resize` resizes the
+profile's window only while no viewer is attached; while someone watches
+or controls a tab of that profile the call is refused and the window
+stays at that viewer's surface. **The role's layout is remembered**: each
+attached viewer's last requested surface is kept, so taking control,
+releasing it or a viewer leaving puts the new owner's own surface back,
+when that viewer has one and no other tab holds a controller, without
+waiting for it to re-measure. **The profile's window is one window for
+its tabs**: while any tab has a controller, a watcher's report, even one
+that owns another tab's layout, is remembered but does not move it. The
+bar's **take control** moves the role to this surface (the previous
+holder becomes a watcher at that moment), and **release control** gives
+it back with nobody holding it. A watcher's
 arrows are drawn disabled: the move is the controller's, and the server
 refuses one from anyone else. The server pushes who holds it to every viewer
 of the tab, so two surfaces draw the same truth, and each knows its own viewer
@@ -454,7 +464,9 @@ engine and nowhere else; no client hands one to another browser.
 **A host that ends takes its tabs.** A restart, an idle close, a stop and an
 orchestrator's `browser_end_host` all end the host, and its tabs end with it: the next
 call starts a fresh host, whose boot tab the first page call adopts before
-navigating. A profile's
+navigating. **A fresh host comes back on the surface the profile last
+held**, not the default boot size, so a restart does not shrink the page.
+A profile's
 cache and logins stay, so a sign-in survives the host; a filled form does not.
 
 **An idle browser closes on the SERVER's clock.** After `[browser]
