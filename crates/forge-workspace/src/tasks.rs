@@ -252,8 +252,9 @@ pub(crate) enum MoveError {
     /// A stated deadline landed on a wait naming no kind, which the drive
     /// cannot time.
     TimerOnKindlessWait,
-    /// A stated deadline landed on a parked wait, which the drive leaves
-    /// alone.
+    /// A stated deadline landed on a parked wait, which keeps its minted
+    /// due: the drive leaves it alone within the waiting period and
+    /// initiates past it.
     TimerOnParkedWait,
     /// A stated deadline landed on a write that does not keep the row's
     /// wait: the gate keys on the patch's stated status, and a completion
@@ -715,8 +716,8 @@ impl std::fmt::Display for MoveError {
             ),
             Self::RaiseParkedWait => write!(
                 f,
-                "the wait is parked by the orchestrator's recorded deferral: a parked wait is \
-                 left alone"
+                "the wait is parked by the orchestrator's recorded deferral, which this verb \
+                 does not re-raise; a parked wait is asked directly once its `due` passes"
             ),
             Self::RaiseSnoozedWait => write!(
                 f,
@@ -939,8 +940,8 @@ impl std::fmt::Display for MoveError {
             ),
             Self::TimerOnParkedWait => write!(
                 f,
-                "a parked wait takes no `due` or `default`: the drive leaves parked waits \
-                 alone, so no deadline would run"
+                "a parked wait takes no `due` or `default`: a parked wait keeps the `due` it \
+                 holds"
             ),
             Self::TimerOffWait => write!(
                 f,
@@ -2981,7 +2982,16 @@ impl Workspace {
                 return Err(MoveError::VersionMismatch { expected, current: tasks[index].version });
             }
             let owner = tasks[index].owner.as_ref().map(SessionSlot::label).map(str::to_owned);
-            if owner.as_deref() != Some(slot.label()) {
+            // **The project orchestrator may raise a user ask on any owned row
+            // in its project, a thread's own row included.** The row stays its
+            // owner's, and that owner is the seat that asks the user directly
+            // once the waiting period passes. Every other wait stays the
+            // holder's own to state.
+            let orchestrator_user_wait = kind == WaitingKind::User
+                && owner.is_some()
+                && slot.is_orchestrator()
+                && slot.project() == project_name;
+            if owner.as_deref() != Some(slot.label()) && !orchestrator_user_wait {
                 return Err(MoveError::NotOwner);
             }
             // The kind is checked before any id resolves, so a

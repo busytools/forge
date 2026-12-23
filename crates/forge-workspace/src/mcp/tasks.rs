@@ -7,13 +7,15 @@
 //! survive a session, so forge does not use them.
 //!
 //! The tools (`tasks__create` / `tasks__update` / `tasks__list` /
-//! `tasks__delete` / `tasks__claim` / `tasks__wait`) are ANY-CALLER,
-//! scoped to the caller's own project - a thread creating its own
-//! subtasks is the normal case, and any session may move any task in its
-//! project; `tasks__approve`, `tasks__answer`, `tasks__raise` and
-//! `tasks__policy` are the orchestrator's own doors and are not offered to
-//! a thread. Task-list mutations are direct `Workspace` methods (state
-//! writes), not Command-bus dispatches.
+//! `tasks__delete` / `tasks__claim` / `tasks__wait` / `tasks__answer`) are
+//! ANY-CALLER, scoped to the caller's own project - a thread creating its
+//! own subtasks is the normal case, and any session may move any task in
+//! its project. `tasks__answer` is offered to both: the orchestrator
+//! records any ask in its project, and a thread records an ask on a row it
+//! holds. `tasks__approve`, `tasks__raise` and `tasks__policy` are
+//! orchestrator-only and are not offered to a thread. Task-list mutations
+//! are direct `Workspace` methods (state writes), not Command-bus
+//! dispatches.
 //!
 //! - [`facade`] - the `TasksFacade` seam (prod over `Weak<Workspace>` +
 //!   a mock for tool tests).
@@ -52,15 +54,24 @@ pub(crate) fn add_tools(
     let delete = Delete { facade: facade.clone(), slot: slot.clone() };
     let claim = Claim { facade: facade.clone(), slot: slot.clone() };
     let wait = Wait { facade: facade.clone(), slot: slot.clone() };
-    let builder =
-        builder.tool(create).tool(update).tool(list).tool(get).tool(delete).tool(claim).tool(wait);
-    // `tasks__approve`, `tasks__answer` and `tasks__raise` are the orchestrator's doors:
-    // only the orchestrator stands behind the user's recorded look or decision, or re-raises
-    // a user wait, so a thread is not offered any of the three verbs.
+    let answer = Answer { facade: facade.clone(), slot: slot.clone() };
+    let builder = builder
+        .tool(create)
+        .tool(update)
+        .tool(list)
+        .tool(get)
+        .tool(delete)
+        .tool(claim)
+        .tool(wait)
+        .tool(answer);
+    // `tasks__approve`, `tasks__raise` and `tasks__policy` are orchestrator-only:
+    // only the orchestrator attests the user's recorded look, re-raises a user
+    // wait, or writes a policy note. `tasks__answer` is offered to both - the
+    // orchestrator records any ask in its project, and a thread records an ask
+    // on a row it holds - and the facade enforces the holder rule.
     if orchestrator {
         builder
             .tool(Approve { facade: facade.clone(), slot: slot.clone() })
-            .tool(Answer { facade: facade.clone(), slot: slot.clone() })
             .tool(Raise { facade: facade.clone(), slot: slot.clone() })
             .tool(Policy { facade, slot })
     } else {
@@ -700,13 +711,17 @@ impl Tool for Update {
                 "parked": {
                     "type": "boolean",
                     "description": "Mark a waiting row's wait as parked by design - the user's \
-                                    own deferral - so the chase leaves it alone. Only a \
-                                    waiting row takes it, and only the project orchestrator writes \
-                                    it: the park records a deferral the orchestrator heard. \
-                                    Re-stating the same wait on a row that has not ended keeps \
-                                    it; a wait whose blocker set, words, ask or deadline \
-                                    changed clears it, \
-                                    and a restate on a row that has ended starts a fresh ask.",
+                                    own deferral - so the chase leaves it alone and the drive \
+                                    leaves it alone until its `due` passes; past it, the board \
+                                    initiates the direct ask. Only a waiting row takes it, \
+                                    and only the project orchestrator writes it: the park \
+                                    records a deferral the orchestrator heard. A parked wait \
+                                    keeps the `due` it holds; a fresh period is stated with \
+                                    `parked: false` and the new `due`/`default` before the wait \
+                                    is parked again. Re-stating the same wait on a row that has \
+                                    not ended keeps it; a wait whose blocker set, words, ask or \
+                                    deadline changed clears it, and a restate on a row that has \
+                                    ended starts a fresh ask.",
                 },
                 "links_add": {
                     "type": "array",
@@ -758,21 +773,22 @@ impl Tool for Update {
                 "due": {
                     "type": "string",
                     "description": "A deadline for the row's current wait (\"30m\", \"2h\", \
-                                    \"1d\"), which must be an unparked wait on the person: the \
-                                    drive runs a deadline default only for one, so every other \
-                                    wait refuses it. It arrives with `default` or not at all; a \
-                                    look takes one as any unparked wait on the person does, \
-                                    and a move that takes the row off `waiting` refuses the \
-                                    pair.",
+                                    \"1d\"), which must be an unparked wait on the person: a \
+                                    parked wait takes no newly stated `due` or `default` and \
+                                    keeps the `due` it holds. It arrives with `default` or not \
+                                    at all; a look takes one as any unparked wait on the person \
+                                    does, and a move that takes the row off `waiting` refuses \
+                                    the pair.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
-                    "description": "The NAMED default that runs when `due` passes on an \
-                                    unparked wait on the person: escalate tells the orchestrator the \
-                                    ask went unanswered; expire ends the row canceled with the \
-                                    reason and keeps the record; reask re-notifies the orchestrator and \
-                                    re-arms the deadline. There is no approve default.",
+                    "description": "The NAMED default that runs when `due` passes on a wait on \
+                                    the person, parked or unparked: escalate tells the \
+                                    orchestrator the ask went unanswered; expire ends the row \
+                                    canceled with the reason and keeps the record; reask \
+                                    re-notifies the orchestrator and re-arms the deadline. There \
+                                    is no approve default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
             },
@@ -1505,54 +1521,62 @@ impl Tool for Wait {
          teaching's class is what stops the trouble recurring: an ask \
          whose class a policy note already settles is refused with the note quoted. An ask whose \
          answer is a manual step only the person can perform (running a release, restarting \
-         forge) is raised the same way: a `clarification` whose question states the step (record \
-         their answer with `tasks__answer` and complete the row), or a `decision` with its \
-         options - every ask on the person \
-         is first minted with `tasks__wait` as a board row waiting on the user the moment it \
-         arises, never only chat or handoff prose; an ask you need answered now then goes \
-         to the user directly, and its row records the answer with `tasks__answer`, which \
-         accepts only a row waiting on a user ask. A `due` \
-         duration with a `default` - escalate, expire or reask - gives an ask on the person a \
-         deadline whose NAMED default runs when it passes; the two arrive together, there is no \
-         approve default, and every other wait refuses the pair. A user wait that the \
-         orchestrator has not parked (`parked: true`, its recorded deferral) and the person \
-         has not snoozed (`snooze`, their own deferral until it passes) carries its \
-         recommendation in one word in `detail` when one exists, and the orchestrator \
-         re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
-         demand - with `tasks__raise` on the row until it is answered, withdrawn, parked or \
-         snoozed; when its deadline default has run (escalate or reask), or an acknowledgement \
-         was forgotten, the orchestrator puts the question to the user directly with \
-         `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-         an approve with `tasks__approve`, and a send-back: the user's words appended to the \
-         row's detail and the row moved back to in_progress with `tasks__update`, then the \
-         owner told to resume with `agents__send_message`. A look, \
-         the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
-         person's own acts on the board, never tools. A look is not this door's: it is the \
-         verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
-         row into `waiting` while it holds no wait, and `tasks__approve` records the look \
-         and completes the row. \
-         A user wait is the at-convenience channel: an orchestrator who can continue but wants the \
-         person's answer puts the ask on a board row rather than in prose, because prose is not \
-         a surface. **Urgency picks the channel**: every ask on the person is minted \
-         here with `tasks__wait` as a row waiting on them first, even one needed now; an ask \
-         needed now then goes to the person directly, and its row records the answer with \
-         `tasks__answer`, which accepts only a row waiting on a user ask; an ask that is not \
-         immediate is raised here - a row waiting on the person is blocked on them, not \
-         annotated. A direct ask parks the whole session: \
-         crons, peer messages and thread reports queue behind it, so use a direct ask only \
-         when the answer changes what this turn does and nothing else can run, or when the \
-         wait's deadline default has run (escalate or reask) or an acknowledgement was \
-         forgotten, where the direct ask is owed and the answer goes on the row \
-         (`tasks__answer`, `tasks__approve`, or a send-back: the user's words appended to the \
-         row's detail and the row moved back to in_progress with `tasks__update`, then the \
-         owner told to resume with `agents__send_message`); when a \
-         recommendation exists and other work can proceed, raise the decision here, proceed on \
-         the recommendation, and report both. Route a decision to the person when they asked for a hold, when something \
-         is still genuinely ambiguous after the decision model, peer opinions and the team's \
-         own review, or when the person should look at the work when they come back. Raise a \
-         clarification for a fact only they have, an exception for a disposition on a fault, \
-         and a teaching when a class keeps recurring and a lesson settles it. Do not use any of \
-         them to park work the decision model, your peers or the review can settle. A thread \
+         forge) is raised the same way: a `clarification` whose question states the step \
+         (record their answer with `tasks__answer` and complete the row), or a `decision` with \
+         its options. Every ask on the person is minted here as a board row waiting on the \
+         user, with its waiting period: its `due` (24h escalate by default), which stays on \
+         the wait when parked. While the waiting period runs the row sits on the board, an \
+         unparked, unsnoozed ask is re-surfaced at each board sweep - at session start, on a \
+         drive nudge, and on demand - with `tasks__raise`, and an ask whose answer a \
+         recommendation can carry proceeds on the recommendation; once the waiting period has \
+         passed (its `due` has passed) and the ask is still unanswered - parked or unparked, \
+         snoozed or not - the board initiates the direct ask: the seat holding the row puts \
+         the question to the user directly with `AskUserQuestion` and records the answer on \
+         the row (`tasks__answer`) - the orchestrator when it holds the row, including a row \
+         whose holding thread is gone after it takes the row, or the thread holding the row, \
+         which asks the user directly, records the answer on its own row with \
+         `tasks__answer`, and messages its orchestrator the outcome with \
+         `agents__send_message`; the orchestrator records nothing for a row a thread holds. A \
+         parked wait stays exempt only until its `due` passes, never past it; a fresh \
+         deferral is two writes (`tasks__update` with `parked: false` and the new \
+         `due`/`default`, then park again); a user ask carrying no `due` is given one with \
+         `tasks__update` at the sweep (a parked one by that two-write path). A `due` duration \
+         with a `default` - escalate, expire or reask - gives an ask on the person a deadline \
+         whose NAMED default runs when it passes; the two arrive together, there is no approve \
+         default, and every other wait refuses the pair. A user wait that the orchestrator has \
+         not parked (`parked: true`, its recorded deferral) and the person has not snoozed \
+         (`snooze`, their own deferral until it passes) carries its recommendation in one word \
+         in `detail` when one exists. When an acknowledgement was forgotten, the holding seat \
+         puts the question to the user directly the same way: the holding thread records the \
+         answer on the row itself with `tasks__answer` and messages its orchestrator the \
+         outcome, while the orchestrator asks and records the asks on rows it holds \
+         (`tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
+         words appended to the row's detail and the row moved back to in_progress with \
+         `tasks__update`, then the owner told to resume with `agents__send_message`). A look, \
+         the `verify: user` gate's wait, carries no recommendation; a thread holding a look \
+         messages its orchestrator, which records the attestation with `tasks__approve`. \
+         Acknowledge and snooze are the person's own acts on the board, never tools. A look is \
+         not this door's: it is the verify gate's, minted by a `verify: \"user\"` row's \
+         completion or by moving that row into `waiting` while it holds no wait, and \
+         `tasks__approve` records the look and completes the row. A user wait is the \
+         at-convenience channel: an orchestrator who can continue but wants the person's \
+         answer puts the ask on a board row rather than in prose, because prose is not a \
+         surface. **Urgency picks the channel**: an ask needed now goes to the person \
+         directly (record the answer with `tasks__answer`); an ask that is not immediate is \
+         raised here with its waiting period, and once the period passes its holding seat asks \
+         directly. A direct ask parks the whole session: crons, peer messages and thread \
+         reports queue behind it, so use a direct ask on your own schedule only when the \
+         answer changes what this turn does and nothing else can run; once the wait's waiting \
+         period has passed (its `due` has run, parked or not) or an acknowledgement was \
+         forgotten, the direct ask is owed. When a recommendation exists and other work can \
+         proceed, put the ask on the board with its waiting period, proceed on the \
+         recommendation, and report both. Route a decision to the person when they asked for \
+         a hold, when something is still genuinely ambiguous after the decision model, peer \
+         opinions and the team's own review, or when the person should look at the work when \
+         they come back. Raise a clarification for a fact only they have, an exception for a \
+         disposition on a fault, and a teaching when a class keeps recurring and a lesson \
+         settles it. Do not use any of them to park work the decision model, your peers or the \
+         review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
          its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
          state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A thread waiting on an open PR from its cut can hold a row it owns with `kind: resource`, naming the PR's repository and number or link in `detail`; the thread moves the row off waiting once the PR merges or closes, when the orchestrator messages it that the PR merged or closed or on its next turn. A dependency wait is on the task or tasks it names, not on the user. A blocker parked on \
@@ -1572,7 +1596,10 @@ impl Tool for Wait {
          thread holds exactly one row it is actively acting on. (`parked: true` is the \
          orchestrator's recorded deferral, not this move.) Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
-         orchestrator. A wait on the user that has gone moot is withdrawn, not stranded: a orchestrator cancels \
+         orchestrator, which mints it on the board row with `tasks__wait` - a thread's own row \
+         included; the holding thread, once the wait is past its waiting period, asks the user \
+         directly and records the answer with `tasks__answer`. A wait on the user that has gone \
+         moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
          why. Re-stating the same wait - the same kind, detail, question, blocker set (in any \
          order), ask and deadline (its period and default, not the instant each restate mints) - is the same \
@@ -1582,8 +1609,10 @@ impl Tool for Wait {
          has ended starts a fresh ask: both carry none of them. The row and every `on` \
          blocker are named by a full id or any unique prefix of \
          one; an exact id wins over any longer id that starts with it, and a prefix matching \
-         more than one row is refused with the matching rows named. The row must be yours. \
-         Refused for a row you do not hold, or one that is not there, and for a dependency \
+         more than one row is refused with the matching rows named. The row must be yours - \
+         the orchestrator may put a user ask (`kind: user`) on any owned row in its project, \
+         a thread's row included, and the row stays its owner's. Refused for a row you do not \
+         hold, or one that is not there, and for a dependency \
          wait naming no blocker or more than 16 blockers, a blocker that already ended, the \
          row itself, or a cycle. Returns the record in waiting."
     }
@@ -1664,19 +1693,21 @@ impl Tool for Wait {
                 "due": {
                     "type": "string",
                     "description": "A deadline for a wait on the person (\"30m\", \"2h\", \
-                                    \"1d\"), because the drive runs a deadline default only for \
-                                    one: a dependency, resource or orchestrator wait refuses it. It \
-                                    arrives with `default` or not at all.",
+                                    \"1d\"), the wait's waiting period: the drive runs its \
+                                    default when `due` passes, parked or unparked; a parked wait \
+                                    keeps the `due` it holds. A dependency, resource or \
+                                    orchestrator wait refuses it. It arrives with `default` or \
+                                    not at all.",
                 },
                 "default": {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
                     "description": "The NAMED default that runs when `due` passes on a wait on \
-                                    the person: escalate \
-                                    tells the orchestrator the ask went unanswered; expire ends the \
-                                    row canceled with the reason and keeps the record; reask \
-                                    re-notifies the orchestrator and re-arms the deadline. There is \
-                                    no approve default.",
+                                    the person, parked or unparked: escalate tells the \
+                                    orchestrator the ask went unanswered; expire ends the row \
+                                    canceled with the reason and keeps the record; reask \
+                                    re-notifies the orchestrator and re-arms the deadline. There \
+                                    is no approve default.",
                 },
                 "version": {
                     "type": "integer",
@@ -1981,19 +2012,24 @@ impl Tool for Answer {
     }
 
     fn description(&self) -> &'static str {
-        "Orchestrator-only. Record the person's answer to a row waiting on an ask, with the ONE value \
-         that ask's kind needs: `choice` for a decision (one of the row's options), `text` for \
-         a clarification (the fact, in their words) and for a teaching (the lesson, with \
-         `lesson` stating the policy text its class is settled by), or `disposition` for an \
-         exception (retry, rescope, drop or diagnose). `note` is the short note they left with \
-         it. The answer is stored as the row's request record and the row resumes in progress; \
-         a teaching also writes the project policy note, so the class stops recurring. \
-         **Never answer with your own opinion**: the ask is the person's to answer, and if \
-         they have not answered the row stays waiting for them. A look is not an ask - that \
-         door is tasks__approve. A task is named by its full id or any unique prefix of one. \
-         Refused when the row is not waiting on an ask for the person, when the value's shape \
-         does not fit the kind, when the choice is not one of its options, or when the caller \
-         is not the orchestrator."
+        "The orchestrator or the thread holding the row. Record the person's answer to a row \
+         waiting on an ask, with the ONE value that ask's kind needs: `choice` for a decision \
+         (one of the row's options), `text` for a clarification (the fact, in their words) and \
+         for a teaching (the lesson, with `lesson` stating the policy text its class is settled \
+         by), or `disposition` for an exception (retry, rescope, drop or diagnose). `note` is \
+         the short note they left with it. The answer is stored as the row's request record \
+         and the row resumes in progress; a teaching also writes the project policy note, so \
+         the class stops recurring. The orchestrator records any ask in its project, including \
+         a row whose holding thread is gone after it takes the row (`tasks__update` \
+         `owner: \"orchestrator\"`); a thread records only an ask on a row it holds - the \
+         holding thread asks the person directly once the waiting period has passed, records \
+         the answer here, and messages its orchestrator the outcome with \
+         `agents__send_message`. **Never answer with your own opinion**: the ask is the \
+         person's to answer, and if they have not answered the row stays waiting for them. A \
+         look is not an ask - that door is tasks__approve. A task is named by its full id or \
+         any unique prefix of one. Refused when the row is not waiting on an ask for the \
+         person, when the value's shape does not fit the kind, when the choice is not one of \
+         its options, or when the caller is neither the orchestrator nor the row's holder."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -2041,12 +2077,6 @@ impl Tool for Answer {
     }
 
     async fn call(&self, input: ToolInput) -> ToolOutput {
-        if self.slot.label() != crate::ORCHESTRATOR_LABEL {
-            return tool_error(
-                "only the project orchestrator records the person's answer; this session is a thread"
-                    .to_owned(),
-            );
-        }
         let args: AnswerArgs = match serde_json::from_value(input.value) {
             Ok(args) => args,
             Err(err) => return tool_error(format!("invalid arguments: {err}")),
@@ -2105,14 +2135,22 @@ impl Tool for Raise {
          wait notification fires again, while the wait keeps its own start and age. The \
          re-surface duty at every \
          sweep - at session start, on a drive nudge, and on demand - is this verb on each \
-         unparked, unsnoozed user wait, never a report line alone. When a user wait's \
-         deadline default has run (escalate or reask), or an acknowledgement was forgotten, \
-         put the question to \
-         the user directly with `AskUserQuestion` (the row's question and its \
-         options; for a look, approve or send back) and record the answer on the row - \
-         `tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
-         words appended to the row's detail and the row moved back to in_progress with \
-         `tasks__update`, then the owner told to resume with `agents__send_message`. \
+         unparked, unsnoozed user wait while its waiting period runs, never a report line \
+         alone. Once a user wait's waiting period has passed (its `due` has run, parked or \
+         not) or an acknowledgement was forgotten, the board initiates the direct ask: the \
+         seat holding the row puts the question to the user directly with `AskUserQuestion` \
+         (the row's question and its options; a look takes approve or send back on the board \
+         and `tasks__approve`) and records the answer on the row - the orchestrator when it \
+         holds the row, including a row whose holding thread is gone after it takes the row; \
+         a thread holding it asks the user directly, records the answer on the row itself \
+         with `tasks__answer`, and messages its orchestrator the outcome with \
+         `agents__send_message`, while the orchestrator records nothing for a row a thread \
+         holds; a thread holding a look messages its orchestrator; an ask's with \
+         `tasks__answer`, an approve with `tasks__approve`, a send-back: the user's words \
+         appended to the row's detail and the row moved back to in_progress with \
+         `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
+         wait stays exempt only until its `due` passes, never past it; this verb still \
+         refuses a parked wait. \
          A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
          parked or its snooze is still active, when the version you named is stale, or when \
@@ -3828,11 +3866,12 @@ mod tests {
         );
     }
 
-    /// The re-raise duty is shipped text on both doors: the new verb names
-    /// itself and the direct ask when a deadline default has run or an
-    /// acknowledgement was forgotten, and the wait verb says every ask is a
-    /// board row re-raised with `tasks__raise`, asked directly under that
-    /// same condition, and never a report line alone.
+    /// The re-raise duty is shipped text on both doors: the raise verb names
+    /// itself and the direct ask once a user wait's waiting period has passed
+    /// or an acknowledgement was forgotten, and the wait verb says every ask
+    /// is a board row with its waiting period, re-surfaced with
+    /// `tasks__raise` while it runs, asked directly once it passes, and never
+    /// a report line alone.
     #[tokio::test]
     async fn the_raise_description_and_wait_description_name_the_re_raise_duty() {
         let facade = MockTasksFacade::new().into_arc();
@@ -3848,12 +3887,18 @@ mod tests {
         for clause in [
             "never a report line alone",
             "AskUserQuestion",
-            "deadline default has run (escalate or reask)",
+            "Once a user wait's waiting period has passed (its `due` has run, parked or not) or \
+             an acknowledgement was forgotten",
             "parked or its snooze is still active",
-            "(the row's question and its options; for a look, approve or send back)",
+            "(the row's question and its options; a look takes approve or send back on the \
+             board and `tasks__approve`)",
+            "a thread holding it asks the user directly, records the answer on the row itself \
+             with `tasks__answer`",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
+            "A parked wait stays exempt only until its `due` passes, never past it; this verb \
+             still refuses a parked wait",
         ] {
             assert!(
                 raise_text.contains(clause),
@@ -3861,21 +3906,16 @@ mod tests {
             );
         }
         for clause in [
-            "An ask whose answer is a manual step only the person can perform (running a \
-             release, restarting forge) is raised the same way: a `clarification` whose \
-             question states the step (record their answer with `tasks__answer` and complete \
-             the row), or a `decision` with its options - every ask on the person is first \
-             minted with `tasks__wait` as a board row waiting on the user the moment it \
-             arises, never only chat or handoff prose",
-            "re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
-             demand - with `tasks__raise` on the row until it is answered, withdrawn, parked \
-             or snoozed",
-            "when its deadline default has run (escalate or reask), or an acknowledgement was \
-             forgotten, the orchestrator puts the question to the user directly with \
-             `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-             an approve with `tasks__approve`, and a send-back: the user's words appended to \
-             the row's detail and the row moved back to in_progress with `tasks__update`, then \
-             the owner told to resume with `agents__send_message`",
+            "Every ask on the person is minted here as a board row waiting on the user, with \
+             its waiting period",
+            "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
+             demand - with `tasks__raise`",
+            "once the waiting period has passed (its `due` has passed) and the ask is still \
+             unanswered - parked or unparked, snoozed or not - the board initiates the direct \
+             ask",
+            "the orchestrator records nothing for a row a thread holds",
+            "When an acknowledgement was forgotten, the holding seat puts the question to the \
+             user directly the same way",
         ] {
             assert!(
                 wait_text.contains(clause),
@@ -4203,7 +4243,7 @@ mod tests {
             .to_owned();
         assert!(
             due.contains("which must be an unparked wait on the person")
-                && due.contains("the drive runs a deadline default only for one"),
+                && due.contains("a parked wait takes no newly stated `due` or `default`"),
             "the due property says what a deadline rides: {due}",
         );
         let default = schema["properties"]["default"]["description"]
@@ -4211,7 +4251,7 @@ mod tests {
             .expect("the default property carries a description")
             .to_owned();
         assert!(
-            default.contains("runs when `due` passes on an unparked wait on the person"),
+            default.contains("runs when `due` passes on a wait on the person, parked or unparked"),
             "the default property names where it runs: {default}",
         );
         for clause in [
@@ -5906,15 +5946,31 @@ mod tests {
         assert!(text_of(&out).contains("both"), "{:?}", text_of(&out));
     }
 
+    /// `tasks__answer` is offered to both session kinds: a thread's call
+    /// reaches the facade, which enforces the holder rule, and the
+    /// description names the holder door.
     #[tokio::test]
-    async fn a_thread_is_not_offered_the_answer_door() {
+    async fn a_thread_is_offered_the_answer_door_and_reaches_the_facade() {
         let facade = Arc::new(MockTasksFacade::default());
         let thread = SessionSlot::thread("TestOrg", "myproj", "w-1");
-        let out = Answer { facade: facade.clone(), slot: thread }
+        let answer = Answer { facade: facade.clone(), slot: thread };
+        let out = answer
             .call(input(serde_json::json!({ "id": "t-1", "choice": "flag it", "version": 0 })))
             .await;
-        assert!(out.is_error, "a decision is the user's to answer through the orchestrator");
-        assert!(facade.answered.lock().is_empty(), "and the facade is never reached");
+        assert!(!out.is_error, "a thread's answer call reaches the facade: {out:?}");
+        let calls = facade.answered.lock();
+        assert_eq!(calls.len(), 1, "the facade records the thread's answer: {calls:?}");
+        assert_eq!(calls[0].1, TaskId::from("t-1"), "the row it named reaches the facade");
+        for clause in [
+            "The orchestrator or the thread holding the row",
+            "a thread records only an ask on a row it holds",
+        ] {
+            assert!(
+                answer.description().contains(clause),
+                "tasks__answer does not state the holder door ({clause}): {}",
+                answer.description(),
+            );
+        }
     }
 
     #[tokio::test]
@@ -6214,35 +6270,21 @@ mod tests {
             assert!(detail_text.contains(clause), "the detail line owes {clause:?}: {detail_text}");
         }
         for clause in [
-            "A user wait is the at-convenience channel",
-            "puts the ask on a board row rather than in prose",
-            "prose is not a surface",
-            "A direct ask parks the whole session",
-            "crons, peer messages and thread reports queue behind it",
-            "use a direct ask only when the answer changes what this turn does and nothing else \
-             can run",
-            ", or when the wait's deadline default has run (escalate or reask) or an \
-             acknowledgement was forgotten, where the direct ask is owed and the answer goes \
-             on the row (`tasks__answer`, `tasks__approve`, or a send-back: the user's words \
-             appended to the row's detail and the row moved back to in_progress with \
-             `tasks__update`, then the owner told to resume with `agents__send_message`)",
-            "when a recommendation exists and other work can proceed, raise the decision here, \
-             proceed on the recommendation, and report both",
-            "An ask whose answer is a manual step only the person can perform (running a \
-             release, restarting forge) is raised the same way",
-            "a `clarification` whose question states the step (record their answer with \
-             `tasks__answer` and complete the row), or a `decision` with its options",
-            "every ask on the person is first minted with `tasks__wait` as a board row \
-             waiting on the user the moment it arises, never only chat or handoff prose",
-            "an ask you need answered now then goes to the user directly, and its row \
-             records the answer with `tasks__answer`, which accepts only a row waiting on a \
-             user ask",
-            "**Urgency picks the channel**: every ask on the person is minted here with \
-             `tasks__wait` as a row waiting on them first, even one needed now; an ask needed \
-             now then goes to the person directly, and its row records the answer with \
-             `tasks__answer`, which accepts only a row waiting on a user ask; an ask that is \
-             not immediate is raised here - a row waiting on the person is blocked on them, \
-             not annotated",
+            "Every ask on the person is minted here as a board row waiting on the user, with \
+             its waiting period: its `due` (24h escalate by default), which stays on the wait \
+             when parked",
+            "**Urgency picks the channel**: an ask needed now goes to the person directly \
+             (record the answer with `tasks__answer`); an ask that is not immediate is raised \
+             here with its waiting period, and once the period passes its holding seat asks \
+             directly",
+            "A direct ask parks the whole session: crons, peer messages and thread reports \
+             queue behind it, so use a direct ask on your own schedule only when the answer \
+             changes what this turn does and nothing else can run",
+            "When a recommendation exists and other work can proceed, put the ask on the board \
+             with its waiting period, proceed on the recommendation, and report both",
+            "a clarification for a fact only they have",
+            "an exception for a disposition on a fault",
+            "a teaching when a class keeps recurring and a lesson settles it",
         ] {
             assert!(
                 description.contains(clause),
@@ -6252,16 +6294,11 @@ mod tests {
         for clause in [
             "A user wait that the orchestrator has not parked (`parked: true`, its recorded \
              deferral) and the person has not snoozed (`snooze`, their own deferral until it \
-             passes)",
-            "carries its recommendation in one word in `detail` when one exists",
-            "with `tasks__raise` on the row until it is answered, withdrawn, parked or snoozed",
-            "re-surfaces it at each board sweep",
-            "when its deadline default has run (escalate or reask), or an acknowledgement was \
-             forgotten, the orchestrator puts the question to the user directly with \
-             `AskUserQuestion` and records the answer on the row - an ask's with `tasks__answer`, \
-             an approve with `tasks__approve`, and a send-back: the user's words appended to \
-             the row's detail and the row moved back to in_progress with `tasks__update`, then \
-             the owner told to resume with `agents__send_message`",
+             passes) carries its recommendation in one word in `detail` when one exists",
+            "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
+             demand - with `tasks__raise`",
+            "When an acknowledgement was forgotten, the holding seat puts the question to the \
+             user directly the same way",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -6362,7 +6399,7 @@ mod tests {
             .to_owned();
         assert!(
             due.contains("a wait on the person")
-                && due.contains("a dependency, resource or orchestrator wait refuses it"),
+                && due.contains("A dependency, resource or orchestrator wait refuses it"),
             "the due property says what a deadline rides: {due}",
         );
         let default = schema["properties"]["default"]["description"]
@@ -6370,13 +6407,25 @@ mod tests {
             .expect("the default property carries a description")
             .to_owned();
         assert!(
-            default.contains("runs when `due` passes on a wait on the person"),
+            default.contains("runs when `due` passes on a wait on the person, parked or unparked"),
             "the default property names where it runs: {default}",
         );
         assert!(
             description.contains("every other wait refuses the pair"),
             "the description separates the kinds the drive times: {description}",
         );
+        for retired in [
+            "use a direct ask only when the answer changes what this turn does and nothing else \
+             can run",
+            "every ask on the person is first minted with `tasks__wait` as a board row waiting \
+             on the user the moment it arises",
+            "until it is answered, withdrawn, parked or snoozed",
+        ] {
+            assert!(
+                !description.contains(retired),
+                "tasks__wait still carries the retired wording {retired:?}: {description}",
+            );
+        }
     }
 
     /// A orchestrator wait threads its question to the facade as data, trimmed, and

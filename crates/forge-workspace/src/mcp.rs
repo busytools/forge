@@ -469,28 +469,27 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-The board is for running work: a landed row with no children and no epic above it is \
-deleted, never left completed; a landed child of an epic - open or already terminal - is \
-completed and left terminal so the epic can read `to close` (a verify=user child waits). \
-Claim an unassigned row; one in progress per thread. tasks__update each change; attach the PR. \
-tasks__wait `kind`: user (a question for the user, minted only by the orchestrator: a hold \
-they asked for, something ambiguous after the decision model, peers and your own review, or a \
-review they should give when they return), dependency (other tasks - ids in `on`), resource \
-(account/CI/machine), or orchestrator (a thread's block, or a hand-over wait held to the cut's \
-merge or close); a user ask's `ask` is decision, clarification, exception or teaching. \
-Acknowledge and snooze are the person's acts: no tool writes them. An orchestrator who can \
-continue but wants the person's review raises the same wait - prose is not a surface; the \
-orchestrator puts every ask on the person (manual steps too) on a board row; re-surface with \
-`tasks__raise`, never report-line prose; when a deadline default (escalate or reask) ran or \
-an ack was forgotten, ask directly with `AskUserQuestion`; record `tasks__answer` an ask, \
-`tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
-`agents__send_message` the owner. **Urgency**: mint `tasks__wait` first for every ask; a \
-needed-now ask goes directly (record `tasks__answer`); others wait - blocked, not \
-annotated. Findings: tasks__create, except a defect in the cut's own scope (its thread fixes it); \
-other defects file as issues; nothing else is deferred. A verify=user row's completion waits \
-on the user's look: completing it parks it; a move into waiting mints the same park; record \
-the quoted look with tasks__approve (never a decision); minted on the row, never inherited \
-from an epic (whose gate is its own); completing the ROOT row of an epic closes it and \
+The board is for running work: a landed row with no children and no epic above it is deleted, \
+never left completed; a landed child of an epic - open or already terminal - is completed and \
+left terminal so the epic can read `to close` (a verify=user child waits). Claim an unassigned \
+row; one in progress per thread. tasks__update each change; attach the PR. tasks__wait `kind`: \
+user (a question for the user, minted only by the orchestrator: a hold they asked for, something \
+ambiguous after the decision model, peers and your own review, or a review they should give when \
+they return), dependency (other tasks - ids in `on`), resource (account/CI/machine), or \
+orchestrator (a thread's block, or a hand-over wait held to the cut's merge or close); a user \
+ask's `ask` is decision, clarification, exception or teaching. Acknowledge and snooze are the \
+person's acts: no tool writes them. An orchestrator who can continue but wants the person's \
+review raises the same wait - prose is not a surface; the orchestrator puts every ask on the \
+person (manual steps too) on a board row with its waiting period (`due`, kept on park); while it \
+runs re-surface with `tasks__raise`; once it passes (parked or not) or an ack was forgotten the \
+holding seat asks directly with `AskUserQuestion` and records `tasks__answer`; `tasks__approve` \
+a look; send-back: `tasks__update` detail+in_progress, `agents__send_message` the owner. \
+**Urgency**: a needed-now ask goes directly (record `tasks__answer`); others wait - blocked, not \
+annotated. Findings: tasks__create, except a defect in the cut's own scope (its thread fixes \
+it); other defects file as issues; nothing else is deferred. A verify=user row's completion \
+waits on the user's look: completing it parks it; a move into waiting mints the same park; \
+record the quoted look with tasks__approve (never a decision); minted on the row, never \
+inherited from an epic (whose gate is its own); completing the ROOT row of an epic closes it and \
 archives the tree. Chase an over-estimate once; answer with an update.";
 
 #[cfg(test)]
@@ -692,23 +691,32 @@ mod tests {
                 "the board rows carry every ask",
             ),
             (
-                "re-surface with `tasks__raise`, never report-line prose",
+                "while it runs re-surface with `tasks__raise`",
                 "re-surfacing is a tool call, not report-line prose",
             ),
             (
-                "when a deadline default (escalate or reask) ran or an ack was forgotten, ask \
-                 directly with `AskUserQuestion`",
-                "a ran deadline default or a forgotten ack asks directly",
+                "once it passes (parked or not) or an ack was forgotten the holding seat asks \
+                 directly with `AskUserQuestion` and records `tasks__answer`",
+                "a passed waiting period or a forgotten ack has the holding seat ask directly",
             ),
             (
-                "record `tasks__answer` an ask, `tasks__approve` a look; send-back: \
-                 `tasks__update` detail+in_progress, `agents__send_message` the owner",
-                "the answer and send-back verbs are named",
+                "`tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
+                 `agents__send_message` the owner",
+                "the approve and send-back verbs are named",
             ),
             (
-                "**Urgency**: mint `tasks__wait` first for every ask; a needed-now ask goes \
-                 directly (record `tasks__answer`); others wait - blocked, not annotated",
-                "the urgency rule names the order of minting",
+                "**Urgency**: a needed-now ask goes directly (record `tasks__answer`); others \
+                 wait - blocked, not annotated",
+                "the urgency rule names the direct ask",
+            ),
+            (
+                "on a board row with its waiting period (`due`, kept on park)",
+                "the board rows carry the waiting period",
+            ),
+            (
+                "the orchestrator puts every ask on the person (manual steps too) on a board \
+                 row with its waiting period",
+                "the board rows carry every ask with its waiting period",
             ),
             (
                 "A verify=user row's completion waits on the user's look",
@@ -766,6 +774,10 @@ mod tests {
                 "the board contract drops `{clause}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
             );
         }
+        assert!(
+            !TASK_BOARD_INSTRUCTIONS.contains("mint `tasks__wait` first for every ask"),
+            "the board contract keeps the retired mint-first rule: {TASK_BOARD_INSTRUCTIONS}",
+        );
     }
 
     struct SilentSink;
@@ -1111,6 +1123,28 @@ mod tests {
                 orchestrator.contains(&verb.to_owned()),
                 "an orchestrator misses {verb}: {orchestrator:?}",
             );
+            assert!(
+                !thread.contains(&verb.to_owned()),
+                "a thread is offered the orchestrator's {verb}: {thread:?}",
+            );
+        }
+    }
+
+    /// The answer door is offered to both kinds: the orchestrator records
+    /// any ask in its project and the holding thread records its own row's
+    /// answer, while the approve, raise and policy doors stay the
+    /// orchestrator's alone.
+    #[test]
+    fn tasks_answer_registers_for_both_kinds() {
+        let orchestrator = registered_names(SessionKind::Orchestrator);
+        let thread = registered_names(SessionKind::Thread);
+        for (kind, names) in [("orchestrator", &orchestrator), ("thread", &thread)] {
+            assert!(
+                names.contains(&"tasks__answer".to_owned()),
+                "a {kind} misses tasks__answer: {names:?}",
+            );
+        }
+        for verb in ["tasks__approve", "tasks__raise", "tasks__policy"] {
             assert!(
                 !thread.contains(&verb.to_owned()),
                 "a thread is offered the orchestrator's {verb}: {thread:?}",
