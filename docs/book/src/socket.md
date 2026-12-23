@@ -209,8 +209,9 @@ changes shape. From v63: the document hand-off ask carries a `reason` - the
 asking session's own words for what the reader should do, on
 `document_hand_off_pending` and each pending-ask read - and
 `documents__hand_off` requires it; `dictate_stream`'s `surface` also accepts
-`board` and `terminal`, the task board and the seat's terminal page; nothing
-else changes shape.
+`terminal`, the seat's terminal page (the full set - `composer`, `review`,
+`files`, `doc`, `share`, `board`, `terminal` - is in the `dictate_stream`
+section below); nothing else changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
