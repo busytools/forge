@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -859,6 +859,64 @@ describe('the raised terminal bar and deck', () => {
       bar?.getAttribute('aria-disabled'),
       'the key bar reads disabled again once the panel closed',
     ).toBe('true');
+  });
+
+  /**
+   * **Closing the panel during a take does not drop the keyboard to the
+   * page.** The take card has replaced the note field, so there is no field
+   * to return to; the take's cancel door or the deck root keeps focus.
+   */
+  it('keeps focus in the deck when Escape closes the dictation panel during a take', async () => {
+    const mic = testMic();
+    setPlatform(fakePlatform({ openMic: () => Promise.resolve(mic.source) }));
+    openParked(true);
+    const deckMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(deckMic, 'the deck drew its mic').not.toBeNull();
+    deckMic?.click();
+    await opened();
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'precondition: the take card replaced the field',
+    ).not.toBeNull();
+
+    const takeMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(takeMic, 'the mic is the stop while the take runs').not.toBeNull();
+    takeMic?.focus();
+    takeMic?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>(
+      '.tn .pop [aria-label="close dictation settings"]',
+    );
+    expect(close, 'the panel drew its close control').not.toBeNull();
+    close?.focus();
+    expect(document.activeElement, 'precondition: a panel control holds focus').toBe(close);
+    close?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await tick();
+
+    expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+    const active = document.activeElement;
+    expect(active, 'focus does not fall to the body').not.toBe(document.body);
+    const deck = document.querySelector<HTMLElement>('.tn .hf-ask');
+    const cancel = document.querySelector<HTMLButtonElement>(
+      '.tn .hf-ask [aria-label="abandon the take"]',
+    );
+    expect(cancel, 'the take card drew its cancel door').not.toBeNull();
+    expect(
+      active === cancel || active === deck,
+      'the take card keeps the keyboard in the deck',
+    ).toBe(true);
   });
 
   /**
