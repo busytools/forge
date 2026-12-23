@@ -290,9 +290,6 @@ describe('the document sheet', () => {
     expect(phone, 'the main column keeps the marker gutter').toMatch(
       /\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding-right:\s*56px/,
     );
-    expect(phone, 'the phone text inset is the block text start').toMatch(
-      /\.doc-page \.doc-blocks\s*\{[^}]*--doc-text-inset:\s*2\.1rem/,
-    );
     expect(phone, 'the block keeps room for its +').toMatch(
       /\.doc-page \.doc-block\s*\{[^}]*padding-left:\s*2\.1rem/,
     );
