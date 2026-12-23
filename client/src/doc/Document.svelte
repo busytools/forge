@@ -1505,9 +1505,10 @@
     edit.draftId = null;
     edit.draft = '';
     pressedEdit = false;
-    // The deck's settings panel and failed-take line stay with its box while
-    // it still draws; a composer, edit or bottom-box take's line goes with
-    // the document whose reset cancelled or forgot it.
+    // The deck's settings panel stays with its box while the ask stays parked
+    // (a refused seat read cannot prove it left); the deck's own feedback
+    // take's failed line stays with it, and a composer, edit or bottom-box
+    // take's line goes with the document whose reset cancelled or forgot it.
     if (!deckHere) {
       pressedFeedback = false;
       feedbackText = '';
