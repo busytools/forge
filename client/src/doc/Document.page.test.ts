@@ -2112,6 +2112,74 @@ describe('the hand-off answers', () => {
     }
   });
 
+  /** **A route hand-off change during a refused seat read does not forget the
+   *  still-parked ask's review.** The refusal publishes a null wire, so the
+   *  pending list is unreadable; the ask is unknown rather than gone, and the
+   *  fresh record re-delivers it with the review still on record so the deck's
+   *  Approve retry names it. */
+  it('keeps the filed review when the route handoff changes during a refused seat read', async () => {
+    const id = 'h-refuse-route';
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: id,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk(id);
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+    try {
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+      props.handoff = null;
+      flushSync();
+      expect(
+        filedReviewFor(id),
+        'a route change during a refused read forgot the still-parked ask',
+      ).not.toBeNull();
+
+      props.handoff = id;
+      pushAsk(id);
+      flushSync();
+      page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (page.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the deck answered',
+        ).toBe(true);
+      });
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the retry names the review filed before the refusal').toEqual({
+        key: SLOT,
+        id,
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+    } finally {
+      forgetFiledReview(id);
+    }
+  });
+
   /** **A remounted viewer names the review its first mount filed.** The map
    *  is the only memory of a filing whose answer was refused, so a fresh
    *  mount with no drafts answers with that review rather than a null id. */

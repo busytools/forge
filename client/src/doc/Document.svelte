@@ -1458,10 +1458,16 @@
   });
 
   /** Whether the seat's pending asks still hold the document hand-off `id`.
-   *  Read untracked so a pending-asks change never re-runs an ask-tracking
-   *  effect. */
+   *  A refused seat read sets the wire null, so the asks cannot be read and
+   *  the ask is treated as still pending rather than gone: a route or parked
+   *  change must never forget a review it cannot prove left. Read untracked so
+   *  a pending-asks change never re-runs an ask-tracking effect. */
   function docAskPending(id: string): boolean {
-    const asks = untrack(() => session.wire?.pending_asks ?? []);
+    const asks = untrack(() => {
+      if (session.wire === null || session.refused !== null) return null;
+      return session.wire.pending_asks;
+    });
+    if (asks === null) return true;
     for (const raw of asks) {
       const ask = askFrom(raw);
       if (ask?.kind === 'document_hand_off' && ask.request.id === id) return true;
