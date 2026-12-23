@@ -4123,7 +4123,11 @@ describe("the block's own take", () => {
     box.value = 'a note to file';
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
-    buttonByText('comment').click();
+    // Focus the button so the keyboard-in-composer check runs on the box's
+    // own control rather than the field it opened on.
+    const comment = buttonByText('comment');
+    comment.focus();
+    comment.click();
     flushSync();
 
     expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
@@ -6075,6 +6079,55 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
       'the margin marker remains for the target',
     ).not.toBeNull();
+  });
+
+  it('closes the HTML composer panel state when a comment is submitted', () => {
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target, 'the anchored paragraph rendered').toBeDefined();
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'precondition: panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'per workspace?';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
+    if (comment === null) throw new Error('the HTML composer drew no comment button');
+    comment.focus();
+    comment.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
   });
 
   it('lands dictation in the HTML composer opened from the + door', async () => {
