@@ -454,10 +454,10 @@ panel; a live take the open composer owns; the composer's own dictation
 settings panel; an open narrow sheet, which closes the composer at its top
 on the first Escape and the sheet on the next; a live take on the seat; the
 feedback box's settings panel; and any remaining composer - the wide floating
-one, or the narrow in-flow markdown and text box - whose Escape closes it;
-the HTML composer clears its mark and returns focus to its opener (the
-block's margin marker for a block or pill press, the marker itself for a
-marker press). A held Escape repeat is ignored.
+HTML composer, or the in-flow markdown and text box at either layout - whose
+Escape closes it; the HTML composer clears its mark and returns focus to its
+opener (the block's margin marker for a block or pill press, the marker itself
+for a marker press). A held Escape repeat is ignored.
 
 **At the wide layout the cards draw in the 340px margin track (the comments
 rail) only when comments exist; below 1100px they live in the bottom sheet.**
