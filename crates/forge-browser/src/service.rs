@@ -11660,6 +11660,7 @@ mod tests {
             })
             .await;
         *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        let mut recorded = profile.recorded.subscribe();
         let runner = Arc::clone(&service);
         let caller = seat.clone();
         let mut starting = tokio::spawn(async move { runner.record_start(&caller).await });
@@ -11668,11 +11669,22 @@ mod tests {
         // start's restore parks on it rather than running.
         let serial = profile.resize.lock().await;
         answer.send(()).expect("the host may answer");
+        // Wait until the host's answer lands on the recording watch, so the
+        // parked assertion cannot pass on an answer not yet published.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while recorded.borrow().is_none() {
+                if recorded.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the host's answer is published on the recording watch");
         for _ in 0..100 {
             tokio::task::yield_now().await;
         }
         assert!(
-            tokio::time::timeout(Duration::from_millis(1), &mut starting).await.is_err(),
+            tokio::time::timeout(Duration::from_millis(10), &mut starting).await.is_err(),
             "the failed start waits on the resize serial before restoring"
         );
         assert!(
