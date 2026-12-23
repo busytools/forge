@@ -6506,9 +6506,11 @@ describe("the block's own take", () => {
   });
 
   /** **An edit take lands in its edit draft even while the read is a
-   *  re-hand's gap.** The edit box belongs to a draft, not to the document
-   *  rows, so the words are not deferred to the landed read: the reopened box
-   *  still holds them after the record has moved past the notice. */
+   *  re-hand's gap.** The edit take's words belong to the edit draft
+   *  (`edit.draft`) rather than a row target, so they are not deferred to the
+   *  landed read: the reopened box still holds them after the record has
+   *  moved past the notice. The edit box itself draws under the row holding
+   *  the draft and unmounts with the rows. */
   it('lands an edit take into its draft during a re-hand reading gap', async () => {
     addDraft(docScope(PATH), {
       id: 'd-edit-gap',
