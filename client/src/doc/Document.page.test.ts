@@ -10163,6 +10163,78 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A take's landing branch follows the take's kind, not the read's.** An
+   *  HTML take whose same-path read flips to text has no HTML targets to
+   *  resolve against; it drops its binding instead of marking a text row with
+   *  a box or filing the words. */
+  it('drops an HTML take whose same-path read switched the document to text', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-raw')?.textContent,
+      'precondition: the document is now text',
+    ).toContain('first line');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no composer opens on the text document',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no text row is marked as target',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+  });
+
   it('clears an HTML composer state when a text document replaces the document', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
