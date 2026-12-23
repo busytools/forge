@@ -456,9 +456,10 @@ abs_target() {
 # Record the promoter's target path in the template and the files that
 # reference it. Build-script outputs, dep-info files and generated build trees
 # carry absolute paths; a seed rewrites the text references to its own target
-# and records binary references as their owning crate so its build script is
-# rerun. The metadata files stay in the template and are removed from a
-# seeded target.
+# and records binary references with their owning crate so an equal-length seed
+# can byte-replace them in place and a length mismatch can rerun those crates
+# from .forge-template-rerun. The metadata files stay in the template and are
+# removed from a seeded target.
 record_template_paths() {
   local tmp="$1" src="$2"
   python3 - "$tmp" "$src" <<'PY'
@@ -469,6 +470,7 @@ import sys
 root = sys.argv[1]
 old = sys.argv[2].encode()
 refs = []
+binrefs = []
 rerun = set()
 hash_re = re.compile(r"^(.*)-[0-9a-f]{16}$")
 
@@ -512,12 +514,16 @@ for dirpath, _dirnames, filenames in os.walk(root):
                 )
                 sys.exit(2)
             rerun.add(owner)
+            binrefs.append((owner, rel))
 
 with open(os.path.join(root, ".forge-template-src"), "wb") as f:
     f.write(old + b"\n")
 with open(os.path.join(root, ".forge-template-refs"), "wb") as f:
     for rel in sorted(refs):
         f.write(rel.encode() + b"\n")
+with open(os.path.join(root, ".forge-template-binrefs"), "wb") as f:
+    for crate, rel in sorted(binrefs):
+        f.write(crate.encode() + b"\t" + rel.encode() + b"\n")
 with open(os.path.join(root, ".forge-template-rerun"), "wb") as f:
     for crate in sorted(rerun):
         f.write(crate.encode() + b"\n")
@@ -526,25 +532,63 @@ PY
 
 # Rewrite the template's recorded path references in a freshly seeded target
 # to the seeded target's own path, verify none of the old path remains in the
-# listed files, and remove the template metadata from the seeded target.
+# listed files, and remove the template metadata from the seeded target. Text
+# references are always rewritten; binary references can only be byte-replaced
+# when the old and new paths have the same length, so a length mismatch leaves
+# them to the rerun fallback in seed.
 relocate_seeded() {
   local target="$1" tmpl="$2" new_src="${3:-}"
   if [ -z "$new_src" ]; then new_src=$(abs_target "$target"); fi
   python3 - "$target" "$tmpl" "$new_src" <<'PY'
 import os
+import stat
 import sys
 
 target = sys.argv[1]
 tmpl = sys.argv[2]
 new = sys.argv[3].encode()
-meta = (".forge-template-src", ".forge-template-refs", ".forge-template-rerun")
+meta = (
+    ".forge-template-src",
+    ".forge-template-refs",
+    ".forge-template-binrefs",
+    ".forge-template-rerun",
+)
 
 
 def read_lines(path):
-    if not os.path.isfile(path):
+    if os.path.islink(path) or not os.path.isfile(path):
         return []
     with open(path, "rb") as f:
         return [line for line in f.read().split(b"\n") if line]
+
+
+def rewrite(rel, old):
+    if rel.startswith(b"/") or b".." in rel.split(b"/"):
+        sys.stderr.write(
+            "check_cache: refusing unsafe template reference %r\n" % rel
+        )
+        sys.exit(2)
+    path = os.path.join(target.encode(), rel)
+    if os.path.islink(path) or not os.path.isfile(path):
+        sys.stderr.write(
+            "check_cache: template reference missing or symlinked: %r\n" % rel
+        )
+        sys.exit(2)
+    st = os.stat(path)
+    with open(path, "rb") as f:
+        data = f.read()
+    updated = data.replace(old, new)
+    if updated != data:
+        with open(path, "wb") as f:
+            f.write(updated)
+        os.chmod(path, stat.S_IMODE(st.st_mode))
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    with open(path, "rb") as f:
+        if old in f.read():
+            sys.stderr.write(
+                "check_cache: stale template path remains in %r\n" % rel
+            )
+            sys.exit(2)
 
 
 src_file = os.path.join(tmpl, ".forge-template-src")
@@ -563,31 +607,21 @@ if not old:
 
 if old != new:
     for rel in read_lines(os.path.join(tmpl, ".forge-template-refs")):
-        if rel.startswith(b"/") or b".." in rel.split(b"/"):
-            sys.stderr.write(
-                "check_cache: refusing unsafe template reference %r\n" % rel
-            )
-            sys.exit(2)
-        path = os.path.join(target.encode(), rel)
-        if os.path.islink(path) or not os.path.isfile(path):
-            sys.stderr.write(
-                "check_cache: template reference missing or symlinked: %r\n" % rel
-            )
-            sys.exit(2)
-        st = os.stat(path)
-        with open(path, "rb") as f:
-            data = f.read()
-        updated = data.replace(old, new)
-        if updated != data:
-            with open(path, "wb") as f:
-                f.write(updated)
-            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-        with open(path, "rb") as f:
-            if old in f.read():
+        rewrite(rel, old)
+    binrefs = os.path.join(tmpl, ".forge-template-binrefs")
+    if (
+        len(old) == len(new)
+        and not os.path.islink(binrefs)
+        and os.path.isfile(binrefs)
+    ):
+        for line in read_lines(binrefs):
+            crate, sep, rel = line.partition(b"\t")
+            if not sep or not crate or not rel:
                 sys.stderr.write(
-                    "check_cache: stale template path remains in %r\n" % rel
+                    "check_cache: malformed template binary reference %r\n" % line
                 )
                 sys.exit(2)
+            rewrite(rel, old)
 
 for name in meta:
     path = os.path.join(target, name)
@@ -823,6 +857,7 @@ template_usable() {
 
 seed() {
   local target="${1:-}" ws k top root tmpl marker lock tlock parent stage
+  local old_src new_src old_len new_len drop_rerun
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
   ws=$(ws_of "${2:-}")
   top=$(repo_top) || return 0
@@ -867,12 +902,24 @@ seed() {
     lock_release "$tlock"; lock_release "$lock"
     return 0
   fi
-  if ! relocate_seeded "$stage" "$tmpl" "$(abs_target "$target")"; then
+  new_src=$(abs_target "$target")
+  old_src=$(cat "$tmpl/.forge-template-src" 2>/dev/null || true)
+  drop_rerun=0
+  if [ -n "$old_src" ] && [ "$old_src" != "$new_src" ]; then
+    old_len=$(printf '%s' "$old_src" | wc -c | tr -d ' ')
+    new_len=$(printf '%s' "$new_src" | wc -c | tr -d ' ')
+    if [ "$old_len" -ne "$new_len" ] ||
+       [ -L "$tmpl/.forge-template-binrefs" ] ||
+       [ ! -f "$tmpl/.forge-template-binrefs" ]; then
+      drop_rerun=1
+    fi
+  fi
+  if ! relocate_seeded "$stage" "$tmpl" "$new_src"; then
     find "$stage" -depth -delete 2>/dev/null || true
     lock_release "$tlock"; lock_release "$lock"
     return 0
   fi
-  if [ -f "$tmpl/.forge-template-rerun" ]; then
+  if [ "$drop_rerun" -eq 1 ] && [ -f "$tmpl/.forge-template-rerun" ]; then
     while IFS= read -r crate; do
       [ -n "$crate" ] || continue
       drop_crate_artifacts "$stage" "$crate"

@@ -790,6 +790,7 @@ class CheckCacheTest(unittest.TestCase):
         template_meta = {
             ".forge-template-src",
             ".forge-template-refs",
+            ".forge-template-binrefs",
             ".forge-template-rerun",
         }
         tmpl_names = {p.name for p in tmpl4.iterdir()} - template_meta
@@ -1134,6 +1135,8 @@ class CheckCacheTest(unittest.TestCase):
             f"out={a_target}/debug/build/textcrate\n"
         )
         (bin_out / "bin.dat").write_bytes(b"\0" + str(a_target).encode() + b"\0")
+        os.chmod(bin_out / "bin.dat", 0o600)
+        os.utime(bin_out / "bin.dat", (946684800, 946684800))
         old_fp_run = a_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef"
         old_fp_run.mkdir(parents=True)
         (old_fp_run / "run").write_text("stale\n")
@@ -1153,18 +1156,28 @@ class CheckCacheTest(unittest.TestCase):
         self.assertIn(
             "bincrate", (tmpl / ".forge-template-rerun").read_text().splitlines()
         )
+        self.assertIn(
+            "bincrate\tdebug/build/bincrate/1111111111111111/out/bin.dat",
+            (tmpl / ".forge-template-binrefs").read_text().splitlines(),
+        )
 
         shutil.rmtree(tree_a)
         shutil.rmtree(a_target)
         tree_b = self.clone_tree("tree-b")
         b_target = Path(self.target_dir(cwd=tree_b, cache=cache))
         self.assertNotEqual(b_target, a_target)
+        self.assertEqual(
+            len(str(b_target)),
+            len(str(a_target)),
+            "same-cache-root targets must have equal byte length",
+        )
         self.assert_ok(self.invoke("seed", cwd=tree_b, cache=cache), "seed tree B")
         self.assertTrue((b_target / ".forge-seed-key").is_file(), "tree B not seeded")
         self.assertTrue((tmpl / ".forge-template-src").is_file())
         for meta in (
             ".forge-template-src",
             ".forge-template-refs",
+            ".forge-template-binrefs",
             ".forge-template-rerun",
         ):
             self.assertFalse(
@@ -1179,13 +1192,38 @@ class CheckCacheTest(unittest.TestCase):
         info = b_target / text_rel
         self.assertTrue(info.is_file(), "text reference file missing")
         self.assertIn(str(b_target), info.read_text())
-        self.assertFalse(
-            (b_target / "debug" / "build" / "bincrate").exists(),
-            "rerun crate build dir kept",
+        bin_file = (
+            b_target
+            / "debug"
+            / "build"
+            / "bincrate"
+            / "1111111111111111"
+            / "out"
+            / "bin.dat"
         )
-        self.assertFalse(
-            (b_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run").exists(),
-            "old-layout fingerprint run kept",
+        self.assertTrue(bin_file.is_file(), "binary reference file missing")
+        self.assertEqual(
+            bin_file.read_bytes(),
+            b"\0" + str(b_target).encode() + b"\0",
+            "binary reference was not rewritten to the seeded target",
+        )
+        self.assertEqual(
+            stat.S_IMODE(bin_file.stat().st_mode),
+            0o600,
+            "binary reference mode changed",
+        )
+        self.assertEqual(
+            int(bin_file.stat().st_mtime),
+            946684800,
+            "binary reference mtime changed",
+        )
+        self.assertTrue(
+            (b_target / "debug" / "build" / "bincrate").is_dir(),
+            "equal-length seed dropped the rerun crate build dir",
+        )
+        self.assertTrue(
+            (b_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run").is_file(),
+            "equal-length seed dropped the rerun crate run fingerprint",
         )
         test = self.shell_run(tree_b, cache, "cargo", "test")
         self.assert_ok(test, "cargo test in seeded tree B")
@@ -2259,6 +2297,84 @@ class CheckCacheTest(unittest.TestCase):
             (seeded_target / "debug" / "build" / "payload" / "out.txt").is_file(),
             "seeded target missing promoted content",
         )
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_28_seed_unequal_target_uses_rerun_fallback(self) -> None:
+        cache = self.scratch / "cache-unequal"
+        tree_a = self.clone_tree("unequal-tree-a")
+        a_target = Path(self.target_dir(cwd=tree_a, cache=cache))
+        build = self.shell_run(tree_a, cache, "cargo", "build")
+        self.assert_ok(build, "build tree A")
+        text_out = (
+            a_target / "debug" / "build" / "textcrate" / "0000000000000000" / "out"
+        )
+        bin_out = (
+            a_target / "debug" / "build" / "bincrate" / "1111111111111111" / "out"
+        )
+        text_out.mkdir(parents=True)
+        bin_out.mkdir(parents=True)
+        (text_out / "info.txt").write_text(
+            f"out={a_target}/debug/build/textcrate\n"
+        )
+        (bin_out / "bin.dat").write_bytes(b"\0" + str(a_target).encode() + b"\0")
+        fp_run = a_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run"
+        fp_run.parent.mkdir(parents=True)
+        fp_run.write_text("stale\n")
+        key = self.key(cwd=tree_a, cache=cache)
+        self.assert_ok(
+            self.invoke("promote", cwd=tree_a, cache=cache), "promote tree A"
+        )
+        tmpl = cache / "t" / key
+        self.assertTrue(tmpl.is_dir(), "template missing after promote")
+
+        tree_b = self.clone_tree("unequal-tree-b")
+        long_target = self.scratch / "unequal-tree-b-target-with-a-longer-path"
+        self.assertNotEqual(
+            len(str(long_target)),
+            len(str(a_target)),
+            "test target lengths must differ for the fallback",
+        )
+        self.assert_ok(
+            self.invoke("seed", str(long_target), cwd=tree_b, cache=cache),
+            "seed tree B at a different-length target",
+        )
+        self.assertTrue(
+            (long_target / ".forge-seed-key").is_file(), "tree B not seeded"
+        )
+        info = (
+            long_target
+            / "debug"
+            / "build"
+            / "textcrate"
+            / "0000000000000000"
+            / "out"
+            / "info.txt"
+        )
+        self.assertTrue(info.is_file(), "text reference file missing")
+        self.assertIn(str(long_target), info.read_text())
+        self.assertFalse(
+            (long_target / "debug" / "build" / "bincrate").exists(),
+            "unequal-length seed kept the rerun crate build dir",
+        )
+        self.assertFalse(
+            (long_target / "debug" / ".fingerprint" / "bincrate-0123456789abcdef" / "run").exists(),
+            "unequal-length seed kept the rerun crate run fingerprint",
+        )
+        for meta in (
+            ".forge-template-src",
+            ".forge-template-refs",
+            ".forge-template-binrefs",
+            ".forge-template-rerun",
+        ):
+            self.assertFalse(
+                (long_target / meta).exists(), f"{meta} leaked into the seeded target"
+            )
+        old_b = str(a_target).encode()
+        for path in long_target.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(
+                    old_b, path.read_bytes(), f"stale tree A path in {path}"
+                )
 
 
 if __name__ == "__main__":
