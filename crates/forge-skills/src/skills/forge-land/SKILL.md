@@ -11,7 +11,7 @@ Board: the merge SHA and the close.
 
 ## Step 1
 
-Put the deferred findings to the user: "defer these, or fold them into the same PR now?"; a push-and-merge override decides alone.
+Mint the deferred-findings question on the row with `tasks__wait` first, and put it to the user: "defer these, or fold them into the same PR now?"; a needed-now question is asked directly at once with `AskUserQuestion` and its answer recorded with `tasks__answer`; a push-and-merge override decides alone.
 
 writes: the user's answer on the row.
 
