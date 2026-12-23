@@ -599,8 +599,10 @@ impl Tool for Update {
          complete a thread's task and a thread can put a row it holds into waiting - except \
          that a row whose claim is the project orchestrator's verification (`orchestrator_verified`) completes \
          only from the orchestrator's seat, or by the user's own approve, and only the orchestrator may \
-         restate that evidence block; a thread asks its orchestrator to complete the row, or to \
-         restate the claim with the artifact. A row \
+         restate that evidence block; a row waiting on a user ask keeps its owner: only the \
+         project orchestrator may change it, to take over a gone holder's row or an unowned \
+         row, and an update naming another owner on such a row is refused; a thread asks its \
+         orchestrator to complete the row, or to restate the claim with the artifact. A row \
          waiting on the user's own look cannot be completed here: the board's approve completes \
          it, and a cancel of a row waiting on the user is the withdraw door once the ask has \
          gone moot: it needs `detail`, the reason the ask is withdrawn, which lands on the row, \
@@ -691,7 +693,11 @@ impl Tool for Update {
                 },
                 "owner": {
                     "type": "string",
-                    "description": "The label of the session now holding the task.",
+                    "description": "The label of the session now holding the task. A row \
+                                    waiting on a user ask keeps its owner: only the project \
+                                    orchestrator may change it, to take over a gone holder's \
+                                    row or an unowned row, and an update naming another owner \
+                                    on such a row is refused.",
                 },
                 "parent": {
                     "type": "string",
@@ -4296,6 +4302,22 @@ mod tests {
                 "Can be set here by the orchestrator; a thread asks its orchestrator instead"
             ),
             "the verify property keeps the gate with the orchestrator: {verify}",
+        );
+        let owner_rule = "row waiting on a user ask keeps its owner: only the project \
+                          orchestrator may change it, to take over a gone holder's row or an \
+                          unowned row, and an update naming another owner on such a row is \
+                          refused";
+        assert!(
+            description.contains(owner_rule),
+            "the update description states the user-ask owner rule: {description}",
+        );
+        let owner = schema["properties"]["owner"]["description"]
+            .as_str()
+            .expect("the owner property carries a description")
+            .to_owned();
+        assert!(
+            owner.contains(owner_rule),
+            "the owner property states the user-ask owner rule: {owner}",
         );
         let due = schema["properties"]["due"]["description"]
             .as_str()
