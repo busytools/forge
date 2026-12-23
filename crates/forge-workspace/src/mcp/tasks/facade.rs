@@ -1275,10 +1275,10 @@ impl TasksFacade for ProdTasksFacade {
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
         }
-        // **The stated id resolves once, before the lock.** The row the
-        // caller named - a full id or a unique prefix - is the one the move
-        // lands on, so a prefix cannot resolve to one row here and another
-        // under the lock.
+        // **The stated id resolves once, here in the facade.** The row the
+        // caller named - a full id or a unique prefix - resolves to the one
+        // full id the answer moves on; resolution does not run again inside
+        // the move.
         let resolved = match ws.resolve_task_id(&cx.project_name, id) {
             Ok(resolved) => resolved,
             Err(IdError::NotFound) => {
@@ -4573,8 +4573,8 @@ mod prod_facade_tests {
 
     /// **A prefix id answers the row it resolves to.** The holder records
     /// the answer through a strict prefix of the row's id and the move lands
-    /// on that row. What this pins is prefix acceptance, not the
-    /// resolve-before-the-lock ordering: it holds either way.
+    /// on that row. What this pins is prefix acceptance; the
+    /// resolve-before-the-lock ordering is not pinned here.
     #[test]
     fn an_answer_by_prefix_id_lands_on_the_resolved_row() {
         let dir = tempfile::tempdir().expect("tempdir");
