@@ -1463,24 +1463,36 @@ async fn an_agent_resize_is_the_window_only_while_nobody_views_it() {
         .expect_err("a viewer owns the layout, so the tool is refused");
     assert!(refused.contains("browser window follows"), "{refused}");
     assert!(refused.contains("profile 'TestOrg/default'"), "{refused}");
-    assert_eq!(
-        page_layout(&service, &seat).await,
-        json!({
-            "innerWidth": 1440, "innerHeight": 1064,
-            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
-        }),
-        "the controlled page keeps the viewer's layout",
-    );
+    // **The refusal leaves the ring untouched, not just on the first read**:
+    // every sample over the next second must still be the viewer's layout,
+    // so a ring write that lands late from the refused call fails here.
+    let expected = json!({
+        "innerWidth": 1440, "innerHeight": 1064,
+        "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+    });
+    let settled = tokio::time::Instant::now() + Duration::from_secs(1);
+    loop {
+        let layout = page_layout(&service, &seat).await;
+        assert_eq!(
+            layout, expected,
+            "the controlled page keeps the viewer's layout after a refused resize",
+        );
+        if tokio::time::Instant::now() >= settled {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
-    // **The viewer's report after a refused call changes nothing.**
-    service.resize(&key, tab, 7, 2880, 2128, 2.0).await;
+    // **The viewer's next resize moves the page to its new surface**, a
+    // size distinct from the one before so this is not a same-size no-op.
+    service.resize(&key, tab, 7, 2800, 2000, 2.0).await;
     wait_for_layout(
         &service,
         &seat,
-        "the viewer's window stands",
+        "the viewer's next resize moves the page to its new surface",
         json!({
-            "innerWidth": 1440, "innerHeight": 1064,
-            "outerWidth": 1440, "outerHeight": 1064, "dpr": 2,
+            "innerWidth": 1400, "innerHeight": 1000,
+            "outerWidth": 1400, "outerHeight": 1000, "dpr": 2,
         }),
     )
     .await;
