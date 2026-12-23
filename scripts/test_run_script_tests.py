@@ -37,6 +37,7 @@ CLEARED_ENV = (
     "FAKE_LOG",
     "PCS_STUB_FAIL",
     "PCS_NPM_VERSION",
+    "PCS_BAD_RC_MODE",
 )
 
 
@@ -395,6 +396,43 @@ class RunScriptTestsTest(unittest.TestCase):
                 new_keys = keys - seen_keys
                 self.assertEqual(len(new_keys), 1, f"{label} wrote no new key")
                 seen_keys = keys
+
+    def test_13_invalid_suite_rc_is_a_failure(self) -> None:
+        shim_dir = self.scratch / "cat-bin"
+        shim_dir.mkdir()
+        cat = shim_dir / "cat"
+        cat.write_text(
+            "#!/usr/bin/env bash\n"
+            'case "${1:-}" in\n'
+            "  *.rc)\n"
+            '    case "${PCS_BAD_RC_MODE:-}" in\n'
+            "      empty) exit 0 ;;\n"
+            "      nonnumeric) printf 'bogus' ; exit 0 ;;\n"
+            "      unreadable) exit 1 ;;\n"
+            "    esac ;;\n"
+            "    ;;\n"
+            "esac\n"
+            "exec /bin/cat \"$@\"\n"
+        )
+        cat.chmod(0o755)
+        path = f"{shim_dir}:{os.environ.get('PATH', '')}"
+        for mode in ("empty", "nonnumeric", "unreadable"):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                result = self.run_suites(
+                    "fake_ok",
+                    extra={"PATH": path, "PCS_BAD_RC_MODE": mode},
+                )
+                self.assertNotEqual(
+                    result.returncode,
+                    0,
+                    f"{mode} rc counted as pass\n{result.stdout}{result.stderr}",
+                )
+                self.assertEqual(
+                    result.stdout.strip().splitlines()[-1],
+                    "[ERROR] script-tests: fake_ok failed",
+                )
+                self.assertEqual(self.markers(), [])
 
     def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
         result = self.run_suites(

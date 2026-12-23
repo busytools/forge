@@ -93,8 +93,16 @@ run_pool() {
     done
     names+=("$t")
     (
+      write_rc() {
+        printf '%s' "$1" > "$rc_dir/$i.rc.tmp" 2>/dev/null &&
+          mv -f "$rc_dir/$i.rc.tmp" "$rc_dir/$i.rc" 2>/dev/null && return 0
+        printf '1' > "$rc_dir/$i.rc" 2>/dev/null || true
+      }
+      trap 'write_rc 1' EXIT
       python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1
-      printf '%s' "$?" > "$rc_dir/$i.rc"
+      rc=$?
+      trap - EXIT
+      write_rc "$rc"
     ) &
     pids+=("$!")
     i=$((i + 1))
@@ -104,6 +112,7 @@ run_pool() {
   for t in "${names[@]}"; do
     cat "$rc_dir/$i.log"
     rc=$(cat "$rc_dir/$i.rc" 2>/dev/null || echo 1)
+    case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
     if [ "$rc" -ne 0 ] && [ -z "$failed" ]; then failed="$t"; failed_rc="$rc"; fi
     i=$((i + 1))
   done
