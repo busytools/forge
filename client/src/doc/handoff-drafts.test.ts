@@ -751,6 +751,11 @@ describe('the dock approve files the viewer drafts', () => {
     props.ask = ask;
     props.answered = false;
     flushSync();
+    expect(
+      document.querySelector('.dock .hc-live'),
+      'the old ask filing state went with the old ask',
+    ).toBeNull();
+    expect(approveAction(), 'the new ask Approve is drawn').toBeDefined();
 
     release();
     await vi.waitFor(() => {
