@@ -12108,6 +12108,32 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
+    /// **Remembered surfaces go with their tab and their host**: a closed
+    /// tab's entry leaves only its sibling, and a dead host clears the map.
+    #[tokio::test]
+    async fn remembered_surfaces_go_with_their_tab_and_host() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        {
+            let mut layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            layouts.entry(tab).or_default().insert(7, (1000, 700, 1.0));
+            layouts.entry(2).or_default().insert(9, (800, 600, 1.0));
+        }
+        profile.forget_tab(tab);
+        {
+            let layouts = profile.layouts.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(!layouts.contains_key(&tab), "a closed tab's remembered surfaces go with it");
+            assert!(layouts.contains_key(&2), "and a sibling tab keeps its own");
+        }
+        profile.host_gone();
+        assert!(
+            profile.layouts.lock().unwrap_or_else(PoisonError::into_inner).is_empty(),
+            "a dead host clears every remembered surface"
+        );
+    }
+
     /// **Two orgs share nothing**: their wire ids differ (what a frame is
     /// keyed by), their cache roots differ, and one profile's frame never
     /// reaches the other's stream.
