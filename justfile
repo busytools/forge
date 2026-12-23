@@ -7,6 +7,10 @@
 sccache := `command -v sccache || true`
 export RUSTC_WRAPPER := sccache
 
+# Default: show the available recipes.
+default:
+    @just --list
+
 # The local check cache. `scripts/check_cache.sh` seeds a worktree's cargo
 # target from a content-keyed template, reuses exact-input results and
 # reclaims what is dead; nothing in it runs in CI.
@@ -24,10 +28,6 @@ check-cache-status:
 
 check-cache-gc *args:
     @{{justfile_directory()}}/scripts/check_cache.sh gc {{args}}
-
-# Default: show the available recipes.
-default:
-    @just --list
 
 # Format check (no writes).
 fmt-check:
