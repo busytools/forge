@@ -701,11 +701,13 @@ fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
 }
 
 /// A user-decision wait or a `verify: user` gate is the orchestrator's to
-/// mint. A user wait on a thread's row is minted by the orchestrator; the
-/// holder is the row's owner, which records the answer to an ask whenever
-/// the user gives it and asks directly once a waiting period passes
-/// unanswered with a default that initiates the direct ask, or an
-/// acknowledgement the drive names as forgotten.
+/// mint, with the thread's four direct cases as the carve-out: those are
+/// asked directly in the thread's own chat, not minted. A user wait on a
+/// thread's row is minted by the orchestrator; the holder is the row's
+/// owner, which records the answer to an ask whenever the user gives it
+/// and asks directly once a waiting period passes unanswered with a default
+/// that initiates the direct ask, or an acknowledgement the drive names as
+/// forgotten.
 #[test]
 fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [

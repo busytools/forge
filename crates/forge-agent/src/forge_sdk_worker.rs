@@ -173,7 +173,7 @@ message your orchestrator the outcome with `agents__send_message`, while the \
 orchestrator records nothing for a row a thread holds - when a user ask on a row you \
 hold is needed now (your orchestrator minted it and told you to ask), is past its \
 waiting period with a default that initiates the direct ask, or the drive names its \
-acknowledgement as forgotten.Status lives on your row. Move it off in-progress \
+acknowledgement as forgotten. Status lives on your row. Move it off in-progress \
 in the same turn you hand over: completed with its evidence when the \
 deliverable is a report or a sweep, a `verify: user` row parking on the \
 look; a change with no look gate holds on the orchestrator with \
@@ -5921,10 +5921,12 @@ mod tests {
     }
 
     /// **The thread's direct channel to the user is the four direct cases,
-    /// plus a held needed-now, past-due, or forgotten-ack user ask.**
-    /// A thread asks the four cases directly in its own chat, not as board
-    /// rows, and routes every other ask through its orchestrator. Pinned
-    /// because a dropped clause turns the exception into a general licence.
+    /// plus a held user ask that is needed now (minted and told to ask),
+    /// past its waiting period with an initiating default, or named
+    /// forgotten by the drive.** A thread asks the four cases directly in
+    /// its own chat, not as board rows, and routes every other ask through
+    /// its orchestrator. Pinned because a dropped clause turns the
+    /// exception into a general licence.
     #[test]
     fn the_thread_block_keeps_the_direct_channel_rule() {
         assert!(
@@ -5957,8 +5959,12 @@ mod tests {
              pinned",
         );
         assert!(
-            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("Status lives on your row"),
-            "status stays on the row, not in a message to the user",
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("forgotten. Status lives on your row"),
+            "status stays on the row, with the sentence boundary kept intact",
+        );
+        assert!(
+            !FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("forgotten.Status"),
+            "the fused sentence boundary must not come back",
         );
     }
 
