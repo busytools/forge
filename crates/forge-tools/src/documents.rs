@@ -6,9 +6,11 @@
 //! **The tool answers at the reader's decision, like the browser hand-off.**
 //! The call parks on the ask and answers when the reader decides:
 //! **approve** or **feedback** releases it with the decision, the note and
-//! the review the finish filed; a review the reader leaves is filed under
-//! the document's own scope and named in the answer, so the agent reads it
-//! back like any review. **Not now** releases it with the reader's decline.
+//! the review the document's filing produced - the viewer's Approve or send
+//! feedback, or the dock card's Approve with unsent comments; a review the
+//! reader leaves is filed under the document's own scope and named in the
+//! answer, so the agent reads it back like any review. **Not now** releases
+//! it with the reader's decline.
 //! A bare open is not an answer: a reader who opens the document and
 //! decides nothing leaves the call parked. A session spawned without the
 //! `review` family still hands off, but its description and answer name the
@@ -340,9 +342,11 @@ impl HandOffTool {
         }
     }
 
-    /// The review a finish filed, named the way this session can act on it:
-    /// the id and scope plus the call that reads it back, or - for a
-    /// session spawned without the family - the orchestrator it hands the scope to.
+    /// The review the document's filing produced - the viewer's Approve or
+    /// send feedback, or the dock card's Approve with unsent comments - named
+    /// the way this session can act on it: the id and scope plus the call
+    /// that reads it back, or - for a session spawned without the family -
+    /// the orchestrator it hands the scope to.
     fn review_line(review_available: bool, resolved: &str, review_id: Option<&str>) -> String {
         let Some(review_id) = review_id else {
             return String::new();
