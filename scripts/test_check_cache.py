@@ -14,6 +14,7 @@ status run on every host.
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1275,6 +1276,100 @@ class CheckCacheTest(unittest.TestCase):
                     result.stdout.strip(), "", f"key printed output for a failing {tool}"
                 )
                 self.assertNotEqual(base_key, result.stdout.strip())
+
+    def test_16_lock_and_readonly_root(self) -> None:
+        cache = self.scratch / "lock-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        key = self.key(cache=cache)
+        tmpl = cache / "t" / key
+        tmpl.mkdir()
+        (tmpl / "payload.txt").write_text("template\n")
+
+        # A regular file at the lock path makes acquisition fail at once.
+        b = self.clone_tree("lock-b")
+        target_b = Path(self.target_dir(cwd=b, cache=cache))
+        parent_b = target_b.parent
+        parent_b.mkdir(parents=True)
+        lock_b = parent_b / ".lock"
+        lock_b.write_text("not a directory\n")
+        start = time.monotonic()
+        result = self.invoke("seed", cwd=b, cache=cache)
+        elapsed = time.monotonic() - start
+        self.assert_ok(result, "seed with file at lock path")
+        self.assertLess(elapsed, 3.0, "seed polled a non-directory lock path")
+        self.assertTrue(lock_b.is_file(), "seed replaced the file at the lock path")
+        self.assertFalse(target_b.exists(), "seed copied under a file lock path")
+        lock_b.unlink()
+
+        # A dead-owner lock is reclaimed promptly.
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        lock_b.mkdir()
+        (lock_b / "pid").write_text(f"{dead.pid}\n")
+        start = time.monotonic()
+        self.assert_ok(self.invoke("seed", cwd=b, cache=cache), "seed with dead lock")
+        self.assertLess(time.monotonic() - start, 5.0, "dead-owner lock not reclaimed")
+        self.assertFalse(lock_b.exists(), "stale dead-owner lock kept")
+        self.assertEqual((target_b / "payload.txt").read_text(), "template\n")
+        self.assertTrue((target_b / ".forge-seed-key").is_file(), "dead-lock seed missed")
+
+        # An old empty-pid lock is reclaimed.
+        c = self.clone_tree("lock-c")
+        target_c = Path(self.target_dir(cwd=c, cache=cache))
+        parent_c = target_c.parent
+        parent_c.mkdir(parents=True)
+        lock_c = parent_c / ".lock"
+        lock_c.mkdir()
+        old = time.time() - 30
+        os.utime(lock_c, (old, old))
+        start = time.monotonic()
+        self.assert_ok(self.invoke("seed", cwd=c, cache=cache), "seed stale empty lock")
+        self.assertLess(time.monotonic() - start, 5.0, "stale empty-pid lock not reclaimed")
+        self.assertFalse(lock_c.exists(), "stale empty-pid lock kept")
+        self.assertTrue((target_c / ".forge-seed-key").is_file(), "stale-lock seed missed")
+
+        # A fresh empty-pid lock is not reclaimed before the grace window.
+        d = self.clone_tree("lock-d")
+        target_d = Path(self.target_dir(cwd=d, cache=cache))
+        parent_d = target_d.parent
+        parent_d.mkdir(parents=True)
+        lock_d = parent_d / ".lock"
+        lock_d.mkdir()
+        proc = subprocess.Popen(
+            [str(SCRIPT), "seed"],
+            cwd=str(d),
+            env=self.make_env(cache),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                proc.wait(timeout=0.8)
+            self.assertTrue(lock_d.is_dir(), "fresh empty-pid lock reclaimed before grace")
+            self.assertFalse(target_d.exists(), "seeded despite a fresh empty-pid lock")
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            proc.communicate(timeout=5)
+
+        # shell-env emits nothing on a read-only root.
+        ro_cache = self.scratch / "ro-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=ro_cache), "ensure-root ro")
+        os.chmod(ro_cache, 0o500)
+        try:
+            ro = self.invoke("shell-env", cwd=b, cache=ro_cache)
+            self.assert_ok(ro, "shell-env read-only root")
+            self.assertEqual(
+                ro.stdout, "", "shell-env emitted exports on a read-only root"
+            )
+            ro_seed = self.invoke("seed", cwd=b, cache=ro_cache)
+            self.assert_ok(ro_seed, "seed read-only root")
+        finally:
+            os.chmod(ro_cache, 0o700)
 
 
 if __name__ == "__main__":
