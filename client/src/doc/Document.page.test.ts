@@ -10383,6 +10383,31 @@ describe('the HTML and SVG document viewer', () => {
       ),
       'no comment is filed with the dropped words',
     ).toBe(false);
+
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if the dropped take had left a box bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when the dropped take left no box bound',
+    ).toBe(false);
   });
 
   it('clears an HTML composer state when a text document replaces the document', () => {
