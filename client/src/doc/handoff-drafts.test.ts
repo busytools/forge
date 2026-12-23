@@ -996,10 +996,10 @@ describe('the document filing path', () => {
 
   it('answers a filing reply with no readable review id as filed without a nudge', async () => {
     const scope = docScope('/unit/bad-shape.md');
-    const { filed, sent } = await unitFiling(scope, { id: 7, number: 'x' });
+    const { filed, sent, remaining } = await unitFiling(scope, { id: 7, number: 'x' });
 
     expect(filed).toEqual({ ok: true, review: { reviewId: null, number: null } });
-    expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
+    expect(remaining, 'the drafts cleared').toEqual([]);
     expect(sent, 'the nudge was not sent').toHaveLength(1);
     expect(JSON.stringify(sent), 'no prompt_under was dispatched').not.toContain('prompt_under');
   });
@@ -1029,10 +1029,14 @@ describe('the document filing path', () => {
 
   it('still reports a filed review when the nudge throws', async () => {
     const scope = docScope('/unit/nudge.md');
-    const { filed, sent } = await unitFiling(scope, { id: 'r7', number: 3 }, { nudgeThrows: true });
+    const { filed, sent, remaining } = await unitFiling(
+      scope,
+      { id: 'r7', number: 3 },
+      { nudgeThrows: true },
+    );
 
     expect(filed).toEqual({ ok: true, review: { reviewId: 'r7', number: 3 } });
-    expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
+    expect(remaining, 'the drafts cleared').toEqual([]);
     expect(JSON.stringify(sent), 'the nudge was attempted').toContain('prompt_under');
   });
 });
