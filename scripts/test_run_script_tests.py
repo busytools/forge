@@ -12,6 +12,7 @@ can be proved by the log not growing.
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -433,6 +434,46 @@ class RunScriptTestsTest(unittest.TestCase):
                     "[ERROR] script-tests: fake_ok failed",
                 )
                 self.assertEqual(self.markers(), [])
+
+    def test_14_interrupt_cleans_up_suites_and_temp_state(self) -> None:
+        tmp = self.scratch / "interrupt-tmp"
+        tmp.mkdir()
+        proc = subprocess.Popen(
+            [str(self.root / "scripts" / "run_script_tests.sh"), "fake_slow"],
+            cwd=str(self.root),
+            env=self.env(
+                {"TMPDIR": str(tmp), "FORGE_SCRIPT_TEST_JOBS": "2"}
+            ),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        started = False
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if "fake_slow start" in self.log_lines():
+                started = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        if not started:
+            proc.kill()
+            out, err = proc.communicate()
+            self.fail(f"suite did not start: {out}{err}")
+
+        proc.send_signal(signal.SIGINT)
+        try:
+            out, err = proc.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+            self.fail(f"runner did not exit after SIGINT: {out}{err}")
+        self.assertNotEqual(proc.returncode, 0, out + err)
+        self.assertEqual(list(tmp.glob("script-tests.*")), [])
+        self.assertEqual(self.markers(), [])
+        time.sleep(2.3)
+        self.assertNotIn("fake_slow end", self.log_lines(), "suite child survived")
 
     def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
         result = self.run_suites(

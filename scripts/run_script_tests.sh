@@ -80,16 +80,42 @@ run_serial() {
   done
 }
 
+POOL_PIDS=()
+POOL_RC_DIR=""
+pool_cleanup() {
+  local p
+  if [ "${#POOL_PIDS[@]}" -gt 0 ]; then
+    for p in "${POOL_PIDS[@]}"; do
+      kill "$p" 2>/dev/null || true
+    done
+    for p in "${POOL_PIDS[@]}"; do
+      wait "$p" 2>/dev/null || true
+    done
+  fi
+  POOL_PIDS=()
+  if [ -n "${POOL_RC_DIR:-}" ]; then
+    find "$POOL_RC_DIR" -depth -delete 2>/dev/null ||
+      rm -rf "$POOL_RC_DIR" 2>/dev/null || true
+    POOL_RC_DIR=""
+  fi
+}
+
 run_pool() {
   local jobs="${FORGE_SCRIPT_TEST_JOBS:-4}" i=0 t rc_dir failed="" failed_rc=0 rc
+  local names=() old_int old_term
   case "$jobs" in ''|*[!0-9]*) jobs=4 ;; esac
   [ "$jobs" -ge 1 ] || jobs=4
   rc_dir=$(mktemp -d "${TMPDIR:-/tmp}/script-tests.XXXXXX") || return 1
-  local names=() pids=()
+  old_int=$(trap -p INT)
+  old_term=$(trap -p TERM)
+  POOL_PIDS=()
+  POOL_RC_DIR="$rc_dir"
+  trap 'pool_cleanup; exit 130' INT
+  trap 'pool_cleanup; exit 143' TERM
   for t in "$@"; do
-    while [ "${#pids[@]}" -ge "$jobs" ]; do
-      wait "${pids[0]}" 2>/dev/null || true
-      pids=("${pids[@]:1}")
+    while [ "${#POOL_PIDS[@]}" -ge "$jobs" ]; do
+      wait "${POOL_PIDS[0]}" 2>/dev/null || true
+      POOL_PIDS=("${POOL_PIDS[@]:1}")
     done
     names+=("$t")
     (
@@ -98,16 +124,22 @@ run_pool() {
           mv -f "$rc_dir/$i.rc.tmp" "$rc_dir/$i.rc" 2>/dev/null && return 0
         printf '1' > "$rc_dir/$i.rc" 2>/dev/null || true
       }
+      py=""
       trap 'write_rc 1' EXIT
-      python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1
+      trap '[ -n "$py" ] && kill "$py" 2>/dev/null; exit 130' INT
+      trap '[ -n "$py" ] && kill "$py" 2>/dev/null; exit 143' TERM
+      python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1 &
+      py=$!
+      wait "$py"
       rc=$?
       trap - EXIT
       write_rc "$rc"
     ) &
-    pids+=("$!")
+    POOL_PIDS+=("$!")
     i=$((i + 1))
   done
   wait
+  POOL_PIDS=()
   i=0
   for t in "${names[@]}"; do
     cat "$rc_dir/$i.log"
@@ -117,6 +149,9 @@ run_pool() {
     i=$((i + 1))
   done
   find "$rc_dir" -depth -delete 2>/dev/null || rm -rf "$rc_dir" 2>/dev/null
+  POOL_RC_DIR=""
+  if [ -n "$old_int" ]; then eval "$old_int"; else trap - INT; fi
+  if [ -n "$old_term" ]; then eval "$old_term"; else trap - TERM; fi
   if [ -n "$failed" ]; then
     echo "[ERROR] script-tests: $failed failed"
     return "$failed_rc"
