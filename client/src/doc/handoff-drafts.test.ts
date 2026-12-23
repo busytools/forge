@@ -61,7 +61,7 @@ import {
   scopeForHandoff,
 } from './comments';
 import type { DocDraft } from './comments';
-import { fileDocumentDrafts } from './filing';
+import { fileDocumentDrafts, type DocumentFiling } from './filing';
 import { fakeDoc, SLOT } from './testing';
 import Document from './Document.svelte';
 import Dock from '../composer/Dock.svelte';
@@ -944,42 +944,59 @@ describe('the document filing path', () => {
     return { id, line: 1, text: 'a note', context: ['line one'] };
   }
 
-  it.each([null, undefined])('answers a nullish filing reply as refused (%s)', async (reply) => {
-    const scope = docScope('/unit/nullish.md');
-    const one = draft('n1');
+  /** Seed one draft for a scope and run the shared filing path against a
+   *  connection that records every command and answers with `reply`; the
+   *  draft is cleared whichever way the filing went. `remaining` is what the
+   *  filing left in the scope before that cleanup. */
+  async function unitFiling(
+    scope: string,
+    reply: unknown,
+    options: { nudgeThrows?: boolean } = {},
+  ): Promise<{
+    filed: DocumentFiling;
+    sent: unknown[];
+    drafts: DocDraft[];
+    remaining: DocDraft[];
+  }> {
+    const one = draft('u1');
     const drafts = [one];
     addDraft(scope, one);
     const sent: unknown[] = [];
     const connection = {
       dispatch: (command: unknown): Promise<unknown> => {
         sent.push(command);
+        if (
+          options.nudgeThrows === true &&
+          command !== null &&
+          typeof command === 'object' &&
+          'prompt_under' in command
+        ) {
+          throw new Error('the socket is not open');
+        }
         return Promise.resolve(reply);
       },
     };
+    try {
+      const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+      return { filed, sent, drafts, remaining: draftsFor(scope) };
+    } finally {
+      clearDrafts(scope, [one.id]);
+    }
+  }
 
-    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+  it.each([null, undefined])('answers a nullish filing reply as refused (%s)', async (reply) => {
+    const scope = docScope('/unit/nullish.md');
+    const { filed, sent, drafts, remaining } = await unitFiling(scope, reply);
 
     expect(filed).toEqual({ ok: false, why: 'the review could not be filed' });
-    expect(draftsFor(scope), 'the drafts are not cleared').toEqual(drafts);
+    expect(remaining, 'the drafts are not cleared').toEqual(drafts);
     expect(JSON.stringify(sent), 'no nudge was sent').not.toContain('prompt_under');
     expect(sent, 'only the submit was sent').toHaveLength(1);
-    clearDrafts(scope, ['n1']);
   });
 
   it('answers a filing reply with no readable review id as filed without a nudge', async () => {
     const scope = docScope('/unit/bad-shape.md');
-    const one = draft('b1');
-    const drafts = [one];
-    addDraft(scope, one);
-    const sent: unknown[] = [];
-    const connection = {
-      dispatch: (command: unknown): Promise<unknown> => {
-        sent.push(command);
-        return Promise.resolve({ id: 7, number: 'x' });
-      },
-    };
-
-    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+    const { filed, sent } = await unitFiling(scope, { id: 7, number: 'x' });
 
     expect(filed).toEqual({ ok: true, review: { reviewId: null, number: null } });
     expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
@@ -1012,21 +1029,7 @@ describe('the document filing path', () => {
 
   it('still reports a filed review when the nudge throws', async () => {
     const scope = docScope('/unit/nudge.md');
-    const one = draft('u-n1');
-    const drafts = [one];
-    addDraft(scope, one);
-    const sent: unknown[] = [];
-    const connection = {
-      dispatch: (command: unknown): Promise<unknown> => {
-        sent.push(command);
-        if (command !== null && typeof command === 'object' && 'prompt_under' in command) {
-          throw new Error('the socket is not open');
-        }
-        return Promise.resolve({ id: 'r7', number: 3 });
-      },
-    };
-
-    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+    const { filed, sent } = await unitFiling(scope, { id: 'r7', number: 3 }, { nudgeThrows: true });
 
     expect(filed).toEqual({ ok: true, review: { reviewId: 'r7', number: 3 } });
     expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
