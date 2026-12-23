@@ -72,9 +72,9 @@ PDF opens read-only, with no comment affordance anywhere.
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context, in the flow at the block text start | the target's own source line                                                                                                 |
 | A comment on a section | for markdown and text, a press on the target (outside its `+`) opens the composer anchored at the target's first line, with the block's source lines captured as its context, capped at 12; the composer and its cards start at the block text start | the target's own source span                                                                                                 |
 | Threads               | every turn the thread carries - the reader's words and the agent's reply beside them - drawn under the target their placed line lives in, the card starting at the block text start on markdown and text. A written comment is upserted at once with the draft's id, and the review store echoes it back as a thread carrying that id; the viewer suppresses that echo row while the draft row stands in | each thread's anchor, the answer's `resolution` or the client's re-anchor, and the page's own drafts |
-| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's placement (the landing, the thread's `resolution`) or the client's content-score then positional re-anchor; for HTML/SVG the placed ordinal against the stored line |
-| An outdated thread    | for markdown and text, a thread is outdated only on a content tie or when its anchor is past the end with no content match: a tie in range draws at its captured line marked `outdated`, and one past the last line collects in the end section; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the client's placement after content-score and positional re-anchoring, or for HTML/SVG the client's failed placement |
-| Could not be placed   | for markdown and text, a thread whose captured line is past this version's last line and whose anchored line matches no row by content score (or a top tie past the last line); for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the client's re-anchor against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
+| A moved thread or draft | the thread at the line or target its anchor was re-found on, or the draft at the target its anchor was re-found on, with `moved from N` naming where it was written                                                                                        | the server's `placed` landing in range, else the client's content score on the anchored identity line then positional re-anchor; for HTML/SVG the placed ordinal against the stored line |
+| An outdated thread    | for markdown and text, a thread is outdated only on a content tie or when its anchor is past the end with no content match: a tie in range draws at its captured line marked `outdated`, and one past the last line collects in the end section; for HTML and SVG, an unplaced thread or draft is marked `outdated` in the end section with its quote and reason (a thread with its turns and resolve and delete, a draft with its edit and delete) | the client's placement after scoring the anchored identity line and positional re-anchoring, or for HTML/SVG the client's failed placement |
+| Could not be placed   | for markdown and text, a thread whose captured line is past this version's last line and whose anchored identity line matches no row by content score (or a top tie past the last line); for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the client's re-anchor against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
 | The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link with drafts waiting, the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs) stacked above the one `done` row naming the drafts it would file, with the mic at the far end of that row and the done button disabled while a take owns the box (as it does while sending) | the parked ask, the page's finish state and the drafts |
@@ -184,13 +184,17 @@ owns the blank lines up to the next target.
 Each rendered block carries one `+` button in the left margin at its first
 line: the block is the section target, and its `+` is the line target, drawn
 on hover or focus (and drawn always on a finger-driven surface). A press on
-the target anchors at its first line with the block's source lines captured
-as its context, capped at 12 - the blank lines it owns up to the next target
-are not in it; a press on the `+` anchors at that exact line with the line
-FIRST in its captured context, capped at 12 lines - the line and the ones
-after it. The first captured line - the anchored line - is what the thread is
-re-found by across a revision (below); the lines after it are the outdated
-quote and display context. The anchor
+the target anchors at the block's first line with the block's source lines
+captured as its context, capped at 12 - the blank lines it owns up to the
+next target are not in it; a press on the `+` anchors at the line pressed,
+with that line FIRST in its captured context, capped at 12 lines - the line
+and the ones after it. The anchored identity line is the first captured
+line, the line the server hashes and what the thread is re-found by across a
+revision (below), except that a markdown block opening with a code fence
+(three backticks or three tildes) or a table header is scored on its first
+content line - a fence's first non-blank code line, a table's first body
+row - so a delimiter cannot tie blocks. The lines after the anchored line
+are the outdated quote and display context and are never scored. The anchor
 also carries the line's own hash, the same FNV-1a a code anchor hashes its
 line with. The highlight is a neutral ground, never an accent bar, and the
 `+` is a plain mark in the margin rather than a chip. The composer and the
@@ -491,30 +495,37 @@ when its drawing overflows, so it never earns the door.
 **A markdown or text thread re-anchors across a revision by its anchored
 line's content score, then by block position.** The server places each
 markdown or text doc thread against the document it is read with, and a
-`placed` landing in range crosses on the read as the thread's `resolution`
-and draws first. When the server has no in-range placement, the viewer
-re-anchors the thread against the rendered rows itself. A row is one rendered
-block (a paragraph, heading, list item or quote paragraph) or one line of a
-plain-text document, with its source-line span (`row.line` to `row.end`).
-Each row is scored on the thread's anchored identity line only - the first
-captured line, the line the reader pressed and the line the server hashes -
-normalized (trimmed, whitespace collapsed, lowercased): `exact` is `1` when
-that line equals one of the row's source lines, and `dice` is the Dice score
-over the word tokens of that line against the row's source lines, taken raw.
-The
-captured lines after the first are the outdated quote and display context
-and are never scored against a row. A row qualifies at `exact >= 1` or
-`dice >= 0.5`, and the thread places at the row's first line when one row is
-the unique top by `(exact, dice)`, recording `moved from N` when that line
-differs from the recorded line; a content match may place a thread whose
-recorded line is past the last line when its block moved earlier. With no
-qualifying row, the row whose span contains the recorded line places the
-thread at the row's first line (not stale), naming `moved from N` when that
-line differs from the recorded line. A top tie in range stays `outdated` at the
-recorded line, and a top tie past the last line, or a recorded line past
-the last line with no content match, collects in the end section with the
-reason said in words - `line N is past this version's M lines` - never
-positionally and never dropped. A moved thread draws at its new line with
+`placed` server landing in range crosses on the read as the thread's
+`resolution` and places the thread; an outdated, out-of-range or absent
+landing falls to the viewer's re-anchor against the rendered rows itself. A
+row is one rendered block (a paragraph, heading, list item or quote
+paragraph) or one line of a plain-text document, with its source-line span
+(`row.line` to `row.end`). Each row is scored on the thread's anchored
+identity line only - the first captured line, the line the reader pressed
+and the line the server hashes, except that a markdown block opening with a
+code fence (three backticks or three tildes) or a table header is scored on
+its first content line: a fence's first non-blank code line, or a table's
+first body row, so a delimiter cannot tie blocks. The captured lines after
+the anchored line are the outdated quote and display context and are never
+scored against a row. The identity is normalized - trimmed, whitespace
+collapsed, lowercased: `exact` is `1` when the normalized identity equals
+one of the row's normalized source lines, and `dice` is the raw, unrounded
+Dice score over the word tokens of the identity against the row's source
+lines joined by a space, where a word token is a lowercased run of letters
+and numbers (`[\p{L}\p{N}]+`). A row qualifies at `exact >= 1` or
+`dice >= 0.5`. Two rows matching the anchored line exactly tie - ambiguous
+whether in range or past the end, and block length never picks; otherwise the
+unique top by `(exact, dice)` places at the row's first line (`row.line`),
+recording `moved from N` when that line differs from the recorded line. A
+content match may place a thread whose recorded line is past the last line
+when its block moved earlier. With no qualifying row, the row whose span
+contains the recorded line places the thread at the row's first line (not
+stale), naming `moved from N` when that line differs from the recorded line.
+A top tie - an exact tie or a tie by `(exact, dice)` - in range stays
+`outdated` at the recorded line, and a top tie past the last line, or a
+recorded line past the last line with no qualifying row, collects in the
+end section with the reason said in words - `line N is past this version's M
+lines` - never positionally and never dropped. A moved thread draws at its new line with
 `moved from N` and the reply intact; `outdated` is only for a content tie or
 an anchor past the end with no content match. A thread a landing or re-anchor
 moved is not drift: it still sits at a line, and the viewer leaves its store
@@ -672,18 +683,19 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   `collapse` sit.
 - **A moved thread**: drawn at its new line with `moved from N` beside its
   mark, the agent's reply still in the thread - a markdown or text thread
-  re-anchored by its anchored line's content score then block position after
-  an agent edit, or placed by the server's landing, and an HTML or SVG thread
-  placed by key then scored quote.
+  re-anchored by its anchored identity line's content score then block
+  position after an agent edit, or placed by the server's landing, and an
+  HTML or SVG thread placed by key then scored quote.
 - **An edited markdown or text thread**: a thread on a block the agent
-  revised re-anchors onto that block by its anchored line's content score, or
-  onto the row whose source span contains its recorded line (at the row's
-  first line), and draws with its reply and no `outdated` tag; the viewer
-  writes no `Outdated` status for it.
+  revised re-anchors onto that block by its anchored identity line's content
+  score, or onto the row whose source span contains its recorded line (at
+  the row's first line), and draws with its reply and no `outdated` tag; the
+  viewer writes no `Outdated` status for it.
 - **An outdated thread**: for markdown and text, only a thread whose
-  anchored-line content score ties in range, drawn at its captured line
-  marked `outdated` with its captured lines kept; one whose recorded line is
-  past the end and matches no row collects in the end section.
+  anchored identity line's content score ties in range (an exact tie or a
+  tie by `(exact, dice)`), drawn at its captured line marked `outdated` with
+  its captured lines kept; one whose recorded line is past the end and
+  matches no row collects in the end section.
 - **A thread with nowhere to draw**: for markdown and text, a thread whose
   recorded line is past the last line with no content match (or a top tie
   past the last line), and for HTML and SVG an unplaced thread or draft; its
@@ -834,7 +846,7 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   `submitCommand` and `statusCommand` from `review/write`, and `ThreadTurn`
   for every turn - one writer, one vocabulary, so a doc comment and a code
   comment are one kind of thing on the wire. The markdown and text placement
-  (`placeThreads`: content score then block position) lives in
+  (`placeThreads`: anchored-identity-line content score then block position) lives in
   `client/src/doc/comments.ts`.
 - The dictation pieces are the composer's own: the `Dictation` take, the
   `DictateControl` mic, the `TakeCard` bar, the `DictationPanel` and the

@@ -893,7 +893,7 @@
                 <div class="rv-who"><span class="rv-nm">you</span><span class="rv-at">R2</span><span class="rv-a">edit</span></div>
                 <div class="prose"><p>the address belongs in this paragraph</p></div>
                 <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">5m</span></div>
-                <div class="prose"><p>re-anchored onto the edited block by content score; still here, reply intact</p></div>
+                <div class="prose"><p>re-anchored onto the edited block by its anchored identity line's content score; still here, reply intact</p></div>
               </div>
               <section class="doc-stale">
                 <h2>cannot be placed in this version of the document</h2>
@@ -933,12 +933,16 @@
           inset: <b>0</b> wide, <b>2.1rem</b> on a phone, <b>3rem</b> on a phone coarse pointer). Only the composer
           and the open <b>.doc-note</b> cards take the inset; a collapsed resolved marker (<b>.rv-marker</b>) has no
           inset rule and starts at the content left at 760px and below. A thread on a block the agent edited
-          re-anchors to that block by the content score
-          of its anchored line - the first captured line, normalized, exact against the block's source lines then
-          Dice over its word tokens; the captured lines after it are display context never scored - falling back
-          to the block at its recorded line, and draws with its reply and no <b>outdated</b> tag; a content tie, or an
-          anchor past this version's last line with no content match, stays <b>outdated</b>, the past-the-end
-          thread collecting in the end section with its captured lines kept as its quote. The bar carries
+          re-anchors by its anchored identity line's content score - the first captured line, normalized
+          (trimmed, whitespace collapsed, lowercased), except that a markdown block opening with a code fence
+          or a table header is scored on its first content line (a fence's first non-blank code line, a table's
+          first body row), so a delimiter cannot tie blocks; exact is 1 when that normalized line equals one of
+          the block's normalized source lines, and dice is the unrounded Dice over the lowercased letter-and-number
+          word tokens against the block's source lines joined by a space; the captured lines after it are display
+          context never scored - falling back to the block at its recorded line, and draws with its reply and no
+          <b>outdated</b> tag; a content tie, or an anchor past this version's last line with no content match,
+          stays <b>outdated</b>, the past-the-end thread collecting in the end section with its captured lines kept
+          as its quote. The bar carries
           <b>document hand-off &middot; plan.md</b> from the route's hand-off id -
           <b>document &middot; plan.md</b> on a bare deep link - with the path as its subtitle. The deck's feedback box
           is two rows, its words become the round's summary and the answer's note, and <b>send feedback</b> is always
