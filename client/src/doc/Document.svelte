@@ -592,8 +592,8 @@
   /** **The markdown/text composer's anchored line belongs to the revision it
    *  was opened on.** A content revision re-resolves its row by the captured
    *  line text, moves the box and any take binding onto the row that holds
-   *  it, and closes the box - cancelling an unsubmitted take - when no row
-   *  resolves. Every write is guarded so the effect converges. A read that
+   *  it, and closes the box - cancelling its own unsubmitted take - when no
+   *  row resolves. Every write is guarded so the effect converges. A read that
    *  is not a landed markdown or text document leaves the box and its take
    *  alone, so a reading gap or a refusal cannot close either; the effect
    *  re-resolves when the rows return. */
@@ -606,15 +606,19 @@
     const row = findTakeRow(at.line, composingLineText);
     if (row === null) {
       const live = dictate.take;
-      if (takeIn === at.row && (dictate.opening || (live !== null && !live.submitted))) {
-        landing.drop();
-        dictate.act('cancel');
+      if (takeIn === at.row) {
+        if (dictate.opening || (live !== null && !live.submitted)) {
+          landing.drop();
+          dictate.act('cancel');
+        }
+        forgetTake();
       }
-      forgetTake();
       composing = null;
       composingLineText = null;
       commentText = '';
-      dictate.panel = false;
+      // Only the composer's own settings panel went with the box; an edit box's
+      // panel is still its box's.
+      if (!pressedEdit && !pressedFeedback) dictate.panel = false;
       return;
     }
     const nextText = lines[row.line - 1]?.text ?? null;

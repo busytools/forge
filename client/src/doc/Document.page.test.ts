@@ -5882,6 +5882,122 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A vanished composer closes only its own box's take.** A submitted take
+   *  bound to another row keeps its binding while the open composer's row is
+   *  removed, and its words land and reopen on the row it was spoken into. */
+  it('lands a submitted take on its own row when another row the composer sat on vanishes', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    blockTarget('line three').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the row that will vanish',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the vanished row closed its box').toBeNull();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the submitted words are in the reopened box').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 3, context: ['line two'] });
+  });
+
+  /** **A vanished markdown composer's row leaves another box's take and panel
+   *  alone.** The deck's live feedback take stays on its card with its
+   *  settings panel open, is not cancelled, and its words reach its box. */
+  it('keeps a live feedback take and its panel when an unrelated markdown composer row vanishes', async () => {
+    const page = drawTakeDoc('# hi\nline two\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    deckMic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+    page.sent.length = 0;
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the markdown composer closed with its row',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask .tc'), "the deck's take card survives").not.toBeNull();
+    expect(document.querySelector('.hf-ask .pop'), "the deck's panel stays open").not.toBeNull();
+    expect(page.sent, 'the feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
