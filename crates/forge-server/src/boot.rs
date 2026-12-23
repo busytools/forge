@@ -908,11 +908,13 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // holding seat puts the question to the user directly with `AskUserQuestion`
     // and records the answer on the row - the orchestrator when it holds the
     // row, or after taking a row whose holding thread is gone or an unowned
-    // row, and the holding thread on its own row. Looks are excluded: a parked
-    // look stays exempt past its due, never runs a default, and is never asked
-    // directly, and a live thread holding an unparked look or an unparked
-    // orchestrator answer wait is nudged to message its orchestrator once that
-    // orchestrator's session is running. A live thread holding a user ask whose
+    // row, and the holding thread on its own row. Looks never join the
+    // past-period initiation: a parked look stays exempt past its due and
+    // never runs a default, while an unparked look's default still fires its
+    // text but is never treated as past-period; a live thread holding an
+    // unparked look or an unparked orchestrator answer wait is nudged to
+    // message its orchestrator once that orchestrator's session is running. A
+    // live thread holding a user ask whose
     // direct ask is initiated, or whose acknowledgement the drive names as
     // forgotten, is nudged to ask the user directly and record the answer
     // itself. A sleeping session is never woken. At most once per claim per 30
