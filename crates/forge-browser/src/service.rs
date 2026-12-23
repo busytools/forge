@@ -12021,6 +12021,40 @@ mod tests {
             (1000, 700, 1.0),
             "and the second tab's surface stands"
         );
+        // An unheld tab's owner leaving does not move a window another tab's
+        // controller holds.
+        profile
+            .viewers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(other)
+            .or_default()
+            .insert(10);
+        service.resize(&profile.key, other, 10, 850, 650, 1.0).await;
+        service.resize(&profile.key, tab, 7, 1300, 900, 1.0).await;
+        assert_eq!(
+            ring.requested(),
+            (1300, 900, 1_000, 5),
+            "the controlled tab's surface is the window"
+        );
+        service.release_control(&profile.key, other, 9).await;
+        assert_eq!(
+            ring.requested(),
+            (1300, 900, 1_000, 5),
+            "releasing the other tab while this tab keeps a controller moves nothing"
+        );
+        service.resize(&profile.key, other, 10, 850, 650, 1.0).await;
+        service.detach(9).await;
+        assert_eq!(
+            ring.requested(),
+            (1300, 900, 1_000, 5),
+            "the unheld tab's departing owner does not move the controlled window"
+        );
+        assert_eq!(
+            *profile.surface.lock().unwrap_or_else(PoisonError::into_inner),
+            (1300, 900, 1.0),
+            "and the controlled tab's surface stands"
+        );
         crate::osr::Ring::unlink(&ring_name);
     }
 
