@@ -1835,6 +1835,24 @@ describe('the SVG highlight band', () => {
       expect(svg.firstElementChild).toBe(text);
     }
   });
+
+  it('draws no band and clears the old one when the root matrix has no inverse', () => {
+    const { root, svg } = svgFixture();
+    const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+    svg.appendChild(text);
+    stubCtm(svg, { a: 4, b: 0, c: 0, d: 4, e: 0, f: 0 });
+    stubCtm(text, SCALE_2);
+    stubBox(text, BAND_BOX);
+    markSvgBand(root, text);
+    expect(root.querySelector('[data-forge-band]'), 'precondition: a band drew').not.toBeNull();
+
+    stubCtm(svg, { a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 });
+    markSvgBand(root, text);
+    expect(root.querySelector('[data-forge-band]'), 'a singular root draws no band').toBeNull();
+    expect(svg.firstElementChild).toBe(text);
+    expect(() => markSvgBand(root, null), 'clearing stays safe').not.toThrow();
+    expect(root.querySelector('[data-forge-band]')).toBeNull();
+  });
 });
 
 function targetsOf(source: string): HtmlTarget[] {
