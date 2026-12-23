@@ -450,7 +450,7 @@
             <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
             <span class="hf-title">document hand-off &middot; plan.html</span>
             <span class="hf-sub">specs/plan.html</span>
-            <span class="hf-acts"><button class="hf-btn sm">2 comments</button></span>
+            <span class="hf-acts"><button class="hf-btn sm" aria-pressed="true">2 comments</button></span>
           </div>
           <div class="doc-canvas">
             <article class="doc-body doc-html-body">
@@ -479,7 +479,10 @@
             </article>
           </div>
           <div class="doc-html-panel" role="dialog" aria-modal="true" aria-label="document comments" tabindex="-1">
-            <button class="doc-cancel-btn doc-html-panel-close" type="button">close</button>
+            <div class="doc-sheet-head">
+              <span class="doc-sheet-count">2 comments</span>
+              <button class="doc-cancel-btn doc-html-panel-close" type="button">close</button>
+            </div>
             <div class="doc-html-compose">
               <div class="doc-compose">
                 <textarea rows="3" placeholder="comment on this part..." aria-label="comment on Comments at the anchor &middot; p">comment on this part...</textarea>
@@ -499,10 +502,10 @@
               <div class="rv-who"><span class="rv-nm">implementer</span><span class="rv-at">2m</span></div>
               <div class="prose"><p>Yes: key first, then the scored quote, with moved from N.</p></div>
             </div>
-            <div class="doc-note doc-draft doc-html-card" role="group" tabindex="0" aria-label="Show Overview &middot; p on the page">
+            <div class="doc-note doc-draft doc-html-card is-active" role="group" tabindex="0" aria-label="Show Comments at the anchor &middot; p on the page">
               <span class="doc-who">you</span>
-              <span class="doc-where">Overview &middot; p</span>
-              <div class="prose"><p>Keep the state word on the terminal bar.</p></div>
+              <span class="doc-where">Comments at the anchor &middot; p</span>
+              <div class="prose"><p>Keep the composer anchored to this paragraph when a revision moves it.</p></div>
               <span class="doc-cc">drafted</span>
               <div class="rv-acts"><span class="rv-a">edit</span><span class="rv-a">delete</span></div>
             </div>
@@ -523,15 +526,18 @@
         </div>
       </div>
       <p class="tnote">at 430 the cards and the composer live in the bottom comments sheet: a block or marker
-        press opens the composer at the top of the sheet, and <b>N comments</b> (here drawn as <b>2 comments</b>)
-        opens and closes the sheet list; nothing is inserted into the document and no block moves. The sheet holds
-        every card in document order (a thread before a draft at the same target), pushes onto history so hardware
-        Back closes it, and Escape closes the composer first and the sheet next; <b>Approve</b>, <b>send feedback</b>
-        and <b>Not now</b> keep their 44px targets under <b>pointer: coarse</b>.</p>
+        press opens the sheet filtered to that target's cards with the composer at its top, while <b>N comments</b>
+        (here drawn as <b>2 comments</b> and pressed while the sheet is open) opens and closes the sheet listing
+        every card in document order (a thread before a draft at the same target). The sheet head names its own
+        list's count on the left (<b>2 comments</b> here) and carries <b>close</b> on the right; the composer
+        follows the head, then the cards. Opening the composer inserts nothing into the document and moves no
+        block. The sheet pushes onto history so hardware Back closes it, and Escape closes the composer first and
+        the sheet next; <b>Approve</b>, <b>send feedback</b> and <b>Not now</b> keep their 44px targets under
+        <b>pointer: coarse</b>.</p>
 
       <h2>2. The bottom comments sheet at narrow</h2>
       <div class="tile">
-        <div class="tcap"><b>the bar count opens the comments sheet</b> - close, Escape and hardware Back close it</div>
+        <div class="tcap"><b>the bar count opens the comments sheet listing every card</b> - its head names the count; close, Escape and hardware Back close it</div>
         <div class="phone">
           <div class="doc-shell doc-page short">
             <div class="hf-bar">
@@ -539,10 +545,13 @@
               <span class="hf-kind" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z" /><line x1="6" y1="8" x2="10" y2="8" /><line x1="6" y1="10.5" x2="10" y2="10.5" /></svg></span>
               <span class="hf-title">document hand-off &middot; plan.html</span>
               <span class="hf-sub">specs/plan.html</span>
-              <span class="hf-acts"><button class="hf-btn sm">2 comments</button></span>
+              <span class="hf-acts"><button class="hf-btn sm" aria-pressed="true">2 comments</button></span>
             </div>
             <div class="doc-html-panel" role="dialog" aria-modal="true" aria-label="document comments" tabindex="-1">
-              <button class="doc-cancel-btn" type="button">close</button>
+              <div class="doc-sheet-head">
+                <span class="doc-sheet-count">2 comments</span>
+                <button class="doc-cancel-btn doc-html-panel-close" type="button">close</button>
+              </div>
               <div class="doc-note doc-html-card">
                 <div class="doc-notehead">
                   <span class="doc-movedfrom">moved from 1</span>
@@ -561,11 +570,13 @@
             </div>
           </div>
         </div>
-        <div class="tnote">the sheet is the fixed bottom panel, capped at 70dvh and scrolling itself, listing every
-          card in document order (a thread before a draft at the same target) with the resolved marker collapsed and
-          drafts carrying their drafted chip; a block or marker press puts the composer at its top. <b>close</b>,
-          Escape and hardware Back all close it and return focus to the control that opened it, Escape closing the
-          composer first when one sits at the top; the sheet is pushed onto history so Back closes it.</div>
+        <div class="tnote">the sheet is the fixed bottom panel, capped at 70dvh and scrolling itself; opened from the
+          bar's count it lists every card in document order (a thread before a draft at the same target), with the
+          sheet head's count on the left and <b>close</b> on the right, the resolved marker collapsed and drafts
+          carrying their drafted chip; a block or marker press instead opens the sheet filtered to that target's
+          cards with the composer at its top. Escape and hardware Back all close it and return focus to the control
+          that opened it, Escape closing the composer first when one sits at the top; the sheet is pushed onto
+          history so Back closes it.</div>
       </div>
 
       <h2>3. The full-window shell at wide, with a designed specimen</h2>

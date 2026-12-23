@@ -66,7 +66,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
 | The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows, the document flow never moves (no spacer is inserted and no block changes position), and once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
 | The margin track | at the container's wide layout (at least 1100px), the 340px comments rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
-| The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card, and a block or marker press opens the composer at the top of that sheet; the sheet holds both the comments and the composer, `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the control that opened it; a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
+| The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card in document order (a thread before a draft at the same target), while a block or marker press opens the sheet filtered to that target's cards with the composer at its top; the sheet's head row names its own list's count (`N comment` / `N comments`) on the left and `close` on the right, then the composer when one is open, then the cards. `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the control that opened it; a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
 | A sideways door | a `table` or `pre` that outgrows its column gets a `scroll` button named `Scroll <label> sideways`; a press scrolls that block alone and the canvas stays vertical | the measured `scrollWidth` against `clientWidth` of a `table` or `pre` |
 | A comment on a line   | for markdown and text, the target's `+` is the target: hover or focus draws it, and a press opens the composer anchored at that line, the line first in its captured context, in the flow at the block text start | the target's own source line                                                                                                 |
@@ -730,13 +730,16 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **The bottom comments sheet at a narrow layout**: when the body's container
   is below 1100px - the `.doc-body` `@container` query, not the window - the
   bar's `N comments` control opens and closes a fixed bottom sheet listing
-  every card, and a block or marker press opens the composer at the top of
-  that sheet without reflowing the document; the sheet holds both the
-  comments and the composer. `close`, Escape - closing the composer first,
-  then the sheet - and hardware Back close it and return focus to the
-  opener; a card press (or Enter or Space on it) closes the sheet, opens any
-  closed details hiding the target, and marks and scrolls it; hovering a
-  card never scrolls.
+  every card in document order (a thread before a draft at the same target),
+  while a block or marker press opens the sheet filtered to that target's
+  cards with the composer at its top, without reflowing the document; the
+  sheet's head row names its own list's count (`N comment` / `N comments`)
+  on the left and `close` on the right, then the composer when one is open,
+  then the cards. `close`, Escape - closing the composer first, then the
+  sheet - and hardware Back close it and return focus to the opener; a card
+  press (or Enter or Space on it) closes the sheet, opens any closed details
+  hiding the target, and marks and scrolls it; hovering a card never
+  scrolls.
 - **A moved HTML or SVG thread**: drawn in the rail or the bottom sheet
   with `moved from N` when its key or quote placed at a different ordinal,
   its turns intact and its margin marker at the new target.
