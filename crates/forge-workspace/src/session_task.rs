@@ -2681,7 +2681,11 @@ impl SessionTask {
             );
             return;
         }
-        let uuid = forge_sdk::request_id::next_forged_prompt_id();
+        // The brief is a handoff procedure prompt, so it mints under the
+        // procedure prefix like the judgment prompt; every `forge_nudge_`
+        // check still matches it, and the judgment is recognised by its exact
+        // `judgment_uuid`.
+        let uuid = forge_sdk::request_id::next_handoff_prompt_id();
         // The brief's own first line names the pair that handed over; kept
         // before the text moves into the dispatch.
         let first = pending.text.lines().next().unwrap_or_default().to_owned();
@@ -12752,11 +12756,15 @@ mod tests {
         workspace.set_pending_brief(&slot, brief());
         task.deliver_pending_brief(&slot, "new-id");
         let dispatched = workspace.drain_test_dispatch_buffer();
-        let Some(Command::PromptUnder { text, source, .. }) = dispatched.first() else {
+        let Some(Command::PromptUnder { text, source, uuid, .. }) = dispatched.first() else {
             panic!("the brief was never delivered: {dispatched:?}");
         };
         assert!(text.starts_with("HANDOFF - "), "the successor is given the brief itself");
         assert_eq!(*source, PromptSource::Forge, "as forge's own first turn");
+        assert!(
+            uuid.starts_with("forge_nudge_handoff_"),
+            "the brief mints as the handoff procedure's own prompt: {uuid}",
+        );
     }
 
     /// A thread's mission lives in its conversation, so `/new` has to
