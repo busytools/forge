@@ -4724,6 +4724,176 @@ mod prod_facade_tests {
         );
     }
 
+    /// **The orchestrator takes a thread's ask row and records the answer.**
+    /// After the takeover the former thread is refused the answer door, and
+    /// the orchestrator answers the row it now holds.
+    #[test]
+    fn the_orchestrator_takes_a_threads_ask_row_and_records_the_answer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, facade, orchestrator, thread) = fixture();
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
+        ws.attach_store_for_test(db);
+        let row = facade
+            .create_task(&orchestrator, draft("the thread's ask", Some("reviewer"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                &[],
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the orchestrator mints the ask on the thread's row");
+        let takeover = facade
+            .update_task(
+                &orchestrator,
+                &asked.id,
+                TaskPatch {
+                    owner: Some("orchestrator".to_owned()),
+                    version: Some(asked.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the orchestrator takes the row over");
+        let refused = facade
+            .answer_task(&thread, &asked.id, Some("this"), None, None, None, None, takeover.version)
+            .expect_err("the former thread no longer holds the row");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a thread records the answer only to an ask on a row it holds; report the \
+                 answer to the row's holder or your orchestrator"
+                    .to_owned()
+            ),
+            "the refusal names the holder rule",
+        );
+        let answered = facade
+            .answer_task(
+                &orchestrator,
+                &asked.id,
+                Some("this"),
+                None,
+                None,
+                Some("go with this"),
+                None,
+                takeover.version,
+            )
+            .expect("the orchestrator records the answer on the row it took");
+        assert_eq!(answered.status, TaskStatus::InProgress, "the row resumes in progress");
+        assert!(
+            answered
+                .request
+                .as_ref()
+                .and_then(|request| request.answer.as_ref())
+                .is_some_and(|answer| answer.value == AnswerValue::Choice("this".to_owned())),
+            "the orchestrator's answer is the row's record: {:?}",
+            answered.request,
+        );
+    }
+
+    /// **The orchestrator records a live thread's ask without taking it.**
+    /// The capability covers any ask in its project; the workflow puts the
+    /// live thread's ask in the thread's hands, but the orchestrator's door
+    /// still accepts an answer it relays.
+    #[test]
+    fn the_orchestrator_records_a_live_threads_ask_without_taking_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, facade, orchestrator, thread) = fixture();
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
+        ws.attach_store_for_test(db);
+        let row = facade
+            .create_task(&orchestrator, draft("the thread's ask", Some("reviewer"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                &[],
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the orchestrator mints the ask on the thread's row");
+        let answered = facade
+            .answer_task(
+                &orchestrator,
+                &asked.id,
+                Some("this"),
+                None,
+                None,
+                None,
+                None,
+                asked.version,
+            )
+            .expect("the orchestrator records the ask in its project");
+        assert_eq!(answered.status, TaskStatus::InProgress, "the row resumes in progress");
+        assert_eq!(answered.owner, Some(thread), "the row stays the thread's");
+    }
+
+    /// **The orchestrator waits a thread's row on the user only.** The
+    /// user-wait exception covers `kind: user`; a dependency or resource
+    /// wait on a thread's row stays the holder's own, refused by name.
+    #[test]
+    fn the_orchestrator_waits_a_threads_row_on_the_user_only() {
+        let (ws, facade, orchestrator, _thread) = fixture();
+        let blocker =
+            facade.create_task(&orchestrator, draft("the blocker", None, None)).expect("create");
+        let row = facade
+            .create_task(&orchestrator, draft("the thread's row", Some("other-thread"), None))
+            .expect("create");
+        let before = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        let dependency = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Dependency,
+                None,
+                None,
+                &[blocker.id.clone()],
+                None,
+                row.version,
+            )
+            .expect_err("the orchestrator may not put a dependency wait on a thread's row");
+        assert_eq!(
+            dependency,
+            TasksError::Refused(MoveError::NotOwner.to_string()),
+            "the dependency wait is refused by owner",
+        );
+        let resource = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::Resource,
+                Some("the CI box".to_owned()),
+                None,
+                &[],
+                None,
+                row.version,
+            )
+            .expect_err("the orchestrator may not put a resource wait on a thread's row");
+        assert_eq!(
+            resource,
+            TasksError::Refused(MoveError::NotOwner.to_string()),
+            "the resource wait is refused by owner",
+        );
+        let after = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(after, before, "both refusals moved nothing");
+    }
+
     /// **A thread's teaching answer writes the project policy note.** The
     /// holding thread's teaching answer settles its class the same way the
     /// orchestrator's record does: the row resumes and the note is stored.

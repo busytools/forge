@@ -3039,6 +3039,202 @@ mod tests {
         assert!(text.contains("message your orchestrator the outcome"), "{text}");
     }
 
+    /// **A snoozed orchestrator-held ask past its due is named in the waiting
+    /// set.** The snooze quiets attention, not the waiting-period fact: past
+    /// its due the ask is named with its default.
+    #[test]
+    fn a_snoozed_orchestrator_ask_past_its_due_is_named_in_the_waiting_set() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            Some(deadline(500, DefaultIfIgnored::Escalate)),
+            None,
+            Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+        );
+        row.waiting_on.as_mut().expect("a wait").due.as_mut().expect("a due").ran_at =
+            Some(epoch(0));
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains("\"subject t-1\" (ask, default: escalate)"),
+            "the waiting set names the snoozed ask past its due: {text}",
+        );
+    }
+
+    /// **A parked ask at exactly its due is driven.** The boundary counts as
+    /// past the waiting period: the default runs and the waiting set names
+    /// the ask; a second earlier the park still exempts it.
+    #[test]
+    fn a_parked_ask_at_exactly_its_due_is_driven() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            Some(deadline(500, DefaultIfIgnored::Escalate)),
+            None,
+            None,
+        );
+        row.waiting_on.as_mut().expect("a wait").parked = true;
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 499), 0, "before its due the park is exempt");
+        assert_eq!(
+            pass(&ws, &deliver, 500),
+            2,
+            "at exactly its due the parked ask runs its default and is named: {:?}",
+            deliver.seen.lock(),
+        );
+        let seen = deliver.seen.lock();
+        assert!(
+            seen.iter().any(|(slot, text)| *slot == orchestrator()
+                && text.contains("default is escalate")),
+            "{seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(slot, text)| *slot == orchestrator()
+                && text.contains("waiting on the user")
+                && text.contains("\"subject t-1\" (ask, default: escalate)")),
+            "{seen:?}",
+        );
+    }
+
+    /// **A live thread holding a forgotten-acknowledgement ask is nudged
+    /// directly.** With no due passed, the forgotten acknowledgement alone
+    /// sends the holding thread the direct-ask instruction.
+    #[test]
+    fn a_live_thread_holding_a_forgotten_acknowledgement_is_nudged_directly() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: Some(epoch(0)),
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 2, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert!(
+            seen.iter().any(|(slot, text)| *slot == thread
+                && text.contains("the drive names an acknowledgement as forgotten")
+                && text.contains("Put the question to the user directly with `AskUserQuestion`")),
+            "the holding thread is nudged directly: {seen:?}",
+        );
+    }
+
+    /// **A forgotten acknowledgement is quiet while the snooze holds and
+    /// nudges its thread once the snooze lapses.** The ask carries no due;
+    /// the snooze alone keeps it quiet, and its lapse lets the drive name
+    /// the acknowledgement and the thread ask directly.
+    #[test]
+    fn a_snoozed_forgotten_acknowledgement_is_quiet_until_the_snooze_lapses() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: Some(epoch(0)),
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(20_000)), since: epoch(0) }),
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(
+            pass(&ws, &deliver, 4 * 3_600 + 1),
+            0,
+            "the snooze keeps the forgotten ack quiet: {:?}",
+            deliver.seen.lock(),
+        );
+        assert_eq!(
+            pass(&ws, &deliver, 20_001),
+            2,
+            "after the lapse the drive names the ack and nudges the thread: {:?}",
+            deliver.seen.lock(),
+        );
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen.iter().filter(|(slot, _)| *slot == thread).count(),
+            1,
+            "the holding thread is nudged once: {seen:?}",
+        );
+    }
+
+    /// **An acknowledgement at exactly the forgotten boundary is named once.**
+    /// One second short stays quiet; at `FORGOTTEN_ACK_SECS` the drive names
+    /// the forgotten acknowledgement and delivers the direct-ask text.
+    #[test]
+    fn an_acknowledgement_at_exactly_the_forgotten_boundary_is_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            None,
+            Some(epoch(0)),
+            None,
+        ));
+        let deliver = Recording::default();
+
+        assert_eq!(
+            pass(&ws, &deliver, FORGOTTEN_ACK_SECS - 1),
+            0,
+            "one second short of the boundary is quiet",
+        );
+        assert_eq!(
+            pass(&ws, &deliver, FORGOTTEN_ACK_SECS),
+            1,
+            "at the boundary the acknowledgement is named forgotten",
+        );
+        assert!(
+            deliver.seen.lock()[0].1.contains("the drive names the acknowledgement as forgotten"),
+            "{}",
+            deliver.seen.lock()[0].1,
+        );
+    }
+
     /// **A live thread holding a hand-over wait is not nudged.** Custody of
     /// the cut is the orchestrator's, so the holder has nothing to reach out
     /// about; the orchestrator is mid-turn, so this pass's only possible
