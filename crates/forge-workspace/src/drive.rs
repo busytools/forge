@@ -47,7 +47,9 @@
 //! report line alone, and an `expire` default ends the row canceled; a
 //! hand-over wait is held only to its cut's merge or close. A wait on the
 //! user is a claim like any other: the drive names it so the orchestrator
-//! re-raises it at its next sweep or says why it stays, and once the ask is
+//! re-raises it at its next sweep or says why it stays (a stale park is
+//! cleared instead - moved off waiting, or withdrawn only when the ask is
+//! moot - never attested or re-raised), and once the ask is
 //! past its waiting period with a default that initiates the direct ask, or
 //! the drive names its acknowledgement as forgotten, the holding seat asks the
 //! user directly, except a policy-settled ask unless its due default initiated
@@ -77,14 +79,17 @@
 //! its own row with `tasks__answer`, and message its orchestrator the outcome
 //! with `agents__send_message`; an `expire` default ends the row canceled
 //! instead. An orchestrator-held ask is asked and recorded by the
-//! orchestrator. A look gets only the look reach-out, and a stale park the
-//! stale park reach-out: a parked look stays exempt past its due and never
-//! runs a default; an unparked look's due default still runs
-//! (`escalate`/`reask` send the orchestrator a message and spend or re-arm the
-//! deadline; `expire` cancels the row) but the look never becomes a
-//! due-initiated direct ask and keeps its own approve/send-back path; a
-//! snoozed look is not named in the drive's nudge and no thread is nudged for
-//! it while its snooze holds. The
+//! orchestrator. A thread-held look gets only the look reach-out, and a
+//! thread-held stale park only the stale park reach-out; each tells the holder
+//! to message its orchestrator, and the orchestrator clears a stale park with a
+//! move off waiting, or a withdraw only when the ask is moot - it never attests
+//! or re-raises one. For both a look and a stale park, a parked wait stays
+//! exempt past its due and never runs a default; an unparked wait's due default
+//! still runs (`escalate`/`reask` send the orchestrator a message and spend or
+//! re-arm the deadline; `expire` cancels the row) but never becomes a
+//! due-initiated direct ask, and a look keeps its own approve/send-back path; a
+//! snoozed look or stale park is not named in the drive's nudge and no thread
+//! is nudged for it while its snooze holds. The
 //! message-orchestrator reach-outs wait for a pooled orchestrator session:
 //! with none to receive them the turns are wasted, so that project's thread
 //! clocks keep until the orchestrator's next start, while a user-ask holder's
