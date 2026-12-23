@@ -3703,9 +3703,10 @@ describe("the block's own take", () => {
   });
 
   it('drops the deck panel and feedback state when the parked ask leaves', async () => {
-    const page = drawWithDictation();
+    const page = drawWithDictation('h-deck-leave');
     push(dictateSeat(DICTATE_IDLE));
-    noteFiledReview('h-1', { reviewId: 'r9', number: 4 });
+    noteFiledReview('h-deck-leave', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-deck-leave'), 'precondition: the review is on record').not.toBeNull();
 
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
@@ -3741,7 +3742,7 @@ describe("the block's own take", () => {
     ]);
     expect(document.querySelector('.doc-bottom .pop'), 'no panel in the deep-link slot').toBeNull();
     expect(document.querySelector('.doc-bottom .tc'), 'no take card survives').toBeNull();
-    expect(filedReviewFor('h-1'), 'the old ask filed-review entry is gone').toBeNull();
+    expect(filedReviewFor('h-deck-leave'), 'the old ask filed-review entry is gone').toBeNull();
 
     const before = page.sent.length;
     window.dispatchEvent(
@@ -3770,6 +3771,39 @@ describe("the block's own take", () => {
     window.dispatchEvent(press);
     flushSync();
     expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+  });
+
+  /** **A hand-off route that leaves forgets the review filed for it**, even
+   *  when no ask was parked, so the module record does not outlive the route. */
+  it('forgets the filed review when the route hand-off leaves with no parked ask', () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-route-leave',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    noteFiledReview('h-route-leave', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-route-leave'), 'precondition: the review is on record').not.toBeNull();
+
+    props.handoff = null;
+    flushSync();
+
+    expect(
+      filedReviewFor('h-route-leave'),
+      'the filed review for the left hand-off is forgotten',
+    ).toBeNull();
   });
 
   /** **A panel belongs to the box that opened it.** A feedback mic pressed

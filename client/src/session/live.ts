@@ -52,7 +52,15 @@ import {
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, IGNORED, isTakeUpdate, RECORD_BACKED, variantOf } from './apply';
+import {
+  applyTake,
+  applyUpdate,
+  forgetDroppedDocumentHandOffs,
+  IGNORED,
+  isTakeUpdate,
+  RECORD_BACKED,
+  variantOf,
+} from './apply';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -1376,6 +1384,9 @@ function createSeat(
         clearHeld();
       }
     }
+    // A whole record can drop a document hand-off with no resolution frame
+    // (a reconnect read, a refusal): forget the reviews filed for asks gone.
+    forgetDroppedDocumentHandOffs(seat.wire?.pending_asks ?? [], record?.pending_asks ?? []);
     seat.wire = record;
     seat.refused = refused;
     // A refusal has no record for a read to have produced, so it is no
@@ -2306,6 +2317,9 @@ function createSeat(
           report('a seat patch carried no field this client draws', message.data);
           return;
         }
+        // A patch that replaces the pending list can drop a document hand-off
+        // with no resolution frame; its filed review goes with it.
+        forgetDroppedDocumentHandOffs(seat.wire.pending_asks, patched.pending_asks);
         // **A patch carries no take, and this connection's own must survive
         // it**: the same rule a whole-record answer keeps (#1880). A landing
         // marks its seat on the server (`mark_patches`), which sends this

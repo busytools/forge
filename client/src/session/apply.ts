@@ -422,12 +422,13 @@ export const HANDLERS: Record<string, Apply> = {
     // - finished in whichever view, declined, or its asking session gone -
     // and its own id is what clears a parked one this view never answered.
     // The review filed for it is remembered page-wide, so it is forgotten
-    // here whether or not a viewer is mounted.
+    // here whether or not a viewer is mounted, and whether or not the ask is
+    // still in this record's pending list.
     const id = text(payload['id']);
     if (id === null) return held;
+    forgetFiledReview(id);
     const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `doc:${id}`);
     if (pending_asks.length === held.pending_asks.length) return held;
-    forgetFiledReview(id);
     return { ...held, pending_asks };
   },
 
@@ -585,6 +586,29 @@ export const RECORD_BACKED: ReadonlySet<string> = new Set([
   'turn_cancelled',
   'turn_error',
 ]);
+
+/**
+ * Forget the filed reviews of document hand-offs a whole record no longer
+ * lists. A read or patch replaces `pending_asks` without a resolution frame,
+ * so without this a dropped ask's entry would outlive the ask for the page.
+ */
+export function forgetDroppedDocumentHandOffs(
+  before: readonly unknown[],
+  after: readonly unknown[],
+): void {
+  const documentIds = (asks: readonly unknown[]): string[] => {
+    const ids: string[] = [];
+    for (const ask of asks) {
+      const key = askKey(ask);
+      if (key !== null && key.startsWith('doc:')) ids.push(key.slice('doc:'.length));
+    }
+    return ids;
+  };
+  const kept = new Set(documentIds(after));
+  for (const id of documentIds(before)) {
+    if (!kept.has(id)) forgetFiledReview(id);
+  }
+}
 
 /** Fold one update into the record. A variant it has nothing to do with leaves it alone. */
 export function applyUpdate(held: SessionRecord, update: SessionUpdate): SessionRecord {

@@ -1459,11 +1459,17 @@
 
   /** The route's hand-off id is the ask every press belongs to: another id
    *  (null included) moves the ask even before its call is parked, so an
-   *  answer continuation or beat still crossing for the old one drops. */
+   *  answer continuation or beat still crossing for the old one drops. A
+   *  left route also forgets the review filed under its hand-off id. */
+  let lastRouteHandoff: string | null = null;
   $effect(() => {
-    void handoff;
+    const id = handoff;
     askGeneration += 1;
     cancelBeat();
+    if (id === lastRouteHandoff) return;
+    const previous = lastRouteHandoff;
+    lastRouteHandoff = id;
+    if (previous !== null) forgetFiledReview(previous);
   });
 
   $effect(() => {
