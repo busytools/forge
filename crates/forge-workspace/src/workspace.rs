@@ -494,14 +494,17 @@ approval; ordinary delivery is ungated. The orchestrator prepares the merge and 
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
 kept when parked); while the period runs it is re-surfaced with `tasks__raise`, \
-and once the period passes (parked or not) the seat holding the row puts the \
-question to the user directly with `AskUserQuestion` and records the answer on \
-the row (`tasks__answer`) - you on a row you hold; a thread holding the row asks \
-directly, records the answer on the row itself with `tasks__answer`, and messages \
-you the outcome with `agents__send_message`, and you record nothing for a row a \
-thread holds; a row whose holding thread is gone, or an ask on an unowned row, \
-you take (`tasks__update` `owner: \"orchestrator\"`) before you ask and record \
-it; an ask you need answered now goes to the user directly.";
+and once the period passes (parked or not, snoozed or not) its default runs: \
+`escalate` and `reask` mean the seat holding the row puts the question to the \
+user directly with `AskUserQuestion` and records the answer on the row \
+(`tasks__answer`), and `expire` ends the row canceled; a forgotten acknowledgement \
+means the same direct ask once the ask is not parked (or is past its due) and no \
+snooze is active - you on a row you hold; a thread holding the row asks directly, \
+records the answer on the row itself with `tasks__answer`, and messages you the \
+outcome with `agents__send_message`, and you record nothing for a row a thread \
+holds; a row whose holding thread is gone, or an ask on an unowned row, you take \
+(`tasks__update` `owner: \"orchestrator\"`) before you ask and record it; an ask \
+you need answered now goes to the user directly.";
 
 /// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this

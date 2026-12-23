@@ -181,7 +181,7 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
          runs",
         "a re-surface is `tasks__raise` on the row, never a report line alone",
         "Give a user ask carrying no `due` one with `tasks__update`",
-        "the seat holding the row puts the question to the user directly with `AskUserQuestion`",
+        "The seat holding the row puts the question to the user directly with `AskUserQuestion`",
         "records the answer on the row itself with `tasks__answer`",
         "you record nothing for a row a thread holds",
         "A parked wait stays exempt only until its `due` passes, never past it",
@@ -231,18 +231,19 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
         "Threads also use it to advance their own row's waits by messaging the orchestrator.",
-        "For a user ask past its waiting period, a thread asks the user directly and records \
-         the answer with `tasks__answer`",
+        "For a user ask past its waiting period whose default initiates the direct ask, a \
+         thread asks the user directly and records the answer with `tasks__answer`",
         "## Thread caller",
         "acts only on rows it owns",
         "never attests a user look",
         "never closes an epic",
         "The orchestrator runs the full sweep",
         "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
-        "for a user ask past its waiting period (or with its acknowledgement forgotten) it \
-         puts the question to the user directly with `AskUserQuestion`, records the answer \
-         on the row itself with `tasks__answer`, and messages its orchestrator the outcome \
-         with `agents__send_message`",
+        "for a user ask past its waiting period whose default initiates the direct ask (or \
+         with a forgotten acknowledgement once the ask is not parked or is past its due and \
+         no snooze is active) it puts the question to the user directly with \
+         `AskUserQuestion`, records the answer on the row itself with `tasks__answer`, and \
+         messages its orchestrator the outcome with `agents__send_message`",
     ] {
         assert!(
             body.contains(clause),

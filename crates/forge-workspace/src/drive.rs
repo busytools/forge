@@ -28,18 +28,20 @@
 //! wait's waiting period runs, withdraw or park a wait, or mint a user wait
 //! with `tasks__wait` `kind: user` - and say why for any that stays. Every
 //! unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and
-//! every user ask past its waiting period (parked or not) or with a forgotten
-//! acknowledgement has its holding seat put the question to the user directly
-//! with `AskUserQuestion` and record the answer on the row (`tasks__answer`) -
-//! you when you hold the row; a thread holding it asks and records itself and
+//! every user ask past its waiting period (parked or not, snoozed or not)
+//! whose default is `escalate` or `reask`, or with a forgotten acknowledgement
+//! once the ask is not parked (or is past its due) and no snooze is active,
+//! has its holding seat put the question to the user directly with
+//! `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you
+//! when you hold the row; a thread holding it asks and records itself and
 //! messages you the outcome, and you record nothing for a row a thread holds -
 //! never merely annotated: a re-surface is `tasks__raise` on the row, never a
-//! report line alone; a hand-over wait is held only to its cut's merge or
-//! close. A wait on the user is a claim like any other: the drive names it so
-//! the orchestrator re-raises it at its next sweep or says why it stays, and
-//! once the ask is past its waiting period the holding seat asks the user
-//! directly. A parked ask stays exempt only until its `due` passes, never past
-//! it.
+//! report line alone, and an `expire` default ends the row canceled; a
+//! hand-over wait is held only to its cut's merge or close. A wait on the
+//! user is a claim like any other: the drive names it so the orchestrator
+//! re-raises it at its next sweep or says why it stays, and once the ask is
+//! past its waiting period the holding seat asks the user directly. A parked
+//! ask stays exempt only until its `due` passes, never past it.
 //!
 //! A live thread holding a wait on the orchestrator's answer, on the user's
 //! look or on a stale park is nudged directly, in a turn of its own, to message
@@ -580,15 +582,16 @@ impl Claims {
              with `tasks__raise` while its waiting period runs, withdraw or park it, or mint \
              a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
              any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
-             re-surfaced, and every user ask past its waiting period (parked or not) or with \
-             a forgotten acknowledgement has its holding seat put the question to the user \
-             directly with `AskUserQuestion` and record the answer on the row \
-             (`tasks__answer`) - you when you hold the row; a thread holding it asks and \
-             records itself and messages you the outcome, and you record nothing for a row a \
-             thread holds - never merely annotated: a re-surface is `tasks__raise` on the \
-             row, never a report line alone, and a user wait whose acknowledgement was \
-             forgotten is put to the user directly the same way; a hand-over wait is held \
-             only to its cut's merge or close. Run forge-board-sweep to work the board.",
+             re-surfaced, and every user ask past its waiting period (parked or not, snoozed \
+             or not) whose default is `escalate` or `reask`, or with a forgotten \
+             acknowledgement once the ask is not parked (or is past its due) and no snooze is \
+             active, has its holding seat put the question to the user directly with \
+             `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you when \
+             you hold the row; a thread holding it asks and records itself and messages you \
+             the outcome, and you record nothing for a row a thread holds - never merely \
+             annotated: a re-surface is `tasks__raise` on the row, never a report line alone, \
+             and an `expire` default ends the row canceled; a hand-over wait is held only to \
+             its cut's merge or close. Run forge-board-sweep to work the board.",
             facts.join("; ")
         )
     }
@@ -920,12 +923,13 @@ impl Workspace {
                         row.subject,
                     ),
                     ReachOutKind::UserAsk => format!(
-                        "task board: \"{}\" is past its waiting period or its acknowledgement \
-                         was forgotten. Put the question to the user directly with \
-                         `AskUserQuestion` now, record the answer on the row yourself with \
-                         `tasks__answer`, and message your orchestrator the outcome with \
-                         `agents__send_message` - a waiting state is never a resting state - \
-                         rather than sitting idle. Run forge-board-sweep to work the board.",
+                        "task board: \"{}\" is past its waiting period with a default that \
+                         initiates the direct ask, or its acknowledgement was forgotten. Put \
+                         the question to the user directly with `AskUserQuestion` now, record \
+                         the answer on the row yourself with `tasks__answer`, and message your \
+                         orchestrator the outcome with `agents__send_message` - a waiting \
+                         state is never a resting state - rather than sitting idle. Run \
+                         forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
@@ -953,13 +957,14 @@ impl Workspace {
                 let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
                 format!(
                     "task board: {} rows of yours are waiting ({}{more}). For a user ask past \
-                     its waiting period or with a forgotten acknowledgement, put the question \
-                     to the user directly with `AskUserQuestion` now, record the answer on the \
-                     row yourself with `tasks__answer`, and message your orchestrator the \
-                     outcome with `agents__send_message`; for any other wait message your \
-                     orchestrator with `agents__send_message` about them now - a waiting \
-                     state is never a resting state - rather than sitting idle. Run \
-                     forge-board-sweep to work the board.",
+                     its waiting period with a default that initiates the direct ask or with a \
+                     forgotten acknowledgement, put the question to the user directly with \
+                     `AskUserQuestion` now, record the answer on the row yourself with \
+                     `tasks__answer`, and message your orchestrator the outcome with \
+                     `agents__send_message`; for any other wait message your orchestrator with \
+                     `agents__send_message` about them now - a waiting state is never a \
+                     resting state - rather than sitting idle. Run forge-board-sweep to work \
+                     the board.",
                     rows.len(),
                     shown.join(", "),
                 )
@@ -1742,18 +1747,20 @@ mod tests {
         );
         assert!(
             text.contains(
-                "every user ask past its waiting period (parked or not) or with a forgotten \
-                 acknowledgement"
+                "every user ask past its waiting period (parked or not, snoozed or not) whose \
+                 default is `escalate` or `reask`, or with a forgotten acknowledgement once the \
+                 ask is not parked (or is past its due) and no snooze is active"
             ),
             "and the direct ask past the waiting period: {text}",
         );
         assert!(
             text.contains(
                 "Every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, \
-                 and every user ask past its waiting period (parked or not) or with a \
-                 forgotten acknowledgement has its holding seat put the question to the user \
-                 directly with `AskUserQuestion` and record the answer on the row \
-                 (`tasks__answer`)"
+                 and every user ask past its waiting period (parked or not, snoozed or not) \
+                 whose default is `escalate` or `reask`, or with a forgotten acknowledgement \
+                 once the ask is not parked (or is past its due) and no snooze is active, has \
+                 its holding seat put the question to the user directly with `AskUserQuestion` \
+                 and record the answer on the row (`tasks__answer`)"
             ),
             "the nudge states the standing obligation: {text}",
         );
@@ -1762,11 +1769,8 @@ mod tests {
             "the nudge names the re-surface door: {text}",
         );
         assert!(
-            text.contains(
-                "a user wait whose acknowledgement was forgotten is put to the user directly \
-                 the same way"
-            ),
-            "the nudge names the condition for the direct ask: {text}",
+            text.contains("an `expire` default ends the row canceled"),
+            "the nudge names the expire default's outcome: {text}",
         );
         assert!(
             text.contains("a hand-over wait is held only to its cut's merge or close"),

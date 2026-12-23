@@ -13211,7 +13211,7 @@ mod orchestrator_charter_tests {
     /// advice sits above that section, so the scan leaves it alone.
     #[test]
     fn the_charter_carries_the_board_sweep() {
-        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** Run forge-board-sweep for the sweep. The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and every user ask past its waiting period (parked or not) or with a forgotten acknowledgement has its holding seat put the question to the user directly and record the answer, never merely annotated; a hand-over wait is held only to its cut's merge or close. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
+        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** Run forge-board-sweep for the sweep. The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and every user ask past its waiting period (parked or not, snoozed or not) whose default is `escalate` or `reask`, or with a forgotten acknowledgement once the ask is not parked or is past its due and no snooze is active, has its holding seat put the question to the user directly and record the answer, never merely annotated; a hand-over wait is held only to its cut's merge or close. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
         const CLEANUP: &str = "First `cron__list` and delete any sweep cron an older version of \
              this charter had you create (`cron__delete`)";
         const REASON: &str =
@@ -13258,10 +13258,12 @@ mod orchestrator_charter_tests {
             ),
             (
                 "because every unparked, unsnoozed waiting row is answered, advanced or \
-                 re-surfaced, and every user ask past its waiting period (parked or not) or \
-                 with a forgotten acknowledgement has its holding seat put the question to the \
-                 user directly and record the answer, never merely annotated; a hand-over wait \
-                 is held only to its cut's merge or close",
+                 re-surfaced, and every user ask past its waiting period (parked or not, \
+                 snoozed or not) whose default is `escalate` or `reask`, or with a forgotten \
+                 acknowledgement once the ask is not parked or is past its due and no snooze \
+                 is active, has its holding seat put the question to the user directly and \
+                 record the answer, never merely annotated; a hand-over wait is held only to \
+                 its cut's merge or close",
                 "the demand on every waiting row",
             ),
             (
@@ -13295,9 +13297,12 @@ mod orchestrator_charter_tests {
                 "or re-raise a user wait (an ask or a look) with `tasks__raise`; give a user \
                  ask carrying no `due` one with `tasks__update` (for a parked ask, state \
                  `parked: false` with the new `due`/`default` and park it again); and once a \
-                 user ask's waiting period has passed (its `due` has run, parked or not) or an \
-                 acknowledgement was forgotten, the holding seat puts the question to the user \
-                 directly with `AskUserQuestion` and records the answer on the row",
+                 user ask's waiting period has passed (its `due` has run, parked or not, \
+                 snoozed or not) and the ask is still unanswered, its default runs: on \
+                 `escalate` or `reask`, or on a forgotten acknowledgement once the ask is not \
+                 parked (or is past its due) and no snooze is active, the holding seat puts \
+                 the question to the user directly with `AskUserQuestion` and records the \
+                 answer on the row, and `expire` ends the row canceled",
                 "the decision door",
             ),
             (

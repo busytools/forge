@@ -165,8 +165,10 @@ If you are a thread, route project-level questions through your \
 orchestrator and talk to the user directly for its own work in the \
 four direct cases - non-convergence, a look door, a fact only the user \
 has, and the brainstorm you own - and, beyond those, when a user ask \
-on a row you hold is past its waiting period or its acknowledgement was \
-forgotten: then you put the question to the user directly with \
+on a row you hold is past its waiting period with a default that initiates \
+the direct ask, or has a forgotten acknowledgement once the ask is not parked \
+(or is past its due) and no snooze is active: then you put the question to \
+the user directly with \
 `AskUserQuestion`, record the answer on the row yourself with \
 `tasks__answer`, and message your orchestrator the outcome with \
 `agents__send_message`; the orchestrator records nothing for a row a \
@@ -502,9 +504,12 @@ its waiting period: its `due` (24h escalate by default), which stays on \
 the wait when parked. While the waiting period runs, an unparked, \
 unsnoozed ask is re-surfaced with `tasks__raise` on the row, never a \
 report line alone; a snoozed ask is quiet, and its due keeps running. \
-Once the waiting period has passed (its `due` has run, parked or not) or \
-an acknowledgement was forgotten, the board initiates the direct ask: \
-the seat holding the row puts the question to the person directly with \
+Once the waiting period has passed (its `due` has run, parked or not, \
+snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
+and `reask` initiate the direct ask, and `expire` ends the row canceled; a \
+forgotten acknowledgement initiates the direct ask once the ask is not parked \
+(or is past its due) and no snooze is active. The seat holding the row puts \
+the question to the person directly with \
 `AskUserQuestion` (the row's question and options; a look takes approve \
 or send back on the board and `tasks__approve`, the orchestrator \
 attesting it) and records the answer on the row. The orchestrator asks \
@@ -520,8 +525,7 @@ with `agents__send_message`; the orchestrator records nothing for a row \
 a thread holds. A look stays the orchestrator's to attest: a thread \
 holding a look messages its orchestrator, which records the attestation \
 with `tasks__approve`. A parked wait stays exempt only until its `due` \
-passes, never past it; past it, the board initiates the direct ask like \
-any other. Only the orchestrator mints `tasks__wait` with `kind: user`; \
+passes, never past it; past it, its default runs like any other. Only the orchestrator mints `tasks__wait` with `kind: user`; \
 the orchestrator raises every ask on the person - a choice, a fact, a \
 disposition, a lesson, or a manual step only they can perform such as \
 running a release or a restart - as a board row waiting on the user when \
@@ -5358,12 +5362,14 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "Once the waiting period has passed (its `due` has run, parked or not) or an \
-                 acknowledgement was forgotten, the board initiates the direct ask: the seat \
-                 holding the row puts the question to the person directly with `AskUserQuestion` \
-                 (the row's question and options; a look takes approve or send back on the board \
-                 and `tasks__approve`, the orchestrator attesting it) and records the answer on \
-                 the row"
+                "Once the waiting period has passed (its `due` has run, parked or not, snoozed \
+                 or not) and the ask is still unanswered, its default runs: `escalate` and \
+                 `reask` initiate the direct ask, and `expire` ends the row canceled; a \
+                 forgotten acknowledgement initiates the direct ask once the ask is not parked \
+                 (or is past its due) and no snooze is active. The seat holding the row puts \
+                 the question to the person directly with `AskUserQuestion` (the row's question \
+                 and options; a look takes approve or send back on the board and `tasks__approve`, \
+                 the orchestrator attesting it) and records the answer on the row"
             ),
             "the deadline-forgotten direct ask and its recording are pinned",
         );
@@ -5878,8 +5884,9 @@ mod tests {
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "when a user ask on a row you hold is past its waiting period or its \
-                 acknowledgement was forgotten"
+                "when a user ask on a row you hold is past its waiting period with a default \
+                 that initiates the direct ask, or has a forgotten acknowledgement once the ask \
+                 is not parked (or is past its due) and no snooze is active"
             ),
             "the held user ask past its waiting period is pinned",
         );

@@ -1197,8 +1197,11 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
     }
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "Once a user wait's waiting period has passed (its `due` has run, parked or not) \
-             or an acknowledgement was forgotten, the direct ask is owed",
+            "Once a user wait's waiting period has passed (its `due` has run, parked or not, \
+             snoozed or not) and the ask is still unanswered, its default runs - `escalate` \
+             and `reask` make the direct ask owed, and `expire` ends the row canceled - and a \
+             forgotten acknowledgement makes the direct ask owed the same way once the ask is \
+             not parked (or is past its due) and no snooze is active",
         ),
         "the waiting-period exception to the direct-ask session cost is pinned",
     );
@@ -1869,7 +1872,8 @@ fn the_charter_carries_the_zero_waits_goal() {
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
              every open ask stays on its own board row; when a user wait's deadline default \
-             has run (escalate or reask), or an acknowledgement was forgotten, the seat \
+             has run (escalate or reask), or an acknowledgement was forgotten while the ask is \
+             not parked (or is past its due) and no snooze is active, the seat \
              holding the row puts the question to the user directly with `AskUserQuestion` \
              (the row's question and its options; a look takes approve or send back on the \
              board and `tasks__approve`); the holding seat records an ask's answer with \
@@ -1887,9 +1891,12 @@ fn the_charter_carries_the_zero_waits_goal() {
             "or re-raise a user wait (an ask or a look) with `tasks__raise`; give a user ask \
              carrying no `due` one with `tasks__update` (for a parked ask, state `parked: \
              false` with the new `due`/`default` and park it again); and once a user ask's \
-             waiting period has passed (its `due` has run, parked or not) or an \
-             acknowledgement was forgotten, the holding seat puts the question to the user \
-             directly with `AskUserQuestion` and records the answer on the row - you on a row \
+             waiting period has passed (its `due` has run, parked or not, snoozed or not) and \
+             the ask is still unanswered, its default runs: on `escalate` or `reask`, or on a \
+             forgotten acknowledgement once the ask is not parked (or is past its due) and no \
+             snooze is active, the holding seat puts the question to the user directly with \
+             `AskUserQuestion` and records the answer on the row, and `expire` ends the row \
+             canceled - you on a row \
              you hold, the holding thread on its own row with `tasks__answer` and the outcome \
              messaged to you with `agents__send_message`, while you record nothing for a row \
              a thread holds; a thread holding a look messages you and you record the \
@@ -1934,10 +1941,11 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and \
-             every user ask past its waiting period (parked or not) or with a forgotten \
-             acknowledgement has its holding seat put the question to the user directly and \
-             record the answer, never merely annotated; a hand-over wait is held only to its \
-             cut's merge or close",
+             every user ask past its waiting period (parked or not, snoozed or not) whose \
+             default is `escalate` or `reask`, or with a forgotten acknowledgement once the \
+             ask is not parked or is past its due and no snooze is active, has its holding \
+             seat put the question to the user directly and record the answer, never merely \
+             annotated; a hand-over wait is held only to its cut's merge or close",
             "the drive's demand in the sweep paragraph",
         ),
         (
