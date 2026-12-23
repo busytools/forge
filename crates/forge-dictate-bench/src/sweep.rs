@@ -1,6 +1,5 @@
-//! The weekly exploration sweep: the feed's candidates, the budget, the
-//! tested state, and the load smoke that stands between a download and a
-//! bench.
+//! The STT exploration sweep: the feed's candidates, the budget, the tested
+//! state, and the load smoke that stands between a download and a bench.
 //!
 //! **The feed is the compatibility index.** Every entry names a published
 //! Hugging Face repo and the quantisations transcribe.cpp can load, so a
@@ -38,11 +37,11 @@ pub fn bench_cache_dir(app_support: &Path) -> PathBuf {
 /// The tested-state file under the bench cache.
 pub const TESTED_FILE: &str = "tested.json";
 
-/// The weekly run's results file under the bench cache.
+/// The sweep's results file under the bench cache.
 pub const RESULTS_FILE: &str = "results.json";
 
-/// The live-model run's results file, kept apart from the weekly run's so a
-/// `dictate-sweep-live` never overwrites the weekly evidence.
+/// The live-model run's results file, kept apart from the sweep's so a
+/// `dictate-sweep-live` never overwrites the sweep's evidence.
 pub const LIVE_RESULTS_FILE: &str = "live-results.json";
 
 /// One `(variant, quant)` the sweep has a deterministic verdict for.
@@ -790,10 +789,9 @@ pub struct SweepReport {
     pub installed_not_in_use: Vec<String>,
 }
 
-/// The installed records no live role runs, by file. The removal itself is
-/// the app's own path (`install::remove_installed`, behind the models page's
-/// remove control), because a running server holds the store's exclusive
-/// lock; the sweep reports the list rather than reaching into it.
+/// The installed records no live role runs, by file. The sweep reports the
+/// list rather than reaching into the store, because a running server holds
+/// the store's exclusive lock.
 pub fn installed_not_in_use(installed: &[InstalledModel], in_use_files: &[String]) -> Vec<String> {
     installed
         .iter()
@@ -802,13 +800,13 @@ pub fn installed_not_in_use(installed: &[InstalledModel], in_use_files: &[String
         .collect()
 }
 
-/// Write the weekly run's report under `dir`, atomically.
+/// Write the sweep's report under `dir`, atomically.
 pub fn write_report(dir: &Path, report: &SweepReport) -> Result<(), String> {
     write_json(dir, RESULTS_FILE, report)
 }
 
-/// Write the live-model run's report under `dir`, apart from the weekly
-/// run's.
+/// Write the live-model run's report under `dir`, apart from the sweep's
+/// own.
 pub fn write_live_report(dir: &Path, report: &SweepReport) -> Result<(), String> {
     write_json(dir, LIVE_RESULTS_FILE, report)
 }
@@ -1114,7 +1112,7 @@ mod tests {
     }
 
     /// **A tested pair is the diff's whole guard.** Without the skip, the
-    /// same model would be downloaded and benched every week. In-use files,
+    /// same model would be downloaded and benched every sweep. In-use files,
     /// missing preferred quants, normalizer entries, non-transcribing
     /// entries and other languages are all skipped for the same reason.
     #[test]
@@ -1245,7 +1243,7 @@ mod tests {
         );
     }
 
-    /// **At most two candidates a run.** The plan's weekly budget is two
+    /// **At most two candidates a run.** The plan's budget is two
     /// downloads, so a third eligible entry waits for the next sweep.
     #[test]
     fn the_cap_takes_at_most_two() {

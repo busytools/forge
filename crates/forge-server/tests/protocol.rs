@@ -157,7 +157,8 @@ async fn the_protocol_client_walks_the_whole_protocol() {
 }
 
 /// The models page's read: a subscription answered with the page's whole
-/// view - the pinned models, the catalogue check and the feed's rows.
+/// view - the models in use and the speaking status, and nothing the
+/// lifecycle removal took off the wire.
 #[tokio::test]
 async fn the_models_subject_answers_the_pages_read() {
     let (url, _fleet) = a_server().await;
@@ -176,12 +177,18 @@ async fn the_models_subject_answers_the_pages_read() {
         "both pinned models cross with the read: {data}",
     );
     assert_eq!(
-        data["check"]["state"], "never",
-        "no check has run on this machine, and the client needs that as a value: {data}",
+        data["speaking"]["enabled"],
+        Value::Bool(false),
+        "the fixture fleet runs with [tts] off, and the reading still carries the speaking half: \
+         {data}",
     );
-    assert!(
-        data["rows"].as_array().is_some_and(Vec::is_empty),
-        "no fetched feed is no rows rather than a broken field: {data}",
+    let mut keys: Vec<&str> =
+        data.as_object().expect("an object").keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        ["enabled", "in_use", "models_dir", "speaking"],
+        "the read carries only the trimmed status fields: {data}",
     );
 }
 

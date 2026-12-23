@@ -230,8 +230,9 @@ pub fn takes(dir: &Path) -> Result<Vec<Clip>, Error> {
     Ok(clips)
 }
 
-/// The read-aloud set: the passage, and every recording of it this machine
-/// has kept - each scored against the passage as its truth.
+/// The read-aloud set: every recording of the passage this machine has
+/// kept, each scored against the passage as its truth. The passage text is
+/// read from the set's `passage.txt`.
 ///
 /// Empty when nothing is recorded, and empty rather than an error when the
 /// passage stands without a finished recording under it.
@@ -248,58 +249,6 @@ pub fn read_aloud(dir: &Path) -> Result<Vec<Clip>, Error> {
         .into_iter()
         .map(|clip| Clip { source: ClipSource::ReadAloud, truth: Some(truth.clone()), ..clip })
         .collect())
-}
-
-/// Write one recording into the read-aloud set: the passage read, the take
-/// the words were recorded in, and a manifest naming the wav's own sha256.
-///
-/// Every recording is KEPT: the set is a list, a later recording adds to it
-/// rather than replacing it, and the page drops one by name when its reader
-/// asks. The take's `meta.json` lands last, which is what makes it complete
-/// to [`read_aloud`] - an interrupted write reads as no recording rather
-/// than as a partial one. The outcome is the caller's to report, because the
-/// recording is a press somebody is watching.
-pub fn store_read_aloud(dir: &Path, samples: &[f32]) -> Result<(), Error> {
-    store_read_aloud_at(dir, samples, crate::diagnostics::take_stamp())
-}
-
-/// [`store_read_aloud`] for a caller that brings its own stamp, which is how
-/// two recordings in one millisecond are testable at all.
-fn store_read_aloud_at(dir: &Path, samples: &[f32], stamp: u128) -> Result<(), Error> {
-    std::fs::create_dir_all(dir).map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
-
-    // Two recordings in one millisecond are two takes, not one: the claim
-    // advances a millisecond per name already taken. See
-    // [`crate::diagnostics::claim_take_dir`] for why the claim is a
-    // `create_dir` and not a probe before one.
-    let (take, take_dir) = crate::diagnostics::claim_take_dir(dir, stamp)
-        .map_err(|source| Error::Io { path: dir.to_path_buf(), source })?;
-    let wav = take_dir.join("output.wav");
-    crate::diagnostics::write_wav(&wav, samples)
-        .map_err(|message| Error::Bench { message: format!("{}: {message}", wav.display()) })?;
-    // The digest is written here, once, rather than hashed again on every
-    // read: a recording's identity is worth a row, not a per-read cost.
-    let meta = serde_json::json!({
-        "duration_ms": u64::try_from(samples.len()).unwrap_or(u64::MAX) / 16,
-        "sha256": crate::diagnostics::sha256_file(&wav),
-    });
-    let bytes = serde_json::to_vec_pretty(&meta)
-        .map_err(|error| Error::Bench { message: format!("the set's meta: {error}") })?;
-    let meta_path = take_dir.join("meta.json");
-    std::fs::write(&meta_path, bytes).map_err(|source| Error::Io { path: meta_path, source })?;
-
-    let passage = dir.join("passage.txt");
-    std::fs::write(&passage, READ_ALOUD_PASSAGE)
-        .map_err(|source| Error::Io { path: passage, source })?;
-    let manifest = serde_json::json!({
-        "sha256": crate::diagnostics::sha256_file(&wav),
-        "take": take,
-    });
-    let bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| Error::Bench { message: format!("the set's manifest: {error}") })?;
-    let manifest_path = dir.join("manifest.json");
-    std::fs::write(&manifest_path, bytes)
-        .map_err(|source| Error::Io { path: manifest_path, source })
 }
 
 /// The identity two runs are comparable by: the clip count, the seconds of
@@ -337,17 +286,6 @@ const KNOWN_TERMS: [&str; 11] = [
     "granite",
     "whisper",
 ];
-
-/// The passage the read-aloud set is recorded from: the one document whose
-/// words are known, so a run over it can be scored rather than compared.
-/// Read aloud once, kept like a model artifact, and re-used for every
-/// future candidate.
-///
-/// It carries several of the known terms - the words a dictation model
-/// actually gets wrong - so the figure it yields moves for the reason it
-/// exists.
-pub const READ_ALOUD_PASSAGE: &str = "\
-I want the forge session to pick up where it left off, so open the rail and check which agents are still running. The Tauri client talks to the socket on port 8790, and the transcript is folded into turns before the page draws it. Push the Playwright suite after the redb migration lands, then run the gate once more against main. The MCP server hands the tool list to the session at startup, and the GGUF weights are checked by size before any load. If the gateway cannot bind, the accounts card says so and the spawn is refused.";
 
 /// The passage's own terms: every word in it the vocabulary knows, whole
 /// words only, deduplicated, in the passage's order.
@@ -728,64 +666,6 @@ mod tests {
         assert!(gold.clips.is_empty(), "no passage recorded, no read-aloud tier");
     }
 
-    /// **A recording joins the set, and a later one adds to it.** The take
-    /// carries the wav and its meta - what the reader needs to see it as
-    /// complete - and the manifest names the wav's own sha.
-    #[test]
-    fn recordings_join_the_set_and_a_later_one_adds_to_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let audio = vec![0.25_f32; 1_600];
-
-        store_read_aloud(dir.path(), &audio).expect("the set writes");
-        let clips = read_aloud(dir.path()).expect("the set reads");
-        assert_eq!(clips.len(), 1, "the first recording is the whole set");
-        assert_eq!(clips[0].source, ClipSource::ReadAloud);
-        assert_eq!(clips[0].truth.as_deref(), Some(READ_ALOUD_PASSAGE));
-        assert_eq!(clips[0].audio.len(), audio.len(), "the samples the recording carried");
-        let first = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .find(|name| name.starts_with("take-"))
-            .expect("the take is beside the passage");
-        let manifest: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.path().join("manifest.json")).unwrap(),
-        )
-        .unwrap();
-        assert!(
-            manifest["sha256"].as_str().is_some_and(|sha| sha.len() == 64),
-            "the manifest names the wav's own sha, got {manifest}"
-        );
-
-        store_read_aloud(dir.path(), &audio[..800]).expect("a second recording writes");
-        let clips = read_aloud(dir.path()).unwrap();
-        assert_eq!(clips.len(), 2, "a later recording adds to the set");
-        assert!(dir.path().join(&first).exists(), "the first recording stays");
-        assert_eq!(clips[0].audio.len(), audio.len(), "oldest first");
-        assert_eq!(clips[1].audio.len(), 800, "the newest recording is the last clip");
-        assert!(
-            clips.iter().all(|clip| clip.truth.as_deref() == Some(READ_ALOUD_PASSAGE)),
-            "every recording is scored against the one passage"
-        );
-    }
-
-    /// **Two recordings in one millisecond are two takes.** The name is the
-    /// clock's, so a set that stored both under one name kept only the later -
-    /// the flake #1920 was filed for, pinned by handing both the same stamp.
-    #[test]
-    fn two_recordings_in_one_millisecond_are_two_takes() {
-        let dir = tempfile::tempdir().unwrap();
-        let audio = vec![0.25_f32; 1_600];
-
-        store_read_aloud_at(dir.path(), &audio, 42).expect("the first writes");
-        store_read_aloud_at(dir.path(), &audio[..800], 42).expect("a second writes");
-
-        let clips = read_aloud(dir.path()).expect("the set reads");
-        assert_eq!(clips.len(), 2, "the same-millisecond take did not replace the first");
-        assert_eq!(clips[0].audio.len(), audio.len(), "oldest first");
-        assert_eq!(clips[1].audio.len(), 800, "and the newest is the last clip");
-    }
-
     /// **Term accuracy counts the passage's terms that survived.** A miss
     /// lands in the middle of an otherwise perfect sentence - the shape a
     /// misheard proper noun actually has - and moves the figure; nothing
@@ -794,7 +674,9 @@ mod tests {
     /// text has nothing a model can get wrong would measure nothing.
     #[test]
     fn the_read_aloud_passage_carries_terms_worth_scoring() {
-        let found = terms(READ_ALOUD_PASSAGE);
+        let passage = "\
+I want the forge session to pick up where it left off, so open the rail and check which agents are still running. The Tauri client talks to the socket on port 8790, and the transcript is folded into turns before the page draws it. Push the Playwright suite after the redb migration lands, then run the gate once more against main. The MCP server hands the tool list to the session at startup, and the GGUF weights are checked by size before any load. If the gateway cannot bind, the accounts card says so and the spawn is refused.";
+        let found = terms(passage);
 
         assert!(found.len() >= 5, "the passage must carry several known terms, found: {found:?}");
         assert!(found.contains(&"playwright".to_owned()));

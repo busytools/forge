@@ -59,13 +59,17 @@ pub enum Subject {
     /// and hears nothing after it, and a client asks again by subscribing
     /// again.
     Usage,
-    /// The models page's read: the pinned models, the catalogue check,
-    /// the feed's rows and the updates it proposes.
+    /// The models page's read: whether `[dictate]` is on, the models forge
+    /// runs and where their choice came from, and the speaking role's own
+    /// status.
     ///
     /// Carried as a subject of its own rather than inside `Home` because
-    /// the rows are the whole catalogue and only the models page draws
-    /// them. Unlike `Usage` it does hear updates: a check landing, boot's
-    /// or a page's own, arrives as `SessionUpdate::DictateModelsChanged`.
+    /// the models page draws the whole read and home carries only the
+    /// enabled flag, the preflight snapshot and the model directory,
+    /// without the in-use rows, joins or speaking status. Unlike `Usage`
+    /// it does hear updates: a catalogue landing arrives as
+    /// `SessionUpdate::DictateModelsChanged` and the preflight's load
+    /// signal as `SessionUpdate::DictateAvailability`.
     DictateModels,
     /// One client's dictation: the take frames of the connection that
     /// subscribed, and nothing else.
@@ -1628,42 +1632,13 @@ mod tests {
             models: forge_workspace::catalogue::DictateModelsSnapshot {
                 enabled: true,
                 models_dir: None,
-                speaking: forge_workspace::TtsView {
+                speaking: forge_workspace::tts::SpeakingStatus {
                     enabled: false,
-                    snapshot: forge_workspace::TtsSnapshot::default(),
                     models_dir: None,
-                    speaking_model: forge_workspace::tts::SPEAKING_MODEL.to_owned(),
-                    active: forge_workspace::tts::SpeakingVariantView {
-                        variant: forge_workspace::tts::PINNED_VARIANT.to_owned(),
-                        file: "model_quantized.onnx".to_owned(),
-                        quant: "int8".to_owned(),
-                        size: 0,
-                        installed: false,
-                        active: true,
-                    },
-                    from: forge_workspace::tts::SpeakingFrom::Pin,
-                    variants: Vec::new(),
                     voices: Vec::new(),
-                    voice: None,
+                    voice: "af_heart".to_owned(),
                 },
                 in_use: Vec::new(),
-                check: forge_workspace::catalogue::CatalogueCheck::Never,
-                updates: Vec::new(),
-                rows: Vec::new(),
-                install: forge_workspace::install::InstallState::Idle,
-                activate: forge_workspace::install::ActivateState::Idle,
-                installed: Vec::new(),
-                bench: forge_workspace::bench::BenchState::Idle,
-                results: Vec::new(),
-                speaking_bench: forge_workspace::bench::SpeakingBenchState::Idle,
-                speaking_results: Vec::new(),
-                read_aloud: forge_workspace::bench::ReadAloudState {
-                    recordings: Vec::new(),
-                    recording: false,
-                    error: None,
-                    passage: String::new(),
-                    terms: Vec::new(),
-                },
             },
         };
 

@@ -59,13 +59,6 @@ impl ViewSurface {
         self.workspace.dictate_push(key, samples, initiator)
     }
 
-    /// [`Self::dictate_push`] for the read-aloud recording, which belongs to
-    /// no seat: the same data plane, kept only where the recording is the
-    /// pushing connection's.
-    pub fn dictate_read_aloud_push(&self, samples: &[f32], initiator: Option<u64>) -> bool {
-        self.workspace.read_aloud_push(samples, initiator)
-    }
-
     pub fn dictate(&self) -> DictateView {
         DictateView {
             enabled: self.workspace.dictate_enabled(),
@@ -74,13 +67,12 @@ impl ViewSurface {
         }
     }
 
-    /// The models page's whole read: the pinned models, the catalogue
-    /// check, what the feed proposes, and every row it carries.
+    /// The models page's whole read: the models forge runs and where each
+    /// came from.
     ///
     /// Read when the page subscribes and again from each
     /// [`forge_workspace::SessionUpdate::DictateModelsChanged`]; the
-    /// check it reports on is started by the core at boot and by
-    /// `Command::DictateCatalogueCheck`.
+    /// catalogue feed it joins against is refreshed by the core at boot.
     pub fn dictate_models(&self) -> forge_workspace::catalogue::DictateModelsSnapshot {
         self.workspace.dictate_models()
     }

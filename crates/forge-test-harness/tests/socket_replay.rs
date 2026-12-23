@@ -47,8 +47,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use forge_dictate::ModelFacts;
-use forge_dictate::bench::{CorpusId, Metrics, StageTotals, Tier};
-use forge_dictate::catalogue::EntryKind;
 use forge_primitives::document::DocumentHandOffEnding;
 use forge_primitives::{Message, SessionSlot};
 use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
@@ -62,15 +60,9 @@ use forge_server::transport::wire::{
 };
 use forge_server::{Command, SessionUpdate};
 use forge_workspace::DictateModelState;
-use forge_workspace::bench::{
-    BenchResult, BenchRole, BenchState, BenchTarget, ReadAloudRecording, ReadAloudState,
-    SpeakingBenchResult, SpeakingBenchState,
-};
-use forge_workspace::catalogue::{
-    CandidateRow, CatalogueCheck, CatalogueJoin, CatalogueRow, CurrentFacts, DictateModelsSnapshot,
-    DownloadFact, InUseModel, ModelUpdate, SpeedFact, UpdateVerdict,
-};
-use forge_workspace::install::{ActivateState, ActiveFrom, InstallState, InstalledModel};
+use forge_workspace::catalogue::{CatalogueJoin, DictateModelsSnapshot, InUseModel, SpeedFact};
+use forge_workspace::install::ActiveFrom;
+use forge_workspace::tts::SpeakingStatus;
 use serde_json::{Value, json};
 
 /// A variant's wire name under `rename_all = "snake_case"`.
@@ -347,11 +339,6 @@ census!(Command,
         BiometricRewrite struct, BiometricRelease struct,
         VaultLock unit,
         RespondQuestion struct, SetDictateOverride struct, ResetDictateOverrides struct,
-        DictateCatalogueCheck struct, DictateInstall struct,
-        DictateActivate struct, DictateDeactivate struct, DictateBench struct,
-        DictateBenchStop struct, VoiceBenchStart struct, VoiceBenchStop struct,
-        DictateReadAloudStart struct, DictateReadAloudStop struct,
-        DictateReadAloudDelete struct, DictateBenchDelete struct, DictateUninstall struct,
         SpawnProject struct,
         TaskVerdict struct, TaskAnswer struct, TaskAck struct, TaskSnooze struct,
         BoardSeen struct, TaskRank struct, TaskAssign struct,
@@ -424,59 +411,33 @@ fn the_client_writes_ping_as_its_name() {
 }
 
 /// **A unit command crosses as its own name, and the client writes that
-/// name.** The models page builds these frames by hand - a unit variant is
-/// the core's string form a client sends - so both halves are pinned for
-/// each of them: what the core writes for the variant, and that the exact
-/// frame the page hands the socket decodes back to it. A server that
-/// stopped accepting the string form would refuse the frame as a message it
-/// does not know, and the command would do nothing when it is pressed with
-/// nothing on either side saying so.
+/// name.** The client sends `vault_lock` as a bare string - a unit variant
+/// is the core's string form a client sends - so both halves are pinned:
+/// what the core writes for the variant, and that the exact frame the
+/// client hands the socket decodes back to it. A server that stopped
+/// accepting the string form would refuse the frame as a message it does
+/// not know, and the lock would do nothing when it is pressed with nothing
+/// on either side saying so.
 #[test]
 fn a_unit_command_crosses_as_its_name() {
     assert_eq!(
-        serde_json::to_value(Command::DictateCatalogueCheck).expect("the variant encodes"),
-        json!("dictate_catalogue_check"),
-        "a unit command no longer crosses as its own name"
-    );
-    assert_eq!(
-        serde_json::to_value(Command::DictateBenchStop).expect("the variant encodes"),
-        json!("dictate_bench_stop"),
-        "a unit command no longer crosses as its own name"
-    );
-    assert_eq!(
-        serde_json::to_value(Command::VoiceBenchStart).expect("the variant encodes"),
-        json!("voice_bench_start"),
-        "a unit command no longer crosses as its own name"
-    );
-    assert_eq!(
-        serde_json::to_value(Command::VoiceBenchStop).expect("the variant encodes"),
-        json!("voice_bench_stop"),
+        serde_json::to_value(Command::VaultLock).expect("the variant encodes"),
+        json!("vault_lock"),
         "a unit command no longer crosses as its own name"
     );
 
-    for name in
-        ["dictate_catalogue_check", "dictate_bench_stop", "voice_bench_start", "voice_bench_stop"]
-    {
-        let frame = json!({
-            "kind": "command",
-            "command": name,
-            "reply_to": null,
-        });
-
-        let message: ClientMessage =
-            serde_json::from_value(frame).expect("the frame the models page writes parses");
-        let ClientMessage::Command { command, reply_to } = message else {
-            panic!("a command frame decoded as {message:?}");
-        };
-        match (&*command, name) {
-            (Command::DictateCatalogueCheck, "dictate_catalogue_check")
-            | (Command::DictateBenchStop, "dictate_bench_stop")
-            | (Command::VoiceBenchStart, "voice_bench_start")
-            | (Command::VoiceBenchStop, "voice_bench_stop") => {}
-            other => panic!("{name} decoded as {other:?}"),
-        }
-        assert!(reply_to.is_none(), "the outcome rides the subscription, not a reply");
-    }
+    let frame = json!({
+        "kind": "command",
+        "command": "vault_lock",
+        "reply_to": null,
+    });
+    let message: ClientMessage =
+        serde_json::from_value(frame).expect("the frame the client writes parses");
+    let ClientMessage::Command { command, reply_to } = message else {
+        panic!("a command frame decoded as {message:?}");
+    };
+    assert!(matches!(*command, Command::VaultLock), "decoded as {command:?}");
+    assert!(reply_to.is_none(), "the lock answers through no reply");
 }
 
 /// **The review commands a page writes by hand cross as their own names.**
@@ -864,31 +825,6 @@ fn sample_message() -> Message {
         DecodedLine::Message(message) => *message,
         other => panic!("CHAT_SAMPLES[0] must decode to a Message, got {other:?}"),
     }
-}
-
-/// One catalogue row with every field the page reads, so the models sample
-/// pins the row's whole key set and not just the snapshot's.
-fn sample_row() -> CatalogueRow {
-    CatalogueRow {
-        variant: "owner/norm-a".to_owned(),
-        display_name: "Norm A".to_owned(),
-        family: "owner".to_owned(),
-        params: None,
-        license: Some("MIT".to_owned()),
-        languages: vec!["en".to_owned()],
-        streaming: false,
-        download: Some(DownloadFact { quant: "Q4_K_M".to_owned(), size_bytes: 300_000_000 }),
-        speed: None,
-        wer: None,
-        kind: EntryKind::Normalizer,
-        url: Some("https://huggingface.co/owner/norm-a".to_owned()),
-        download_count: Some(449),
-    }
-}
-
-/// One bench target, for the sample's running and saved states alike.
-fn sample_target(file: &str) -> BenchTarget {
-    BenchTarget { file: file.to_owned(), role: BenchRole::Cleanup, pinned: false }
 }
 
 struct Contract {
@@ -1892,40 +1828,20 @@ fn frames_record() -> Value {
     );
     // **The models read, whose payload the whole page is drawn from.** The
     // census covers its variant name and nothing inside it: a rename among
-    // these - a fact key, a state tag, the digest a remove control quotes -
-    // would move no census line and draw undefined in the page. One of each
-    // member rides the sample, because an empty list pins nothing about the
-    // rows it would carry.
+    // these - a fact key, a state tag, a source - would move no census line
+    // and draw undefined in the page. One of each member rides the sample,
+    // because an empty list pins nothing about the rows it would carry.
     payload_sampled.insert(
         "DictateModelsChanged".to_owned(),
         shape_of(&an_update(SessionUpdate::DictateModelsChanged {
             models: DictateModelsSnapshot {
                 enabled: true,
                 models_dir: Some(PathBuf::from("/tmp/models")),
-                speaking: forge_workspace::TtsView {
+                speaking: SpeakingStatus {
                     enabled: true,
-                    snapshot: forge_workspace::TtsSnapshot::default(),
                     models_dir: Some(PathBuf::from("/tmp/tts-models")),
-                    speaking_model: forge_workspace::tts::SPEAKING_MODEL.to_owned(),
-                    active: forge_workspace::tts::SpeakingVariantView {
-                        variant: forge_workspace::tts::PINNED_VARIANT.to_owned(),
-                        file: "model_quantized.onnx".to_owned(),
-                        quant: "int8".to_owned(),
-                        size: 92_361_116,
-                        installed: true,
-                        active: true,
-                    },
-                    from: forge_workspace::tts::SpeakingFrom::Installed,
-                    variants: vec![forge_workspace::tts::SpeakingVariantView {
-                        variant: forge_workspace::tts::PINNED_VARIANT.to_owned(),
-                        file: "model_quantized.onnx".to_owned(),
-                        quant: "int8".to_owned(),
-                        size: 92_361_116,
-                        installed: true,
-                        active: true,
-                    }],
                     voices: vec!["af_heart".to_owned(), "bf_emma".to_owned()],
-                    voice: Some("bf_emma".to_owned()),
+                    voice: "bf_emma".to_owned(),
                 },
                 in_use: vec![InUseModel {
                     role: forge_workspace::DictateRole::Transcribing,
@@ -1953,103 +1869,7 @@ fn frames_record() -> Value {
                         }),
                     }),
                     from: ActiveFrom::Pin,
-                    at: None,
                 }],
-                check: CatalogueCheck::Fresh {
-                    at: "2026-10-06T06:12:00Z".to_owned(),
-                    release: Some("v0.3.1".to_owned()),
-                    skipped: 0,
-                },
-                updates: vec![ModelUpdate {
-                    role: forge_workspace::DictateRole::Transcribing,
-                    file: "cohere-transcribe-03-2026-Q4_K_M.gguf".to_owned(),
-                    current: CurrentFacts { speed_x: 72.9, fleurs_en_wer: 5.08 },
-                    candidates: vec![CandidateRow {
-                        row: sample_row(),
-                        verdict: UpdateVerdict::Recommended,
-                    }],
-                }],
-                rows: vec![sample_row()],
-                install: InstallState::Downloading {
-                    file: "granite-Q4_K_M.gguf".to_owned(),
-                    got: 1,
-                    total: 6,
-                },
-                activate: ActivateState::Idle,
-                installed: vec![InstalledModel {
-                    variant: "granite".to_owned(),
-                    file: "granite-Q4_K_M.gguf".to_owned(),
-                    url: "https://example.invalid/granite".to_owned(),
-                    size: 6,
-                    facts: ModelFacts { quant: Some("Q4_K_M".to_owned()), ..ModelFacts::default() },
-                    at: "2026-10-06T09:00:00Z".to_owned(),
-                }],
-                bench: BenchState::Running {
-                    target: sample_target("granite-Q4_K_M.gguf"),
-                    tier: Tier::Consensus,
-                    clip: 1,
-                    clips: 12,
-                    so_far: Some(0.5),
-                },
-                results: vec![BenchResult {
-                    target: sample_target("granite-Q4_K_M.gguf"),
-                    tier: Tier::ReadAloud,
-                    metrics: Metrics {
-                        clips: 12,
-                        audio_seconds: 320.0,
-                        wall_seconds: 210.0,
-                        xrt_wall: 30.0,
-                        term_accuracy: Some(0.88),
-                        wer: Some(0.061),
-                        matched: None,
-                        stages_ms: StageTotals {
-                            model_load_ms: 1200,
-                            resample_ms: 10,
-                            mel_ms: 20,
-                            encode_ms: 30,
-                            decode_ms: 40,
-                            normalize_ms: 50,
-                        },
-                    },
-                    at: "2026-10-06T19:11:38Z".to_owned(),
-                    corpus: CorpusId {
-                        clips: 12,
-                        audio_seconds: 320,
-                        sha256: "a414db2a".to_owned(),
-                    },
-                }],
-                speaking_bench: SpeakingBenchState::Failed {
-                    reason: "nothing to bench: the bundled public corpus holds no clips".to_owned(),
-                },
-                speaking_results: vec![SpeakingBenchResult {
-                    file: "model_quantized.onnx".to_owned(),
-                    metrics: forge_tts::bench::TtsBenchResult {
-                        clips: 12,
-                        round_trip_wer: 0.041,
-                        first_audio_ms: 318,
-                        realtime_factor: 8.84,
-                        peak_rss_bytes: 417 << 20,
-                    },
-                    at: "2026-10-06T19:11:38Z".to_owned(),
-                    corpus: CorpusId {
-                        clips: 12,
-                        audio_seconds: 320,
-                        sha256: "a414db2a".to_owned(),
-                    },
-                }],
-                read_aloud: ReadAloudState {
-                    recordings: vec![ReadAloudRecording {
-                        id: "take-1791363000000".to_owned(),
-                        duration_ms: 41_000,
-                        bytes: 1_312_000,
-                        sha256: "980227df".to_owned(),
-                        at: "2026-10-06T06:04:23Z".to_owned(),
-                    }],
-                    recording: false,
-                    error: None,
-                    passage: "I want the forge session to pick up where it left off.".to_owned(),
-                    terms: vec!["forge".to_owned()],
-                },
             },
         })),
     );
@@ -2350,8 +2170,8 @@ fn a_review_thread_for_sample() -> forge_primitives::review::ReviewThread {
 /// its name - a field renamed on the server would leave a client's own literal
 /// writing a key nothing reads, with every suite green on both sides.
 ///
-/// The four commands carrying the connection's own stamp are sampled,
-/// because none of them may cross it: a `serde(skip)` dropped from one would
+/// The two commands carrying the connection's own stamp are sampled,
+/// because neither may cross it: a `serde(skip)` dropped from one would
 /// put a transport-side token on this wire with every suite otherwise green.
 fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Value>> {
     let mut sampled: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
@@ -2376,14 +2196,6 @@ fn command_sampled(seat: &SessionSlot) -> BTreeMap<String, BTreeMap<String, Valu
     sampled.insert(
         "DictateStop".to_owned(),
         sample(Command::DictateStop { key: seat.clone(), submit: true, initiator: None }),
-    );
-    sampled.insert(
-        "DictateReadAloudStart".to_owned(),
-        sample(Command::DictateReadAloudStart { initiator: Some(1) }),
-    );
-    sampled.insert(
-        "DictateReadAloudStop".to_owned(),
-        sample(Command::DictateReadAloudStop { keep: true, initiator: Some(1) }),
     );
     // The board's own two hand-written presses (#2423): the page writes
     // `project`, `id` and `reserved` by hand, so a rename here would leave

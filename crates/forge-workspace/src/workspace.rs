@@ -937,33 +937,12 @@ pub struct Workspace {
         parking_lot::Mutex<HashMap<SessionSlot, RememberedDocumentsRoot>>,
     /// The model catalogue: the last fetched feed and what the last check
     /// did. Loaded from its cache at boot, refreshed by
-    /// `start_dictate_catalogue` and `Command::DictateCatalogueCheck`, and
-    /// read by the models page through `dictate_models`.
+    /// `start_dictate_catalogue`, and folded into the models read through
+    /// `dictate_models`.
     pub(crate) dictate_catalogue: Mutex<crate::catalogue::CatalogueState>,
-    /// Where the last model install got to. Set by
-    /// `Command::DictateInstall`, read by the models page through
-    /// `dictate_install`.
+    /// Where the last model install got to. Set by the boot's speaking
+    /// install, read by the speaking row's state mapping.
     pub(crate) dictate_install: Mutex<crate::install::InstallState>,
-    /// Where the last model activation got to. Set by
-    /// `Command::DictateActivate`, read by the models page through
-    /// `dictate_activate`.
-    pub(crate) dictate_activate: Mutex<crate::install::ActivateState>,
-    /// Where the last bench got to, and the flag its Stop sets. Read by
-    /// the models page through `dictate_bench` and `bench_results`.
-    pub(crate) dictate_bench: Mutex<crate::bench::BenchState>,
-    pub(crate) dictate_bench_cancel: std::sync::atomic::AtomicBool,
-    /// Where the speaking loop's bench got to, and the flag its Stop sets.
-    /// Read by the models page through `speaking_bench` and its results.
-    pub(crate) speaking_bench: Mutex<crate::bench::SpeakingBenchState>,
-    pub(crate) speaking_bench_cancel: std::sync::atomic::AtomicBool,
-    /// One bench at a time across both directions: a single claim taken
-    /// before either state is written, so two presses cannot both pass the
-    /// check and load two engines.
-    pub(crate) bench_claim: std::sync::atomic::AtomicBool,
-    /// The last read-aloud write's failure, when there was one: a stop
-    /// whose write fails has no dispatch left to answer, so the page reads
-    /// it here instead. Cleared when the next recording starts.
-    pub(crate) read_aloud_error: Mutex<Option<String>>,
     /// A test's own catalogue source, so a check can run against a
     /// loopback server instead of GitHub. Not present in production
     /// builds.
@@ -980,10 +959,6 @@ pub struct Workspace {
     /// real app-support dir. Not present in production builds.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) test_catalogue_dir: Mutex<Option<std::path::PathBuf>>,
-    /// A test's own read-aloud set directory, so an arming never writes to
-    /// the real app-support dir. Not present in production builds.
-    #[cfg(any(test, feature = "testing"))]
-    pub(crate) test_read_aloud_dir: Mutex<Option<std::path::PathBuf>>,
     /// Fan-out [`SessionUpdate`] sender: every producer inside the workspace
     /// holds a clone, and it hands each update to every subscriber.
     /// `pub(crate)` so the impl block in [`crate::crons`] can reach it.
@@ -1767,14 +1742,20 @@ fn store_location(app_support: Option<&Path>, config_dir: &Path) -> String {
 /// the next boot runs the compaction again, which relocates nothing once
 /// there is nothing left to move (redb still walks the top index pages and
 /// commits its bookkeeping transactions).
-fn compact_retired_tables(db: &mut crate::store::Db, store: &str) {
+fn compact_retired_tables(
+    db: &mut crate::store::Db,
+    store: &str,
+    migration: &str,
+    mark: fn(&crate::store::Db) -> anyhow::Result<()>,
+) {
     match db.compact() {
         Ok(_) => {
-            if let Err(error) = crate::store::mark_retired_tables_compacted(db) {
+            if let Err(error) = mark(db) {
                 tracing::warn!(
                     target: "forge_workspace::workspace",
                     event_name = "retired_tables_compact_failed",
                     store = %store,
+                    migration = %migration,
                     %error,
                     "the store was compacted but the reclaim could not be recorded; the next \
                      boot compacts again",
@@ -1785,6 +1766,7 @@ fn compact_retired_tables(db: &mut crate::store::Db, store: &str) {
             target: "forge_workspace::workspace",
             event_name = "retired_tables_compact_failed",
             store = %store,
+            migration = %migration,
             %error,
             "compacting the store after dropping the retired tables failed; the next boot \
              retries",
@@ -2707,7 +2689,12 @@ impl Workspace {
             match crate::store::drop_retired_tables(db) {
                 Ok(crate::store::RetiredTables::Settled) => {}
                 Ok(crate::store::RetiredTables::CompactionOwed) => {
-                    compact_retired_tables(db, &store);
+                    compact_retired_tables(
+                        db,
+                        &store,
+                        crate::store::RETIRED_TABLES_MIGRATION,
+                        crate::store::mark_retired_tables_compacted,
+                    );
                 }
                 Ok(crate::store::RetiredTables::Dropped { tables, threads }) => {
                     tracing::info!(
@@ -2722,7 +2709,12 @@ impl Workspace {
                          the no-grace-window retirement ratified can be reconciled; an \
                          unopenable table records no keys",
                     );
-                    compact_retired_tables(db, &store);
+                    compact_retired_tables(
+                        db,
+                        &store,
+                        crate::store::RETIRED_TABLES_MIGRATION,
+                        crate::store::mark_retired_tables_compacted,
+                    );
                 }
                 Err(error) => tracing::warn!(
                     target: "forge_workspace::workspace",
@@ -2730,6 +2722,49 @@ impl Workspace {
                     store = %store,
                     %error,
                     "dropping the retired store tables failed; they stay for the next boot",
+                ),
+            }
+        }
+        // The model-lifecycle removal retired three tables of its own: the
+        // runtime-pick table and the two result tables the server-side
+        // benches wrote. Nothing in this build reads them, so they are
+        // dropped without copying anything out, under their own migration
+        // key and deletion pass beside the one above.
+        if let Some(db) = db.as_mut() {
+            let store = store_location(app_support.as_deref(), &config_dir);
+            match crate::store::drop_retired_dictate_tables(db) {
+                Ok(crate::store::RetiredDictateTables::Settled) => {}
+                Ok(crate::store::RetiredDictateTables::CompactionOwed) => {
+                    compact_retired_tables(
+                        db,
+                        &store,
+                        crate::store::RETIRED_DICTATE_TABLES_MIGRATION,
+                        crate::store::mark_retired_dictate_tables_compacted,
+                    );
+                }
+                Ok(crate::store::RetiredDictateTables::Dropped { tables }) => {
+                    tracing::info!(
+                        target: "forge_workspace::workspace",
+                        event_name = "retired_dictate_tables_dropped",
+                        store = %store,
+                        tables = ?tables,
+                        "dropped the retired model-lifecycle tables; each name carries the rows \
+                         it held (no count means the table could not be opened)",
+                    );
+                    compact_retired_tables(
+                        db,
+                        &store,
+                        crate::store::RETIRED_DICTATE_TABLES_MIGRATION,
+                        crate::store::mark_retired_dictate_tables_compacted,
+                    );
+                }
+                Err(error) => tracing::warn!(
+                    target: "forge_workspace::workspace",
+                    event_name = "retired_dictate_tables_drop_failed",
+                    store = %store,
+                    %error,
+                    "dropping the retired model-lifecycle tables failed; they stay for the next \
+                     boot",
                 ),
             }
         }
@@ -2963,13 +2998,6 @@ impl Workspace {
             session_documents_roots: parking_lot::Mutex::new(HashMap::new()),
             dictate_catalogue: Mutex::new(crate::catalogue::CatalogueState::default()),
             dictate_install: Mutex::new(crate::install::InstallState::default()),
-            dictate_activate: Mutex::new(crate::install::ActivateState::default()),
-            dictate_bench: Mutex::new(crate::bench::BenchState::default()),
-            dictate_bench_cancel: std::sync::atomic::AtomicBool::new(false),
-            speaking_bench: Mutex::new(crate::bench::SpeakingBenchState::default()),
-            speaking_bench_cancel: std::sync::atomic::AtomicBool::new(false),
-            bench_claim: std::sync::atomic::AtomicBool::new(false),
-            read_aloud_error: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             test_catalogue_source: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
@@ -2978,8 +3006,6 @@ impl Workspace {
             test_hub: Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             test_catalogue_dir: Mutex::new(None),
-            #[cfg(any(test, feature = "testing"))]
-            test_read_aloud_dir: Mutex::new(None),
             update_tx,
             command_senders: Mutex::new(HashMap::new()),
             session_teardowns: Mutex::new(HashMap::new()),
@@ -4840,10 +4866,9 @@ impl Workspace {
     /// fetch, the verify or the load is on the boot path. The one event it
     /// writes says which of the two ended it.
     ///
-    /// The active models are resolved first - the config key, the runtime
-    /// pick, or the compiled pin, per role - and the resolution's failure
-    /// is the same stop a failed fetch is, naming the config key that
-    /// could not be answered.
+    /// The active models are resolved first - the config key or the compiled
+    /// pin, per role - and the resolution's failure is the same stop a failed
+    /// fetch is, naming the config key that could not be answered.
     pub fn start_dictate_preflight(self: &Arc<Self>) {
         // Before the gate below, so the flag reads "the wave asked for the
         // prewarm" and a second call cannot start a second one.
@@ -4876,9 +4901,8 @@ impl Workspace {
                     }
                 };
                 state.set_active(&resolved);
-                // The page's rows move with the resolution: a role the
-                // config or a runtime pick names is not the pin it read a
-                // moment ago.
+                // The models read's rows move with the resolution: a role
+                // the config key names is not the pin it read a moment ago.
                 let models = this.dictate_models();
                 let _ = updates.send(SessionUpdate::DictateModelsChanged { models });
 
@@ -4897,7 +4921,8 @@ impl Workspace {
                         "the dictation models are resident; a take pays no load"
                     );
                     // A variant the config resolved from the feed is on
-                    // disk now: record it so the page and the bench see it.
+                    // disk now: record it so the models read and the bench
+                    // see it.
                     this.record_resolved_installs(&resolved);
                     let _ = updates.send(SessionUpdate::DictateAvailability);
                 } else if let Some(failure) = &state.snapshot.lock().failure {
@@ -8463,59 +8488,6 @@ impl Workspace {
                     if !answered {
                         return Err(DispatchError::NoVaultAskWaiting { key: key.clone(), id });
                     }
-                }
-                Command::DictateCatalogueCheck => {
-                    return self.check_dictate_catalogue();
-                }
-                Command::DictateInstall { variant } => {
-                    return self.start_install(variant);
-                }
-                Command::DictateActivate { role, file } => {
-                    return self.start_activate(role, file);
-                }
-                Command::DictateDeactivate { role } => {
-                    return self.start_deactivate(role);
-                }
-                Command::DictateBench { target, tier } => {
-                    return self.start_bench(target, tier);
-                }
-                Command::DictateBenchStop => {
-                    return self.stop_bench();
-                }
-                Command::VoiceBenchStart => {
-                    let outcome = self.start_speaking_bench();
-                    self.push_models();
-                    return outcome;
-                }
-                Command::VoiceBenchStop => {
-                    let outcome = self.stop_speaking_bench();
-                    self.push_models();
-                    return outcome;
-                }
-                Command::DictateReadAloudStart { initiator } => {
-                    let outcome = self.start_read_aloud(initiator);
-                    self.push_models();
-                    return outcome;
-                }
-                Command::DictateReadAloudStop { keep, initiator } => {
-                    let outcome = self.finish_read_aloud(keep, initiator);
-                    self.push_models();
-                    return outcome;
-                }
-                Command::DictateReadAloudDelete { id } => {
-                    let outcome = self.delete_read_aloud(&id);
-                    self.push_models();
-                    return outcome;
-                }
-                Command::DictateUninstall { file } => {
-                    let outcome = self.uninstall_model(&file);
-                    self.push_models();
-                    return outcome;
-                }
-                Command::DictateBenchDelete { target, tier, corpus } => {
-                    let outcome = self.delete_bench_result(&target, tier, &corpus);
-                    self.push_models();
-                    return outcome;
                 }
                 Command::DictateStream { key, options, surface, initiator } => {
                     let updates = self.update_sender();
@@ -20175,6 +20147,164 @@ provider = "anthropic"
             matches!(
                 crate::store::drop_retired_tables(db).expect("read the marker"),
                 crate::store::RetiredTables::Settled
+            ),
+            "the boot compacted and recorded the reclaim",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **The retired model-lifecycle tables are dropped on the store's next
+    /// open and the marker settles.** `dictate_active` (the runtime pick),
+    /// `bench_results` and `speaking_bench_results` (the server-side benches)
+    /// have no live owner and their own migration key, so a boot that carries
+    /// them drops them with their row counts, compacts and records the
+    /// reclaim.
+    #[tokio::test]
+    async fn booting_drops_the_retired_dictate_tables() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db_path = store_path(&app_support, dir.path());
+        let db = crate::store::Db::open(&db_path).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
+                versions
+                    .insert(
+                        crate::store::reserved_label::LEAD_FORMS_MIGRATION,
+                        "2026-12-09T17:27:51Z",
+                    )
+                    .expect("stamp v2");
+            }
+            {
+                let mut active = txn
+                    .open_table(redb::TableDefinition::<&str, &[u8]>::new("dictate_active"))
+                    .expect("open the retired dictate_active table");
+                active.insert("transcribing", b"one".as_slice()).expect("plant a pick row");
+                active.insert("normalization", b"two".as_slice()).expect("plant a pick row");
+            }
+            txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("bench_results"))
+                .expect("open the retired bench_results table")
+                .insert("asr|consensus|aaaa", b"result".as_slice())
+                .expect("plant a result row");
+            txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("speaking_bench_results"))
+                .expect("open the retired speaking_bench_results table")
+                .insert("row", b"result".as_slice())
+                .expect("plant a result row");
+            txn.commit().expect("commit the retired tables");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            logged.contains("retired_dictate_tables_dropped"),
+            "the boot records the model-lifecycle table drop"
+        );
+        let fields =
+            logged.fields_for("retired_dictate_tables_dropped").expect("the drop's fields");
+        assert!(
+            fields.contains("(\"dictate_active\", Some(2))")
+                && fields.contains("(\"bench_results\", Some(1))")
+                && fields.contains("(\"speaking_bench_results\", Some(1))"),
+            "the record names every dropped table with the rows it held: {fields}",
+        );
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            (
+                "dictate_active",
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("dictate_active")).err(),
+            ),
+            (
+                "bench_results",
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("bench_results")).err(),
+            ),
+            (
+                "speaking_bench_results",
+                txn.open_table(redb::TableDefinition::<&str, &[u8]>::new("speaking_bench_results"))
+                    .err(),
+            ),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "the boot drops the retired `{name}` table: {opened:?}",
+            );
+        }
+        drop(txn);
+        assert!(
+            matches!(
+                crate::store::drop_retired_dictate_tables(db).expect("read the marker"),
+                crate::store::RetiredDictateTables::Settled
+            ),
+            "the first boot itself compacted and recorded the reclaim",
+        );
+        drop(guard);
+        drop(workspace);
+    }
+
+    /// **A boot that finds the model-lifecycle retirement awaiting
+    /// compaction settles it.** An earlier boot dropped the tables and died
+    /// before recording the reclaim; the next boot compacts and records it,
+    /// and logs no second drop.
+    #[test]
+    fn booting_settles_an_owed_dictate_compaction() {
+        let dir = make_workspace_dir_with_two_accounts();
+        let app_support = dir.path().join("app-support");
+        fs::create_dir_all(app_support.join("stores")).expect("stores dir");
+        let db_path = store_path(&app_support, dir.path());
+        let db = crate::store::Db::open(&db_path).expect("open db");
+        {
+            // The owed marker can only exist on a store whose reserved-label
+            // passes already ran, so they are stamped alongside it.
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut versions =
+                    txn.open_table(crate::store::MIGRATION_VERSIONS).expect("versions");
+                versions
+                    .insert(
+                        crate::store::reserved_label::RESERVED_LABEL_MIGRATION,
+                        "2026-12-08T17:27:51Z",
+                    )
+                    .expect("stamp v1");
+                versions
+                    .insert(
+                        crate::store::reserved_label::LEAD_FORMS_MIGRATION,
+                        "2026-12-09T17:27:51Z",
+                    )
+                    .expect("stamp v2");
+                versions
+                    .insert(
+                        crate::store::RETIRED_DICTATE_TABLES_MIGRATION,
+                        crate::store::RETIRED_DICTATE_TABLES_AWAITING_COMPACTION,
+                    )
+                    .expect("plant the owed marker");
+            }
+            txn.commit().expect("commit");
+        }
+        drop(db);
+
+        let (workspace, logged) = boot_capturing(dir.path());
+        assert!(
+            !logged.contains("retired_dictate_tables_dropped"),
+            "nothing was dropped on this boot"
+        );
+        assert!(!logged.contains("retired_tables_compact_failed"), "the owed compaction succeeds");
+        let guard = workspace.db.lock();
+        let db = guard.as_ref().expect("the boot's own store");
+        assert!(
+            matches!(
+                crate::store::drop_retired_dictate_tables(db).expect("read the marker"),
+                crate::store::RetiredDictateTables::Settled
             ),
             "the boot compacted and recorded the reclaim",
         );

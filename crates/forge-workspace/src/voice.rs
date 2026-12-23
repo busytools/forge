@@ -218,12 +218,6 @@ impl VoiceService {
         }
     }
 
-    /// Swap the loaded engine for one already built, so a model change keeps
-    /// serving until the new engine is up.
-    pub async fn replace_engine(&self, engine: Arc<dyn Engine>) {
-        *self.engine.lock().await = Some(engine);
-    }
-
     pub fn listeners(&self, seat: &SessionSlot) -> usize {
         self.seats
             .lock()
@@ -359,10 +353,9 @@ impl crate::Workspace {
     /// model loads, so a bad id is refused by name at warm rather than
     /// silently replaced by the engine's own single-voice fallback.
     fn load_speaking_engine(&self) -> Result<Arc<dyn Engine>, String> {
-        let files = self.speaking_files().ok_or_else(|| {
-            "the speaking model is not installed; it installs at boot or from the models page"
-                .to_owned()
-        })?;
+        let files = self
+            .speaking_files()
+            .ok_or_else(|| "the speaking model is not installed; it installs at boot".to_owned())?;
         let installed = files.installed_voices().map_err(|error| error.to_string())?;
         forge_tts::select_voice(self.config_arc().tts.voice.as_deref(), &installed)
             .map_err(|error| error.to_string())?;
@@ -396,8 +389,8 @@ impl crate::Workspace {
         // the files the engine reads are gone: the record is the install's
         // memory, but the model and its voice styles are what the engine
         // loads. Boot installs it, exactly as dictate's preflight fetches its
-        // own, then warms it. The install is the page's own path, so a boot
-        // that races a page press leaves the page's install in charge.
+        // own, then warms it. An install already running owns the model, so
+        // the boot leaves it to the first say.
         let variant = match files.as_ref() {
             Some(files) if files.present() => None,
             _ => Some(self.speaking_variant().0.variant.to_owned()),
@@ -438,12 +431,11 @@ impl crate::Workspace {
                                     variant = %variant,
                                     %file,
                                     %reason,
-                                    "the speaking model install failed at boot; the page can retry"
+                                    "the speaking model install failed at boot"
                                 );
-                                // A failed install leaves the slot empty: the
-                                // first say fills it once the page's retry
-                                // lands. Warming now would warn a second time
-                                // for the same failure.
+                                // A failed install leaves the slot empty:
+                                // warming now would warn a second time for the
+                                // same failure.
                                 return;
                             }
                             // Re-read the path the install landed: the value
@@ -464,16 +456,6 @@ impl crate::Workspace {
                             // install lands.
                             return;
                         }
-                        Err(crate::DispatchError::BenchRunning) => {
-                            // A running benchmark owns the model; it is not a
-                            // failure, and the page's install follows it.
-                            tracing::debug!(
-                                event_name = "voice_prewarm_install_bench",
-                                variant = %variant,
-                                "a benchmark is running; the prewarm leaves the install to the page"
-                            );
-                            return;
-                        }
                         Err(crate::DispatchError::VoiceOff { .. }) => {
                             // The role was switched off between the gate and
                             // the spawn; there is nothing to install.
@@ -484,7 +466,7 @@ impl crate::Workspace {
                                 event_name = "voice_prewarm_install_refused",
                                 variant = %variant,
                                 failure = %error,
-                                "the boot could not start the speaking model install; the page can retry"
+                                "the boot could not start the speaking model install"
                             );
                             return;
                         }
@@ -1388,7 +1370,7 @@ mod tests {
     /// **The boot installs the active speaking model when it is missing, and
     /// warms the engine after it.** A boot with `[tts] enabled` and no
     /// installed variant asks the Hub for the set, lands it through the same
-    /// path the models page runs, and only then loads the engine. Removing
+    /// path an install runs, and only then loads the engine. Removing
     /// the boot install branch leaves this red on the Hub's own download
     /// count.
     #[tokio::test]
@@ -1439,30 +1421,84 @@ mod tests {
             "the boot started the install against the Hub"
         );
         // Every progress frame names the variant's model file, never a voice
-        // style: the speaking row matches the state's file against the model,
-        // so a voice leg naming its own file would leave the row "waiting"
-        // for the rest of the set.
+        // style: the speaking row matches the download's file against the
+        // model, so a voice leg naming its own file would leave the row
+        // "waiting" for the rest of the set.
         let mut named = 0;
+        let mut moved = 0;
         while let Ok(update) = updates.try_recv() {
             if let crate::SessionUpdate::DictateModelsChanged { models } =
                 std::sync::Arc::unwrap_or_clone(update.update)
-                && let crate::install::InstallState::Downloading { file, .. } = models.install
             {
-                assert_eq!(file, variant.file, "a progress frame named a voice file");
-                named += 1;
+                for row in &models.in_use {
+                    if row.role == crate::dictate::DictateRole::Speaking
+                        && let crate::dictate::DictateModelState::Downloading { downloaded, .. } =
+                            &row.state
+                    {
+                        assert_eq!(row.file, variant.file, "a progress frame named a voice file");
+                        named += 1;
+                        if *downloaded > 0 {
+                            moved += 1;
+                        }
+                    }
+                }
             }
         }
         assert!(named > 0, "no install progress frame was pushed");
+        assert!(moved > 0, "no install progress frame reported bytes moved");
         let view = workspace.voices();
         let row = view.snapshot.models.first().expect("the speaking row is drawn");
         assert_eq!(row.state, crate::dictate::DictateModelState::Ready);
         assert!(workspace.speaking_files().is_some(), "the installed model resolves");
     }
 
-    /// **The boot's install tells the pages.** The install runs off the boot
-    /// thread, so without the push the models page keeps drawing "waiting"
-    /// until something else happens to refresh it. Deleting the boot's
-    /// `push_models` leaves this red.
+    /// **A speaking install the store cannot record is rolled back.** With
+    /// no store open, the files the install wrote are removed and the state
+    /// lands on `Failed` naming the model file, so nothing is left behind as
+    /// an unrecorded model and the row names the step that stopped.
+    #[tokio::test]
+    async fn the_speaking_install_rolls_back_when_no_store_records_it() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let models_dir = dir.path().join("models");
+        let mut config = crate::config::LoadedConfig::empty_for_test();
+        config.tts.enabled = true;
+        config.tts.models_dir = Some(models_dir.to_string_lossy().into_owned());
+        let (workspace, _updates) =
+            crate::Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("the stub builds");
+        let variant = crate::tts::SpeakingVariant::pinned();
+        let hub = prewarm_hub_with_valid_blobs();
+        workspace.set_test_hub_for_test(Arc::clone(&hub) as Arc<dyn crate::hub::HubPort>);
+        workspace.begin_install(variant.variant).expect("the prelude accepts the install");
+
+        Arc::clone(&workspace).run_install(variant.variant.to_owned()).await;
+
+        assert!(
+            !hub.downloads.lock().expect("unpoisoned").is_empty(),
+            "premise: the install downloaded the set before recording it"
+        );
+        assert_eq!(
+            *workspace.dictate_install.lock(),
+            crate::install::InstallState::Failed {
+                file: variant.file.to_owned(),
+                reason: "the download could not be recorded".to_owned(),
+            },
+            "the unrecorded install names its file and the step that stopped"
+        );
+        assert!(
+            !models_dir.join(variant.file).exists(),
+            "the model file the failed install wrote was not removed"
+        );
+        assert!(
+            !models_dir.join("voices").join("af_heart.bin").exists(),
+            "the voice style the failed install wrote was not removed"
+        );
+    }
+
+    /// **The boot's install tells the models read.** The install runs off
+    /// the boot thread, so without the push the models read keeps drawing
+    /// "waiting" until something else happens to refresh it. Deleting the
+    /// boot's `push_models` leaves this red.
     #[tokio::test]
     async fn the_boot_install_pushes_the_models_read() {
         let hub = prewarm_hub_with_valid_blobs();
@@ -1477,10 +1513,13 @@ mod tests {
                     .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
                 {
                     Some(crate::SessionUpdate::DictateModelsChanged { models }) => {
-                        let running = matches!(
-                            models.install,
-                            crate::install::InstallState::Downloading { .. }
-                        );
+                        let running = models.in_use.iter().any(|row| {
+                            row.role == crate::dictate::DictateRole::Speaking
+                                && matches!(
+                                    row.state,
+                                    crate::dictate::DictateModelState::Downloading { .. }
+                                )
+                        });
                         if !running {
                             break;
                         }
@@ -1749,12 +1788,14 @@ mod tests {
         );
     }
 
-    /// **A failed install is warned and left for the page to retry.** The
-    /// boot does not block on it and does not panic: the state lands on
-    /// `InstallState::Failed`, which the models page's install bar reads.
+    /// **A failed install is warned and left visible.** The boot does not
+    /// block on it and does not panic: the state lands on
+    /// `InstallState::Failed`, which the speaking row's state maps, and the
+    /// models read is pushed with that failure so a subscriber sees it
+    /// without another refresh.
     #[tokio::test]
-    async fn the_boot_leaves_a_failed_install_for_the_page_to_retry() {
-        let (workspace, _dir, _updates) = prewarm_workspace(true);
+    async fn the_boot_leaves_a_failed_install_visible() {
+        let (workspace, _dir, mut updates) = prewarm_workspace(true);
         workspace.start_voice_prewarm();
         for _ in 0..400 {
             if matches!(
@@ -1770,17 +1811,16 @@ mod tests {
                 *workspace.dictate_install.lock(),
                 crate::install::InstallState::Failed { .. }
             ),
-            "a failed install did not leave InstallState::Failed for the page to retry"
+            "a failed install did not leave InstallState::Failed for the row to draw"
         );
-        // A failed install must not warm: the slot stays empty for the first
-        // say, which fills it after the page's retry. Deleting the early
-        // return lets the stub loader fill it and reddens this.
+        // A failed install must not warm: the slot stays empty. Deleting the
+        // early return lets the stub loader fill it and reddens this.
         assert!(
             workspace.voice_service().engine.lock().await.is_none(),
             "a failed install still warmed the engine"
         );
-        // The row must draw the failure, not "waiting": the models page's IN
-        // USE row reads this state.
+        // The row must draw the failure, not "waiting": the models read's
+        // in-use row carries this state.
         let view = workspace.voices();
         let row = view.snapshot.models.first().expect("the speaking row is drawn");
         assert!(
@@ -1796,6 +1836,32 @@ mod tests {
             }),
             "the in-use copy carried the failed install"
         );
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                match updates
+                    .recv()
+                    .await
+                    .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
+                {
+                    Some(crate::SessionUpdate::DictateModelsChanged { models }) => {
+                        let failed = models.in_use.iter().any(|model| {
+                            model.role == crate::dictate::DictateRole::Speaking
+                                && matches!(
+                                    model.state,
+                                    crate::dictate::DictateModelState::Failed(_)
+                                )
+                        });
+                        if failed {
+                            break;
+                        }
+                    }
+                    Some(_) => {}
+                    None => panic!("the subscription must stay attached"),
+                }
+            }
+        })
+        .await
+        .expect("the failed boot install must push the models read with its failure");
     }
 
     /// **The configured variant is the one boot installs.** A name in

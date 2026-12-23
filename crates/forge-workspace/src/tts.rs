@@ -127,21 +127,6 @@ pub struct SpeakingInstall {
 }
 
 impl SpeakingInstall {
-    /// The model's spec, off the record rather than off the release.
-    pub fn spec(&self) -> ModelSpec {
-        let variant = SpeakingVariant::named(&self.variant).unwrap_or_else(SpeakingVariant::pinned);
-        ModelSpec {
-            file: self.model.clone(),
-            url: format!(
-                "https://huggingface.co/{HUB_REPO}/resolve/{}/{}",
-                self.revision, variant.path
-            ),
-            size: self.model_size,
-            sha256: Some(self.model_sha256.clone()),
-            facts: variant.spec().facts,
-        }
-    }
-
     /// The voice ids this install carried.
     pub fn voice_names(&self) -> Vec<String> {
         self.voices.iter().map(|voice| voice.name.clone()).collect()
@@ -155,8 +140,7 @@ impl SpeakingInstall {
 #[serde(deny_unknown_fields)]
 pub struct TtsSettings {
     /// Off unless asked for. Turning it on makes the speaking role available;
-    /// the active model installs at boot when it is missing, as well as from
-    /// the models page.
+    /// the active model installs at boot when it is missing.
     #[serde(default)]
     pub enabled: bool,
     /// Where the model files live. Absent uses the platform cache directory.
@@ -211,12 +195,6 @@ impl TtsSettings {
             None => dirs::cache_dir().map(|dir| dir.join("forge-tts")),
         }
     }
-
-    /// The model a role runs before anything is installed: the configured
-    /// variant, else the pin.
-    pub fn pin(&self) -> ModelSpec {
-        self.configured_variant().ok().flatten().unwrap_or_else(SpeakingVariant::pinned).spec()
-    }
 }
 
 /// The speaking role's model rows.
@@ -243,10 +221,21 @@ pub struct SpeakingVariantView {
 pub enum SpeakingFrom {
     /// `[tts] speaking_model` names it.
     Config,
-    /// The last pick made on this page.
-    Installed,
     /// The compiled default.
     Pin,
+}
+
+/// The speaking half of the models read: whether `[tts]` is on, where the
+/// files land, the installed voice ids and the reply voice.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SpeakingStatus {
+    pub enabled: bool,
+    pub models_dir: Option<PathBuf>,
+    /// The installed voice ids, sorted.
+    pub voices: Vec<String>,
+    /// The reply voice: the configured `[tts] voice`, else the engine's
+    /// default.
+    pub voice: String,
 }
 
 /// The voice read: whether `[tts]` is on, where the files land, the speaking
@@ -293,16 +282,11 @@ impl crate::Workspace {
         self.speaking_installs().into_iter().find(|install| install.variant == variant)
     }
 
-    /// The variant the role runs: the configured name, else the runtime
-    /// pick, else the compiled pin.
+    /// The variant the role runs: the configured name, else the compiled
+    /// pin.
     pub fn speaking_variant(&self) -> (SpeakingVariant, SpeakingFrom) {
         if let Ok(Some(variant)) = self.config_arc().tts.configured_variant() {
             return (variant, SpeakingFrom::Config);
-        }
-        if let Some(pick) = self.active_choice(DictateRole::Speaking)
-            && let Some(variant) = SpeakingVariant::named(&pick.variant)
-        {
-            return (variant, SpeakingFrom::Installed);
         }
         (SpeakingVariant::pinned(), SpeakingFrom::Pin)
     }
@@ -358,9 +342,8 @@ impl crate::Workspace {
             .map(SpeakingInstall::voice_names)
             .unwrap_or_default();
         // While the speaking install runs, the row says what it is doing -
-        // fetching or failed - rather than "waiting". The models page's IN USE
-        // row reads this row; the page's install and the boot's are the same
-        // state, so one mapping covers both.
+        // fetching or failed - rather than "waiting". The boot's preflight
+        // writes this state, so one mapping covers the install.
         let state = if active_installed {
             DictateModelState::Ready
         } else {
@@ -436,12 +419,13 @@ mod tests {
     }
 
     /// The speaking read's `from` is a bare name: the client compares it
-    /// against a list of strings, and a tag object would read as unknown on
-    /// the models page.
+    /// against a list of strings, and a tag object would read as unknown.
     #[test]
     fn the_speaking_source_crosses_as_a_bare_name() {
-        let value = serde_json::to_value(super::SpeakingFrom::Installed).expect("it serializes");
-        assert_eq!(value, serde_json::json!("installed"));
+        let value = serde_json::to_value(super::SpeakingFrom::Config).expect("it serializes");
+        assert_eq!(value, serde_json::json!("config"));
+        let value = serde_json::to_value(super::SpeakingFrom::Pin).expect("it serializes");
+        assert_eq!(value, serde_json::json!("pin"));
     }
 
     #[test]
@@ -605,9 +589,9 @@ mod tests {
     }
 
     /// The row and the variant list read the files, not the record: an
-    /// evicted model draws `Pending` and offers the install again, and the
-    /// files coming back draw `Ready`. Reverting `active_installed` to the
-    /// record alone leaves this red.
+    /// evicted model draws `Pending`, and the files coming back draw
+    /// `Ready`. Reverting `active_installed` to the record alone leaves this
+    /// red.
     #[tokio::test]
     async fn the_speaking_row_reads_pending_until_the_files_are_back() {
         let dir = tempfile::tempdir().expect("a temp dir");
@@ -689,6 +673,117 @@ mod tests {
                 got: 0,
                 total: 0,
             }
+        );
+    }
+
+    /// The trimmed models read carries the speaking status inline: with
+    /// `[tts]` on, the effective reply voice (the configured id, not an
+    /// optional), the installed voice ids and the configured variant's
+    /// source; with `[tts]` off there is no speaking row at all.
+    #[tokio::test]
+    async fn the_models_read_carries_the_speaking_status_with_speech_on() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let models_dir = dir.path().join("models");
+        let mut config = crate::config::LoadedConfig::empty_for_test();
+        config.tts.enabled = true;
+        config.tts.models_dir = Some(models_dir.to_string_lossy().into_owned());
+        config.tts.speaking_model = Some("kokoro-82m-fp16".to_owned());
+        config.tts.voice = Some("bf_emma".to_owned());
+        let (workspace, _updates) =
+            crate::Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("the stub builds");
+        let variant = SpeakingVariant::named("kokoro-82m-fp16").expect("the fp16 variant is known");
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store opens");
+        crate::store::speaking_models::record_installed(
+            &db,
+            &crate::tts::SpeakingInstall {
+                variant: variant.variant.to_owned(),
+                revision: "test-revision".to_owned(),
+                model: variant.file.to_owned(),
+                model_size: variant.size,
+                model_sha256: variant.sha256.to_owned(),
+                voices: vec![
+                    crate::tts::VoiceFile {
+                        name: "af_heart".to_owned(),
+                        size: 4,
+                        sha256: "stub-af-heart".to_owned(),
+                    },
+                    crate::tts::VoiceFile {
+                        name: "bf_emma".to_owned(),
+                        size: 4,
+                        sha256: "stub-bf-emma".to_owned(),
+                    },
+                ],
+                at: "2026-11-11T00:00:00Z".to_owned(),
+            },
+        )
+        .expect("the record lands");
+        std::fs::create_dir_all(models_dir.join("voices")).expect("the voice dir builds");
+        std::fs::write(models_dir.join(variant.file), b"stub").expect("the model file lands");
+        std::fs::write(models_dir.join("voices/af_heart.bin"), b"stub")
+            .expect("the af_heart style lands");
+        std::fs::write(models_dir.join("voices/bf_emma.bin"), b"stub")
+            .expect("the bf_emma style lands");
+        workspace.install_db_for_test(db);
+
+        let view = workspace.voices();
+        assert!(view.enabled, "[tts] enabled reads on");
+        assert_eq!(view.models_dir, Some(models_dir.clone()));
+        assert_eq!(view.voices, ["af_heart", "bf_emma"]);
+        let snapshot = workspace.dictate_models();
+        assert_eq!(
+            snapshot.speaking,
+            super::SpeakingStatus {
+                enabled: view.enabled,
+                models_dir: view.models_dir.clone(),
+                voices: view.voices.clone(),
+                voice: "bf_emma".to_owned(),
+            },
+            "the speaking status carries the voices read and the configured reply voice"
+        );
+        let speaking_row = snapshot
+            .in_use
+            .iter()
+            .find(|row| row.role == crate::dictate::DictateRole::Speaking)
+            .expect("the speaking row is drawn");
+        assert_eq!(
+            speaking_row.from,
+            crate::install::ActiveFrom::Config {
+                key: "speaking_model".to_owned(),
+                variant: "kokoro-82m-fp16".to_owned(),
+            }
+        );
+
+        let off_dir = tempfile::tempdir().expect("a temp dir");
+        let mut off_config = crate::config::LoadedConfig::empty_for_test();
+        off_config.tts.enabled = false;
+        let (off, _updates) =
+            crate::Workspace::testing_stub_with_config(off_dir.path().to_path_buf(), off_config)
+                .expect("the stub builds");
+        let off_rows = off.dictate_models().in_use;
+        assert!(
+            !off_rows.iter().any(|row| row.role == crate::dictate::DictateRole::Speaking),
+            "a models read with [tts] off carries no speaking row"
+        );
+    }
+
+    /// `[tts]` on with no `voice` key reads the engine's default reply voice
+    /// rather than an empty value.
+    #[tokio::test]
+    async fn the_models_read_carries_the_default_reply_voice_when_the_voice_key_is_unset() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let mut config = crate::config::LoadedConfig::empty_for_test();
+        config.tts.enabled = true;
+        config.tts.models_dir = Some(dir.path().join("models").to_string_lossy().into_owned());
+        config.tts.voice = None;
+        let (workspace, _updates) =
+            crate::Workspace::testing_stub_with_config(dir.path().to_path_buf(), config)
+                .expect("the stub builds");
+
+        assert_eq!(
+            workspace.dictate_models().speaking.voice,
+            forge_tts::DEFAULT_VOICE,
+            "an unset [tts] voice reads the engine's default rather than an empty value"
         );
     }
 }

@@ -1,9 +1,7 @@
-//! The dictation model catalogue: the feed's check and the models page's
-//! view.
+//! The dictation model catalogue: the feed's check and the models read.
 //!
 //! The feed itself is `forge-dictate`'s; this module folds it into what the
-//! page draws and owns the rule that decides when a catalogue entry counts
-//! as an update to the model in use.
+//! models read draws.
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -24,51 +22,25 @@ pub(crate) const REFRESH_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// row that ships no Q4 sized rather than sizeless.
 pub(crate) use forge_dictate::catalogue::PREFERRED_DOWNLOADS;
 
-/// Everything the models page draws, in one read.
+/// Everything the models read draws, in one read.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DictateModelsSnapshot {
     /// Whether `[dictate] enabled` is set. Carried rather than inferred
-    /// from an empty `in_use`: a failed preflight empties it, and a
-    /// switched-off section still carries the speaking row.
+    /// from an empty `in_use`: `[dictate] enabled` unset with `[tts]` off
+    /// empties it, and a switched-off section still carries the speaking
+    /// row.
     pub enabled: bool,
     /// Where the dictation models land.
     pub models_dir: Option<PathBuf>,
-    /// The speaking role's own read: its model, the variants that can run,
-    /// and the voices the installed model carries.
-    pub speaking: crate::tts::TtsView,
+    /// The speaking role's own read.
+    pub speaking: crate::tts::SpeakingStatus,
     /// The models forge is configured to run, pins and live state.
     pub in_use: Vec<InUseModel>,
-    /// The catalogue's own freshness.
-    pub check: CatalogueCheck,
-    /// Per in-service model, the catalogue entry worth adopting, when one
-    /// is.
-    pub updates: Vec<ModelUpdate>,
-    /// The whole feed, for the page's search list.
-    pub rows: Vec<CatalogueRow>,
-    /// Where the last model install got to.
-    pub install: crate::install::InstallState,
-    /// Where the last model activation got to.
-    pub activate: crate::install::ActivateState,
-    /// Every model downloaded from the feed on this machine, oldest first.
-    pub installed: Vec<crate::install::InstalledModel>,
-    /// Where the last bench got to: idle, running with its tick, or
-    /// failed with its reason.
-    pub bench: crate::bench::BenchState,
-    /// What benches have measured on this machine, newest first.
-    pub results: Vec<crate::bench::BenchResult>,
-    /// Where the speaking loop's bench got to: idle, running with its
-    /// tick, or failed with its reason.
-    pub speaking_bench: crate::bench::SpeakingBenchState,
-    /// What speaking benches have measured on this machine, newest first.
-    pub speaking_results: Vec<crate::bench::SpeakingBenchResult>,
-    /// The read-aloud set: whether this machine has one, and its passage.
-    pub read_aloud: crate::bench::ReadAloudState,
 }
 
 /// What the last catalogue check did.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CatalogueCheck {
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CatalogueCheck {
     /// Nothing has fetched on this machine.
     Never,
     /// A fetch is in flight.
@@ -86,14 +58,16 @@ pub enum CatalogueCheck {
     Unreachable { error: String },
 }
 
-/// One model forge runs, as the page's IN USE rows draw it.
+/// One model forge runs, as the models read's in-use rows draw it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InUseModel {
     pub role: DictateRole,
     pub file: String,
     pub size: u64,
-    /// The digest the spec declares, or `None` for an installed model whose
-    /// upstream publishes none: nothing may print a digest for one.
+    /// The digest the spec declares, or `None` for a dictation role
+    /// resolved from its installed record (which keeps no digest even where
+    /// the feed publishes one) or for a feed-resolved file with no
+    /// published digest: nothing may print a digest for one.
     pub sha256: Option<String>,
     /// The preflight snapshot's own state: pending through ready.
     pub state: DictateModelState,
@@ -101,11 +75,9 @@ pub struct InUseModel {
     pub facts: ModelFacts,
     /// The feed's entry for this file, when it carries one.
     pub catalogue: Option<CatalogueJoin>,
-    /// Where this role's model came from: the config key, the last runtime
-    /// pick, or the compiled pin.
+    /// Where this role's model came from: the config key or the compiled
+    /// pin.
     pub from: crate::install::ActiveFrom,
-    /// RFC 3339, when a runtime pick chose it.
-    pub at: Option<String>,
 }
 
 /// What the feed says about a file the pin names.
@@ -130,128 +102,6 @@ pub struct SpeedFact {
     pub xrt_wall: f64,
 }
 
-/// One catalogue entry, as the page's candidate rows draw it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CatalogueRow {
-    pub variant: String,
-    pub display_name: String,
-    pub family: String,
-    /// The parameter count the source published, or `None` when it published
-    /// none - a row drawing `0M params` would claim a measurement.
-    pub params: Option<u64>,
-    pub license: Option<String>,
-    pub languages: Vec<String>,
-    pub streaming: bool,
-    /// The preferred quant's size, when the entry ships one of them.
-    pub download: Option<DownloadFact>,
-    pub speed: Option<SpeedFact>,
-    /// The comparison axis: FLEURS English where the entry carries it,
-    /// else its own headline benchmark.
-    pub wer: Option<WerFact>,
-    /// What the entry is for: which role's candidates it belongs in.
-    pub kind: forge_dictate::catalogue::EntryKind,
-    /// Where a reader can read about it, when the feed names its own page.
-    /// The Hub's entries do; the speech feed's leave this `None` and the
-    /// page opens the entry's document instead.
-    pub url: Option<String>,
-    /// How many times the Hub has served it - the only pre-run signal a
-    /// cleanup candidate carries, and what orders a sweep. The speech feed
-    /// carries no count.
-    pub download_count: Option<u64>,
-}
-
-/// One downloadable quantisation's size.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct DownloadFact {
-    pub quant: String,
-    pub size_bytes: u64,
-}
-
-/// One accuracy figure and the benchmark it was measured on.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct WerFact {
-    pub dataset: String,
-    pub split: String,
-    pub language: String,
-    pub err_pct: f64,
-}
-
-/// The comparison one role's model is read against: the model in use, and
-/// every English entry it can be compared with, ranked the way the rule
-/// ranks them.
-///
-/// **The whole comparison crosses, not just the winner.** The rule that
-/// picks a candidate is the thing a reader wants to check, and a page that
-/// showed only the pick would be asking to be trusted.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ModelUpdate {
-    pub role: DictateRole,
-    /// The in-service file this is about.
-    pub file: String,
-    /// The numbers the in-service model's own catalogue entry carries,
-    /// which is the baseline every candidate row is read against.
-    pub current: CurrentFacts,
-    /// The comparable entries other than the one in use, fastest first
-    /// with the sharper breaking a tie - the order the rule walks.
-    pub candidates: Vec<CandidateRow>,
-}
-
-/// One compared entry, and what the rule makes of it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CandidateRow {
-    pub row: CatalogueRow,
-    pub verdict: UpdateVerdict,
-}
-
-/// Why a candidate is, or is not, the one the page proposes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UpdateVerdict {
-    /// The fastest entry that beats the model in use on both axes: what the
-    /// page proposes adopting.
-    Recommended,
-    /// It beats the model in use on both axes, and something faster does
-    /// too.
-    BeatsBoth,
-    /// It is no faster than the model in use, whatever its error rate.
-    Slower,
-    /// It is faster and no more accurate.
-    Blunter,
-}
-
-/// The in-service side of an update's comparison.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CurrentFacts {
-    pub speed_x: f64,
-    pub fleurs_en_wer: f64,
-}
-
-/// Fold one entry into the row a candidate list draws.
-pub(crate) fn row_for(entry: &CatalogueEntry) -> CatalogueRow {
-    CatalogueRow {
-        variant: entry.variant.clone(),
-        display_name: entry.display_name.clone(),
-        family: entry.family.clone(),
-        params: entry.params,
-        license: entry.license.as_ref().map(|license| license.display.clone()),
-        languages: entry.languages.clone(),
-        streaming: entry.streaming(),
-        download: download_fact(entry),
-        speed: speed_fact(entry),
-        wer: wer_fact(entry),
-        kind: entry.kind,
-        // Only the Hub's entries name a page of their own; a speech entry's
-        // row keeps the document the page already opens for it.
-        url: match entry.kind {
-            forge_dictate::catalogue::EntryKind::Normalizer => {
-                entry.published_repo.as_ref().map(|repo| format!("https://huggingface.co/{repo}"))
-            }
-            forge_dictate::catalogue::EntryKind::Asr => None,
-        },
-        download_count: entry.download_count,
-    }
-}
-
 /// The speed row the entry's best wall-clock number came from.
 fn speed_fact(entry: &CatalogueEntry) -> Option<SpeedFact> {
     let row = entry.m4_metal_speed_row()?;
@@ -260,36 +110,6 @@ fn speed_fact(entry: &CatalogueEntry) -> Option<SpeedFact> {
         backend: row.backend.clone(),
         quant: row.quant.clone(),
         xrt_wall: row.xrt_wall?,
-    })
-}
-
-/// The entry's preferred download, by the quantization chain the list
-/// draws.
-fn download_fact(entry: &CatalogueEntry) -> Option<DownloadFact> {
-    PREFERRED_DOWNLOADS.iter().find_map(|quant| {
-        entry.downloads.iter().find(|download| &download.quant == quant).map(|download| {
-            DownloadFact { quant: download.quant.clone(), size_bytes: download.size_bytes }
-        })
-    })
-}
-
-/// The entry's comparison axis: FLEURS English where it exists, else the
-/// entry's own headline row.
-fn wer_fact(entry: &CatalogueEntry) -> Option<WerFact> {
-    if let Some(err_pct) = entry.fleurs_en_wer() {
-        return Some(WerFact {
-            dataset: "fleurs".to_owned(),
-            split: "test".to_owned(),
-            language: "en".to_owned(),
-            err_pct,
-        });
-    }
-    let headline = entry.headline_benchmark.as_ref()?;
-    Some(WerFact {
-        dataset: headline.dataset.clone(),
-        split: headline.split.clone(),
-        language: headline.language.clone(),
-        err_pct: entry.headline_wer()?,
     })
 }
 
@@ -337,92 +157,7 @@ pub(crate) fn in_use(
                 facts: spec.facts.clone(),
                 catalogue: join_for(entries, spec),
                 from: model.from.clone(),
-                at: model.at.clone(),
             }
-        })
-        .collect()
-}
-
-/// The comparison one role's model is read against: the model in use and
-/// every comparable entry, ranked the way the rule ranks them.
-///
-/// **The rule, in full, because the page tables it.** A candidate is
-/// comparable when it carries English and the feed measured it on the same
-/// two axes the model in use carries - m4-max Metal wall-clock realtime
-/// factor, and FLEURS English word error rate. Comparable entries rank
-/// fastest first, with the sharper breaking a tie. The first one that
-/// beats the model in use on BOTH axes is the pick; the ones behind it
-/// that also beat both are listed as such; the rest carry the one axis
-/// they lose on.
-///
-/// **A non-commercial licence is a fact on the row, not a filter.**
-/// Recommending a model used to mean pinning it into forge's shipped
-/// defaults, where `-nc` bars it; what the page does now is download and
-/// run one on this machine, which is the licence's own personal use. The
-/// row states the licence so the constraint is read where the decision is.
-pub(crate) fn updates_for(
-    entries: &[CatalogueEntry],
-    specs: &[(DictateRole, ModelSpec)],
-) -> Vec<ModelUpdate> {
-    specs
-        .iter()
-        .filter_map(|(role, spec)| {
-            let joined = entry_for(entries, spec)?;
-            // The pin's own byte length witnesses that the entry is
-            // about the file in use: a rebuild under the same name
-            // carries other bytes, and its measured rows are not this
-            // file's.
-            if joined.download_for(&spec.file)?.size_bytes != spec.size {
-                return None;
-            }
-            let current_speed = joined.m4_metal_xrt_wall()?;
-            let current_wer = joined.fleurs_en_wer()?;
-
-            let mut ranked: Vec<(&CatalogueEntry, f64, f64)> = Vec::new();
-            for entry in entries {
-                if entry.variant == joined.variant {
-                    continue;
-                }
-                if !entry.languages.iter().any(|language| language == "en") {
-                    continue;
-                }
-                let (Some(speed), Some(wer)) = (entry.m4_metal_xrt_wall(), entry.fleurs_en_wer())
-                else {
-                    continue;
-                };
-                ranked.push((entry, speed, wer));
-            }
-            ranked.sort_by(|(_, a_speed, a_wer), (_, b_speed, b_wer)| {
-                b_speed.total_cmp(a_speed).then(a_wer.total_cmp(b_wer))
-            });
-
-            let mut recommended = false;
-            let candidates: Vec<CandidateRow> = ranked
-                .into_iter()
-                .map(|(entry, speed, wer)| {
-                    let beats = speed > current_speed && wer < current_wer;
-                    // The first beater in the ranked order is the fastest
-                    // one, which is the pick.
-                    let verdict = if beats && !recommended {
-                        recommended = true;
-                        UpdateVerdict::Recommended
-                    } else if beats {
-                        UpdateVerdict::BeatsBoth
-                    } else if speed <= current_speed {
-                        UpdateVerdict::Slower
-                    } else {
-                        UpdateVerdict::Blunter
-                    };
-                    CandidateRow { row: row_for(entry), verdict }
-                })
-                .collect();
-
-            Some(ModelUpdate {
-                role: *role,
-                file: spec.file.clone(),
-                current: CurrentFacts { speed_x: current_speed, fleurs_en_wer: current_wer },
-                candidates,
-            })
         })
         .collect()
 }
@@ -459,25 +194,28 @@ impl Default for CatalogueState {
 }
 
 impl crate::Workspace {
-    /// Everything the models page draws.
+    /// Everything the models read draws.
     pub fn dictate_models(&self) -> DictateModelsSnapshot {
         let config = self.config_arc();
         let settings = &config.dictate;
         let active = self.active_models();
-        let specs: Vec<(DictateRole, ModelSpec)> =
-            active.iter().map(|(role, model)| (*role, model.spec.clone())).collect();
         let preflight = self.dictate.state.snapshot.lock().clone();
         let state = self.dictate_catalogue.lock();
         let entries: &[CatalogueEntry] =
             state.catalogue.as_ref().map_or(&[], |catalogue| catalogue.entries.as_slice());
         // One read, used by both halves of the snapshot: two calls could see
-        // different install states and draw an IN USE row that disagrees
+        // different install states and draw an in-use row that disagrees
         // with the speaking block beside it.
-        let speaking = self.voices();
+        let view = self.voices();
+        let speaking = crate::tts::SpeakingStatus {
+            enabled: view.enabled,
+            models_dir: view.models_dir.clone(),
+            voices: view.voices.clone(),
+            voice: view.voice.clone().unwrap_or_else(|| forge_tts::DEFAULT_VOICE.to_owned()),
+        };
         let mut in_use =
             if settings.enabled { in_use(entries, &active, &preflight) } else { Vec::new() };
         if self.voice_enabled() {
-            let view = &speaking;
             let variant = crate::tts::SpeakingVariant::named(&view.active.variant)
                 .unwrap_or_else(crate::tts::SpeakingVariant::pinned);
             let install = self.speaking_install(&view.active.variant);
@@ -490,9 +228,6 @@ impl crate::Workspace {
                     key: "speaking_model".to_owned(),
                     variant: variant.variant.to_owned(),
                 },
-                crate::tts::SpeakingFrom::Installed => {
-                    crate::install::ActiveFrom::Installed { variant: variant.variant.to_owned() }
-                }
                 crate::tts::SpeakingFrom::Pin => crate::install::ActiveFrom::Pin,
             };
             for row in &view.snapshot.models {
@@ -505,7 +240,6 @@ impl crate::Workspace {
                     facts: variant.spec().facts,
                     catalogue: None,
                     from: from.clone(),
-                    at: None,
                 });
             }
         }
@@ -515,17 +249,6 @@ impl crate::Workspace {
             models_dir: settings.models_dir(),
             speaking,
             in_use,
-            check: state.check.clone(),
-            updates: if settings.enabled { updates_for(entries, &specs) } else { Vec::new() },
-            rows: entries.iter().map(row_for).collect(),
-            install: self.dictate_install(),
-            activate: self.dictate_activate(),
-            installed: self.installed_models(),
-            bench: self.dictate_bench(),
-            results: self.bench_results(),
-            speaking_bench: self.speaking_bench(),
-            speaking_results: self.speaking_bench_results(),
-            read_aloud: self.read_aloud_state(),
         }
     }
 
@@ -534,7 +257,7 @@ impl crate::Workspace {
     /// no-op unless `[dictate] enabled` is set.
     ///
     /// The cache read is synchronous - one small file on the boot path -
-    /// and the fetch never is: it is what the state's [`CatalogueCheck`]
+    /// and the fetch never is: it is what the state's `CatalogueCheck`
     /// reports on.
     pub fn start_dictate_catalogue(self: &std::sync::Arc<Self>) {
         if !self.config_arc().dictate.enabled {
@@ -548,8 +271,8 @@ impl crate::Workspace {
                 Ok(Some(catalogue)) => {
                     let due = refresh_is_due(Some(&catalogue), SystemTime::now());
                     // The check state comes off the cache too: the last
-                    // check a page can read is the one that fetched it,
-                    // even across a restart that has not fetched yet.
+                    // check is the one that fetched it, even across a
+                    // restart that has not fetched yet.
                     {
                         let mut state = self.dictate_catalogue.lock();
                         state.check = CatalogueCheck::Fresh {
@@ -582,30 +305,18 @@ impl crate::Workspace {
         }
     }
 
-    /// The models page's Check now: a fresh fetch, refused when there is
-    /// nothing to check against or one is already running.
-    pub(crate) fn check_dictate_catalogue(
-        self: &std::sync::Arc<Self>,
-    ) -> Result<(), crate::DispatchError> {
-        if !self.config_arc().dictate.enabled {
-            return Err(crate::DispatchError::DictateOff);
-        }
-        if !self.spawn_catalogue_refresh() {
-            return Err(crate::DispatchError::CatalogueChecking);
-        }
-        Ok(())
-    }
-
     /// Fetch the feed off the runtime, land it, and push the re-read
-    /// view. Answers `false` when a check is already in flight, deciding
-    /// that under the same lock take that moves the state to
-    /// [`CatalogueCheck::Checking`]: two near-simultaneous dispatches
-    /// cannot both fetch.
-    fn spawn_catalogue_refresh(self: &std::sync::Arc<Self>) -> bool {
+    /// view. A check already in flight is left alone, deciding that under
+    /// the same lock take that moves the state to [`CatalogueCheck::Checking`]:
+    /// the guard stops a second refresh spawned by this path. The boot
+    /// preflight's config-key feed lookup (`resolve_variant` ->
+    /// `catalogue_entry_for` -> `fetch_catalogue_once`) fetches on its own
+    /// and does not consult it.
+    fn spawn_catalogue_refresh(self: &std::sync::Arc<Self>) {
         {
             let mut state = self.dictate_catalogue.lock();
             if matches!(state.check, CatalogueCheck::Checking) {
-                return false;
+                return;
             }
             state.check = CatalogueCheck::Checking;
         }
@@ -616,7 +327,6 @@ impl crate::Workspace {
             let _ =
                 this.update_sender().send(crate::SessionUpdate::DictateModelsChanged { models });
         });
-        true
     }
 
     /// Fetch the feed once and land it: the freshness line, the rows and
@@ -772,19 +482,8 @@ pub(crate) mod tests_catalogue_view {
     use crate::dictate::{DictateModel, DictateModelState, DictateRole, DictateSnapshot};
     use forge_dictate::catalogue::parse_entry;
 
-    /// A synthetic feed entry carrying every row the view reads. The
-    /// real entries' values are pinned in `forge-dictate`'s own tests;
-    /// these are the shapes this module's rules are about.
-    fn entry(
-        variant: &str,
-        languages: &str,
-        speed: f64,
-        wer: f64,
-    ) -> forge_dictate::catalogue::CatalogueEntry {
-        entry_under(variant, languages, speed, wer, 100, "mit", "MIT")
-    }
-
-    /// [`entry`] with the download length and licence a test needs.
+    /// A synthetic feed entry carrying every row a join reads, with the
+    /// download length and licence a test needs.
     ///
     /// `pub(crate)` so the install tests build their entries with the same
     /// spelling rather than a second one.
@@ -820,8 +519,8 @@ pub(crate) mod tests_catalogue_view {
         .expect("the synthetic entry parses")
     }
 
-    /// The spec that joins `entry("in-use", ..)`: the file name is the
-    /// join and the length is its witness, so both are the synthetic
+    /// The spec that joins `entry_under("in-use", ..)`: the file name is
+    /// the join and the length is its witness, so both are the synthetic
     /// entry's own.
     fn in_use_spec() -> forge_dictate::ModelSpec {
         let mut spec = forge_dictate::ModelSpec::cohere_transcribe_q4_k_m();
@@ -831,234 +530,12 @@ pub(crate) mod tests_catalogue_view {
     }
 
     /// One role's compiled pin, as the active list spells it: what a role
-    /// with no config key and no runtime pick runs.
+    /// with no config key runs.
     fn active_pin(
         role: DictateRole,
         spec: forge_dictate::ModelSpec,
     ) -> (DictateRole, crate::install::ActiveModel) {
-        (
-            role,
-            crate::install::ActiveModel {
-                role,
-                spec,
-                from: crate::install::ActiveFrom::Pin,
-                at: None,
-            },
-        )
-    }
-
-    /// Every fact the candidate list draws comes off the row itself.
-    #[test]
-    fn a_row_carries_the_facts_the_candidate_list_draws() {
-        let row = row_for(&entry("candidate", r#"["en", "fr"]"#, 388.8, 4.61));
-
-        assert_eq!(row.variant, "candidate");
-        assert_eq!(row.params, Some(1_000_000));
-        assert_eq!(row.license.as_deref(), Some("MIT"));
-        assert_eq!(row.languages, ["en", "fr"]);
-        assert_eq!(
-            row.download.as_ref().map(|download| (download.quant.as_str(), download.size_bytes)),
-            Some(("Q4_K_M", 100)),
-            "the candidate line's size is the Q4 build"
-        );
-        assert_eq!(row.speed.as_ref().map(|speed| speed.xrt_wall), Some(388.8));
-        assert_eq!(row.speed.as_ref().map(|speed| speed.backend.as_str()), Some("metal"));
-        assert_eq!(row.wer.as_ref().map(|wer| wer.err_pct), Some(4.61));
-        assert_eq!(row.wer.as_ref().map(|wer| wer.language.as_str()), Some("en"));
-    }
-
-    /// A build with no Q4 falls back along the reference quants, and one
-    /// with none of them carries no size rather than a wrong one.
-    #[test]
-    fn the_rows_download_falls_back_when_no_q4_build_exists() {
-        let q8_only = parse_entry(
-            r#"{"schema":"transcribe-catalog-v1","variant":"q8",
-                "downloads":[{"quant":"F32","size_bytes":9},{"quant":"Q8_0","size_bytes":5}]}"#,
-        )
-        .expect("parse");
-        assert_eq!(
-            row_for(&q8_only).download.as_ref().map(|download| download.quant.as_str()),
-            Some("Q8_0"),
-            "without a Q4 build the reference quant chain is next"
-        );
-
-        let f32_only = parse_entry(
-            r#"{"schema":"transcribe-catalog-v1","variant":"f32",
-                "downloads":[{"quant":"F32","size_bytes":9}]}"#,
-        )
-        .expect("parse");
-        assert!(
-            row_for(&f32_only).download.is_none(),
-            "no reference quant means no size, not the F32 one"
-        );
-    }
-
-    /// The update is the candidate the page's line shows: the fastest
-    /// entry that beats the model in use on both compared axes.
-    #[test]
-    fn the_update_is_the_fastest_candidate_that_beats_the_model_in_use() {
-        // The winner is deliberately not the first beater in the list, so
-        // a walk that keeps the first candidate it meets fails here; and
-        // the list carries one entry per way to be admitted wrongly -
-        // faster but blunter, and faster with an equal error rate.
-        let entries = vec![
-            entry("in-use", r#"["en"]"#, 72.9, 5.08),
-            entry("parakeet-like", r#"["en"]"#, 218.8, 3.99),
-            entry("granite-like", r#"["en"]"#, 388.8, 4.61),
-            entry("fast-but-blunt", r#"["en"]"#, 900.0, 5.50),
-            entry("faster-but-equal-wer", r#"["en"]"#, 500.0, 5.08),
-            entry("slower-but-sharper", r#"["en"]"#, 50.0, 1.20),
-            entry("russian", r#"["ru"]"#, 900.0, 0.90),
-        ];
-
-        let updates = updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]);
-
-        assert_eq!(updates.len(), 1, "one comparison per model in use");
-        let update = &updates[0];
-        assert_eq!(update.file, "in-use-Q4_K_M.gguf");
-        assert_eq!(update.current.speed_x, 72.9, "the in-use side of the comparison");
-        assert_eq!(update.current.fleurs_en_wer, 5.08);
-
-        // The table: fastest first, the pick at its head, and every row
-        // carrying the axis it lost or won on.
-        let table: Vec<(&str, UpdateVerdict)> = update
-            .candidates
-            .iter()
-            .map(|candidate| (candidate.row.variant.as_str(), candidate.verdict))
-            .collect();
-        assert_eq!(
-            table,
-            vec![
-                ("fast-but-blunt", UpdateVerdict::Blunter),
-                ("faster-but-equal-wer", UpdateVerdict::Blunter),
-                ("granite-like", UpdateVerdict::Recommended),
-                ("parakeet-like", UpdateVerdict::BeatsBoth),
-                ("slower-but-sharper", UpdateVerdict::Slower),
-            ],
-            "the ranked comparison the page tables: fastest first, the pick flagged where it \
-             lands, and every other row carrying the axis it lost on"
-        );
-    }
-
-    /// Two candidates equally fast: the sharper takes the line.
-    #[test]
-    fn of_two_equally_fast_candidates_the_sharper_wins() {
-        let entries = vec![
-            entry("in-use", r#"["en"]"#, 72.9, 5.08),
-            entry("twin-blunter", r#"["en"]"#, 300.0, 4.00),
-            entry("twin-sharper", r#"["en"]"#, 300.0, 3.50),
-        ];
-
-        let updates = updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]);
-
-        assert_eq!(updates.len(), 1);
-        assert_eq!(
-            updates[0].candidates[0].row.variant, "twin-sharper",
-            "equal speed is broken by the lower word error rate, not by list order"
-        );
-        assert_eq!(updates[0].candidates[0].verdict, UpdateVerdict::Recommended);
-    }
-
-    /// FLEURS English is the comparison axis: a row without it cannot be
-    /// compared, however fast it is.
-    #[test]
-    fn a_candidate_with_no_comparable_wer_is_not_a_candidate() {
-        let headline_only = parse_entry(
-            r#"{"schema":"transcribe-catalog-v1","variant":"headline-only","languages":["en"],
-                "headline_benchmark":{"dataset":"librispeech","split":"test-clean","language":"en"},
-                "downloads":[{"quant":"Q4_K_M","filename":"x.gguf","size_bytes":1}],
-                "speed_benchmarks":[{"machine":"m4-max","backend":"metal","quant":"Q8_0","xrt_wall":900.0}],
-                "accuracy_benchmarks":[{"dataset":"librispeech","split":"test-clean","language":"en","quant":"Q8_0","err_pct":1.2}]}"#,
-        )
-        .expect("parse");
-        let entries = vec![entry("in-use", r#"["en"]"#, 72.9, 5.08), headline_only];
-
-        let updates = updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]);
-
-        assert_eq!(updates.len(), 1, "the baseline still stands");
-        assert!(
-            updates[0].candidates.is_empty(),
-            "no common axis, no comparison - and no row for it"
-        );
-    }
-
-    /// **A non-commercial licence is a fact on the row, not a filter.**
-    /// The fastest beater wins and the row carries the licence it would
-    /// run under - the page downloads and runs it on this machine, which
-    /// is the licence's own personal use.
-    #[test]
-    fn a_non_commercial_candidate_is_recommended_with_its_licence_on_the_row() {
-        let entries = vec![
-            entry("in-use", r#"["en"]"#, 72.9, 5.08),
-            entry_under(
-                "faster-but-nc",
-                r#"["en"]"#,
-                401.64,
-                4.30,
-                100,
-                "cc-by-nc-sa-4.0",
-                "CC-BY-NC-SA-4.0",
-            ),
-            entry_under("permissive", r#"["en"]"#, 388.76, 4.61, 100, "apache-2.0", "Apache-2.0"),
-        ];
-
-        let updates = updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]);
-
-        assert_eq!(updates.len(), 1);
-        assert_eq!(
-            updates[0].candidates[0].row.variant, "faster-but-nc",
-            "the fastest entry that beats the model in use, licence and all"
-        );
-        assert_eq!(updates[0].candidates[0].verdict, UpdateVerdict::Recommended);
-        assert_eq!(
-            updates[0].candidates[0].row.license.as_deref(),
-            Some("CC-BY-NC-SA-4.0"),
-            "and the row states the licence the decision is read under"
-        );
-        assert_eq!(updates[0].candidates[1].row.variant, "permissive");
-        assert_eq!(updates[0].candidates[1].verdict, UpdateVerdict::BeatsBoth);
-    }
-
-    /// The pin's own byte length is the witness an entry is about the
-    /// file in use: a feed carrying the same name at another length has
-    /// been rebuilt, and its measured rows are not this file's.
-    #[test]
-    fn an_update_is_not_proposed_from_a_rebuilt_file() {
-        let entries = vec![
-            // Our file's name at another length: upstream rebuilt the
-            // quant, and these rows are the new build's.
-            entry_under("in-use", r#"["en"]"#, 300.0, 4.00, 101, "mit", "MIT"),
-            // A candidate that WOULD beat those rows - which is exactly
-            // what must not happen, because they are not our file's.
-            entry("candidate", r#"["en"]"#, 500.0, 2.00),
-        ];
-
-        assert!(
-            updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]).is_empty(),
-            "a same-name different-length download is a rebuild, and no comparison is built on it"
-        );
-        let join = join_for(&entries, &in_use_spec())
-            .expect("the join still crosses, so a reader can see the length moved");
-        assert_eq!(join.size_bytes, 101, "the feed's own length, against the pin's 100");
-    }
-
-    /// The model in use is not news about itself, whatever a duplicate
-    /// entry in the feed claims.
-    #[test]
-    fn the_model_in_use_is_never_its_own_candidate() {
-        let entries = vec![
-            entry("in-use", r#"["en"]"#, 72.9, 5.08),
-            entry("in-use", r#"["en"]"#, 900.0, 1.00),
-        ];
-
-        let updates = updates_for(&entries, &[(DictateRole::Transcribing, in_use_spec())]);
-
-        assert_eq!(updates.len(), 1, "the comparison still stands");
-        assert!(
-            updates[0].candidates.is_empty(),
-            "and the variant in use is no row of it: {:?}",
-            updates[0].candidates
-        );
+        (role, crate::install::ActiveModel { role, spec, from: crate::install::ActiveFrom::Pin })
     }
 
     /// The IN USE row: declared facts off the pin, the state off the
@@ -1147,32 +624,9 @@ pub(crate) mod tests_catalogue_view {
         );
     }
 
-    /// The check crosses under the names the client narrows on.
-    #[test]
-    fn the_check_crosses_under_the_names_the_client_narrows() {
-        for (check, name) in [
-            (CatalogueCheck::Never, "never"),
-            (CatalogueCheck::Checking, "checking"),
-            (CatalogueCheck::Unreachable { error: "502".to_owned() }, "unreachable"),
-        ] {
-            let value = serde_json::to_value(&check).expect("serialise");
-            assert_eq!(value["state"], name, "the client narrows on this tag: {value}");
-        }
-
-        let fresh = CatalogueCheck::Fresh {
-            at: "2026-10-06T06:12:00Z".to_owned(),
-            release: Some("v0.3.1".to_owned()),
-            skipped: 2,
-        };
-        let value = serde_json::to_value(&fresh).expect("serialise");
-        assert_eq!(value["state"], "fresh");
-        assert_eq!(value["release"], "v0.3.1");
-        assert_eq!(value["skipped"], 2);
-    }
-
     // ---- the workspace's own check path ----
 
-    use crate::{Command, DispatchError, SessionUpdate, Workspace};
+    use crate::{SessionUpdate, Workspace};
     use forge_dictate::catalogue::{
         Catalogue, CatalogueSource, read_catalogue_cache, write_catalogue_cache,
     };
@@ -1272,8 +726,9 @@ pub(crate) mod tests_catalogue_view {
         br#"[{"name": "one.json", "type": "file"}]"#.to_vec()
     }
 
-    /// Before any feed, the page still reads the pins and the preflight
-    /// state - and nothing invented for the parts a feed would answer.
+    /// Before any feed, the models read still carries the pins and the
+    /// preflight state - and nothing invented for the parts a feed would
+    /// answer.
     #[test]
     fn the_read_answers_the_pins_before_any_catalogue() {
         let (ws, _updates, _models) = enabled_stub();
@@ -1288,52 +743,52 @@ pub(crate) mod tests_catalogue_view {
             "preflight has not got there yet"
         );
         assert!(view.in_use[0].catalogue.is_none(), "no feed, no join");
-        assert!(matches!(view.check, CatalogueCheck::Never));
-        assert!(view.rows.is_empty(), "no fetched feed is no rows");
-        assert!(view.updates.is_empty(), "and no update to propose");
-        assert_eq!(
-            view.bench,
-            crate::bench::BenchState::Idle,
-            "no bench is running on a fresh read"
-        );
-        assert!(view.results.is_empty(), "and nothing has been measured yet");
+        assert!(!view.speaking.enabled, "tts is off in this stub");
+        assert!(matches!(ws.dictate_catalogue.lock().check, CatalogueCheck::Never));
     }
 
-    /// With `[dictate]` off the page reads no models in use and no
-    /// proposals, while the feed's rows still cross: the catalogue is
-    /// not per-configuration, and inventing a configuration from it
-    /// would draw a section nobody switched on.
+    /// With `[dictate]` off and `[tts]` off the read carries no models in use
+    /// and no speaking role, whatever the catalogue cache holds.
+    ///
+    /// The stub starts with `[dictate]` on, so the active set holds the pins
+    /// and the cached feed carries an entry for the transcribing pin;
+    /// switching the running config off is what empties `in_use`, so removing
+    /// that gate reddens this. The speaking role is off because `[tts]` is
+    /// off in the stub, not because `[dictate]` is off.
     #[test]
-    fn a_disabled_dictation_reads_no_models_and_no_proposals() {
-        let (ws, _updates) = Workspace::testing_stub();
-        // The in-use entry IS the production pin - same variant name,
-        // same quant file, same length - so without the `enabled` gate
-        // the candidate below would be proposed and this test would see
-        // it.
+    fn a_disabled_dictation_reads_no_models() {
+        let (ws, _updates, _models) = enabled_stub();
         ws.dictate_catalogue.lock().catalogue = Some(Catalogue {
             fetched_at: "2026-10-06T00:00:00Z".to_owned(),
             release: None,
-            entries: vec![
-                entry_under(
-                    "cohere-transcribe-03-2026",
-                    r#"["en"]"#,
-                    72.9,
-                    5.08,
-                    1_558_162_944,
-                    "apache-2.0",
-                    "Apache-2.0",
-                ),
-                entry("better", r#"["en"]"#, 500.0, 4.00),
-            ],
+            entries: vec![entry_under(
+                "cohere-transcribe-03-2026",
+                r#"["en"]"#,
+                72.9,
+                5.08,
+                1_558_162_944,
+                "apache-2.0",
+                "Apache-2.0",
+            )],
             skipped: 0,
         });
+        assert!(
+            !ws.active_models().is_empty(),
+            "premise: the fixture started with the pins active"
+        );
+
+        // The running config is saved with `[dictate]` off; the active set
+        // stays seeded, so only the read's gate can empty the in-use rows.
+        let mut saved = crate::config::LoadedConfig::empty_for_test();
+        saved.dictate = ws.config_arc().dictate.clone();
+        saved.dictate.enabled = false;
+        *ws.config.write() = std::sync::Arc::new(saved);
 
         let view = ws.dictate_models();
 
         assert!(!view.enabled);
-        assert!(view.in_use.is_empty(), "no pins are in use when dictation is off");
-        assert!(view.updates.is_empty(), "and nothing is proposed against them");
-        assert_eq!(view.rows.len(), 2, "the feed's rows still cross");
+        assert!(view.in_use.is_empty(), "the enabled gate empties in_use despite the seeded pins");
+        assert!(!view.speaking.enabled, "the speaking role is off because `[tts]` is off");
     }
 
     /// **The cache dir threads the workspace's own app-support base, never
@@ -1384,19 +839,27 @@ pub(crate) mod tests_catalogue_view {
 
         ws.start_dictate_catalogue();
 
+        {
+            let state = ws.dictate_catalogue.lock();
+            assert_eq!(
+                state.catalogue.as_ref().map(|catalogue| catalogue.entries.len()),
+                Some(1),
+                "the cached feed reads before any fetch lands"
+            );
+            assert!(
+                matches!(&state.check, CatalogueCheck::Fresh { release, .. } if release.as_deref() == Some("v0.3.1")),
+                "the freshness state is the last check that fetched this cache, got {:?}",
+                state.check
+            );
+        }
         let view = ws.dictate_models();
-        assert_eq!(view.rows.len(), 1, "the cached rows read before any fetch lands");
-        assert!(
-            matches!(&view.check, CatalogueCheck::Fresh { release, .. } if release.as_deref() == Some("v0.3.1")),
-            "the freshness line is the last check that fetched this cache, got {:?}",
-            view.check
-        );
+        assert_eq!(view.in_use.len(), 2, "the pins still cross");
     }
 
-    /// The Check now path: fetch, land the feed in the state, cache it,
+    /// The boot refresh path: fetch, land the feed in the state, cache it,
     /// and push the re-read view to a subscriber.
     #[tokio::test]
-    async fn a_check_lands_the_feed_and_pushes_the_view() {
+    async fn a_boot_refresh_lands_the_feed_and_pushes_the_view() {
         let (ws, mut updates, _models) = enabled_stub();
         let dir = tempfile::tempdir().expect("a cache dir");
         *ws.test_catalogue_dir.lock() = Some(dir.path().to_path_buf());
@@ -1407,7 +870,7 @@ pub(crate) mod tests_catalogue_view {
         ]);
         *ws.test_catalogue_source.lock() = Some(source(&base));
 
-        ws.dispatch(Command::DictateCatalogueCheck).expect("the check dispatches");
+        ws.start_dictate_catalogue();
 
         let landed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
@@ -1425,23 +888,20 @@ pub(crate) mod tests_catalogue_view {
         .await
         .expect("the check must land inside fifteen seconds");
 
-        let CatalogueCheck::Fresh { release, skipped, .. } = &landed.check else {
-            panic!("a landed check is fresh, got {:?}", landed.check)
-        };
-        assert_eq!(release.as_deref(), Some("v0.3.1"));
-        assert_eq!(*skipped, 0);
-        assert_eq!(landed.rows.len(), 1, "the pushed view carries the feed's rows");
-        assert_eq!(landed.in_use.len(), 2, "and the pins beside them");
+        assert_eq!(landed.in_use.len(), 2, "the pushed read carries the pins");
+        {
+            let state = ws.dictate_catalogue.lock();
+            let CatalogueCheck::Fresh { release, skipped, .. } = &state.check else {
+                panic!("a landed check is fresh, got {:?}", state.check)
+            };
+            assert_eq!(release.as_deref(), Some("v0.3.1"));
+            assert_eq!(*skipped, 0);
+            drop(state);
+        }
         assert_eq!(
             read_catalogue_cache(dir.path()).expect("the cache reads").map(|c| c.entries.len()),
             Some(1),
             "the fetched feed is cached for the next boot"
-        );
-
-        let view = ws.dictate_models();
-        assert!(
-            matches!(&view.check, CatalogueCheck::Fresh { .. }),
-            "the state a later reader gets agrees with the pushed one"
         );
     }
 
@@ -1499,30 +959,5 @@ pub(crate) mod tests_catalogue_view {
                 .any(|entry| entry.kind == forge_dictate::catalogue::EntryKind::Asr),
             "the speech feed's rows land in the same read"
         );
-    }
-
-    /// A second check while one is running is refused: the one in flight
-    /// is the answer.
-    #[test]
-    fn a_check_while_one_is_running_is_refused() {
-        let (ws, _updates, _models) = enabled_stub();
-        ws.dictate_catalogue.lock().check = CatalogueCheck::Checking;
-
-        let err = ws
-            .dispatch(Command::DictateCatalogueCheck)
-            .expect_err("a second check must be refused");
-
-        assert!(matches!(err, DispatchError::CatalogueChecking), "got: {err:?}");
-    }
-
-    /// With dictation off there is nothing to check against.
-    #[test]
-    fn a_check_with_dictation_off_is_refused() {
-        let (ws, _updates) = Workspace::testing_stub();
-
-        let err =
-            ws.dispatch(Command::DictateCatalogueCheck).expect_err("no pinned models, no check");
-
-        assert!(matches!(err, DispatchError::DictateOff), "got: {err:?}");
     }
 }

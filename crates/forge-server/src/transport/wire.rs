@@ -23,11 +23,8 @@ use forge_primitives::runtime::{AvailableAgent, AvailableCommand, MonitorRecord}
 use forge_primitives::slack::SlackSubscription;
 use forge_primitives::tasks::TaskId;
 use forge_primitives::{ContentBlock, GotifySubscription, Message, SessionSlot, UserEnvelope};
-use forge_workspace::bench::{
-    BenchResult, BenchState, ReadAloudState, SpeakingBenchResult, SpeakingBenchState,
-};
 use forge_workspace::board::FleetRow;
-use forge_workspace::catalogue::{CatalogueCheck, CatalogueRow, InUseModel, ModelUpdate};
+use forge_workspace::catalogue::InUseModel;
 use forge_workspace::env::git_diff::content::{
     DiffContent, FileContent, MAX_TOTAL_BYTES, scan as scan_content, scan_branch,
 };
@@ -36,8 +33,8 @@ use forge_workspace::env::git_diff::resolver::{
     AnchorPlacement, OutdatedReason, place_anchor_in_content, place_anchor_in_lines_with,
 };
 use forge_workspace::env::processes::ProcessSnapshot;
-use forge_workspace::install::{ActivateState, InstallState, InstalledModel};
-use forge_workspace::{McpServers, ProjectView, SeatWindowFront, TtsView};
+use forge_workspace::tts::SpeakingStatus;
+use forge_workspace::{McpServers, ProjectView, SeatWindowFront};
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -5334,10 +5331,7 @@ pub struct SessionPatch {
     pub closes: Option<Vec<forge_primitives::git::GitIssueRef>>,
 }
 
-/// One models-page change: only the fields that moved.
-///
-/// A bench tick, an install and a catalogue check each move one field, so a
-/// running bench carries the bench state and nothing of the feed.
+/// One models-read change: only the fields that moved.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub struct DictateModelsPatch {
@@ -5346,31 +5340,9 @@ pub struct DictateModelsPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_dir: Option<Option<std::path::PathBuf>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaking: Option<TtsView>,
+    pub speaking: Option<SpeakingStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub in_use: Option<Vec<InUseModel>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub check: Option<CatalogueCheck>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updates: Option<Vec<ModelUpdate>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rows: Option<Vec<CatalogueRow>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub install: Option<InstallState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub activate: Option<ActivateState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub installed: Option<Vec<InstalledModel>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bench: Option<BenchState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub results: Option<Vec<BenchResult>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaking_bench: Option<SpeakingBenchState>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaking_results: Option<Vec<SpeakingBenchResult>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub read_aloud: Option<ReadAloudState>,
 }
 
 /// The patch that carries `new` over `old`, or `None` when nothing moved.
@@ -5945,40 +5917,89 @@ mod patches {
     }
 
     fn whole_dictate_models(record: DictateModelsSnapshot) -> DictateModelsPatch {
-        let DictateModelsSnapshot {
-            enabled,
-            models_dir,
-            speaking,
-            in_use,
-            check,
-            updates,
-            rows,
-            install,
-            activate,
-            installed,
-            bench,
-            results,
-            speaking_bench,
-            speaking_results,
-            read_aloud,
-        } = record;
+        let DictateModelsSnapshot { enabled, models_dir, speaking, in_use } = record;
         DictateModelsPatch {
             enabled: Some(enabled),
             models_dir: Some(models_dir),
             speaking: Some(speaking),
             in_use: Some(in_use),
-            check: Some(check),
-            updates: Some(updates),
-            rows: Some(rows),
-            install: Some(install),
-            activate: Some(activate),
-            installed: Some(installed),
-            bench: Some(bench),
-            results: Some(results),
-            speaking_bench: Some(speaking_bench),
-            speaking_results: Some(speaking_results),
-            read_aloud: Some(read_aloud),
         }
+    }
+
+    /// **The models read is a status view**: the record and its patch carry
+    /// the four fields and none of the lifecycle shape the wire trim
+    /// removed.
+    #[test]
+    fn the_dictate_models_record_and_patch_carry_exactly_the_status_fields() {
+        use forge_workspace::{DictateModelState, DictateRole};
+
+        let record = DictateModelsSnapshot {
+            enabled: true,
+            models_dir: Some(PathBuf::from("/tmp/models")),
+            speaking: SpeakingStatus {
+                enabled: true,
+                models_dir: Some(PathBuf::from("/tmp/tts-models")),
+                voices: vec!["af_heart".to_owned()],
+                voice: "af_heart".to_owned(),
+            },
+            in_use: vec![InUseModel {
+                role: DictateRole::Transcribing,
+                file: "a.gguf".to_owned(),
+                size: 7,
+                sha256: Some("aa".to_owned()),
+                state: DictateModelState::Ready,
+                facts: forge_dictate::ModelFacts::default(),
+                catalogue: None,
+                from: forge_workspace::install::ActiveFrom::Pin,
+            }],
+        };
+        let keys = |value: &Value| {
+            let mut keys: Vec<String> =
+                value.as_object().expect("an object").keys().cloned().collect();
+            keys.sort_unstable();
+            keys
+        };
+        let record_json = serde_json::to_value(&record).expect("the record serialises");
+        assert_eq!(
+            keys(&record_json),
+            ["enabled", "in_use", "models_dir", "speaking"],
+            "the record carries the four status fields: {record_json}",
+        );
+        let patch_json =
+            serde_json::to_value(whole_dictate_models(record)).expect("the patch serialises");
+        assert_eq!(
+            keys(&patch_json),
+            ["enabled", "in_use", "models_dir", "speaking"],
+            "the patch carries the same four fields: {patch_json}",
+        );
+        for (label, json) in [("record", &record_json), ("patch", &patch_json)] {
+            assert_eq!(
+                keys(&json["speaking"]),
+                ["enabled", "models_dir", "voice", "voices"],
+                "the {label}'s speaking status carries exactly its four keys: {json}",
+            );
+            assert_eq!(
+                keys(&json["in_use"][0]),
+                ["catalogue", "facts", "file", "from", "role", "sha256", "size", "state"],
+                "the {label}'s in-use row carries exactly its eight keys: {json}",
+            );
+        }
+    }
+
+    /// The fixture the record and patch tests share is the wire shape the
+    /// snapshot serialises: it decodes into `DictateModelsSnapshot` and
+    /// encodes back to the same JSON, so the fixture cannot drift from the
+    /// wire type.
+    #[test]
+    fn the_dictate_models_fixture_decodes_into_the_snapshot() {
+        let fixture = dictate_models();
+        let record: DictateModelsSnapshot =
+            serde_json::from_value(fixture.clone()).expect("the fixture decodes into the record");
+        assert_eq!(
+            serde_json::to_value(&record).expect("the record serialises"),
+            fixture,
+            "the fixture drifted from the snapshot the wire carries",
+        );
     }
 
     #[test]
@@ -6149,7 +6170,12 @@ mod patches {
     }
 
     fn dictate_models() -> Value {
-        serde_json::json!({ "enabled": false, "models_dir": null, "bench": null, "rows": [] })
+        serde_json::json!({
+            "enabled": false,
+            "models_dir": null,
+            "speaking": { "enabled": false, "models_dir": null, "voices": [], "voice": "af_heart" },
+            "in_use": [],
+        })
     }
 
     fn usage() -> Value {
@@ -6840,10 +6866,10 @@ mod patches {
     fn the_small_records_carry_any_moved_field() {
         let old = dictate_models();
         let mut new = old.clone();
-        new["bench"] = serde_json::json!({ "kind": "running" });
+        new["enabled"] = serde_json::json!(true);
         assert_eq!(
             patch_for_record(&Subject::DictateModels, &old, &new),
-            Some(serde_json::json!({ "bench": { "kind": "running" } })),
+            Some(serde_json::json!({ "enabled": true })),
         );
 
         let old = usage();

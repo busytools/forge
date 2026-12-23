@@ -418,85 +418,6 @@ pub enum Command {
     ResetDictateOverrides {
         key: SessionSlot,
     },
-    /// Check the model catalogue now. App-level command (`key()` returns
-    /// `None`); routed inline. Fire-and-forget: the outcome rides
-    /// [`SessionUpdate::DictateModelsChanged`], so a client watches its
-    /// own subscription rather than a reply.
-    DictateCatalogueCheck,
-    /// Download a feed variant into the models directory. App-level
-    /// (`key()` returns `None`), and its outcome rides
-    /// [`SessionUpdate::DictateModelsChanged`] the way a check's does.
-    ///
-    /// The variant is the feed's own verb for the model; its doc supplies
-    /// the download link, and nothing here constructs one.
-    DictateInstall {
-        variant: String,
-    },
-    /// Load one installed model and make it the role's active model on the
-    /// running forge. App-level, and its outcome rides
-    /// [`SessionUpdate::DictateModelsChanged`].
-    DictateActivate {
-        role: crate::dictate::DictateRole,
-        file: String,
-    },
-    /// Return one role to its `[dictate]` key or its compiled default.
-    /// App-level, same outcome channel as activation.
-    DictateDeactivate {
-        role: crate::dictate::DictateRole,
-    },
-    /// Run one model over one tier of this machine's own material.
-    /// App-level, and its outcome rides
-    /// [`SessionUpdate::DictateModelsChanged`] like the others: ticks as
-    /// it runs, then the result or the reason.
-    DictateBench {
-        target: crate::bench::BenchTarget,
-        tier: forge_dictate::bench::Tier,
-    },
-    /// Stop the bench in flight. What ran so far is discarded: a partial
-    /// corpus is not a result.
-    DictateBenchStop,
-    /// Score the speaking loop on the public corpus: synthesize each
-    /// transcript, hear it back through the transcribing and cleanup pair,
-    /// and report the round-trip words, the first-audio latency and the
-    /// render's pace. App-level, same outcome channel as the words bench.
-    VoiceBenchStart,
-    /// Stop the speaking bench in flight: a partial corpus is not a result.
-    VoiceBenchStop,
-    /// Begin recording the read-aloud set: the connection that sent this
-    /// feeds the audio as binary frames, like a take a client captures, and
-    /// no session owns it. App-level; the recording's own state rides the
-    /// models read.
-    DictateReadAloudStart {
-        /// The connection that sent this, stamped by the transport that
-        /// received it, as [`Command::DictateStream`]'s is: only that
-        /// connection can feed or stop the recording.
-        #[serde(skip)]
-        initiator: Option<u64>,
-    },
-    /// Stop the read-aloud recording. `keep` writes it into the set; a stop
-    /// that does not keeps nothing, which is the page's cancel.
-    DictateReadAloudStop {
-        keep: bool,
-        /// Stamped like [`Command::DictateReadAloudStart`]'s.
-        #[serde(skip)]
-        initiator: Option<u64>,
-    },
-    /// Drop one recording from the read-aloud set, by the id the page read.
-    DictateReadAloudDelete {
-        id: String,
-    },
-    /// Drop one saved bench result, named by its own key: the target, the
-    /// tier, and the corpus it ran over.
-    DictateBenchDelete {
-        target: crate::bench::BenchTarget,
-        tier: forge_dictate::bench::Tier,
-        corpus: String,
-    },
-    /// Remove one downloaded model - the file and its record - which is what
-    /// a sweep that scored a candidate it did not adopt leaves behind.
-    DictateUninstall {
-        file: String,
-    },
     /// User clicked an inactive project to wake it. No `key` - the
     /// session doesn't exist yet; workspace resolves the id it will run
     /// under and emits `SessionUpdate::Spawning` then `::Connected` on
@@ -962,19 +883,6 @@ impl Command {
             | Self::DeliverThreadPrompt { .. }
             | Self::DeliverThreadPromptToOrchestrator { .. }
             | Self::DeliverGotifyMessage { .. }
-            | Self::DictateCatalogueCheck
-            | Self::DictateInstall { .. }
-            | Self::DictateActivate { .. }
-            | Self::DictateDeactivate { .. }
-            | Self::DictateBench { .. }
-            | Self::DictateBenchStop
-            | Self::VoiceBenchStart
-            | Self::VoiceBenchStop
-            | Self::DictateReadAloudStart { .. }
-            | Self::DictateReadAloudStop { .. }
-            | Self::DictateReadAloudDelete { .. }
-            | Self::DictateBenchDelete { .. }
-            | Self::DictateUninstall { .. }
             | Self::SetReviewThreadStatus { .. }
             | Self::CloseSession { .. }
             // The transport answers these three itself: no session task has a
@@ -1177,38 +1085,6 @@ impl std::fmt::Debug for Command {
                 .field("app", &notification.app)
                 .field("priority", &notification.priority)
                 .finish_non_exhaustive(),
-            Self::DictateCatalogueCheck => f.write_str("DictateCatalogueCheck"),
-            Self::DictateInstall { variant } => {
-                f.debug_struct("DictateInstall").field("variant", variant).finish()
-            }
-            Self::DictateActivate { role, file } => {
-                f.debug_struct("DictateActivate").field("role", role).field("file", file).finish()
-            }
-            Self::DictateDeactivate { role } => {
-                f.debug_struct("DictateDeactivate").field("role", role).finish()
-            }
-            Self::DictateBench { target, tier } => {
-                f.debug_struct("DictateBench").field("target", target).field("tier", tier).finish()
-            }
-            Self::DictateBenchStop => f.write_str("DictateBenchStop"),
-            Self::VoiceBenchStart => f.write_str("VoiceBenchStart"),
-            Self::VoiceBenchStop => f.write_str("VoiceBenchStop"),
-            Self::DictateReadAloudStart { .. } => f.write_str("DictateReadAloudStart"),
-            Self::DictateReadAloudStop { keep, .. } => {
-                f.debug_struct("DictateReadAloudStop").field("keep", keep).finish()
-            }
-            Self::DictateReadAloudDelete { id } => {
-                f.debug_struct("DictateReadAloudDelete").field("id", id).finish()
-            }
-            Self::DictateUninstall { file } => {
-                f.debug_struct("DictateUninstall").field("file", file).finish()
-            }
-            Self::DictateBenchDelete { target, tier, corpus } => f
-                .debug_struct("DictateBenchDelete")
-                .field("target", target)
-                .field("tier", tier)
-                .field("corpus", corpus)
-                .finish(),
             Self::DictateStream { key, .. } => {
                 f.debug_struct("DictateStream").field("key", key).finish_non_exhaustive()
             }
@@ -2250,12 +2126,12 @@ pub enum SessionUpdate {
         #[serde(skip)]
         initiator: Option<u64>,
     },
-    /// The catalogue check landed: the models page's whole view, re-read.
-    /// Carries no slot - the feed belongs to the machine, not a seat - and
-    /// a session page ignores it. Sentinel rows the page draws (the
-    /// check's freshness, every candidate row, the per-model updates) are
-    /// all here, so a subscriber that was already attached never has to
-    /// ask again for what this frame just changed.
+    /// The models read changed: the trimmed status record (`enabled`,
+    /// `models_dir`, `in_use`, `speaking`), re-read. A catalogue landing or
+    /// the preflight's load signal carries it, so a subscriber that was
+    /// already attached never has to ask again for what this frame just
+    /// changed. Carries no slot - the feed belongs to the machine, not a
+    /// seat - and a session page ignores it.
     DictateModelsChanged {
         models: crate::catalogue::DictateModelsSnapshot,
     },
@@ -2884,7 +2760,6 @@ impl std::fmt::Debug for SessionUpdate {
             Self::DictateModelsChanged { models } => f
                 .debug_struct("DictateModelsChanged")
                 .field("in_use", &models.in_use.len())
-                .field("rows", &models.rows.len())
                 .finish(),
             Self::DocumentHandOffPending { key, .. } => {
                 f.debug_struct("DocumentHandOffPending").field("key", key).finish_non_exhaustive()
@@ -3034,54 +2909,13 @@ pub enum DispatchError {
     /// one, a nameless purpose, or a store that could not be written.
     #[error("the biometric enrolment was refused: {reason}")]
     BiometricRefused { reason: String },
-    /// A catalogue check was asked for with `[dictate]` switched off:
-    /// there are no pinned models for a check to be about.
-    #[error("dictation is off, so there is no catalogue to check")]
-    DictateOff,
-    /// A speaking action was asked for with `[tts]` switched off or no
-    /// model files resolving: there is nothing to speak with.
+    /// A speaking action was asked for with `[tts]` switched off: there is
+    /// nothing to speak with.
     #[error("speech is off: {reason}")]
     VoiceOff { reason: String },
-    /// An install is already running: one at a time, like a check.
+    /// An install is already running: one at a time.
     #[error("a model install is already running")]
     Installing,
-    /// An activation is already running; a second engine build would race
-    /// the first one's swap.
-    #[error("a model activation is already running")]
-    Activating,
-    /// A take is in flight on `holder` (a slot's display string), so the
-    /// engine cannot be swapped under it.
-    #[error("a dictation take is live on {holder}; wait for it to finish")]
-    TakeLive { holder: String },
-    /// `forge.toml` pins this role, so the runtime cannot move it; `section`
-    /// and `key` name the table and key that do.
-    #[error("[{section}] {key} pins this model in forge.toml; remove the key to change it here")]
-    PinnedRole { section: &'static str, key: String },
-    /// A bench holds the machine: it is measuring an engine, so a swap or
-    /// a second run waits for it to finish or stops it.
-    #[error("a bench is running; stop it before changing models")]
-    BenchRunning,
-    /// A stop arrived and nothing was running to stop.
-    #[error("no bench is running")]
-    BenchNotRunning,
-    /// No read-aloud recording is running, or it is another connection's:
-    /// only the connection that started one can stop it.
-    #[error("no read-aloud recording is running here")]
-    ReadAloudNotRecording,
-    /// The read-aloud set would not take the change, in the core's own words.
-    #[error("the read-aloud set could not be changed: {reason}")]
-    ReadAloudUnavailable { reason: String },
-    /// The model is what a role runs right now, and the engine holds it
-    /// loaded: the role has to be moved off it first.
-    #[error("the {role} runs this file; switch it first", role = role.label())]
-    ModelInUse { role: crate::dictate::DictateRole },
-    /// The model could not be removed, in the core's own words.
-    #[error("the model could not be removed: {reason}")]
-    UninstallRefused { reason: String },
-    /// A check is already in flight; the one that lands is the answer,
-    /// and a second fetch would answer the same thing twice.
-    #[error("a catalogue check is already running")]
-    CatalogueChecking,
 }
 
 #[cfg(test)]
@@ -3433,9 +3267,11 @@ mod session_update_variants {
 
         let (command_total, command_struct, command_unit) =
             variant_counts(source, "pub enum Command {");
+        let (unit_noun, unit_verb) =
+            if command_unit == 1 { ("variant", "crosses") } else { ("variants", "cross") };
         assert!(
             flat.contains(&format!(
-                "`Command` has {command_total} variants, {command_struct} of them struct variants; the {} unit variants",
+                "`Command` has {command_total} variants, {command_struct} of them struct variants; the {} unit {unit_noun}",
                 spell(command_unit),
             )),
             "the book's Command count is not the enum's: {command_total} total, {command_struct} struct, {command_unit} unit",
@@ -3456,8 +3292,8 @@ mod session_update_variants {
         let mut command_units = unit_variant_names(source, "pub enum Command {");
         command_units.sort();
         let mut listed_command_units: Vec<String> = flat
-            .split_once("unit variants, ")
-            .and_then(|(_, rest)| rest.split_once(", cross as the name alone"))
+            .split_once(&format!("the {} unit {unit_noun}, ", spell(command_unit)))
+            .and_then(|(_, rest)| rest.split_once(&format!(", {unit_verb} as the name alone")))
             .map(|(list, _)| list.split('`').skip(1).step_by(2).map(str::to_owned).collect())
             .expect("the book names the Command unit variants");
         listed_command_units.sort();

@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Offline dictation tooling: live-role resolution, the weekly exploration sweep, and the committed fixture bench. Dev-only, not in the runtime path."
+description = "Offline model-exploration tooling: live-role resolution, the STT exploration sweep, the speaking-loop bench, and the committed fixture bench. Dev-only, not in the runtime path."
 publish = false
 
 # This crate IS test infrastructure. Unit tests here are covered by
@@ -18,19 +18,24 @@ workspace = true
 
 [dependencies]
 forge-dictate = { workspace = true }
+forge-tts = { workspace = true }
 forge-workspace = { workspace = true, features = ["testing"] }
+hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-# The sweep's opt-in direct-Hub fallback (`search_hugging_face`).
+sha2 = { workspace = true }
+# The sweep's opt-in direct-Hub fallback (`search_hugging_face`) and the
+# speaking bench's candidate download.
 reqwest = { workspace = true, features = ["blocking"] }
+rustix = { workspace = true }
+# The speaking bench's async loop, driven on a runtime the bench builds itself.
+tokio = { workspace = true }
+time = { workspace = true }
 
 [dev-dependencies]
 dirs = { workspace = true }
 forge-sdk = { workspace = true }
-hex = { workspace = true }
 hound = { workspace = true }
-sha2 = { workspace = true }
 tempfile = { workspace = true }
-time = { workspace = true }
 toml = { workspace = true }
 transcribe-cpp = { workspace = true }
