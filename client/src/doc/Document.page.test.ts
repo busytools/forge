@@ -3922,7 +3922,7 @@ describe("the block's own take", () => {
       slot: SLOT,
       path: PATH,
       reviewable: true,
-      handoff: 'h-route-leave',
+      handoff: 'h-route-leave' as string | null,
       connection: page.connection,
     });
     app = mount(Document, { target: document.body, props });
