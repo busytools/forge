@@ -2574,9 +2574,9 @@ mod tests {
         assert!(text.contains("\"subject t-2\" (look)"), "{text}");
     }
 
-    /// **An unparked, unsnoozed look past its due is named in the waiting
-    /// set.** A look is named whether or not its period has passed, while
-    /// its due default never becomes a due-initiated direct ask.
+    /// **An unparked, unsnoozed look past its due is still named in
+    /// `waiting_on_user` as a look.** Its own due never moves it out of
+    /// that bucket.
     #[test]
     fn an_unparked_look_past_its_due_is_named_in_the_waiting_set() {
         let dir = tempdir().expect("tempdir");
