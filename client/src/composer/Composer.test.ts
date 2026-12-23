@@ -11062,6 +11062,10 @@ describe('the dock', () => {
 
     expect(document.querySelector('.dock'), 'the card is still drawn').not.toBeNull();
     expect(drawn(), 'the reason is shown on the card').toContain('no longer waiting');
+    expect(
+      document.querySelector('.dock .refusal')?.getAttribute('role'),
+      'the refusal is announced',
+    ).toBe('alert');
     action('Approve').click();
     flushSync();
     expect(

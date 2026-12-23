@@ -2687,7 +2687,7 @@
 
   {#if notice !== null}
     <!-- A refusal is a row of its own, in the tone of a thing gone wrong. -->
-    <div class="refusal">{notice}</div>
+    <div class="refusal" role="alert">{notice}</div>
   {/if}
 
   {#if documentRefusal !== null}
