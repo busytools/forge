@@ -10,12 +10,14 @@
 //! argument schemas - transcribed from `@playwright/mcp` 0.0.83's
 //! `tools/list`, the capture preserved with the V1 spec. Anything this family
 //! added on top (a hand-off `tab`, a forced click) would be a shape upstream
-//! does not have and a prompt that means something else here. Four
+//! does not have and a prompt that means something else here. Five
 //! descriptions differ from upstream's: the close's is this family's own,
 //! because a close here closes the session's current tab; the snapshot's
 //! gains the sentences on a ref's lifetime and on driving a page that keeps
 //! changing; `browser_tabs` states the one-tab rule; and
-//! `browser_handle_dialog` says which tab it can clear.
+//! `browser_handle_dialog` says which tab it can clear; and `browser_resize`
+//! says the window follows an attached viewer and is refused while one is
+//! watching or controlling, and while a recording is running.
 //!
 //! **The family is any-caller, and it is not a toggleable one.** The browser
 //! is one machine-global one, not a scope like reviews or crons: every
