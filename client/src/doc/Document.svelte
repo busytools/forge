@@ -250,8 +250,13 @@
    *  instead. */
   let focusComposerPending = $state(false);
   /** Whether the caret was last in an in-flow markdown/text composer's field.
-   *  Plain, not reactive: a field mount reads it once, and the focus listener
-   *  writes it on every focus change. */
+   *  Plain, not reactive: a field mount reads it once, and the listeners
+   *  below write it. Every Element focus writes the flag, except focus
+   *  falling to the page body or documentElement, which means the focused
+   *  field unmounted (a row move or a reading gap) and the caret claim should
+   *  survive for the field that remounts. A focusout from the field while it
+   *  is still connected is a deliberate blur, a click-away or a window
+   *  switch, and clears the claim; a window blur clears it too. */
   let composerFieldFocused = false;
   $effect(() => {
     const inFlowComposerField = (target: EventTarget | null): target is HTMLTextAreaElement =>
