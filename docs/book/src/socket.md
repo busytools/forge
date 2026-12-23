@@ -943,8 +943,9 @@ taker's last reported size at once when it has one; a release, or a
 controller or longest watcher leaving, puts the new owner's last
 reported size back when that viewer has one and no other tab holds a
 controller; with no remembered size nothing moves; no report is needed.
-The host adopts the size on its next pump and the next frame is a key
-frame at it.
+While a recording runs, the size is stored and asked of the ring when
+the take ends. The host adopts the size on its next pump and the next
+frame is a key frame at it.
 
 **`browser_input {seq, event}`** - one input event from the controlling
 viewer. **The wire carries the person's gesture, not the browser's

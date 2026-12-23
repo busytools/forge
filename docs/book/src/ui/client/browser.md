@@ -230,7 +230,9 @@ attached viewer's last requested surface is kept, so a take lays the
 taker's surface out at once when it has one, while releasing the role or
 a viewer leaving puts the new owner's own surface back when that viewer
 has one and no other tab holds a controller, without waiting for it to
-re-measure. **The profile's window is one window for
+re-measure. The exception is a recording: while one runs, the remembered
+size is stored and laid out when the take ends, because a running
+recording owns the layout. **The profile's window is one window for
 its tabs**: while any tab has a controller, a watcher's report, even one
 that owns another tab's layout, is remembered but does not move it. The
 bar's **take control** moves the role to this surface (the previous
