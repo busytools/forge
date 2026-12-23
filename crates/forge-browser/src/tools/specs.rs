@@ -20,8 +20,8 @@
 //! `browser_tabs` states the one-tab rule this family enforces; and
 //! `browser_handle_dialog` names the session's own tab as the one it can
 //! clear, which upstream does not; and `browser_resize` names the window the
-//! tool resizes and the refusal while a viewer is attached, which upstream's
-//! page viewport resize has no notion of.
+//! tool resizes and the refusals while a viewer is attached or a recording is
+//! running, which upstream's page viewport resize has no notion of.
 //!
 //! Kept apart from the tools themselves so the surface a model reads is one
 //! table rather than a struct apiece: a shape is edited here and nowhere

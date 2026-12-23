@@ -17,7 +17,7 @@
 //! changing; `browser_tabs` states the one-tab rule; and
 //! `browser_handle_dialog` says which tab it can clear; and `browser_resize`
 //! says the window follows an attached viewer and is refused while one is
-//! watching or controlling.
+//! watching or controlling, and while a recording is running.
 //!
 //! **The family is any-caller, and it is not a toggleable one.** The browser
 //! is one machine-global one, not a scope like reviews or crons: every
