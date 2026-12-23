@@ -945,6 +945,12 @@ class CheckCacheTest(unittest.TestCase):
                     bad.match(entry.name),
                     f"triple clean-strip kept {entry.relative_to(triple_target)}",
                 )
+        uplift = re.compile(r"^(?:lib)?(?:a|b)(?:-[0-9a-f]{16})?(?:\..*)?$")
+        for entry in triple_prof.rglob("*"):
+            self.assertIsNone(
+                uplift.match(entry.name),
+                f"triple clean-strip kept uplifted {entry.relative_to(triple_target)}",
+            )
 
         base = self.key()
         config = self.root / ".cargo" / "config.toml"
@@ -1098,6 +1104,98 @@ class CheckCacheTest(unittest.TestCase):
         self.assertTrue(decoy.is_dir(), "decoy sibling deleted by gc")
         self.assertEqual((decoy / "keep.txt").read_text(), "do not delete\n")
         self.assertTrue(link.is_symlink(), "symlink node_modules entry removed")
+
+    def test_13_clean_strip_uplifted_and_boundary_names(self) -> None:
+        (self.root / "crates" / "a" / "build.rs").write_text(
+            "fn main() {\n"
+            '    let out = std::env::var("OUT_DIR").unwrap();\n'
+            '    println!("cargo:rustc-link-search=native={}", out);\n'
+            "}\n"
+        )
+        (self.root / "crates" / "a" / "src" / "bin").mkdir()
+        (self.root / "crates" / "a" / "src" / "bin" / "transcribe.rs").write_text(
+            'fn main() { println!("transcribe"); }\n'
+        )
+        (self.root / "crates" / "a" / "examples").mkdir()
+        (self.root / "crates" / "a" / "examples" / "a-ex.rs").write_text(
+            'fn main() { println!("example"); }\n'
+        )
+        (self.root / "crates" / "a" / "Cargo.toml").write_text(
+            CARGO_A_MANIFEST
+            + '\n[[bin]]\nname = "transcribe"\npath = "src/bin/transcribe.rs"\n'
+            + '\n[[example]]\nname = "a-ex"\npath = "examples/a-ex.rs"\n'
+        )
+        self.git_commit("add build script, bin and example")
+
+        target = self.scratch / "strip-target"
+        env = self.make_env(extra={"CARGO_TARGET_DIR": str(target)})
+        build = subprocess.run(
+            ["cargo", "build", "--bins", "--examples"],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assert_ok(build, "cargo build --bins --examples")
+        doc = subprocess.run(
+            ["cargo", "doc", "--no-deps"],
+            cwd=str(self.root),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assert_ok(doc, "cargo doc --no-deps")
+        debug = target / "debug"
+        self.assertTrue((debug / "transcribe").exists(), "bin uplift missing before strip")
+        self.assertTrue(
+            (debug / "examples" / "a-ex").exists(), "example uplift missing before strip"
+        )
+        self.assertTrue((target / "doc" / "a").is_dir(), "doc dir missing before strip")
+
+        kept_fp = debug / ".fingerprint" / "transcribe-cpp-sys-0123456789abcdef"
+        kept_fp.mkdir(parents=True)
+        (kept_fp / "lib-transcribe_cpp_sys").write_text("registry\n")
+        kept_build = debug / "build" / "transcribe-cpp-sys-0123456789abcdef"
+        kept_build.mkdir(parents=True)
+        (kept_build / "out").mkdir()
+        dead_build = debug / "build" / "transcribe-0123456789abcdef"
+        dead_build.mkdir(parents=True)
+        (dead_build / "partial").write_text("x\n")
+
+        strip = self.invoke("clean-strip", str(target), str(self.root), env=env)
+        self.assert_ok(strip, "clean-strip")
+
+        names = {"a", "b", "transcribe", "a-ex"}
+        variants = set()
+        for name in names:
+            variants.add(name)
+            variants.add(name.replace("-", "_"))
+        exts = {"rlib", "rmeta", "d", "a", "dylib", "so"}
+
+        def is_path_artifact(basename: str) -> bool:
+            for v in variants:
+                if basename in (v, v + ".d"):
+                    return True
+                if basename.startswith("lib" + v + "."):
+                    if basename[len("lib" + v + "."):] in exts:
+                        return True
+                if re.match(
+                    r"^(?:lib)?" + re.escape(v) + r"-[0-9a-f]{16}(?:\..*)?$",
+                    basename,
+                ):
+                    return True
+                if re.match(re.escape(v) + r"-[0-9a-z]+$", basename):
+                    return True
+            return False
+
+        for entry in target.rglob("*"):
+            self.assertFalse(
+                is_path_artifact(entry.name),
+                f"clean-strip kept path-package artifact {entry.relative_to(target)}",
+            )
+        self.assertTrue(kept_fp.is_dir(), "registry-looking fingerprint was stripped")
+        self.assertTrue(kept_build.is_dir(), "registry-looking build dir was stripped")
+        self.assertFalse(dead_build.exists(), "hashed path-package build dir was kept")
 
 
 if __name__ == "__main__":

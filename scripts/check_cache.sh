@@ -455,14 +455,16 @@ write_meta() {
 
 # Remove everything a seeded worktree must rebuild from its own tree: every
 # path package's build-script output, dep artifacts (rlib, rmeta, dep-info,
-# test binaries), fingerprint entries, incremental state and rustdoc output,
-# plus the root binaries and staged libraries. Deleting the fingerprint and
-# dep artifacts as well as the build output is what makes a stale reuse
-# impossible: cargo finds no unit to keep, so a source edit is compiled from
-# the worktree's tree whatever its mtime. Registry crates and their
-# build-script output stay.
+# test binaries), fingerprint entries, incremental state, uplifted profile
+# binaries and libraries, and rustdoc output. A name matches only as itself or
+# followed by a cargo hash (16 hex) or an incremental hash (base36), so a
+# registry crate whose name merely starts with a path target's name stays.
+# Deleting the fingerprint and dep artifacts as well as the build output is
+# what makes a stale reuse impossible: cargo finds no unit to keep, so a
+# source edit is compiled from the worktree's tree whatever its mtime.
+# Registry crates and their build-script output stay.
 clean_strip() {
-  local target="$1" top="$2" names name raw us prof d dd pat roots docs
+  local target="$1" top="$2" names roots docs
   names=$(
     {
       ( cd "$top" && cargo metadata --format-version 1 --locked 2>/dev/null ) || true
@@ -492,44 +494,103 @@ print("\n".join(sorted(names)))
   [ -n "$names" ] || return 1
   roots=$(profile_roots "$target")
   docs=$(doc_roots "$target")
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    raw="$name"
-    us=$(printf '%s' "$name" | tr '-' '_')
-    while IFS= read -r prof; do
-      [ -n "$prof" ] || continue
-      for d in "$prof/build/$raw" "$prof/build/$us"; do
-        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-      done
-      for d in "$prof/incremental/$raw"-* "$prof/incremental/$us"-*; do
-        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-      done
-      for d in "$prof/deps/$raw"-* "$prof/deps/$us"-* \
-               "$prof/deps/lib$raw"-* "$prof/deps/lib$us"-*; do
-        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-      done
-      for d in "$prof/.fingerprint/$raw"-* "$prof/.fingerprint/$us"-*; do
-        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-      done
-    done <<< "$roots"
-    while IFS= read -r dd; do
-      [ -n "$dd" ] || continue
-      for d in "$dd/$raw" "$dd/$us"; do
-        [ -e "$d" ] && find "$d" -depth -delete 2>/dev/null
-      done
-    done <<< "$docs"
-  done <<EOF
-$names
-EOF
-  while IFS= read -r prof; do
-    [ -n "$prof" ] || continue
-    for pat in incremental examples transcribe-libs forge forge-browser forge-protocol-client forge-fold-cost; do
-      [ -e "$prof/$pat" ] && find "$prof/$pat" -depth -delete 2>/dev/null
-    done
-    for pat in forge.d forge-browser.d forge-protocol-client.d; do
-      [ -e "$prof/$pat" ] && rm -f "$prof/$pat"
-    done
-  done <<< "$roots"
+  python3 - "$roots" "$docs" "$names" <<'PY'
+import os
+import re
+import sys
+
+roots = [p for p in sys.argv[1].split("\n") if p]
+docs = [p for p in sys.argv[2].split("\n") if p]
+names = [n for n in sys.argv[3].split("\n") if n]
+
+
+def remove(path):
+    if os.path.islink(path) or os.path.isfile(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return
+    if not os.path.isdir(path):
+        return
+    for dirpath, dirnames, filenames in os.walk(path, topdown=False):
+        for name in filenames:
+            try:
+                os.unlink(os.path.join(dirpath, name))
+            except OSError:
+                pass
+        for name in dirnames:
+            full = os.path.join(dirpath, name)
+            try:
+                if os.path.islink(full):
+                    os.unlink(full)
+                else:
+                    os.rmdir(full)
+            except OSError:
+                pass
+    try:
+        os.rmdir(path)
+    except OSError:
+        pass
+
+
+variants = set()
+for name in names:
+    variants.add(name)
+    variants.add(name.replace("-", "_"))
+alt = "|".join(re.escape(v) for v in sorted(variants, key=len, reverse=True))
+deps_re = re.compile(r"^(?:lib)?(?:%s)-[0-9a-f]{16}(?:\..*)?$" % alt)
+hash_re = re.compile(r"^(?:%s)-[0-9a-f]{16}$" % alt)
+incremental_re = re.compile(r"^(?:%s)-[0-9a-z]+$" % alt)
+fixed_bins = [
+    "forge",
+    "forge-browser",
+    "forge-protocol-client",
+    "forge-fold-cost",
+    "forge-client",
+]
+lib_exts = ["rlib", "rmeta", "d", "a", "dylib", "so"]
+
+
+def scan(dirpath, regex):
+    try:
+        entries = list(os.scandir(dirpath))
+    except OSError:
+        return
+    for entry in entries:
+        if regex.match(entry.name):
+            remove(entry.path)
+
+
+for root in roots:
+    for name in variants:
+        for path in (
+            os.path.join(root, name),
+            os.path.join(root, name + ".d"),
+            os.path.join(root, "examples", name),
+            os.path.join(root, "examples", name + ".d"),
+            os.path.join(root, "build", name),
+        ):
+            remove(path)
+        for ext in lib_exts:
+            remove(os.path.join(root, "lib" + name + "." + ext))
+    for bin_name in fixed_bins:
+        remove(os.path.join(root, bin_name))
+        remove(os.path.join(root, bin_name + ".d"))
+    for ext in lib_exts:
+        remove(os.path.join(root, "libforge_client." + ext))
+    remove(os.path.join(root, "transcribe-libs"))
+    scan(os.path.join(root, "deps"), deps_re)
+    scan(os.path.join(root, ".fingerprint"), hash_re)
+    scan(os.path.join(root, "incremental"), incremental_re)
+    scan(os.path.join(root, "build"), hash_re)
+    scan(os.path.join(root, "examples"), deps_re)
+
+for doc in docs:
+    for name in variants:
+        remove(os.path.join(doc, name))
+        remove(os.path.join(doc, "src", name))
+PY
   return 0
 }
 
