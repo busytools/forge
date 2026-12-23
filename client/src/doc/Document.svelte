@@ -14,12 +14,13 @@
    * exact line with the line first in its captured context. A plain-text
    * document has no blocks, so its rows are its lines.
    *
-   * **Threads draw where this version lets them.** The server re-anchors
-   * each doc thread by its first captured line, the way a code thread is
-   * re-anchored; the viewer draws a moved thread at its new line, one the
-   * revision left behind at its captured line marked outdated, and only a
-   * thread whose line is past the document collects at the end with the
-   * reason.
+   * **Threads draw where this version lets them.** A `placed` server
+   * landing in range places the thread; otherwise the viewer re-anchors by
+   * the anchored line's content score (its first content line for a
+   * markdown code block or table), then by the row at the recorded line. A
+   * thread draws outdated only on a content tie in range or a past-the-end
+   * anchor with no qualifying content match, which collects at the end with
+   * the reason.
    *
    * **The door is the hand-off's answer.** The drafts are filed as one
    * review through the same commands a code review rides, and the parked
