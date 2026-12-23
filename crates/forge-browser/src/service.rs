@@ -11201,6 +11201,42 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
+    /// **A stand-in recording host for the restore tests**: an active host on
+    /// `profile` at a fresh 4x4 ring, and a responder thread that records
+    /// every parsed input line and answers each one `answer` maps to a
+    /// state. The answer lands on the profile's recording watch, which is
+    /// what a start or a stop waits on.
+    async fn install_recording_host(
+        profile: &Arc<Profile>,
+        ring_name: &str,
+        mut answer: impl FnMut(&crate::input::HostInput) -> Option<super::RecordingState>
+        + Send
+        + 'static,
+    ) -> (
+        crate::osr::Ring,
+        crate::spawn::InputSender,
+        Arc<Mutex<Vec<crate::input::HostInput>>>,
+        std::thread::JoinHandle<()>,
+    ) {
+        let (input, lines) = install_active_host(profile, profile.dir.clone(), 9, ring_name).await;
+        let ring = crate::osr::Ring::open(ring_name).expect("the ring");
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
+                    if let Some(state) = answer(&parsed) {
+                        answers.send_replace(Some(state));
+                    }
+                }
+            })
+        };
+        (ring, input, seen, host)
+    }
+
     /// **A new take keeps its layout when an earlier stop restores.** A stop
     /// waits for the host's answer after taking the old take's entry, so a
     /// second session on the shared profile can start a take during that
@@ -11213,36 +11249,28 @@ mod tests {
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         let ring_name = format!("/forge-stop-keep-take-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, move |parsed| {
+                if matches!(parsed, crate::input::HostInput::RecordStop) {
+                    let _ = stopped.send(());
+                    let _ = answer_rx.recv();
+                    Some(super::RecordingState {
+                        started: false,
+                        seconds: 1,
+                        bytes: 1024,
+                        capped: false,
+                        error: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .await;
         *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
         *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((tab, profile.dir.join("old.mp4"), Arc::new(())));
-        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
-                    if matches!(parsed, crate::input::HostInput::RecordStop) {
-                        let _ = stopped.send(());
-                        let _ = answer_rx.recv();
-                        answers.send_replace(Some(super::RecordingState {
-                            started: false,
-                            seconds: 1,
-                            bytes: 1024,
-                            capped: false,
-                            error: None,
-                        }));
-                    }
-                }
-            })
-        };
         let runner = Arc::clone(&service);
         let caller = seat.clone();
         let stopping = tokio::spawn(async move { runner.record_stop(&caller).await });
@@ -11286,36 +11314,28 @@ mod tests {
             tabs.adopt(2, seat.clone(), "T2", "", "about:blank").expect("the second tab")
         };
         let ring_name = format!("/forge-stop-own-tab-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, move |parsed| {
+                if matches!(parsed, crate::input::HostInput::RecordStop) {
+                    let _ = stopped.send(());
+                    let _ = answer_rx.recv();
+                    Some(super::RecordingState {
+                        started: false,
+                        seconds: 1,
+                        bytes: 1024,
+                        capped: false,
+                        error: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .await;
         *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
         *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((tab, profile.dir.join("old.mp4"), Arc::new(())));
-        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
-                    if matches!(parsed, crate::input::HostInput::RecordStop) {
-                        let _ = stopped.send(());
-                        let _ = answer_rx.recv();
-                        answers.send_replace(Some(super::RecordingState {
-                            started: false,
-                            seconds: 1,
-                            bytes: 1024,
-                            capped: false,
-                            error: None,
-                        }));
-                    }
-                }
-            })
-        };
         let runner = Arc::clone(&service);
         let caller = seat.clone();
         let stopping = tokio::spawn(async move { runner.record_stop(&caller).await });
@@ -11359,41 +11379,25 @@ mod tests {
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         let ring_name = format!("/forge-take-end-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    match &parsed {
-                        crate::input::HostInput::RecordStart { .. } => {
-                            answers.send_replace(Some(super::RecordingState {
-                                started: true,
-                                seconds: 0,
-                                bytes: 0,
-                                capped: false,
-                                error: None,
-                            }));
-                        }
-                        crate::input::HostInput::RecordStop => {
-                            answers.send_replace(Some(super::RecordingState {
-                                started: false,
-                                seconds: 2,
-                                bytes: 2048,
-                                capped: false,
-                                error: None,
-                            }));
-                        }
-                        _ => {}
-                    }
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed);
-                }
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, |parsed| match parsed {
+                crate::input::HostInput::RecordStart { .. } => Some(super::RecordingState {
+                    started: true,
+                    seconds: 0,
+                    bytes: 0,
+                    capped: false,
+                    error: None,
+                }),
+                crate::input::HostInput::RecordStop => Some(super::RecordingState {
+                    started: false,
+                    seconds: 2,
+                    bytes: 2048,
+                    capped: false,
+                    error: None,
+                }),
+                _ => None,
             })
-        };
+            .await;
         service.call(&seat, "browser_record_start", json!({})).await.expect("the take starts");
         profile
             .viewers
@@ -11478,30 +11482,19 @@ mod tests {
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         let ring_name = format!("/forge-take-refuse-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
-        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
-                        answers.send_replace(Some(super::RecordingState {
-                            started: false,
-                            seconds: 0,
-                            bytes: 0,
-                            capped: false,
-                            error: Some("the writer did not open".to_owned()),
-                        }));
-                    }
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed);
-                }
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, |parsed| match parsed {
+                crate::input::HostInput::RecordStart { .. } => Some(super::RecordingState {
+                    started: false,
+                    seconds: 0,
+                    bytes: 0,
+                    capped: false,
+                    error: Some("the writer did not open".to_owned()),
+                }),
+                _ => None,
             })
-        };
+            .await;
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
         let refused = service
             .call(&seat, "browser_record_start", json!({}))
             .await
@@ -11546,34 +11539,26 @@ mod tests {
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         let ring_name = format!("/forge-failed-start-newer-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
-        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
         let (arrived, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
-                    if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
-                        let _ = arrived.send(());
-                        let _ = answer_rx.recv();
-                        answers.send_replace(Some(super::RecordingState {
-                            started: false,
-                            seconds: 0,
-                            bytes: 0,
-                            capped: false,
-                            error: Some("the writer did not open".to_owned()),
-                        }));
-                    }
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, move |parsed| {
+                if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
+                    let _ = arrived.send(());
+                    let _ = answer_rx.recv();
+                    Some(super::RecordingState {
+                        started: false,
+                        seconds: 0,
+                        bytes: 0,
+                        capped: false,
+                        error: Some("the writer did not open".to_owned()),
+                    })
+                } else {
+                    None
                 }
             })
-        };
+            .await;
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
         let runner = Arc::clone(&service);
         let caller = seat.clone();
         let starting = tokio::spawn(async move { runner.record_start(&caller).await });
@@ -11653,34 +11638,26 @@ mod tests {
         let profile = service.entry(&seat).await.expect("the profile");
         let tab = seed_tab(&profile, &seat);
         let ring_name = format!("/forge-start-serial-{}", std::process::id());
-        let (input, lines) =
-            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
-        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
-        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
-        let answers = profile.recorded.clone();
-        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
         let (arrived, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
-        let host = {
-            let seen = Arc::clone(&seen);
-            std::thread::spawn(move || {
-                while let Ok(line) = lines.recv() {
-                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
-                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
-                    if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
-                        let _ = arrived.send(());
-                        let _ = answer_rx.recv();
-                        answers.send_replace(Some(super::RecordingState {
-                            started: false,
-                            seconds: 0,
-                            bytes: 0,
-                            capped: false,
-                            error: Some("the writer did not open".to_owned()),
-                        }));
-                    }
+        let (ring, input, seen, host) =
+            install_recording_host(&profile, &ring_name, move |parsed| {
+                if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
+                    let _ = arrived.send(());
+                    let _ = answer_rx.recv();
+                    Some(super::RecordingState {
+                        started: false,
+                        seconds: 0,
+                        bytes: 0,
+                        capped: false,
+                        error: Some("the writer did not open".to_owned()),
+                    })
+                } else {
+                    None
                 }
             })
-        };
+            .await;
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
         let runner = Arc::clone(&service);
         let caller = seat.clone();
         let mut starting = tokio::spawn(async move { runner.record_start(&caller).await });
