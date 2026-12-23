@@ -4,6 +4,13 @@
 # descendant's pid to $FORGE_TEST_ORPHAN_MARKER, so a test asserts on
 # the pid rather than on a process-name pattern.
 set -euo pipefail
+# A non-interactive shell cannot trap a signal ignored on entry (nohup,
+# a TERM-ignoring runner), so re-exec once through python3 with SIGTERM
+# and SIGHUP reset to their defaults.
+if [ "${FORGE_TEST_SIGNALS_RESET:-}" != "1" ]; then
+    export FORGE_TEST_SIGNALS_RESET=1
+    exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' "$0" "$@"
+fi
 
 : "${FORGE_TEST_ORPHAN_MARKER:?the test must name its pid marker}"
 
@@ -34,6 +41,11 @@ printf '%s\n' "$!" > "$FORGE_TEST_ORPHAN_MARKER"
 # Stdin EOF is the graceful exit a teardown asks for. A test that needs a
 # session still closing while another has finished sets a delay.
 while IFS= read -r _line; do :; done
+# Teardown sends SIGTERM to a child still alive 1 s after EOF; disarm
+# the marker so only a signal to the live session writes it.
+if [ -n "${FORGE_TEST_CHILD_TERM_MARKER:-}" ]; then
+    trap '' TERM
+fi
 if [ -n "${FORGE_TEST_CLOSE_DELAY:-}" ]; then
     sleep "$FORGE_TEST_CLOSE_DELAY"
 fi

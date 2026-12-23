@@ -12,4 +12,11 @@ pub mod targets {
     /// uses, so the subscriber's `bridge.lifecycle=debug` directive
     /// picks up SDK-side dispatch traces too.
     pub const BRIDGE_LIFECYCLE: &str = "bridge.lifecycle";
+    /// `Subprocess::close` teardown records for a session's child:
+    /// `subprocess_close_sigterm` (debug), `subprocess_sigterm_failed`,
+    /// `subprocess_close_timeout` and `subprocess_close_kill_failed`
+    /// (warn). The forge-server default log directives list
+    /// `sdk.close=debug`, which keeps the debug record readable while the
+    /// warn records already clear the `info` baseline.
+    pub const SDK_CLOSE: &str = "sdk.close";
 }

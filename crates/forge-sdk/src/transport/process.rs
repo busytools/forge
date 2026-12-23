@@ -30,13 +30,26 @@ use crate::Error;
 use crate::argv::build_args;
 use crate::options::{Options, WireTee};
 
-/// Default upper bound on `close()` wait-for-exit. After this elapses,
-/// the child is SIGKILL'd. 5s is generous for a CLI that's draining
-/// in-flight turns; tests that want to verify the kill path drive
-/// against a process that ignores stdin EOF. Public so a consumer
+/// Upper bound on `close()`'s wait-for-exit: the EOF grace plus the
+/// SIGTERM window before SIGKILL. Once this budget is spent on a child
+/// that is still running, it is SIGKILL'd. 5s is generous for an idle CLI
+/// that exits promptly on stdin EOF or for a CLI that answers SIGTERM; a
+/// CLI draining live background work on EOF can outlast it (see
+/// `CLOSE_EOF_GRACE`), and tests that want to verify the kill path drive
+/// against a process that ignores EOF and SIGTERM. Public so a consumer
 /// timing a wait over a session's teardown can derive it from this
 /// budget rather than guess.
 pub const CLOSE_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long `close()` gives the child to exit on stdin EOF alone before
+/// asking it to stop with SIGTERM. An idle CLI exits in milliseconds; a
+/// CLI with a live background shell drained EOF for just over 5 s on the
+/// reference `claude` CLI (5179 ms measured, 5037 ms on the port), and one
+/// with a live `Monitor` tool or an in-process background agent/workflow
+/// drains without bound, so waiting the whole budget on EOF alone ends
+/// such a close in SIGKILL. The reference CLI answers SIGTERM with exit
+/// code 143 in tens of milliseconds.
+const CLOSE_EOF_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Name what actually failed. A missing program and a missing
 /// `current_dir` both surface as `ENOENT`; a `current_dir` that cannot
@@ -193,7 +206,8 @@ enum WriterCmd {
 /// Spawned via [`Subprocess::spawn`]. Every read goes through the
 /// reader task → mpsc; every write goes through the writer task ←
 /// mpsc. Drop hits `kill_on_drop` cleanup; [`close`](Self::close)
-/// gives a graceful exit path with a 5s timeout before SIGKILL.
+/// gives a graceful exit path with a 5 s total budget: a 1 s EOF grace,
+/// then SIGTERM, then the remainder before SIGKILL.
 pub struct Subprocess {
     /// Outbound channel into the writer task. Cloned by
     /// [`clone_writer`](Self::clone_writer) so external
@@ -223,8 +237,9 @@ pub struct Subprocess {
     /// [`close`](Self::close), which takes its returned tail for
     /// [`Error::Process`].
     stderr_task: Option<JoinHandle<String>>,
-    /// The child handle. [`close`](Self::close) waits on it (with
-    /// timeout) and SIGKILLs on hang.
+    /// The child handle. [`close`](Self::close) waits on it (a 1 s EOF
+    /// grace, then SIGTERM, then the rest of the 5 s budget) and SIGKILLs
+    /// on hang.
     child: Option<Child>,
     /// The child's process group, when this transport put it in one of
     /// its own. `None` means no group was claimed and teardown must not
@@ -486,14 +501,25 @@ impl Subprocess {
         Arc::new(SharedWriter { writer_tx: self.writer_tx.clone(), bound: self.write_bound })
     }
 
-    /// Graceful shutdown: close stdin, wait for the subprocess to
-    /// exit (5s timeout, SIGKILL fallback), SIGKILL whatever it left
-    /// in its process group, drain the stderr task. Idempotent -
-    /// subsequent calls are no-ops.
+    /// Graceful shutdown: close stdin, wait a 1 s EOF grace, then send
+    /// SIGTERM to a child still running - to its own pid, never its process
+    /// group (the child owns the graceful handler and descendants end via the
+    /// group SIGKILL below), and only on unix - and wait out the rest of the
+    /// same 5 s budget. After every wait outcome, the process group this
+    /// transport claimed (unix spawns claim one) is SIGKILL'd; on timeout that
+    /// group signal runs first and the child is then SIGKILL'd directly as
+    /// well. The stderr task is drained. An exit after our SIGTERM (exit code
+    /// 0, 143 or 129, or signal 15 or 1) counts as a clean close. A child
+    /// that exits on its own between the grace check and the SIGTERM call is a
+    /// zombie, and `kill(2)` on a zombie succeeds, so that exit is counted as
+    /// signalled; the `try_wait` poll narrows the window to the signal call
+    /// itself. Idempotent - subsequent calls are no-ops.
     ///
     /// # Errors
     ///
-    /// [`Error::Process`] when the subprocess exits non-zero or hits
+    /// [`Error::Process`] when the subprocess exits non-zero or is
+    /// terminated by a signal before any SIGTERM, when it exits after our
+    /// SIGTERM with a status outside the clean set above, or when it hits
     /// the SIGKILL fallback; [`Error::Io`] on wait failure.
     pub async fn close(&mut self) -> Result<(), Error> {
         if self.closed {
@@ -530,9 +556,52 @@ impl Subprocess {
         }
 
         // Wait for child exit, with a SIGKILL timeout so a stuck CLI
-        // doesn't pin the disconnect path forever.
+        // doesn't pin the disconnect path forever. The child first gets a
+        // short EOF grace; one still running after it is asked to stop with
+        // SIGTERM and then gets the rest of the same CLOSE_WAIT_TIMEOUT
+        // budget before SIGKILL.
         if let Some(mut child) = self.child.take() {
-            let waited = tokio::time::timeout(CLOSE_WAIT_TIMEOUT, child.wait()).await;
+            let started = tokio::time::Instant::now();
+            let mut waited = tokio::time::timeout(CLOSE_EOF_GRACE, child.wait()).await;
+            let mut sigterm_sent = false;
+            if waited.is_err() {
+                // Poll once more so a child that exited at the grace
+                // boundary is reaped and classified without a signal.
+                match child.try_wait() {
+                    Ok(Some(status)) => waited = Ok(Ok(status)),
+                    Ok(None) => {
+                        // The pid, not the group: only the child owns the graceful
+                        // handler, and unit-test children share the test runner's
+                        // process group.
+                        if let Some(pid) = child.id() {
+                            match signal_term(pid) {
+                                Ok(sent) => sigterm_sent = sent,
+                                Err(error) => warn!(
+                                    target: crate::logging::targets::SDK_CLOSE,
+                                    event_name = "subprocess_sigterm_failed",
+                                    session = %self.session.read().as_str(),
+                                    pid,
+                                    %error,
+                                    "the SIGTERM to the session child could not be sent; \
+                                     close waits out the rest of its budget and SIGKILLs only if it is \
+                                     still running"
+                                ),
+                            }
+                        }
+                        if sigterm_sent {
+                            debug!(
+                                target: crate::logging::targets::SDK_CLOSE,
+                                event_name = "subprocess_close_sigterm",
+                                session = %self.session.read().as_str(),
+                                "child still running after EOF grace; sent SIGTERM"
+                            );
+                        }
+                        let remaining = CLOSE_WAIT_TIMEOUT.saturating_sub(started.elapsed());
+                        waited = tokio::time::timeout(remaining, child.wait()).await;
+                    }
+                    Err(error) => waited = Ok(Err(error)),
+                }
+            }
             // Whatever the child left running in its group goes down with
             // it: a descendant that survived the child is not the
             // session's to leave behind. An empty group is the ordinary
@@ -552,9 +621,20 @@ impl Subprocess {
                 );
             }
             if waited.is_err() {
-                warn!("Subprocess::close timed out waiting for child; sending SIGKILL");
+                warn!(
+                    target: crate::logging::targets::SDK_CLOSE,
+                    event_name = "subprocess_close_timeout",
+                    session = %self.session.read().as_str(),
+                    "Subprocess::close timed out waiting for child; SIGKILL fallback"
+                );
                 if let Err(e) = child.kill().await {
-                    warn!(error = %e, "Subprocess::close: kill() failed");
+                    warn!(
+                        target: crate::logging::targets::SDK_CLOSE,
+                        event_name = "subprocess_close_kill_failed",
+                        session = %self.session.read().as_str(),
+                        error = %e,
+                        "Subprocess::close: kill() failed"
+                    );
                 }
             }
             // Release the child before joining, so `kill_on_drop` still
@@ -564,7 +644,11 @@ impl Subprocess {
             // buffer at construction, which would race the last line.
             let stderr = label_stderr_tail(&self.join_stderr_tail().await);
             match waited {
-                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(status))
+                    if status.success() || (sigterm_sent && is_sigterm_close(status)) =>
+                {
+                    Ok(())
+                }
                 Ok(Ok(status)) => Err(Error::Process { exit_code: status.code(), stderr }),
                 Ok(Err(e)) => Err(Error::Io(e)),
                 Err(_elapsed) => {
@@ -909,6 +993,60 @@ fn kill_group(_pgid: u32) -> Option<std::io::Error> {
     None
 }
 
+/// Send SIGTERM to one process, the graceful close the `claude` CLI
+/// answers with exit code 143. `Ok(true)` means the signal was delivered;
+/// `Ok(false)` means nothing was signalled (the pid was out of range or did
+/// not name a process - `ESRCH` means the pid is absent or was already
+/// reaped; a child that merely exited is an unreaped zombie whose `kill`
+/// succeeds, so `close` counts it as signalled). `Err` is a failed signal
+/// call worth a warning.
+#[cfg(unix)]
+fn signal_term(pid: u32) -> Result<bool, std::io::Error> {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let Ok(raw) = i32::try_from(pid) else {
+        return Ok(false);
+    };
+    let Some(pid) = Pid::from_raw(raw) else {
+        return Ok(false);
+    };
+    match kill_process(pid, Signal::TERM) {
+        Ok(()) => Ok(true),
+        Err(Errno::SRCH) => Ok(false),
+        Err(error) => Err(std::io::Error::from_raw_os_error(error.raw_os_error())),
+    }
+}
+
+/// Non-unix stub: no SIGTERM to send, so nothing is signalled and
+/// `close` waits out its budget before the SIGKILL fallback.
+#[cfg(not(unix))]
+fn signal_term(_pid: u32) -> Result<bool, std::io::Error> {
+    Ok(false)
+}
+
+/// Whether an exit status is one of the graceful termination shapes a
+/// child can report after our SIGTERM: exit code 143 (128+SIGTERM) or
+/// 129 (128+SIGHUP), or death by signal 15 (SIGTERM) or 1 (SIGHUP).
+/// 143 and signal 15 are the reference CLI's measured close on SIGTERM;
+/// 129 and signal 1 are the same 128+signal fold for SIGHUP, the other
+/// graceful stop signal a terminal hangup delivers, so a child that
+/// reports it is gone the same way. Success is handled by the caller's
+/// guard; this is only consulted when `close` actually sent SIGTERM, so
+/// a non-zero exit before any signal stays an error.
+fn is_sigterm_close(status: std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        matches!(status.code(), Some(143 | 129)) || matches!(status.signal(), Some(15 | 1))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
 /// Background drain for the subprocess stderr pipe. Reads lines as UTF-8
 /// (lossy on invalid bytes) and logs each, so the pipe never blocks.
 ///
@@ -1246,14 +1384,40 @@ mod tests {
         }
     }
 
-    fn spawn_sleep_subprocess(secs: u64) -> Subprocess {
-        spawn_sleep_subprocess_with_bound(secs, STDIN_WRITE_BOUND)
-    }
-
     fn spawn_sleep_subprocess_with_bound(secs: u64, write_bound: Duration) -> Subprocess {
         let mut cmd = Command::new("/bin/sleep");
         cmd.arg(secs.to_string());
         spawn_test_subprocess_with_bound(cmd, write_bound)
+    }
+
+    /// Build a `/bin/sh -c` child for the close tests. A python3 wrapper
+    /// resets SIGTERM and SIGHUP to their default dispositions before exec:
+    /// a shell cannot reset a signal ignored on entry (nohup), and this
+    /// crate forbids unsafe, so the wrapper carries the reset and replaces
+    /// itself with `/bin/sh`, passing extra arguments as the script's
+    /// positional parameters `$1`, `$2`, ... (`$0` is a placeholder name the
+    /// wrapper supplies).
+    fn shell_child(script: &str) -> Command {
+        let mut cmd = Command::new("python3");
+        cmd.arg("-c")
+            .arg(
+                "import os, signal, sys; \
+                 signal.signal(signal.SIGTERM, signal.SIG_DFL); \
+                 signal.signal(signal.SIGHUP, signal.SIG_DFL); \
+                 os.execv('/bin/sh', ['/bin/sh', '-c', sys.argv[1], 'forge-shell-child'] + sys.argv[2:])",
+            )
+            .arg(script);
+        cmd
+    }
+
+    /// Wait until `path` exists, up to five seconds, so a trap-dependent
+    /// close test starts its grace only after the child installed its trap.
+    async fn wait_for_file(path: &std::path::Path) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !path.exists() {
+            assert!(tokio::time::Instant::now() < deadline, "the fixture never became ready");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     fn spawn_test_subprocess(cmd: Command) -> Subprocess {
@@ -1289,12 +1453,19 @@ mod tests {
         }
     }
 
-    /// `close()` must SIGKILL a subprocess that ignores stdin EOF
-    /// rather than hang on `wait()`. Bound documented at 5s; allow ~1s
-    /// slack for tokio scheduling.
+    /// `close()` must SIGKILL a subprocess that ignores stdin EOF and
+    /// SIGTERM rather than hang on `wait()`. The documented budget is 5 s;
+    /// the upper assertion allows 30 s for CI-load tolerance.
     #[tokio::test]
     async fn close_kills_unresponsive_child_within_5s() {
-        let mut sub = spawn_sleep_subprocess(30);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready-marker");
+        // Ignore TERM (inherited across exec) and never read stdin, so only
+        // the SIGKILL fallback at the end of the budget can end it.
+        let mut cmd = shell_child("trap '' TERM; printf ready > \"$1\"; exec sleep 30");
+        cmd.arg(&ready);
+        let mut sub = spawn_test_subprocess(cmd);
+        wait_for_file(&ready).await;
 
         let start = tokio::time::Instant::now();
         let result = sub.close().await;
@@ -1309,14 +1480,184 @@ mod tests {
             "close() returned in {elapsed:?}, expected >= 5s (close timeout fired)"
         );
         match result {
-            Err(Error::Process { stderr, .. }) => {
+            Err(Error::Process { exit_code: None, stderr }) => {
                 assert!(
-                    stderr.contains("close timeout"),
+                    stderr.starts_with("close timeout - child killed"),
                     "expected stderr to mention close timeout, got: {stderr}"
                 );
             }
             other => panic!("expected Process error from kill, got {other:?}"),
         }
+    }
+
+    /// A child that ignores stdin EOF but exits 143 on SIGTERM, the
+    /// reference `claude` CLI's measured graceful close, closes clean after
+    /// the EOF grace and before the SIGKILL budget, without reaching SIGKILL.
+    #[tokio::test]
+    async fn close_sends_sigterm_to_a_child_that_ignores_eof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready-marker");
+        let mut cmd = shell_child(
+            "trap 'exit 143' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+        );
+        cmd.arg(&ready);
+        let mut sub = spawn_test_subprocess(cmd);
+        wait_for_file(&ready).await;
+
+        let started = tokio::time::Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(10), sub.close())
+            .await
+            .expect("close must return within the deadline");
+        let elapsed = started.elapsed();
+
+        assert!(
+            result.is_ok(),
+            "a child that exits 143 on our SIGTERM is a clean close: {result:?}"
+        );
+        assert!(
+            elapsed >= CLOSE_EOF_GRACE,
+            "close() returned in {elapsed:?}, before the EOF grace elapsed"
+        );
+        assert!(
+            elapsed < CLOSE_WAIT_TIMEOUT,
+            "close() took {elapsed:?}, reaching the SIGKILL budget on a child that exits on \
+             SIGTERM"
+        );
+    }
+
+    /// Exit shapes accepted as a clean close after our SIGTERM: exit code 0
+    /// (success), 143 (the measured `claude` CLI close) and 129 (128+SIGHUP),
+    /// plus signal 15 (SIGTERM) and 1 (SIGHUP). Shell traps drive every arm
+    /// except signal 15, whose child relies on the default disposition that
+    /// `shell_child` restores; 129/1 fold the other graceful stop signal the
+    /// same way. A status outside the set stays an error.
+    #[tokio::test]
+    async fn close_accepts_an_exit_after_its_sigterm_as_clean() {
+        let shapes: [(&str, &str); 5] = [
+            ("exit 0", "trap 'exit 0' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done"),
+            (
+                "exit 143",
+                "trap 'exit 143' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+            ),
+            (
+                "exit 129",
+                "trap 'exit 129' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+            ),
+            ("signal 15", "printf ready > \"$1\"; while :; do sleep 0.05; done"),
+            (
+                "signal 1",
+                "trap 'kill -HUP $$' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+            ),
+        ];
+        for (name, script) in shapes {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ready = dir.path().join("ready-marker");
+            let mut cmd = shell_child(script);
+            cmd.arg(&ready);
+            let mut sub = spawn_test_subprocess(cmd);
+            wait_for_file(&ready).await;
+
+            let result = tokio::time::timeout(Duration::from_secs(10), sub.close())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: close must return within the deadline"));
+            assert!(
+                result.is_ok(),
+                "{name}: an exit after our SIGTERM is a clean close: {result:?}"
+            );
+        }
+        let failing_shapes: [(&str, &str, Option<i32>); 2] = [
+            (
+                "exit 1",
+                "trap 'exit 1' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+                Some(1),
+            ),
+            (
+                "signal 9",
+                "trap 'kill -KILL $$' TERM; printf ready > \"$1\"; while :; do sleep 0.05; done",
+                None,
+            ),
+        ];
+        for (name, script, expected_exit_code) in failing_shapes {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let ready = dir.path().join("ready-marker");
+            let mut cmd = shell_child(script);
+            cmd.arg(&ready);
+            let mut sub = spawn_test_subprocess(cmd);
+            wait_for_file(&ready).await;
+            let started = tokio::time::Instant::now();
+            let result = tokio::time::timeout(Duration::from_secs(10), sub.close())
+                .await
+                .unwrap_or_else(|_| panic!("{name}: close must return within the deadline"));
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed >= CLOSE_EOF_GRACE && elapsed < CLOSE_WAIT_TIMEOUT,
+                "{name}: close must return after the grace and before the SIGKILL budget: {elapsed:?}"
+            );
+            match result {
+                Err(Error::Process { exit_code, stderr }) => {
+                    assert_eq!(
+                        exit_code, expected_exit_code,
+                        "{name}: a status outside the clean set must stay an error"
+                    );
+                    assert!(
+                        !stderr.contains("close timeout"),
+                        "{name}: the error must be the child's status, not the timeout fallback: \
+                         {stderr}"
+                    );
+                }
+                other => panic!("{name}: expected a Process error, got {other:?}"),
+            }
+        }
+    }
+
+    /// A child that exits 143 on stdin EOF inside the grace, before any
+    /// SIGTERM was sent, stays an error: the clean SIGTERM set only
+    /// applies after our own signal.
+    #[tokio::test]
+    async fn close_reports_an_unsignalled_143_on_eof_as_an_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready-marker");
+        let mut cmd = shell_child("printf ready > \"$1\"; cat >/dev/null; exit 143");
+        cmd.arg(&ready);
+        let mut sub = spawn_test_subprocess(cmd);
+        wait_for_file(&ready).await;
+
+        let result = tokio::time::timeout(Duration::from_secs(10), sub.close())
+            .await
+            .expect("close must return within the deadline");
+        match result {
+            Err(Error::Process { exit_code, .. }) => assert_eq!(
+                exit_code,
+                Some(143),
+                "an unsignalled 143 stays the plain non-zero exit error"
+            ),
+            other => panic!("expected a Process error for an unsignalled 143, got {other:?}"),
+        }
+    }
+
+    /// A child that exits on stdin EOF inside the grace is never
+    /// signalled: the fast path stays a plain EOF close.
+    #[tokio::test]
+    async fn close_does_not_signal_a_child_that_exits_on_eof() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let marker = dir.path().join("sigterm-marker");
+        let ready = dir.path().join("ready-marker");
+        let mut cmd = shell_child(
+            "trap 'printf x > \"$1\"' TERM; printf ready > \"$2\"; sleep 0.1; cat >/dev/null",
+        );
+        cmd.arg(&marker).arg(&ready);
+        let mut sub = spawn_test_subprocess(cmd);
+
+        wait_for_file(&ready).await;
+        let result = tokio::time::timeout(Duration::from_secs(10), sub.close())
+            .await
+            .expect("close must return within the deadline");
+        assert!(result.is_ok(), "a child that exits on EOF closes clean: {result:?}");
+        assert!(
+            !marker.exists(),
+            "an EOF exit inside the grace must not be signalled: {} exists",
+            marker.display()
+        );
     }
 
     /// **A child that stops reading stdin must fail the write, not hang it.**
@@ -1498,6 +1839,48 @@ mod tests {
         assert!(
             logged.contains("bound_ms=100"),
             "the record must carry the bound it fired at: {logged:?}"
+        );
+    }
+
+    /// **The `sdk.close` debug record lands under the default filter's
+    /// directive.** Driven through a real close so a renamed target or
+    /// constant fails here instead of silently dropping the record: the
+    /// forge-server default directives admit `sdk.close` at debug.
+    #[test]
+    fn the_close_sigterm_record_lands_under_the_sdk_close_debug_directive() {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let capture = FieldCapture::default();
+        let subscriber = tracing_subscriber::registry().with(capture.clone()).with(
+            tracing_subscriber::EnvFilter::try_new("info,sdk.close=debug")
+                .expect("the filter parses"),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let mut sub = spawn_test_subprocess(shell_child(
+                        "trap 'exit 143' TERM; while :; do sleep 0.05; done",
+                    ));
+                    *sub.session_id().write() = "session-close-sigterm".to_owned();
+                    sub.close().await.expect("a child that exits 143 on SIGTERM closes clean");
+                });
+        });
+
+        let logged = capture.text();
+        assert!(
+            logged.lines().any(|line| line.starts_with("sdk.close ")),
+            "the record must carry the exact sdk.close target: {logged:?}"
+        );
+        assert!(
+            logged.contains("subprocess_close_sigterm"),
+            "the SIGTERM close record never fired: {logged:?}"
+        );
+        assert!(
+            logged.contains("session-close-sigterm"),
+            "the record must name the session: {logged:?}"
         );
     }
 

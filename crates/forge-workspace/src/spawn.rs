@@ -5630,6 +5630,10 @@ provider = "anthropic"
     /// ignores. The write also lands a marker OUTSIDE the worktree, which
     /// is what lets the case prove the throes really ran: inside, the
     /// removal erases the evidence along with the write.
+    ///
+    /// The wrapper ignores TERM because close SIGTERMs a child still alive
+    /// at the 1 s EOF grace, and its throes model a child that lives past
+    /// the grace until they finish.
     fn death_throes_mock(
         dir: &std::path::Path,
         worktree: &std::path::Path,
@@ -5643,11 +5647,17 @@ provider = "anthropic"
             &wrapper,
             format!(
                 "#!/bin/bash\n\
+                 if [ \"${{FORGE_TEST_SIGNALS_RESET:-}}\" != \"1\" ]; then\n\
+                 \x20   export FORGE_TEST_SIGNALS_RESET=1\n\
+                 \x20   exec python3 -c 'import os, signal, sys; signal.signal(signal.SIGTERM, signal.SIG_DFL); signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \"$0\" \"$@\"\n\
+                 fi\n\
+                 trap '' TERM\n\
                  {real} \"$@\"\n\
-                 /bin/sleep {}\n\
+                 /bin/sleep {throes}\n\
                  mkdir -p {wt} && printf 'wrote while dying\\n' > {wt}/late-write.txt\n\
                  printf 'throes ran\\n' > {marker}\n",
-                throes.as_secs_f64(),
+                real = real,
+                throes = throes.as_secs_f64(),
                 wt = worktree.display(),
                 marker = death_throes_marker(dir).display(),
             ),

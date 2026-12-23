@@ -23,6 +23,10 @@ fn lingering_mock_path() -> String {
     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_claude_lingering.sh").into()
 }
 
+fn term_mock_path() -> String {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mock_claude_term.sh").into()
+}
+
 /// Ceiling on every wait below. A condition that never holds fails the
 /// test; it never turns into a longer sleep.
 const WAIT_DEADLINE: Duration = Duration::from_secs(15);
@@ -79,20 +83,28 @@ async fn close_kills_a_descendant_that_outlives_the_child() {
     // close would pass for a fixture that never spawned one.
     assert!(is_running(pid), "the fixture's descendant must be running before teardown: pid {pid}");
 
-    // close() reports the SIGKILL fallback as an error by design; the
-    // property under test is what became of the descendant.
+    // close() reports the SIGKILL fallback as a Process error by design;
+    // the assertions below check that outcome and that the descendant is gone.
     let started = tokio::time::Instant::now();
-    let _outcome = tokio::time::timeout(WAIT_DEADLINE, sub.close())
+    let outcome = tokio::time::timeout(WAIT_DEADLINE, sub.close())
         .await
         .expect("teardown must return within the deadline");
-    // The child ignores stdin EOF, so the graceful wait runs its whole
-    // budget before the group is signalled. A group kill ahead of that
-    // wait would return here in milliseconds and red this.
+    // The child ignores stdin EOF and SIGTERM, so the whole budget runs
+    // before the group is signalled. A group kill ahead of that wait
+    // would return here in milliseconds and red this.
     let elapsed = started.elapsed();
     assert!(
         elapsed >= forge_sdk::CLOSE_WAIT_TIMEOUT,
         "the group is signalled only after the close wait: close returned in {elapsed:?}"
     );
+
+    match outcome {
+        Err(forge_sdk::Error::Process { exit_code: None, stderr }) => assert!(
+            stderr.starts_with("close timeout - child killed"),
+            "expected the SIGKILL fallback's close timeout, got: {stderr}"
+        ),
+        other => panic!("expected a Process error from the SIGKILL fallback, got {other:?}"),
+    }
 
     assert!(
         wait_until_gone(pid).await,
@@ -137,6 +149,45 @@ async fn close_kills_a_descendant_after_a_clean_child_exit() {
     assert!(
         wait_until_gone(pid).await,
         "a descendant outlived a clean teardown of its session: pid {pid}"
+    );
+}
+
+/// A child that ignores stdin EOF but exits 143 on SIGTERM resolves clean
+/// inside the close budget, without reaching the SIGKILL fallback.
+#[tokio::test]
+async fn close_sigterms_an_eof_ignoring_child() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("term-orphan.pid");
+    let opts = Options {
+        binary: term_mock_path(),
+        env: [("FORGE_TEST_ORPHAN_MARKER".to_owned(), marker.to_string_lossy().into_owned())]
+            .into(),
+        ..Options::default()
+    };
+
+    let mut sub = Subprocess::spawn(&opts).expect("spawn");
+    let pid = wait_for_descendant_pid(&marker, &sub).await;
+    let _orphan = Orphan(pid);
+    assert!(is_running(pid), "the fixture's descendant must be running before teardown: pid {pid}");
+    let started = tokio::time::Instant::now();
+    let outcome = tokio::time::timeout(WAIT_DEADLINE, sub.close())
+        .await
+        .expect("teardown must return within the deadline");
+    let elapsed = started.elapsed();
+
+    assert!(outcome.is_ok(), "a child that exits 143 on our SIGTERM closes clean: {outcome:?}");
+    assert!(
+        elapsed >= Duration::from_millis(900),
+        "close returned in {elapsed:?}, before the 1 s EOF grace elapsed"
+    );
+    assert!(
+        elapsed < forge_sdk::CLOSE_WAIT_TIMEOUT,
+        "close returned in {elapsed:?}, reaching the SIGKILL budget on a child that exits on \
+         SIGTERM"
+    );
+    assert!(
+        wait_until_gone(pid).await,
+        "a descendant outlived a SIGTERM close of its session: pid {pid}"
     );
 }
 

@@ -169,11 +169,18 @@ impl LoggingRuntime {
 /// the cost, the only post-hoc trace of which host answered a turn. It is
 /// `debug` because a call is one session's own work, and without the
 /// directive the record lands nowhere.
+///
+/// `sdk.close=debug` admits the one debug record emitted under the `sdk.close`
+/// target: `subprocess_close_sigterm`, the SIGTERM step. The three failure
+/// records under the same target (`subprocess_sigterm_failed`,
+/// `subprocess_close_timeout`, `subprocess_close_kill_failed`) are `warn!`
+/// and already clear the `info` baseline.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
     bridge.lifecycle=debug,\
     sdk.reader=debug,\
+    sdk.close=debug,\
     agent.env_git=debug,\
     forge_agent::env::config_watch=debug,\
     forge_server=debug,\
@@ -525,20 +532,22 @@ mod tests {
 
     #[test]
     fn default_log_directives_target_the_drop_diagnosis_paths() {
-        // Each directive names a target whose records land nowhere without it,
-        // so dropping one regresses the always-on coverage we ship for triage.
+        // Each debug directive names a target whose records the default set keeps
+        // readable, so dropping one regresses the always-on coverage we ship for
+        // triage; the two `=error` entries suppress chatter the filter rejects.
         // The scan's lite-read failures carry a target of their own, which the
         // module-path directive does not match; it is built from the constant
         // the sites emit under so renaming that constant cannot leave the
         // directive pointing at a name no record carries.
         let scan_directive = format!("{}=debug", forge_workspace::logging::targets::CATALOG_SCAN);
-        let cases: [(&str, &str); 26] = [
+        let cases: [(&str, &str); 27] = [
             ("app.input=debug", "input submission records stay readable"),
             ("bridge.lifecycle=debug", "connect and spawn records stay readable"),
             (
                 "sdk.reader=debug",
                 "the reader's cancelled and abandoned control records stay readable",
             ),
+            ("sdk.close=debug", "the subprocess close SIGTERM debug record stays readable"),
             ("agent.env_git=debug", "the git probe's demoted records stay readable"),
             ("forge_server=debug", "the transport, surface and boot records ride the crate target"),
             (
@@ -616,6 +625,32 @@ mod tests {
             );
             assert!(
                 !tracing::enabled!(target: "forge_workspace::unlisted", tracing::Level::DEBUG),
+                "an unlisted target keeps the info baseline",
+            );
+        });
+    }
+
+    /// **The `sdk.close` directive is applied by the default filter**: a
+    /// `debug` event under that target is enabled while a `trace` one past
+    /// its ceiling is not, parsed and asked through the same `EnvFilter`
+    /// production builds rather than read as a string out of the constant.
+    #[test]
+    fn the_default_filter_enables_the_sdk_close_target_at_debug() {
+        let filter = tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES)
+            .expect("the default directives parse");
+        let subscriber = tracing_subscriber::fmt().with_env_filter(filter).finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(
+                tracing::enabled!(target: "sdk.close", tracing::Level::DEBUG),
+                "the default filter must enable debug under the sdk.close target: \
+                 {DEFAULT_LOG_DIRECTIVES}",
+            );
+            assert!(
+                !tracing::enabled!(target: "sdk.close", tracing::Level::TRACE),
+                "the sdk.close directive sets debug, not trace",
+            );
+            assert!(
+                !tracing::enabled!(target: "forge_unlisted", tracing::Level::DEBUG),
                 "an unlisted target keeps the info baseline",
             );
         });
