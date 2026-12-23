@@ -9966,6 +9966,101 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  it('cancels a take the open composer owns on Escape before closing the composer', async () => {
+    const cases: { name: string; wide: boolean }[] = [
+      { name: 'wide overlay', wide: true },
+      { name: 'narrow sheet', wide: false },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      history.replaceState(null, '', location.href);
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+      try {
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.wide ? 1600 : 1024,
+        });
+        const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: c.wide });
+        push(dictateSeat(DICTATE_IDLE));
+        flushSync();
+        const target = shadowRoot().querySelector('p');
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        door.click();
+        flushSync();
+        const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+        if (mic === null) throw new Error(`${c.name}: the composer drew no mic`);
+        mic.click();
+        await vi.waitFor(
+          () => {
+            expect(
+              document.querySelector('.doc-html-compose .takeline'),
+              `${c.name}: the take's bar takes the composer's line`,
+            ).not.toBeNull();
+          },
+          { timeout: 2000 },
+        );
+        push(dictateSeat(DICTATE_TAKE));
+        flushSync();
+
+        const first = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(first);
+        flushSync();
+        expect(first.defaultPrevented, `${c.name}: the first Escape is claimed`).toBe(true);
+        expect(page.sent, `${c.name}: the open composer's take is cancelled`).toContainEqual({
+          dictate_stop: { key: SLOT, submit: false },
+        });
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: the composer stays open`,
+        ).not.toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark stays`).toBe(true);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open`,
+          ).not.toBeNull();
+        }
+
+        // The server ended the stopped take before the next Escape.
+        push(dictateSeat(DICTATE_IDLE));
+        flushSync();
+        const second = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(second);
+        flushSync();
+        expect(second.defaultPrevented, `${c.name}: the next Escape claims the composer`).toBe(
+          true,
+        );
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: the composer closed on the second Escape`,
+        ).toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark cleared`).toBe(false);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open on its list`,
+          ).not.toBeNull();
+        }
+      } finally {
+        back.mockRestore();
+      }
+    }
+  });
+
   it('strips file prompt keys from the panel history entry', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');
