@@ -421,15 +421,18 @@ grows. Opening, cancelling, switching or growing the composer inserts no
 spacer and changes no block position; writing a comment that places the first
 card at the wide layout adds the 340px comments rail once, narrowing the main
 column. At narrow widths
-the same box opens at the top of the bottom comments sheet instead. Its
-textarea is labelled `comment on <label>` with `comment on this part...`,
+the same box opens at the top of the bottom comments sheet instead: the sheet
+is fixed and the textarea focuses with `preventScroll`, and no reveal scroll
+runs at narrow - the nearest reveal scroll is the wide floating composer's.
+Its textarea is labelled `comment on <label>` with `comment on this part...`,
 `comment`, `cancel` and the mic; Enter comments and Shift+Enter is a newline.
 Focus enters on open and returns to the trigger on cancel (the marker when
 the trigger is gone), and the canvas keeps the reader's place: the composer
-takes focus with `preventScroll`, and once placed it scrolls into view once
-with `block: 'nearest'`, so switching targets positions from the new target
-and never scrolls against a stale top. A written comment is stored at once
-and drawn as a draft until the answer files it.
+takes focus with `preventScroll`, and at the wide layout once placed it
+scrolls into view once with `block: 'nearest'`, so switching targets
+positions from the new target and never scrolls against a stale top. A
+written comment is stored at once and drawn as a draft until the answer
+files it.
 
 **Escape closes one owner at a time.** In order: the edit box's own settings
 panel; a live take the open composer owns; the composer's own dictation
