@@ -2356,6 +2356,7 @@
    *  card reveal scroll is skipped when the sheet opens for a composer, so
    *  the composer at its top is not scrolled out. */
   function openPanel(ordinal: number | null, trigger: HTMLElement | null, revealCard = true): void {
+    const wasOpen = panelOpen;
     panelOpener =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
@@ -2375,6 +2376,10 @@
     }
     panelOpen = true;
     panelOrdinal = ordinal;
+    // A composer opens at the sheet's top: a sheet already scrolled down to
+    // its cards resets before the composer focus effect runs, so the field
+    // is not focused off screen.
+    if ((wasOpen || !revealCard) && panelEl !== null) panelEl.scrollTop = 0;
     if (ordinal !== null) {
       selectedOrdinal = ordinal;
       if (revealCard && typeof requestAnimationFrame === 'function') {

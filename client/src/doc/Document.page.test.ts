@@ -6430,6 +6430,29 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  it('resets a scrolled narrow sheet to its top when a block opens the composer', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    if (panel === null) throw new Error('the sheet did not open');
+    panel.scrollTop = 120;
+    expect(panel.scrollTop, 'precondition: the sheet is scrolled').toBe(120);
+
+    const target = shadowRoot().querySelector('p');
+    if (target === null) throw new Error('no target');
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet stays the same node').toBe(panel);
+    expect(panel.scrollTop, 'the sheet resets to its top for the composer').toBe(0);
+    expect(document.activeElement, 'and the composer at the top takes the caret').toBe(
+      panel.querySelector('.doc-html-compose textarea'),
+    );
+  });
+
   it('opens the composer from an anchored element and carries the HTML anchor', () => {
     const page = mountHtml(SAMPLE_HTML);
     const target = [...shadowRoot().querySelectorAll('p')].find(
