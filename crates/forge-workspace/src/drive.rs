@@ -50,9 +50,10 @@
 //! `AskUserQuestion`, record the answer on its own row with `tasks__answer`,
 //! and message its orchestrator the outcome with `agents__send_message`. An
 //! orchestrator-held ask is asked and recorded by the orchestrator. The
-//! reach-out waits for a pooled orchestrator session: with none to receive it
-//! the turn is wasted, so that project's thread clocks keep until the
-//! orchestrator's next start.
+//! message-orchestrator reach-outs wait for a pooled orchestrator session:
+//! with none to receive them the turns are wasted, so that project's thread
+//! clocks keep until the orchestrator's next start; a thread holding a user
+//! ask past its waiting period is nudged without one.
 //!
 //! Caps: one outstanding nudge per project - the same claim is never
 //! re-sent, and a CHANGED claim waits out [`DRIVE_MIN_GAP_SECS`] so a
@@ -816,13 +817,17 @@ impl Workspace {
     /// row, and message its orchestrator the outcome; a thread holding an
     /// orchestrator answer wait, an unparked look or a stale park reaches its
     /// orchestrator with its own tools rather than sitting idle. A thread is
-    /// only reached when its orchestrator can receive the message - with no
-    /// pooled orchestrator session the turn would be wasted, so that project's
-    /// thread clocks wait for the orchestrator's next start. One outstanding
-    /// message per claim, and a changed claim waits out
-    /// [`DRIVE_MIN_GAP_SECS`] - the orchestrator's own caps - and at most
-    /// [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are served in one pass, so a
-    /// burst is spread over ticks rather than starving later slots.
+    /// only reached for the message-orchestrator kinds when its orchestrator
+    /// can receive the message - with no pooled orchestrator session those
+    /// turns would be wasted, so that project's thread clocks wait for the
+    /// orchestrator's next start. A thread holding a user ask past its
+    /// waiting period is nudged without a pooled orchestrator: the holder
+    /// asks and records the answer itself, and the outcome message is
+    /// best-effort. One outstanding message per claim, and a changed claim
+    /// waits out [`DRIVE_MIN_GAP_SECS`] - the orchestrator's own caps - and
+    /// at most [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are served in one
+    /// pass, so a burst is spread over ticks rather than starving later
+    /// slots.
     fn nudge_thread_reach_outs(
         &self,
         deliver: &dyn Deliver,
@@ -830,17 +835,22 @@ impl Workspace {
         now: SystemTime,
         initiated: &HashSet<TaskId>,
     ) -> usize {
-        if !self.session_is_pooled(orchestrator) {
+        let orchestrator_pooled = self.session_is_pooled(orchestrator);
+        if !orchestrator_pooled {
             // The holder's reach-out sends its outcome to the orchestrator, or
             // tells it to message its orchestrator; with no orchestrator session
             // to receive it the turn is wasted, so the clocks wait for the
-            // orchestrator's next start.
+            // orchestrator's next start. A user ask past its period needs no
+            // orchestrator session, so its clock is not dropped here.
             self.drive_clocks.lock().retain(|slot, _| {
                 slot.is_orchestrator() || slot.project() != orchestrator.project()
             });
-            return 0;
         }
-        let reach_outs = self.thread_reach_outs(orchestrator.project(), now, initiated);
+        let reach_outs: Vec<ThreadReachOut> = self
+            .thread_reach_outs(orchestrator.project(), now, initiated)
+            .into_iter()
+            .filter(|reach_out| orchestrator_pooled || reach_out.kind == ReachOutKind::UserAsk)
+            .collect();
         let mut slots: Vec<SessionSlot> = Vec::new();
         for reach_out in &reach_outs {
             if !slots.contains(&reach_out.slot) {
@@ -1268,8 +1278,9 @@ impl Workspace {
             // A live thread holding a wait that needs a reach-out (a user ask
             // past its waiting period or with a forgotten acknowledgement, an
             // unanswered look, a stale park, or an orchestrator answer wait)
-            // reaches out itself rather than sitting idle. The reach-out itself
-            // waits for a pooled orchestrator session.
+            // reaches out itself rather than sitting idle. The
+            // message-orchestrator reach-outs wait for a pooled orchestrator
+            // session; a user ask past its period does not.
             delivered += self.nudge_thread_reach_outs(deliver, &orchestrator, now, &initiated);
             // Never wake a sleeping session: its next start reads the
             // board. Dropping the clock means that start is not met by an
@@ -3395,6 +3406,80 @@ mod tests {
         let _rx = live_orchestrator(&ws);
         orchestrator_in_turn(&ws);
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the pooled orchestrator lets the holder speak");
+    }
+
+    /// **A thread holding a user ask past its period is nudged without a
+    /// pooled orchestrator.** The direct ask and its own recording need no
+    /// orchestrator session; a look still waits for one to receive the
+    /// holder's message.
+    #[test]
+    fn a_live_thread_holding_a_user_ask_past_its_period_is_nudged_without_a_pooled_orchestrator() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        live_thread(&ws, "w-1");
+        live_thread(&ws, "w-2");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let look_holder = SessionSlot::thread("TestOrg", PROJECT, "w-2");
+        let _lrx = ws.install_testing_stub(&look_holder);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        let mut due = deadline(500, DefaultIfIgnored::Escalate);
+        due.ran_at = Some(epoch(0));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(due),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let mut look = task("t-2", TaskStatus::Waiting, Some(look_holder.clone()));
+        look.verify = Some(forge_primitives::tasks::Verify::User);
+        let mut look_due = deadline(500, DefaultIfIgnored::Escalate);
+        look_due.ran_at = Some(epoch(0));
+        look.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(look_due),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(look);
+        let deliver = Recording::default();
+
+        assert_eq!(
+            pass(&ws, &deliver, 1_000),
+            1,
+            "the direct-ask nudge needs no orchestrator session: {:?}",
+            deliver.seen.lock(),
+        );
+        let seen = deliver.seen.lock();
+        assert_eq!(seen[0].0, thread, "the holder of the ask is nudged");
+        assert!(
+            seen[0].1.contains("Put the question to the user directly with `AskUserQuestion`"),
+            "{}",
+            seen[0].1,
+        );
+        assert!(
+            seen.iter().all(|(slot, _)| *slot != look_holder),
+            "the look still waits for a pooled orchestrator: {seen:?}",
+        );
     }
 
     /// **A thread's clock is dropped with the orchestrator session.** With no
