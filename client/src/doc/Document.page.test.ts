@@ -6483,6 +6483,7 @@ describe('the HTML and SVG document viewer', () => {
     const root = shadowRoot();
     expect(root.querySelectorAll('svg')).toHaveLength(1);
     expect(root.querySelector('text')?.textContent).toBe('Flow');
+    expect(root.querySelector('.doc-forge-pad'), 'an SVG root document draws no spacer').toBeNull();
     expect(
       document.querySelector('.doc-html-add')?.getAttribute('aria-label'),
       'the margin marker names its target',
@@ -7574,6 +7575,80 @@ describe('the HTML and SVG document viewer', () => {
     expect(thread?.anchor.line, 'filed against the moved block A, not the inserted C').toBe(3);
     expect(thread?.anchor.html['key'], 'the anchor names block A').toBe('pricing-model');
     expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  it('drops a landed take when its duplicate-key anchor resolves tied', async () => {
+    const page = mountHtml(
+      '<article><p data-anchor="dup">Same words.</p>' +
+        '<p data-anchor="dup">Same words.</p></article>',
+      { dictation: true, wide: true },
+    );
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    if (door === null) throw new Error('no marker on the first duplicate');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><p data-anchor="dup">Other words.</p>' +
+          '<p data-anchor="dup">Changed words.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'nothing reopens on a tied duplicate-key anchor',
+    ).toBeNull();
+    expect(document.body.textContent ?? '', 'the words are not appended anywhere').not.toContain(
+      'the second line reads well',
+    );
+
+    // A fresh press opens an empty box: the tied landing left no take binding.
+    const first = shadowRoot().querySelector('p');
+    first?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          )?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
   });
 
   it('reopens the narrow sheet composer on the block a landed take was spoken into', async () => {
@@ -9392,6 +9467,11 @@ describe('the HTML and SVG document viewer', () => {
     expect(active(), 'pointerleave clears the hover').toEqual([]);
     move(p, 14, 20);
     expect(active(), 'a re-entry at the same point marks again').toEqual(['p']);
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+    expect(active(), 'a window blur clears the hover').toEqual([]);
+    move(p, 14, 20);
+    expect(active(), 'a re-entry after blur marks again').toEqual(['p']);
 
     marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     flushSync();
@@ -9784,6 +9864,10 @@ describe('the HTML and SVG document viewer', () => {
     const band = svg.firstElementChild;
     expect(band?.localName, 'the band rect draws behind the SVG target').toBe('rect');
     expect(band?.hasAttribute('data-forge-band'), 'the band is marked').toBe(true);
+    expect(
+      root.querySelector('.doc-forge-pad'),
+      'commenting on the SVG root inserts no spacer',
+    ).toBeNull();
   });
 
   it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
@@ -11129,6 +11213,20 @@ describe('the HTML and SVG document viewer', () => {
     expect(root.querySelector('.doc-forge-pad'), 'still no spacer').toBeNull();
     expect(target.nextElementSibling, 'the block host is still untouched').toBeNull();
     expect(document.activeElement, 'cancel returns focus to the trigger').toBe(door);
+
+    door.click();
+    flushSync();
+    const typed = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (typed === null) throw new Error('the reopened composer drew no field');
+    typed.value = 'per workspace?';
+    typed.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the write closes the composer').toBeNull();
+    expect(root.querySelector('.doc-forge-pad'), 'a comment write inserts no spacer').toBeNull();
   });
 
   it('marks the selected target and its card when the anchor composer opens', () => {

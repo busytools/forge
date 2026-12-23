@@ -1871,6 +1871,62 @@ describe('the SVG highlight band', () => {
     expect(root.querySelector('[data-forge-band]')).toBeNull();
   });
 
+  it('draws no band and does not throw without usable geometry', () => {
+    // A target missing getBBox.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      Object.defineProperty(text, 'getBBox', { configurable: true, value: undefined });
+      expect(() => markSvgBand(root, text), 'a target without getBBox').not.toThrow();
+      expect(root.querySelector('[data-forge-band]'), 'no band without getBBox').toBeNull();
+      expect(svg.firstElementChild).toBe(text);
+    }
+
+    // A target whose getBBox throws.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, SCALE_2);
+      Object.defineProperty(text, 'getBBox', {
+        configurable: true,
+        value: () => {
+          throw new Error('no geometry');
+        },
+      });
+      expect(() => markSvgBand(root, text), 'a target whose getBBox throws').not.toThrow();
+      expect(root.querySelector('[data-forge-band]'), 'no band when getBBox throws').toBeNull();
+    }
+
+    // A target whose CTM is null.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, SCALE_2);
+      stubCtm(text, null);
+      stubBox(text, BAND_BOX);
+      expect(() => markSvgBand(root, text), 'a target with null getCTM').not.toThrow();
+      expect(root.querySelector('[data-forge-band]'), 'no band with a null target CTM').toBeNull();
+    }
+
+    // A root svg whose CTM is null.
+    {
+      const { root, svg } = svgFixture();
+      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      svg.appendChild(text);
+      stubCtm(svg, null);
+      stubCtm(text, SCALE_2);
+      stubBox(text, BAND_BOX);
+      expect(() => markSvgBand(root, text), 'a root with null getCTM').not.toThrow();
+      expect(root.querySelector('[data-forge-band]'), 'no band with a null root CTM').toBeNull();
+    }
+  });
+
   it('marks the band with important inline styles the author CSS cannot override', () => {
     const cases: { name: string; wrap: string; tint: string }[] = [
       { name: 'a plain target', wrap: '', tint: 'var(--doc-s2)' },
