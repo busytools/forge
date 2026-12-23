@@ -1450,12 +1450,16 @@
    *  reuses this instance for another document, so every bit of composer and
    *  composer-take state captured on the old rows, blocks or sheet is dropped
    *  rather than re-homed onto the new document. The edit box and an edit
-   *  take are cleared with it. A feedback take belongs to the deck and so
-   *  keeps its binding and its dictation settings panel (`dictate.panel`
-   *  while its box is pressed), while the narrow sheet (`panelOpen` and its
+   *  take are cleared with it. The deck's feedback take belongs to the deck
+   *  and so keeps its binding and its dictation settings panel (`dictate.panel`
+   *  while its box is pressed); a deep link's bottom-box feedback take is
+   *  the document's and goes with it. The narrow sheet (`panelOpen` and its
    *  token) closes. */
   function resetDocumentState(): void {
-    if (takeIn !== null && takeIn !== 'feedback') {
+    // Only the parked deck's feedback take is the deck's; a deep link's
+    // bottom-box feedback take belongs to the document it was spoken on.
+    const deckFeedback = takeIn === 'feedback' && takeAsk !== null;
+    if (takeIn !== null && !deckFeedback) {
       const live = dictate.take;
       if (dictate.opening || (live !== null && !live.submitted)) {
         landing.drop();
@@ -1486,9 +1490,12 @@
     edit.draftId = null;
     edit.draft = '';
     pressedEdit = false;
-    // A failed take's line belongs to the document it was spoken on; a kept
-    // feedback take's line stays with the deck's box.
-    if (takeIn !== 'feedback') dictateLine = null;
+    // A failed take's line belongs to the document it was spoken on; the
+    // deck's feedback take's line stays with the deck's box.
+    if (!deckFeedback) {
+      pressedFeedback = false;
+      dictateLine = null;
+    }
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
   }
 
