@@ -6406,6 +6406,85 @@ describe("the block's own take", () => {
     });
   });
 
+  /** **Escape keys the take to the open composer's own box, not a stale
+   *  ordinal.** A foreign composer opened at the take's old row does not own
+   *  the submitted take: Escape closes its settings panel instead of
+   *  cancelling the take, and the landing still reopens on the taken row. */
+  it('closes a foreign markdown composer panel on Escape without cancelling the submitted take', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the foreign composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .pop'),
+      'precondition: the foreign composer panel is open',
+    ).not.toBeNull();
+
+    const before = page.sent.length;
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the panel').toBe(true);
+    expect(document.querySelector('.doc-compose .pop'), 'the panel closes').toBeNull();
+    expect(document.querySelector('.doc-compose'), 'the composer stays open').not.toBeNull();
+    expect(
+      page.sent.slice(before),
+      'the foreign composer does not cancel the submitted take',
+    ).toEqual([]);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words reopen on the taken row',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer moved to the row the take was spoken into',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'the inserted row does not keep the box',
+    ).toBe(false);
+  });
+
   /** **A submitted markdown take whose row is removed is not cancelled.**
    *  The stop would read as an abandon and drop the kept words; the binding
    *  is dropped instead so nothing lands even if the row returns. */
@@ -8939,6 +9018,117 @@ describe('the HTML and SVG document viewer', () => {
         }
       | undefined;
     expect(thread?.anchor.line, 'filed against the taken block').toBe(4);
+    expect(thread?.anchor.html['key'], 'the anchor names the taken block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  /** **Escape keys the take to the open composer's own target, not a stale
+   *  ordinal.** A foreign composer opened on the block inserted at the take's
+   *  old ordinal does not own the submitted take: Escape closes the sheet
+   *  composer without cancelling the take, and the landing reopens on the
+   *  block the take was spoken into. */
+  it('closes a foreign HTML sheet composer on Escape without cancelling the submitted take', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="new">New</h2>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the foreign composer is open in the sheet',
+    ).not.toBeNull();
+
+    const before = page.sent.length;
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the sheet composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'the foreign composer closes with Escape',
+    ).toBeNull();
+    expect(page.sent.slice(before), 'the foreign box does not cancel the submitted take').toEqual(
+      [],
+    );
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the reopened composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+    document
+      .querySelector<HTMLButtonElement>('.doc-html-panel .doc-html-compose .doc-comment-btn')
+      ?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the taken block').toBe(3);
     expect(thread?.anchor.html['key'], 'the anchor names the taken block').toBe('pricing-model');
     expect(thread?.comments[0]?.text).toBe('the second line reads well');
   });

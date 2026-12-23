@@ -1656,6 +1656,20 @@
     },
   });
 
+  /** Whether the open composer is the box that began the running take. An
+   *  HTML/SVG take goes with its captured target; a markdown/text take with
+   *  the row its own line resolves to, never merely a matching ordinal. */
+  function composerOwnsTake(): boolean {
+    if (composing === null) return false;
+    if (composingHtml !== null) {
+      return takeAt === composingHtml && takeTarget === composing.target;
+    }
+    if (typeof takeIn !== 'number') return false;
+    if (takeTarget !== composing.target) return false;
+    const row = findTakeRow(takeLine ?? takeIn, takeLineText);
+    return row !== null && row.line === composing.row;
+  }
+
   /**
    * Esc belongs to one thing at a time, top to bottom: the edit box's
    * settings panel, the open composer's own take, the composer's settings
@@ -1704,11 +1718,7 @@
         editField?.focus();
         return;
       }
-      if (
-        composing !== null &&
-        takeIn === composing.row &&
-        (dictate.take !== null || dictate.opening || dictate.held)
-      ) {
+      if (composerOwnsTake() && (dictate.take !== null || dictate.opening || dictate.held)) {
         event.preventDefault();
         event.stopPropagation();
         landing.drop();
