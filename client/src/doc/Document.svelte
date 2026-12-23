@@ -1459,14 +1459,16 @@
 
   /** **Composer state belongs to one document.** A route address change
    *  reuses this instance for another document, so every bit of composer and
-   *  composer-take state captured on the old rows, blocks or sheet is dropped
-   *  rather than re-homed onto the new document. The edit box and an edit
-   *  take are cleared with it. While an ask is parked on this route the
-   *  deck's feedback box belongs to the deck: its feedback take keeps its
-   *  binding, its dictation settings panel stays where the reader put it, and
-   *  its failed-take line stays with the deck. A deep link's bottom-box
-   *  feedback box, and every composer or edit box, belongs to the document
-   *  and goes with it. The narrow sheet (`panelOpen` and its token) closes. */
+   *  composer-take state captured on the old rows, blocks or sheet - its
+   *  draft, its failed-take line and its feedback note - is dropped rather
+   *  than re-homed onto the new document. The edit box and an edit take are
+   *  cleared with it. While an ask is parked on this route the deck's
+   *  feedback box belongs to the deck: its feedback take keeps its binding,
+   *  its dictation settings panel stays where the reader put it, and its
+   *  failed-take line stays with the deck. Any bottom box that is not the
+   *  parked deck's - a deep link's or an unparked hand-off route's - belongs
+   *  to the document, as every composer or edit box does, and goes with it.
+   *  The narrow sheet (`panelOpen` and its token) closes. */
   function resetDocumentState(): void {
     // Only the parked deck's feedback box is the deck's; a deep link's
     // bottom-box feedback take, or one spoken into an ask this route does
