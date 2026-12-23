@@ -13280,7 +13280,7 @@ mod orchestrator_charter_tests {
                  blockers or its resource, or say why it stays",
                 "every wait kind has a door",
             ),
-            ("attest a look the user already gave", "the look door"),
+            ("attest a look the user already gave", "the look park"),
             (
                 "withdraw a moot ask (`tasks__update` canceled, its `detail` a reason the row \
                  does not already carry)",

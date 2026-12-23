@@ -4910,7 +4910,7 @@ mod tests {
         assert_eq!(ws.tasks_for_project("proj")[0].status, TaskStatus::Waiting);
     }
 
-    /// `look_park` is the one shape every look door mints (#3260
+    /// `look_park` is the one shape every look park mints (#3260
     /// review): a completion's gate, a move into waiting, a reopen and a
     /// row created on the look. The deadline is the standard look one -
     /// escalate, never approve - and its start is the clock of the write

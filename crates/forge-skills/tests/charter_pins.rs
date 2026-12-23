@@ -495,7 +495,8 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
             "the board section's kind list names the hand-over wait's custody",
         ),
         (
-            "The four direct cases are non-convergence, a look door, a fact only the user \
+            "The four direct cases are non-convergence, a look door (a preview the user \
+             looks at directly, not the board's `verify: user` look), a fact only the user \
              has, and the brainstorm the thread owns",
             "the four direct cases are defined where the exception names them",
         ),
