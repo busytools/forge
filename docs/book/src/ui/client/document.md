@@ -484,16 +484,17 @@ row above the box - or when a deep link has a review to file: on a deep link
 the box stacks above the `done (n)` row once a draft waits, with its take
 card and the mic beside the done button, and no hint line (there is no send
 feedback to require words); the done button stands disabled while a take owns
-the box. Its words ride the submit, when the drafts file a round, as the
-round's summary (`submit_review`'s `summary`), and the
+the box. On a parked hand-off its words ride the submit, when the drafts file
+a round, as the round's summary (`submit_review`'s `summary`), and the
 `answer_document_hand_off` as the note, so the reader's words reach the agent
-on approve or send feedback - and
-on a **Not now** with words, as a prompt under the answer before the decline.
-Approve may go with it empty; send feedback requires words, and the row says
-so in a hint under the box - an empty press turns that hint into the warning
-and keeps the button in the tab order. While an answer is sending the
-pressed button says `approving...` or `sending...`, both disable, and
-**Not now** disables too while an answer is in flight; a refused answer
+on approve or send feedback - and on a **Not now** with words, as a prompt
+under the answer before the decline. On a deep link the box's words ride only
+the submit, as the round's summary (`submit_review`'s `summary`), never an
+answer. Approve may go with it empty; send feedback requires words, and the
+row says so in a hint under the box - an empty press turns that hint into
+the warning and keeps the button in the tab order. While an answer is
+sending the pressed button says `approving...` or `sending...`, both disable,
+and **Not now** disables too while an answer is in flight; a refused answer
 draws its words in the deck's line and the buttons live again, with the
 drafts and any filed review kept for the retry.
 
