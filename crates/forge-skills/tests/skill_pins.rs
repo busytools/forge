@@ -1444,6 +1444,41 @@ fn the_review_loop_skill_pins_each_dispatch_to_its_repo() {
     }
 }
 
+/// **The thread's direct channel carries the four direct cases and a
+/// held user ask the orchestrator sent it to ask.** A thread holding a
+/// user ask asks the user directly when it is needed now (minted by the
+/// orchestrator, which told the thread to ask), past its waiting period
+/// with a default that initiates the direct ask, or named forgotten by the
+/// drive. Pinned because the four-case wording read as an exhaustive list
+/// and dropped the held-ask channel.
+#[test]
+fn the_review_loop_skill_keeps_the_direct_channel_cases() {
+    let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    for (clause, why) in [
+        (
+            "The user is reached through the thread's direct channel for the four direct \
+             cases - non-convergence, a look door (a preview the user looks at directly, not \
+             the board's `verify: user` look), a fact only the user has, and the brainstorm \
+             the thread owns - and for a user ask on a row the thread holds that is needed \
+             now (the orchestrator minted it and told the thread to ask), is past its waiting \
+             period with a default that initiates the direct ask, or whose acknowledgement \
+             the drive names as forgotten",
+            "the four direct cases and the held user ask's three triggers",
+        ),
+        (
+            "An ask-changing disposition from the review goes to the orchestrator, which puts \
+             it to the user",
+            "an ask-changing disposition routes through the orchestrator",
+        ),
+    ] {
+        assert!(review_loop.contains(clause), "the review-loop skill drops '{clause}' ({why})");
+    }
+    assert!(
+        !review_loop.contains("exactly four cases"),
+        "the exhaustive four-case wording must not come back: {review_loop}",
+    );
+}
+
 /// **The loop's own prose is not an issue.** A finding about the draft PR
 /// body, the commit message or the close is settled by rewording that
 /// text; filing it would put the loop's own draft on the tracker as a
