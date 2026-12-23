@@ -1563,8 +1563,8 @@ impl Tool for Wait {
          drive nudge, and on demand - with `tasks__raise`, and an ask whose answer a \
          recommendation can carry proceeds on the recommendation; once the waiting period has \
          passed (its `due` has passed) and the ask is still unanswered - parked or unparked, \
-         snoozed or not - its default runs: for an ask, `escalate` and `reask` initiate the \
-         direct ask, while `expire` ends the row canceled. When the direct ask is initiated, \
+         snoozed or not - its default runs: `expire` ends the row canceled, and for an ask \
+         `escalate` and `reask` initiate the direct ask. When the direct ask is initiated, \
          the seat \
          holding the row puts the question to the user directly with `AskUserQuestion` and \
          records the answer on the row (`tasks__answer`) - the orchestrator when it holds \
@@ -1625,8 +1625,8 @@ impl Tool for Wait {
          reports queue behind it, so use a direct ask on your own schedule only when the \
          answer changes what this turn does and nothing else can run; once the wait's waiting \
          period has passed (its `due` has run, parked or not, snoozed or not) and the ask is \
-         still unanswered, its default runs - for an ask, `escalate` and `reask` make the \
-         direct ask owed, while `expire` ends the row canceled - and when the drive names an \
+         still unanswered, its default runs - `expire` ends the row canceled, and for an ask \
+         `escalate` and `reask` make the direct ask owed - and when the drive names an \
          acknowledgement as forgotten, for an ask the direct ask is owed the same way. When a \
          recommendation exists and other work can \
          proceed, put the ask on the board with its waiting period, proceed on the \
@@ -4028,9 +4028,9 @@ mod tests {
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
             "once the waiting period has passed (its `due` has passed) and the ask is still \
-             unanswered - parked or unparked, snoozed or not - its default runs: for an ask, \
-             `escalate` and `reask` initiate the direct ask, while `expire` ends the row \
-             canceled",
+             unanswered - parked or unparked, snoozed or not - its default runs: `expire` \
+             ends the row canceled, and for an ask `escalate` and `reask` initiate the direct \
+             ask",
             "the orchestrator records nothing for a row a thread holds",
             "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
              is owed the same way",
@@ -4044,13 +4044,17 @@ mod tests {
                 "tasks__wait does not state the re-raise duty ({clause}): {wait_text}",
             );
         }
-        let unqualified = "when the drive names an acknowledgement as forgotten the direct ask \
-                           is owed the same way";
         for (name, text) in [("tasks__raise", raise_text), ("tasks__wait", wait_text)] {
-            assert!(
-                !text.to_lowercase().contains(unqualified),
-                "{name} states the forgotten-acknowledgement clause without 'for an ask': {text}",
-            );
+            let lower = text.to_lowercase();
+            for unqualified in
+                ["forgotten, the direct ask is owed", "forgotten the direct ask is owed"]
+            {
+                assert!(
+                    !lower.contains(unqualified),
+                    "{name} states the forgotten-acknowledgement clause without 'for an ask' \
+                     ({unqualified}): {text}",
+                );
+            }
         }
     }
 
@@ -6500,17 +6504,11 @@ mod tests {
              passes) carries its recommendation in one word in `detail` when one exists",
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
-            "When the drive names an acknowledgement as forgotten, for an ask the direct ask \
-             is owed the same way",
-            "once the waiting period has passed (its `due` has passed) and the ask is still \
-             unanswered - parked or unparked, snoozed or not - its default runs: for an ask, \
-             `escalate` and `reask` initiate the direct ask, while `expire` ends the row \
-             canceled",
             "once the wait's waiting period has passed (its `due` has run, parked or not, \
-             snoozed or not) and the ask is still unanswered, its default runs - for an ask, \
-             `escalate` and `reask` make the direct ask owed, while `expire` ends the row \
-             canceled - and when the drive names an acknowledgement as forgotten, for an ask \
-             the direct ask is owed the same way",
+             snoozed or not) and the ask is still unanswered, its default runs - `expire` \
+             ends the row canceled, and for an ask `escalate` and `reask` make the direct ask \
+             owed - and when the drive names an acknowledgement as forgotten, for an ask the \
+             direct ask is owed the same way",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",
@@ -6523,14 +6521,6 @@ mod tests {
                 "tasks__wait does not carry the zero-waits rule ({clause}): {description}",
             );
         }
-        assert!(
-            !description.to_lowercase().contains(
-                "when the drive names an acknowledgement as forgotten the direct ask is owed \
-                 the same way"
-            ),
-            "the wait description states the forgotten-acknowledgement clause without 'for an \
-             ask': {description}",
-        );
         assert!(
             description.contains(
                 "A parked user ask stays exempt only until its `due` passes, never past it; a \
