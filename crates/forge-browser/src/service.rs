@@ -11610,6 +11610,9 @@ mod tests {
             (4, 4, 1_000, 0),
             "the failed start does not restore the ring under a newer take",
         );
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(
             !seen.iter().any(|input| matches!(
@@ -11623,9 +11626,6 @@ mod tests {
             )),
             "no restore resize is sent while a newer take owns the profile: {seen:?}",
         );
-        profile.state.lock().await.host = None;
-        drop(input);
-        host.join().expect("the fake host ends");
         crate::osr::Ring::unlink(&ring_name);
     }
 
@@ -11697,6 +11697,9 @@ mod tests {
             (2000, 1400, 2_000, 1),
             "the stored surface returns to the ring after the refusal",
         );
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
         let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
         assert!(
             seen.iter().any(|input| matches!(
@@ -11710,9 +11713,6 @@ mod tests {
             )),
             "the tab returns to the stored surface: {seen:?}",
         );
-        profile.state.lock().await.host = None;
-        drop(input);
-        host.join().expect("the fake host ends");
         crate::osr::Ring::unlink(&ring_name);
     }
 
