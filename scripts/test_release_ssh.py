@@ -18,6 +18,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -219,6 +220,8 @@ class ReleaseSshTest(unittest.TestCase):
         work = self.root / "work"
         bin_dir = self.root / "bin"
         bin_dir.mkdir()
+        tmp_dir = self.root / "tmp"
+        tmp_dir.mkdir()
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git, "git is not on PATH")
         fixture_env = {
@@ -320,23 +323,32 @@ class ReleaseSshTest(unittest.TestCase):
             "HOME": str(self.home),
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
+            "TMPDIR": str(tmp_dir),
+            "FORGE_FETCH_BOUND": "20",
         }
 
         def run_fetch(env: dict[str, str]) -> str:
             log.unlink(missing_ok=True)
-            result = subprocess.run(
+            proc = subprocess.Popen(
                 ["sh", "-c", script],
                 cwd=work,
                 env=env,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=30,
+                start_new_session=True,
             )
+            try:
+                _, stderr = proc.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                self.fail("the fetch did not finish within 30s")
             self.assertNotEqual(
-                result.returncode, 0, "the fake ssh refuses the fetch"
+                proc.returncode, 0, "the fake ssh refuses the fetch"
             )
             text = log.read_text() if log.exists() else ""
-            self.assertTrue(text, f"fake ssh did not run: {result.stderr}")
+            self.assertTrue(text, f"fake ssh did not run: {stderr}")
             return text
 
         explicit = "/tmp/explicit-agent.sock"
