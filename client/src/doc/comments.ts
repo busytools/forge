@@ -202,7 +202,8 @@ function scoreRow(row: DocRow, captured: readonly string[], lines: readonly DocL
   const b = tokenCounts(source.join(' '));
   const total =
     [...a.values()].reduce((s, n) => s + n, 0) + [...b.values()].reduce((s, n) => s + n, 0);
-  const dice = total === 0 ? 0 : Math.round(((2 * multisetOverlap(a, b)) / total) * 1000) / 1000;
+  // Compared raw: rounding could lift a score just under the floor to it.
+  const dice = total === 0 ? 0 : (2 * multisetOverlap(a, b)) / total;
   return { exact, dice };
 }
 

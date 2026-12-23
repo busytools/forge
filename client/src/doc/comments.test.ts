@@ -147,6 +147,8 @@ describe('the document comment helpers', () => {
         id: string;
       })[];
     };
+    const longIdentity = Array.from({ length: 250 }, () => 'x').join(' ');
+    const longParagraph = [longIdentity, ...Array.from({ length: 501 }, () => 'y')].join(' ');
     const cases: Case[] = [
       {
         name: 'server landing in place',
@@ -264,6 +266,12 @@ describe('the document comment helpers', () => {
             why: "line 42 is past this version's 3 lines",
           },
         ],
+      },
+      {
+        name: 'dice just below 0.5 does not round up to qualify',
+        document: `# hi\n\n${longParagraph}`,
+        threads: [thread('below-round', 1, { state: 'outdated', reason: 'gone' }, [longIdentity])],
+        expected: [{ id: 'below-round', line: 1, movedFrom: null, stale: false, why: null }],
       },
     ];
     for (const c of cases) {
