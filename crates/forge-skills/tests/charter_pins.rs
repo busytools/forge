@@ -1902,7 +1902,7 @@ fn the_charter_carries_the_zero_waits_goal() {
              holds; the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt; an approve is recorded with \
+             messages its orchestrator; an approve is recorded with \
              `tasks__approve`, and a send-back: \
              the user's words appended to the row's detail and the row moved back to \
              in_progress with `tasks__update`, then the owner told to resume with \

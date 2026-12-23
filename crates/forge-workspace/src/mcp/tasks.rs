@@ -1573,8 +1573,7 @@ impl Tool for Wait {
          the `verify: user` gate's wait, carries no recommendation; the orchestrator holding \
          a look puts it to the user directly with `AskUserQuestion` (approve or send back) \
          and records the user's approve with `tasks__approve` (a send-back updates the row \
-         as before); a thread holding a look messages its orchestrator; a parked look stays \
-         exempt. \
+         as before); a thread holding a look messages its orchestrator. \
          Acknowledge and snooze are the person's own acts on the board, never tools. A look is \
          not this door's: it is the verify gate's, minted by a `verify: \"user\"` row's \
          completion or by moving that row into `waiting` while it holds no wait, and \
@@ -2190,7 +2189,7 @@ impl Tool for Raise {
          holds; the orchestrator holding a look puts it to the user directly with \
          `AskUserQuestion` (approve or send back) and records the user's approve with \
          `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-         messages its orchestrator; a parked look stays exempt; record it: an ask's answer \
+         messages its orchestrator; record it: an ask's answer \
          with `tasks__answer`, an approve with `tasks__approve`, a send-back as the user's \
          words appended to the row's detail and the row moved back to in_progress with \
          `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
@@ -3942,7 +3941,7 @@ mod tests {
             "the orchestrator holding a look puts it to the user directly with `AskUserQuestion` \
              (approve or send back) and records the user's approve with `tasks__approve` (a \
              send-back updates the row as before); a thread holding a look messages its \
-             orchestrator; a parked look stays exempt",
+             orchestrator",
             "a thread holding it asks the user directly, records the answer on the row itself \
              with `tasks__answer`",
             "a row whose holding thread is gone - failed or despawned; a sleeping thread is \

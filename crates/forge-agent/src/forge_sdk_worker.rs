@@ -529,7 +529,7 @@ a thread holds. A look stays the orchestrator's to attest: the orchestrator \
 holding a look puts it to the user directly with `AskUserQuestion` (approve \
 or send back) and records the user's approve with `tasks__approve` (a \
 send-back updates the row as before); a thread holding a look messages its \
-orchestrator; a parked look stays exempt. A parked user ask stays exempt only until its `due` \
+orchestrator. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
 stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; \
 the orchestrator raises every ask on the person - a choice, a fact, a \
@@ -5403,7 +5403,7 @@ mod tests {
                 "the orchestrator holding a look puts it to the user directly with \
                  `AskUserQuestion` (approve or send back) and records the user's approve with \
                  `tasks__approve` (a send-back updates the row as before); a thread holding a \
-                 look messages its orchestrator; a parked look stays exempt"
+                 look messages its orchestrator"
             ),
             "the look's direct-ask procedure is pinned",
         );
