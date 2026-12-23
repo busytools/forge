@@ -300,7 +300,8 @@
    * Every thread where this version lets it draw: the server's landing
    * places when it has one; otherwise the viewer re-anchors onto the
    * rendered block by content score, then by the block at the recorded line;
-   * a tie or a past-the-end anchor is outdated. HTML and SVG threads are
+   * a tie or a past-the-end anchor with no qualifying content match is
+   * outdated. HTML and SVG threads are
    * placed by the client against the rendered DOM, key first then the scored
    * quote.
    */
