@@ -1133,7 +1133,8 @@ impl Workspace {
     /// session, and the ids whose due default initiated a direct ask
     /// (escalate and reask; an expire ends the row canceled instead) so the
     /// same pass sees those rows as past their waiting period even after a
-    /// reask re-arms the deadline.
+    /// reask re-arms the deadline. Only asks are returned: a look's due
+    /// default still fires its text, but a look is never past-period.
     fn run_ask_lifecycle(
         &self,
         deliver: &dyn Deliver,
@@ -1182,7 +1183,12 @@ impl Workspace {
                         // tries again rather than dropping the escalation.
                         if deliver.to_seat(&orchestrator, &text).accepted() {
                             delivered += 1;
-                            if self.mark_ask_default_ran(&view.name, &task.id, now, task.version) {
+                            // A look's default is not a waiting-period
+                            // initiation: it never joins the waiting set or a
+                            // thread reach-out as past-period.
+                            if self.mark_ask_default_ran(&view.name, &task.id, now, task.version)
+                                && !wait.verification
+                            {
                                 initiated.insert(task.id.clone());
                             }
                         }
@@ -1212,7 +1218,8 @@ impl Workspace {
                                 &task.id,
                                 now + Duration::from_secs(period),
                                 task.version,
-                            ) {
+                            ) && !wait.verification
+                            {
                                 initiated.insert(task.id.clone());
                             }
                         }
@@ -2331,6 +2338,61 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
         assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
+    /// **A snoozed unparked look past its due is not driven.** The due
+    /// default still fires its text, but a look is never treated as past its
+    /// waiting period: it is not named in the waiting set and gets no thread
+    /// reach-out.
+    #[test]
+    fn a_snoozed_unparked_look_past_its_due_is_not_driven() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(deadline(500, DefaultIfIgnored::Escalate)),
+            acknowledged_at: None,
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(seen.len(), 1, "the lifecycle default text alone lands: {seen:?}");
+        assert_eq!(seen[0].0, orchestrator(), "the default text reaches the orchestrator");
+        assert!(seen[0].1.contains("default is escalate"), "{}", seen[0].1);
+        assert!(
+            !seen.iter().any(|(_, text)| text.contains("waiting on the user")),
+            "the look is not named in the waiting set: {seen:?}",
+        );
+        assert!(
+            seen.iter().all(|(slot, _)| *slot != thread),
+            "the look gets no thread reach-out: {seen:?}",
+        );
+        drop(seen);
+        let claims = ws.claims_on(&orchestrator(), epoch(1_000), &HashSet::new());
+        assert!(
+            claims.waiting_on_user.is_empty(),
+            "the look is not in the waiting set: {:?}",
+            claims.waiting_on_user,
+        );
     }
 
     /// **A parked dependency wait on an orchestrator row is not named as
