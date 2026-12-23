@@ -42,10 +42,10 @@ pub enum DocumentHandOffEnding {
     /// the document's scope - the viewer's Approve or send feedback, or the
     /// dock card's Approve with unsent comments, a retry after a refused
     /// answer included even though the first press cleared the drafts; it is
-    /// null when no draft was waiting and no earlier press already filed
-    /// one for this hand-off, or when the dock found no single scope for
-    /// the comments so nothing was filed. `note` is the reader's own words,
-    /// carried verbatim.
+    /// null when no review was filed for this hand-off (no draft was
+    /// waiting, or the dock found no single scope for the comments) and no
+    /// earlier press had already filed one. `note` is the reader's own
+    /// words, carried verbatim.
     Approve { review_id: Option<String>, note: Option<String> },
     /// The reader sent feedback. The document is to be revised and handed
     /// off again - this is never approval, whatever it carries. `review_id`
