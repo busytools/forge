@@ -2134,6 +2134,9 @@
     }
     askGeneration += 1;
     cancelBeat();
+    // The deck's own take's line goes with its ask; a composer's or an edit
+    // box's line is not the deck's to clear.
+    const deckTake = takeIn === 'feedback';
     cancelFeedbackTake();
     // A submitted feedback take outlives the reset only for the ask it was
     // spoken into; another ask's take is dropped with its binding rather
@@ -2150,7 +2153,7 @@
     pendingAnswer = null;
     filedReview = null;
     promptedWords = null;
-    dictateLine = null;
+    if (deckTake) dictateLine = null;
     const deckPanel = pressedFeedback && dictate.panel;
     pressedFeedback = false;
     if (deckPanel) dictate.panel = false;
