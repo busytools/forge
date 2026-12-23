@@ -2069,6 +2069,141 @@ describe('the hand-off answers', () => {
     expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
   });
 
+  /** **A remounted viewer names the review its first mount filed.** The map
+   *  is the only memory of a filing whose answer was refused, so a fresh
+   *  mount with no drafts answers with that review rather than a null id. */
+  it('remembers the filed review across a viewer remount for the same parked ask', async () => {
+    const first = drawReviewable(undefined, 'h-viewer-remount');
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    first.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    first.answerReject = 'the call is gone';
+    try {
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+          'the call is gone',
+        );
+      });
+      expect(draftsFor(docScope(PATH)), 'the filing cleared the drafts').toEqual([]);
+      expect(filedReviewFor('h-viewer-remount')?.reviewId, 'the filing recorded its review').toBe(
+        'r9',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+
+      const second = drawReviewable(undefined, 'h-viewer-remount');
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (second.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the remounted deck answers',
+        ).toBe(true);
+      });
+      const answered = (second.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the remounted answer names the map review').toEqual({
+        key: SLOT,
+        id: 'h-viewer-remount',
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+      expect(
+        (second.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'submit_review' in command,
+        ),
+        'the remounted deck files nothing again',
+      ).toBe(false);
+    } finally {
+      forgetFiledReview('h-viewer-remount');
+    }
+  });
+
+  /** **A filing that lands after the ask moved still records its review.** The
+   *  press aimed at the hand-off the route named before its ask parked; the
+   *  deck reset bumped the ask's generation, yet the review it filed is
+   *  remembered under that id for the deck's answer. */
+  it('records the filed review when the filing lands after the ask moves', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-moved-review',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+
+    try {
+      buttonByText('done (1)').click();
+      flushSync();
+
+      // The ask the route was opened for parks while the filing is in flight:
+      // the deck reset bumps the ask's generation.
+      pendingAsks = [documentAsk('h-moved-review')];
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+      flushSync();
+
+      release();
+      await heldDone;
+      await vi.waitFor(() => {
+        expect(
+          filedReviewFor('h-moved-review')?.reviewId,
+          'the filing recorded its review under the captured ask',
+        ).toBe('r9');
+      });
+    } finally {
+      forgetFiledReview('h-moved-review');
+    }
+  });
+
   /** **A new parked ask starts with no answer state.** A refused answer
    *  leaves the previous round's refusal and filed review behind; the next
    *  ask parked in the same viewer must draw neither sentence nor review. */
