@@ -1087,11 +1087,12 @@ sealed. The core checks that the vault purpose row exists and, when it does,
 marks this connection for `vault_rotated` - even while the vault is locked -
 and pushes the token the session holds now when it holds one. A refused claim
 is silence, and the client's next start falls back to the password. **The
-greeting decides**: a client sends the claim once this connection has
-greeted, whatever version the greeting names, and never from the open
-before a greeting. The claim dies with the connection, so a client re-sends
-it on every reconnect, and it also re-states it when the session unlocks or
-the material is released - a claim only marks the connection it lands on.
+greeting, not the open, decides when**: a client sends the claim once this
+connection has received the greeting, whatever version the greeting names,
+and never from the open before a greeting. The claim dies with the
+connection, so a client re-sends it after each reconnect's greeting, and it
+also re-states it when the session unlocks or the material is released - a
+claim only marks the connection it lands on.
 
 **`more {conversation, before, turns}`** - a page of a session's
 conversation, by turns. Each turn carries `key` and `messages`, which is
