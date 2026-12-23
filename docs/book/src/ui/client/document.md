@@ -874,15 +874,17 @@ scrollbar skin, its corner included. The canvas is full-bleed: no centred
 1400px column, no outer margin and no rounded card. `.doc-body` stays the
 inline-size container the wide layout and the client's measurement read;
 padding has one owner per kind - markdown and text take `30px 38px 40px` on
-the canvas body; HTML and SVG take `30px 38px 40px` on `.doc-html-main`
-(with the marker gutter on the right) and `30px 16px 40px 20px` on the
-track, so nothing gets double padding. Running prose (`p`, `li`) is capped
-at `72ch`; headings, tables, code fences, callouts and the other structured
-blocks span the content column. The chat's own table rule stacks a table
-when its container is narrower than 760px; above that a table draws as a
-table. Below 760px the canvas body takes `28px 20px 30px`, and long tokens
-wrap (`anywhere`) - the canvas has no sideways scroller and this page brings
-none.
+the canvas body; HTML and SVG keep `.doc-html-body` at padding `0` and take
+`30px 38px 40px` on `.doc-html-main` (with the marker gutter on the right)
+and `30px 16px 40px 20px` on the track, so nothing gets double padding.
+Running prose (`p`, `li`) is capped at `72ch`; headings, tables, code
+fences, callouts and the other structured blocks span the content column.
+The chat's own table rule stacks a table when its container is narrower than
+760px; above that a table draws as a table. At 760px and below the markdown
+and text canvas body takes `28px 20px 30px`, while `.doc-html-main` takes
+`28px 56px 30px 20px` (a 20px left gutter and a 56px marker gutter) and
+`.doc-html-body` keeps padding `0`; long tokens wrap (`anywhere`) - the
+canvas has no sideways scroller and this page brings none.
 
 **Markdown and text share one composer inset.** The composer and the open
 comment cards under a markdown or text block start at the block's text start,
@@ -907,8 +909,10 @@ placed: with no comments, or with the track closed from the bar's comment
 count, the layout takes `.no-rail` and one full-width column, and no track is
 drawn. The main column always reserves the marker gutter
 (`--doc-marker-gutter`: 38px at a fine pointer, 48px under
-`@media (pointer: coarse)`) and a 56px right padding below 760px, so the
-markers past a target's right edge stay inside the body and unclipped.
+`@media (pointer: coarse)`); at 760px and below it takes
+`28px 56px 30px 20px` (20px left gutter, 56px marker gutter) while
+`.doc-html-body` keeps padding `0`, so the markers past a target's right
+edge stay inside the body and unclipped.
 Below the breakpoint the rail is hidden and the cards and composer live in
 the bottom comments sheet: the bar's comments control opens the sheet, capped
 at `70dvh` and scrolling itself, and a block or marker press opens the
