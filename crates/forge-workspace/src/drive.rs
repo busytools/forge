@@ -2425,8 +2425,8 @@ mod tests {
     #[test]
     fn a_snoozed_unparked_look_past_its_due_is_not_driven() {
         for (default, expected, again) in [
-            (DefaultIfIgnored::Escalate, "default is escalate", false),
-            (DefaultIfIgnored::Reask, "default is reask", true),
+            (DefaultIfIgnored::Escalate, "the default is escalate.", false),
+            (DefaultIfIgnored::Reask, "the default is reask, so ask the user again.", true),
         ] {
             let dir = tempdir().expect("tempdir");
             let ws = fixture(dir.path());
@@ -2459,9 +2459,11 @@ mod tests {
             assert_eq!(seen.len(), 1, "the lifecycle default text alone lands: {seen:?}");
             assert_eq!(seen[0].0, orchestrator(), "the default text reaches the orchestrator");
             assert!(seen[0].1.contains(expected), "{}", seen[0].1);
-            if again {
-                assert!(seen[0].1.contains("ask the user again"), "{}", seen[0].1);
-            }
+            assert!(
+                !seen[0].1.contains("the seat holding the row asks the user directly"),
+                "the look lead is not the ask's: {}",
+                seen[0].1,
+            );
             assert!(
                 !seen.iter().any(|(_, text)| text.contains("waiting on the user")),
                 "the look is not named in the waiting set: {seen:?}",
@@ -2483,6 +2485,53 @@ mod tests {
                 assert_eq!(due.ran_at, Some(epoch(1_000)), "escalate marks the due run");
             }
         }
+    }
+
+    /// **A look with a forgotten acknowledgement gets the look lead.** The
+    /// delivered text carries the look's procedure, not the ask's
+    /// direct-ask phrasing.
+    #[test]
+    fn a_look_with_a_forgotten_acknowledgement_gets_the_look_lead() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: Some(epoch(0)),
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(seen.len(), 1, "one delivery: {seen:?}");
+        assert_eq!(seen[0].0, orchestrator(), "the acknowledgement reaches the orchestrator");
+        let text = &seen[0].1;
+        assert!(text.contains("the drive names the acknowledgement as forgotten."), "{text}");
+        assert!(
+            text.contains(
+                "For a look, the orchestrator holding a look puts it to the user directly"
+            ),
+            "{text}",
+        );
+        assert!(
+            !text.contains("the seat holding the row asks the user directly"),
+            "the look lead is not the ask's: {text}",
+        );
     }
 
     /// **An unparked look with an expire default ends canceled past its
