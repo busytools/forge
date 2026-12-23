@@ -6321,6 +6321,109 @@ describe("the block's own take", () => {
     });
   });
 
+  /** **A submitted markdown take whose row is removed is not cancelled.**
+   *  The stop would read as an abandon and drop the kept words; the binding
+   *  is dropped instead so nothing lands even if the row returns. */
+  it('does not cancel a submitted take when a revision removes its row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the submitted take draws its card',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'a submitted take is not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    landWords();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the dropped binding does not reopen a box when the row returns',
+    ).toBeNull();
+  });
+
+  /** **A microphone-opening turn in a removed row is cancelled.** The box has
+   *  gone, so the queued abandon stops the take as it starts. */
+  it('cancels a mic-opening take when a revision removes its row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    const spy = vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    try {
+      composeMic().click();
+      flushSync();
+      page.emit({
+        kind: 'document_read',
+        session: SLOT,
+        path: PATH,
+        document_kind: 'markdown',
+        bytes: btoa('# hi'),
+        reviewable: true,
+        content_hash: '43',
+        threads: [],
+        reviews: [],
+      });
+      flushSync();
+      expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      await vi.waitFor(
+        () => {
+          expect(page.sent, 'the opening take was cancelled').toContainEqual({
+            dictate_stop: { key: SLOT, submit: false },
+          });
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
