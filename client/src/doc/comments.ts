@@ -203,12 +203,30 @@ interface RowScore {
 
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
 const FENCE_CLOSE = /^\s{0,3}(`{3,}|~{3,})\s*$/;
-/** A line's leading blockquote markers, so a quoted fence or table is judged
- *  on its own content; the identity returned stays the raw source line. */
-const BLOCKQUOTE_MARKERS = /^(?:\s{0,3}>\s?)*/;
+/** One blockquote marker level, as the raw source line carries it: a quoted
+ *  fence or table strips only the opener's own quote depth, so a nested `>`
+ *  stays content. The identity returned stays the raw source line. */
+const BLOCKQUOTE_MARKER = /^\s{0,3}>\s?/;
 
-function unquoted(line: string): string {
-  return line.replace(BLOCKQUOTE_MARKERS, '');
+function blockquoteDepth(line: string): number {
+  let depth = 0;
+  let rest = line;
+  for (;;) {
+    const next = rest.replace(BLOCKQUOTE_MARKER, '');
+    if (next === rest) return depth;
+    depth += 1;
+    rest = next;
+  }
+}
+
+function unquoted(line: string, depth: number): string {
+  let rest = line;
+  for (let at = 0; at < depth; at += 1) {
+    const next = rest.replace(BLOCKQUOTE_MARKER, '');
+    if (next === rest) break;
+    rest = next;
+  }
+  return rest;
 }
 
 /** Whether `line` is a table delimiter row: pipes and alignment marks only,
@@ -224,34 +242,36 @@ function isTableDelimiter(line: string): boolean {
  * opening with a code fence or a table header scores its first content line
  * instead - a fence's first non-blank code line, a table's first body row -
  * so the delimiter cannot tie every block of that shape. The lines after the
- * anchored line are display context and are never scored. A quoted block's
- * markers are stripped for the delimiter tests and blankness, while the raw
- * source line is returned as the identity.
+ * anchored line are display context and are never scored. A quoted block
+ * strips only its opener's blockquote depth for the delimiter tests and
+ * blankness, so a nested `>` stays content; the raw source line is returned
+ * as the identity.
  */
 function anchoredIdentity(captured: readonly string[], kind: 'markdown' | 'text'): string {
   const first = captured[0] ?? '';
   if (kind === 'text') return first;
-  const fence = FENCE_OPEN.exec(unquoted(first));
+  const depth = blockquoteDepth(first);
+  const fence = FENCE_OPEN.exec(unquoted(first, depth));
   if (fence !== null) {
     const marker = fence[1] ?? '';
     const fenceChar = marker.charAt(0);
     let closeAt = captured.length;
     for (let at = 1; at < captured.length; at += 1) {
       const line = captured[at] ?? '';
-      const closing = FENCE_CLOSE.exec(unquoted(line))?.[1] ?? '';
+      const closing = FENCE_CLOSE.exec(unquoted(line, depth))?.[1] ?? '';
       if (closing.length >= marker.length && closing.charAt(0) === fenceChar) {
         closeAt = at;
         break;
       }
     }
     const content = captured.slice(1, closeAt);
-    return content.find((line) => unquoted(line).trim() !== '') ?? first;
+    return content.find((line) => unquoted(line, depth).trim() !== '') ?? first;
   }
   const second = captured[1];
-  if (second !== undefined && isTableDelimiter(unquoted(second))) {
+  if (second !== undefined && isTableDelimiter(unquoted(second, depth))) {
     for (let at = 2; at < captured.length; at += 1) {
       const line = captured[at] ?? '';
-      if (unquoted(line).trim() !== '') return line;
+      if (unquoted(line, depth).trim() !== '') return line;
     }
     return first;
   }

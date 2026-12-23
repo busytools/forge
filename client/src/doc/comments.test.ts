@@ -392,6 +392,13 @@ describe('the document comment helpers', () => {
       '> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
     const quotedTablesMoved =
       'new intro line\nanother new line\n> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
+    const quotedNestedFenceBefore = '> ```text\n> >\n> alpha\n> ```\n\n> alpha\n\nprose\n';
+    const quotedNestedFenceMoved =
+      'new intro line\nanother new line\n> ```text\n> >\n> alpha\n> ```\n\n> alpha\n\nprose\n';
+    const quotedFenceContentBefore =
+      '> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
+    const quotedFenceContentMoved =
+      'new intro line\nanother new line\n> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
     const cases: Case[] = [
       {
         name: 'the moved first same-language fence',
@@ -419,6 +426,20 @@ describe('the document comment helpers', () => {
         before: quotedTablesBefore,
         anchorLine: 1,
         after: quotedTablesMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'a quoted fence whose first code line is a nested quote scores that line',
+        before: quotedNestedFenceBefore,
+        anchorLine: 1,
+        after: quotedNestedFenceMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'a nested-quote fence line does not close the fence',
+        before: quotedFenceContentBefore,
+        anchorLine: 1,
+        after: quotedFenceContentMoved,
         expected: { line: 3, movedFrom: 1, stale: false },
       },
       {
