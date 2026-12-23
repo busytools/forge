@@ -6252,6 +6252,116 @@ describe("the block's own take", () => {
     expect(blockTarget('inserted paragraph').classList.contains('target')).toBe(false);
   });
 
+  /** **An edit take lands in its edit draft even while the read is a
+   *  re-hand's gap.** The edit box belongs to a draft, not to the document
+   *  rows, so the words are not deferred to the landed read: the reopened box
+   *  still holds them after the record has moved past the notice. */
+  it('lands an edit take into its draft during a re-hand reading gap', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-gap',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-editbox .takeline'),
+          "the take's bar takes the edit box line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box unmounted with the rows',
+    ).toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    // The record moves past the notice while the read is still out.
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+          'the words land in the edit draft despite the gap',
+        ).toBe('a note to fix the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A vanished composer closes only its own box's take.** A submitted take
    *  bound to another row keeps its binding while the open composer's row is
    *  removed, and its words land and reopen on the row it was spoken into. */
@@ -7300,6 +7410,65 @@ describe("the block's own take", () => {
       document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
       "ask A's landed words do not fill B's feedback box",
     ).toBe('');
+  });
+
+  /** **A deck feedback take lands even when the document read is refused.**
+   *  The deck draws with no document, so its feedback landing does not wait
+   *  for a landed read: the note takes the words, and the record handing the
+   *  same notice over again does not append them twice. */
+  it('lands a feedback take in the deck note when the document read is refused', async () => {
+    const page = fakeDoc({ kind: 'refused', why: 'the file is gone' });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-said')?.textContent,
+      'precondition: the read is refused',
+    ).toContain('the file is gone');
+    expect(document.querySelector('.hf-ask'), 'precondition: the deck is drawn').not.toBeNull();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    const note = (): HTMLTextAreaElement => {
+      const found = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+      if (found === null) throw new Error('the deck drew no note field');
+      return found;
+    };
+    expect(note().value, 'the words fill the deck note').toBe('the second line reads well');
+
+    // The record hands the same notice over on every write; it places once.
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(note().value, 'the same notice does not append twice').toBe(
+      'the second line reads well',
+    );
   });
 });
 

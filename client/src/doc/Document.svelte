@@ -1501,11 +1501,14 @@
    * to the composer.
    */
   $effect(() => {
-    // **A read that is not landed has no rows or targets to place into.**
-    // Reading it as the answer would spend the arm and forget a take whose
-    // target the landed revision still holds, so the notice waits for the
-    // landed read; `held.state` is read so the effect re-runs when it lands.
-    if (held.state !== 'landed') return;
+    // **A composer take needs the landed read to resolve its target; edit
+    // and feedback takes place without one.** A read that is not landed has
+    // no row holding a composer take or target to place into, so its notice
+    // waits for the landed read; `held.state` and `takeIn` are read so the
+    // effect re-runs when either changes.
+    const readState = held.state;
+    const take = takeIn;
+    if (readState !== 'landed' && take !== 'edit' && take !== 'feedback') return;
     // **Whether this page's own take produced the words**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this page has no claim on (#3193 review).
