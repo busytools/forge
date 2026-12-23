@@ -2011,6 +2011,95 @@ describe('the reviewable document', () => {
     ).toBe('a draft on line two');
   });
 
+  it('focuses the markdown composer field on a deliberate open', () => {
+    drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    expect(document.activeElement, 'the composer field takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+  });
+
+  /** **A revision that moves the composer's row keeps the caret with it.** The
+   *  new row's field takes the caret the old field held. */
+  it('keeps the caret in the markdown composer when a revision moves its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer drew its field on the moved row').not.toBeNull();
+    expect(moved, 'the field was replaced with the moved row').not.toBe(box);
+    expect(document.activeElement, 'the caret stays in the moved textarea').toBe(moved);
+    expect(blockTarget('line two').classList.contains('target')).toBe(true);
+  });
+
+  /** **A revision that moves the composer's row does not steal focus from a
+   *  control outside it.** Only a field that held the caret takes it back. */
+  it('keeps focus outside the markdown composer when a revision moves its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'the composer followed the moved row',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the block outside the composer').toBe(outside);
+  });
+
   /**
    * **The comment words render as the chat does.** A comment is markdown
    * wherever it is read: the review page's turns go through the chat's own
@@ -5713,6 +5802,105 @@ describe("the block's own take", () => {
     expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
       'the second line reads well',
     );
+  });
+
+  /** **A landed take that reopens the markdown composer gives it the caret.**
+   *  The replacement box is a fresh field, and the reopened composer takes
+   *  the caret like a deliberate open. */
+  it('focuses the markdown composer when a landed take reopens it on its own row', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    blockTarget('line three').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the displaced composer draws its field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the take reopened the composer on its row').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+  });
+
+  /** **A row move under a take card leaves no focus request behind.** With no
+   *  field drawn, a composer control holding focus does not arm the caret for
+   *  a field that mounts later. */
+  it('leaves no pending composer focus when a revision moves a row under a take card', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the take box drew no mic');
+    mic.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the mic holds focus').toBe(mic);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the take card moved with its row',
+    ).not.toBeNull();
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-compose textarea'),
+          'the field mounts once the take ends',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.activeElement,
+      'the later field does not take a caret nobody left in it',
+    ).not.toBe(document.querySelector('.doc-compose textarea'));
   });
 
   /** **A row inserted at the taken line's number does not capture a landing.**

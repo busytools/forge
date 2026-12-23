@@ -243,9 +243,11 @@
   const markOrdinal = $derived(cardHoverOrdinal ?? hoverOrdinal ?? selectedOrdinal);
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
-  /** Whether the wide overlay or narrow sheet composer must take the caret
-   *  when it next draws: set on a deliberate open or target switch, never on
-   *  a revision's re-resolution. */
+  /** Whether a composer's field must take the caret when it next draws: set
+   *  on a deliberate open or target switch, on a landed take's reopen or
+   *  replacement, and on an in-flow markdown/text row move only when the
+   *  caret was in the composer's field; a revision's HTML re-resolution
+   *  never sets it. */
   let focusComposerPending = $state(false);
   /** The element the HTML composer was opened from, refocused on cancel. */
   let composerTrigger: HTMLElement | null = null;
@@ -641,7 +643,13 @@
       typeof takeIn === 'number' ? findTakeRow(takeLine ?? takeIn, takeLineText) : null;
     const bound = takeRow !== null && takeRow.line === row.line && takeTarget === at.target;
     if (at.row !== row.line || at.line !== row.line) {
+      const active = document.activeElement;
+      // The caret is in a composer's field, not on one of its controls or a
+      // take card, so no request lingers when the remount draws no field.
+      const hadCaret =
+        active instanceof HTMLTextAreaElement && active.closest('.doc-compose') !== null;
       composing = { row: row.line, line: row.line, target: at.target };
+      focusComposerPending = hadCaret;
     }
     if (bound) {
       if (takeIn !== row.line) takeIn = row.line;
@@ -1498,6 +1506,8 @@
       if (!onTake) {
         composing = { row: row.line, line: row.line, target: takeTarget };
         composingLineText = lines[row.line - 1]?.text ?? null;
+        // The reopened or replaced box takes the caret when its field mounts.
+        focusComposerPending = true;
         // A composer displaced from another row loses its typed draft: the
         // box is the take's, and only its words belong in it.
         commentText = '';
@@ -1983,6 +1993,9 @@
     composingAnchor = null;
     composerTrigger = null;
     commentText = '';
+    // A deliberate open takes the caret when the field mounts; toggling the
+    // box closed leaves nothing pending.
+    focusComposerPending = !same;
     // The panel was opened off the box that is going; it goes with it.
     dictate.panel = false;
   }
@@ -3101,9 +3114,15 @@
             // top 0; its one nearest reveal scroll runs once it is placed
             // instead. At the narrow sheet top the box is already in view:
             // preventScroll keeps the sheet's own scroll position and no
-            // reveal scroll runs.
+            // reveal scroll runs. The in-flow markdown/text field takes the
+            // caret only when a pending request asks for it - a deliberate
+            // open, a landing's reopen, or a row move that had the caret -
+            // so a revision's remount does not steal focus from outside.
             if (overlay) el.focus({ preventScroll: true });
-            else el.focus();
+            else if (focusComposerPending) {
+              focusComposerPending = false;
+              el.focus();
+            }
           }}
         />
       {/if}
