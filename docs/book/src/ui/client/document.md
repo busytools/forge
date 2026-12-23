@@ -136,9 +136,9 @@ retry after a refused answer names the review the first press filed.
 tool description and the session's system prompt both state it: feedback
 means revise the document and hand it off again, and the agent keeps handing
 it off until the reader approves; approval is the one signal to proceed, and
-an agent never proceeds on feedback. The viewer draws no link to the board:
-the answer itself drives the loop, and the agent raises the next hand-off
-after every feedback.
+an agent never proceeds on feedback. The viewer draws no link to forge's
+task board: the answer itself drives the loop, and the agent raises the next
+hand-off after every feedback.
 
 **The answer is matched by seat AND document.** A client holding two seats
 can have two viewers' reads in flight; the answer names both back, and a
