@@ -126,7 +126,7 @@
     left: number;
   }
 
-  /** One card in the HTML track, inline layer or panel: a placed thread or a draft. */
+  /** One card in the HTML track or the bottom panel: a placed thread or a draft. */
   type HtmlCard =
     | { kind: 'thread'; ordinal: number; placement: DocThreadPlacement; key: string }
     | { kind: 'draft'; ordinal: number; placement: DocDraftPlacement; key: string };
