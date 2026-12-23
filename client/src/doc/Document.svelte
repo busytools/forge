@@ -299,13 +299,12 @@
   );
 
   /**
-   * Every thread where this version lets it draw: the server's landing
-   * places when it has one; otherwise the viewer re-anchors onto the
-   * rendered block by content score, then by the block at the recorded line;
-   * a tie or a past-the-end anchor with no qualifying content match is
-   * outdated. HTML and SVG threads are
-   * placed by the client against the rendered DOM, key first then the scored
-   * quote.
+   * Every thread where this version lets it draw: a `placed` server landing
+   * in range places the thread; an outdated, out-of-range or absent landing
+   * falls to the viewer's re-anchor by the anchored line's content score
+   * (its first content line for a fence/table block), then by the row at the
+   * recorded line. HTML and SVG threads are placed by the client against
+   * the rendered DOM, key first then the scored quote.
    */
   const placements = $derived.by((): DocThreadPlacement[] => {
     if (htmlKind !== null) {
@@ -317,7 +316,7 @@
         why: spot.why === '' ? null : spot.why,
       }));
     }
-    return placeThreads(held.threads, rows, lines);
+    return placeThreads(held.threads, rows, lines, held.kind === 'text' ? 'text' : 'markdown');
   });
 
   /** The HTML/SVG drafts in this scope, drawn as drafted rail rows. */
