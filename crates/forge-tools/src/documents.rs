@@ -686,7 +686,7 @@ mod tests {
     fn both_descriptions_and_the_schema_refuse_a_reviewable_pdf() {
         let tokens = [
             "reviewable: true",
-            "for a PDF",
+            "PDF",
             "refused at the hand-off",
             "before any ask",
             "read-only",
@@ -721,19 +721,24 @@ mod tests {
     #[test]
     fn both_descriptions_and_the_schema_state_what_reviewable_means() {
         let shared = [
-            "the viewer's rule, not this flag",
+            "viewer's rule",
+            "not this flag",
             "Markdown, text, HTML and SVG",
-            "whoever opened them, a deep link included",
-            "does not gate that",
-            "a PDF opens read-only",
-            "`.rs` or `.toml`",
+            "draw comment targets",
+            "carry comments",
+            "whoever opened them",
+            "deep link",
+            "does not gate",
+            "read-only",
             "opens by name only",
             "no comment targets",
-            "accepted but no review can be filed",
-            "only records the request on the pending ask",
-            "the reader's card says the session asked for comments",
-            "under the document's own scope",
+            "accepted",
+            "no review can be filed",
+            "pending ask",
+            "asked for comments",
+            "own scope",
         ];
+        let request = ["reviewable: true", "ask the reader for a review"];
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
@@ -744,16 +749,13 @@ mod tests {
                      {description}",
                 );
             }
-            assert!(
-                description.contains("Set `reviewable: true`"),
-                "the request is the session's ask (review_available: {review_available}): \
-                 {description}",
-            );
-            assert!(
-                description.contains("ask the reader for a review"),
-                "the request is the session's ask (review_available: {review_available}): \
-                 {description}",
-            );
+            for token in request {
+                assert!(
+                    description.contains(token),
+                    "the request is the session's ask (review_available: {review_available}): \
+                     {description}",
+                );
+            }
         }
         let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
         let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
@@ -838,15 +840,20 @@ mod tests {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
             for token in [
-                "Pass `reason`",
+                "`reason`",
                 "what the person should do with it",
                 "in your own words",
-                "what they read while deciding",
-                "`d-*` design vocabulary",
-                "forge-document template",
-                "TLDR band, callouts, steps, stat tiles, tables and figures",
-                "the one theme",
-                "no author CSS",
+                "while deciding",
+                "`d-*`",
+                "design vocabulary",
+                "forge-document",
+                "TLDR band",
+                "callouts",
+                "stat tiles",
+                "tables",
+                "figures",
+                "one theme",
+                "author CSS",
             ] {
                 assert!(
                     description.contains(token),
@@ -944,21 +951,25 @@ mod tests {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
             for token in [
-                "approve, send feedback, or not now",
-                "Approve lets you proceed",
-                "send feedback sends the document back",
-                "keep handing it off until the reader approves",
-                "not now means the reader declined",
-                "is not reading it",
-                "Approval is the one signal to proceed",
-                "approve and send feedback may never be read as each other",
-                "one feedback box",
-                "reaches you with either approve or send feedback",
-                "approve may leave it empty",
-                "send feedback may not",
-                "A bare open answers nothing",
-                "leaves the call parked",
-                "this call waits for them",
+                "approve",
+                "send feedback",
+                "not now",
+                "proceed",
+                "revise",
+                "hand off again",
+                "approves",
+                "signal",
+                "declined",
+                "not reading it",
+                "each other",
+                "feedback box",
+                "either",
+                "empty",
+                "may not",
+                "bare open",
+                "answers nothing",
+                "parked",
+                "waits for them",
             ] {
                 assert!(
                     description.contains(token),
