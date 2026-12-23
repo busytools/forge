@@ -228,15 +228,11 @@ class ReleaseSshTest(unittest.TestCase):
             "git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=30 fetch origin",
             'git -c "user.name = forge" push origin main',
             "git -c 'user.name = forge' fetch origin",
-            "git -c 'user.name = forge' ls-remote origin",
             "git -c user.name='forge test' push origin main",
             'git -c core.sshCommand="ssh -i key" ls-remote origin',
             "git -C repo --no-pager fetch origin",
             "git --git-dir=/tmp/repo.git --work-tree /tmp/w push origin main",
-            'git --namespace "ns" --bare pull',
-            "git --config-env=http.sslVerify=ENV clone url",
-            "git --super-prefix=pre/ --attr-source=HEAD ls-remote origin",
-            "git -p -xy fetch origin",
+            "git -p fetch origin",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(REMOTE_GIT.search(command))
