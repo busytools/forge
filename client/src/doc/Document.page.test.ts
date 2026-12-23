@@ -7059,7 +7059,9 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-panel')?.textContent,
       'the list carries the submitted comment',
     ).toContain('per workspace?');
-    expect(document.activeElement, 'focus lands on the sheet').not.toBe(document.body);
+    expect(document.activeElement, 'focus lands on the sheet').toBe(
+      document.querySelector('.doc-html-panel'),
+    );
 
     const press = new KeyboardEvent('keydown', {
       key: 'Escape',
