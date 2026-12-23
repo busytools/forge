@@ -237,6 +237,7 @@
   let selectedOrdinal = $state<number | null>(null);
   let hoverOrdinal = $state<number | null>(null);
   let cardHoverOrdinal = $state<number | null>(null);
+  let cardHoverKey = $state<string | null>(null);
   const markOrdinal = $derived(cardHoverOrdinal ?? hoverOrdinal ?? selectedOrdinal);
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
@@ -446,6 +447,7 @@
       panelOrdinal = null;
       hoverOrdinal = null;
       cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
@@ -474,6 +476,7 @@
       panelOrdinal = null;
       hoverOrdinal = null;
       cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
@@ -490,6 +493,7 @@
       panelOrdinal = null;
       hoverOrdinal = null;
       cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
@@ -500,6 +504,7 @@
     panelOrdinal = remapSelected(panelOrdinal, previous, targets);
     hoverOrdinal = null;
     cardHoverOrdinal = null;
+    cardHoverKey = null;
     readLayoutWide();
     measureAll(targets);
   });
@@ -608,11 +613,17 @@
   });
 
   /** A hovered card that leaves the list - deleted, or unplaced by a
-   *  revision - takes its hover mark with it. */
+   *  revision - takes its hover mark with it. The card key names the exact
+   *  card, so a sibling at the same ordinal does not inherit its hover. */
   $effect(() => {
-    if (cardHoverOrdinal !== null && !htmlCards.some((card) => card.ordinal === cardHoverOrdinal)) {
-      cardHoverOrdinal = null;
-    }
+    if (cardHoverOrdinal === null && cardHoverKey === null) return;
+    const survived =
+      cardHoverKey !== null
+        ? htmlCards.some((card) => card.key === cardHoverKey)
+        : htmlCards.some((card) => card.ordinal === cardHoverOrdinal);
+    if (survived) return;
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
   });
 
   /** Hover provenance: one real pointer movement, a focused marker, or a
@@ -624,6 +635,7 @@
     const clearHover = (): void => {
       if (hoverOrdinal !== null) hoverOrdinal = null;
       if (cardHoverOrdinal !== null) cardHoverOrdinal = null;
+      if (cardHoverKey !== null) cardHoverKey = null;
     };
     const leave = (): void => {
       clearHover();
@@ -640,6 +652,7 @@
       }
       lastPointer = { x: event.clientX, y: event.clientY };
       let card: number | null = null;
+      let cardKey: string | null = null;
       let marker: number | null = null;
       for (const node of event.composedPath()) {
         if (!(node instanceof Element)) continue;
@@ -647,6 +660,7 @@
         if (ordinal === null) continue;
         if (node.matches('.doc-html-card, .doc-html-resolved')) {
           card = Number(ordinal);
+          cardKey = node.getAttribute('data-key');
           break;
         }
         if (node.classList.contains('doc-html-add')) {
@@ -656,6 +670,7 @@
       }
       const target = card === null && marker === null ? targetOfEvent(event) : null;
       cardHoverOrdinal = card;
+      cardHoverKey = cardKey;
       hoverOrdinal = card !== null ? null : (marker ?? (target === null ? null : target.ordinal));
     };
     const onFocusIn = (event: FocusEvent): void => {
@@ -2426,6 +2441,7 @@
     }
     const wasOpen = panelOpen;
     cardHoverOrdinal = null;
+    cardHoverKey = null;
     panelOpen = false;
     panelOrdinal = null;
     setLiveDocPanelToken(null);
@@ -3023,6 +3039,7 @@
         class:is-active={markOrdinal === card.ordinal}
         class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
         data-ordinal={card.ordinal}
+        data-key={card.key}
       >
         <ResolvedMarker
           first={thread.comments[0]?.text ?? ''}
@@ -3046,6 +3063,7 @@
         role="group"
         tabindex="0"
         aria-label={cardLabel(card.ordinal)}
+        data-key={card.key}
         data-ordinal={card.ordinal}
         onclick={(event) => {
           if (cardControl(event)) return;
@@ -3106,6 +3124,7 @@
       role="group"
       tabindex="0"
       aria-label={cardLabel(card.ordinal)}
+      data-key={card.key}
       data-ordinal={card.ordinal}
       onclick={(event) => {
         if (cardControl(event)) return;

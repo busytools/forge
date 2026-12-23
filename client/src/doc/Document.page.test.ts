@@ -8472,11 +8472,14 @@ describe('the HTML and SVG document viewer', () => {
       context: [anchor.quote],
       html: anchor,
     });
-    mountHtml(SAMPLE_HTML, { wide: true });
+    mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-hover', anchor, { line: 2 })],
+      wide: true,
+    });
     const root = shadowRoot();
     const target = root.querySelector('p');
-    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
-    if (target === null || card === null) throw new Error('no target or card');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-draft.doc-html-card');
+    if (target === null || card === null) throw new Error('no target or draft card');
     card.dispatchEvent(
       new PointerEvent('pointermove', {
         bubbles: true,
@@ -8489,7 +8492,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       target.hasAttribute('data-forge-active'),
-      'precondition: the card hover marks its target',
+      'precondition: the draft card hover marks its target',
     ).toBe(true);
 
     card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')?.click();
@@ -8499,12 +8502,20 @@ describe('the HTML and SVG document viewer', () => {
       ?.click();
     flushSync();
     expect(
-      document.querySelector('.doc-html-track .doc-html-card'),
-      'the removed card leaves the track',
+      document.querySelector('.doc-html-track .doc-draft'),
+      'the removed draft card leaves the track',
     ).toBeNull();
+    const survivor = document.querySelector<HTMLElement>(
+      '.doc-html-track .doc-html-card:not(.doc-draft)',
+    );
+    expect(survivor, 'the thread card at the same ordinal stays').not.toBeNull();
+    expect(
+      survivor?.classList.contains('is-active'),
+      'the surviving card takes no hover mark',
+    ).toBe(false);
     expect(
       target.hasAttribute('data-forge-active'),
-      'the removed card no longer marks its target',
+      'the removed draft no longer marks its target',
     ).toBe(false);
   });
 
