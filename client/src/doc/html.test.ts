@@ -1994,18 +1994,11 @@ describe('the SVG highlight band', () => {
     expect(svg.contains(author), 'clearing the mark leaves the author node').toBe(true);
     expect(svg.querySelectorAll('[data-forge-band]'), 'only the viewer band goes').toHaveLength(1);
     expect(svg.firstElementChild, 'the author node is first again').toBe(author);
-  });
 
-  it('replaces only its own band when the mark moves', () => {
-    const { root, svg } = svgFixture();
-    const author = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    author.setAttribute('data-forge-band', '');
-    svg.appendChild(author);
     const one = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     const two = document.createElementNS('http://www.w3.org/2000/svg', 'text');
     svg.appendChild(one);
     svg.appendChild(two);
-    stubCtm(svg, SCALE_2);
     stubCtm(one, SCALE_2);
     stubCtm(two, SCALE_2);
     stubBox(one, BAND_BOX);
