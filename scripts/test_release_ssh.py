@@ -314,7 +314,9 @@ class ReleaseSshTest(unittest.TestCase):
         fake_ssh.chmod(0o755)
         script = self.render("sync-main")
         base_env = {
-            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "PATH": os.pathsep.join(
+                [str(bin_dir), os.environ.get("PATH", "/usr/bin:/bin")]
+            ),
             "HOME": str(self.home),
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
