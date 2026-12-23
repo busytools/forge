@@ -561,7 +561,9 @@
    *  candidate matches. A tie between duplicate candidates keeps the box
    *  open on the target it was opened on - placement refuses to choose among
    *  tied candidates, and the composer keeps the reader's draft rather than
-   *  closing or moving it to an arbitrary match. */
+   *  closing or moving it to an arbitrary match. An active take's captured
+   *  target and ordinals follow the same re-resolution, so a revision that
+   *  renumbers the block does not cancel the live take. */
   $effect(() => {
     const at = composingHtml;
     const result = htmlResult;
@@ -574,9 +576,16 @@
       return;
     }
     if (found.kind === 'tied' || found.target === at) return;
+    const nextAnchor = captureAnchor(found.target, targets);
+    if (takeAt === at) {
+      takeAt = found.target;
+      takeAnchor = nextAnchor;
+    }
+    if (takeIn === at.ordinal) takeIn = found.target.ordinal;
+    if (takeLine === at.ordinal) takeLine = found.target.ordinal;
     composingHtml = found.target;
     composing = { row: found.target.ordinal, line: found.target.ordinal, target: 'block' };
-    composingAnchor = captureAnchor(found.target, targets);
+    composingAnchor = nextAnchor;
   });
 
   /** **The markdown/text composer's anchored line belongs to the revision it

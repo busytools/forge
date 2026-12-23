@@ -7514,6 +7514,72 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(true);
   });
 
+  it('keeps a live take across a revision that moves its block and cancels it on Escape', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the live take was not cancelled by the revision',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-html-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the box follows the moved block').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'the composer own take claims Escape').toBe(true);
+    expect(page.sent, 'Escape cancels the composer own take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
   it('reopens the narrow sheet composer on the block a revision moved the take to', async () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     try {
