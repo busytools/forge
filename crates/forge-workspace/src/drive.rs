@@ -2485,6 +2485,50 @@ mod tests {
         }
     }
 
+    /// **An unparked look with an expire default ends canceled past its
+    /// due.** Looks skip the past-period direct ask, but an unparked look's
+    /// due default still runs: the row ends canceled with its wait recorded
+    /// and the reason on the row.
+    #[test]
+    fn an_unparked_look_with_an_expire_default_cancels_the_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: Some(deadline(500, DefaultIfIgnored::Expire)),
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "expiry speaks to no one");
+        let rows = ws.tasks_for_project(PROJECT);
+        assert_eq!(rows[0].status, TaskStatus::Canceled, "the look's expire default ended the row");
+        let wait = rows[0].waiting_on.as_ref().expect("the wait's record is kept");
+        assert!(wait.expired_at.is_some(), "and says when it expired");
+        assert!(
+            rows[0].detail.as_deref().is_some_and(|detail| detail.contains(
+                "expired: no answer within its deadline, and the default was expire - the wait \
+                 and its record stay on the row"
+            )),
+            "the expire reason lands on the row: {:?}",
+            rows[0].detail,
+        );
+    }
+
     /// **A parked dependency wait on an orchestrator row is not named as
     /// blocked on the orchestrator.** The waiter was deferred by design; the
     /// blocker is still the orchestrator's held row and is named as that.

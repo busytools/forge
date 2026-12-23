@@ -4740,6 +4740,92 @@ mod prod_facade_tests {
         );
     }
 
+    /// **The orchestrator reassigns a waiting user ask row to another
+    /// thread.** The write succeeds with the new owner, the former holder is
+    /// refused the answer door, and the new holder records the answer.
+    #[test]
+    fn the_orchestrator_reassigns_a_user_ask_row_to_another_thread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, facade, orchestrator, thread) = fixture();
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
+        ws.attach_store_for_test(db);
+        let row = facade
+            .create_task(&orchestrator, draft("someone else's ask", Some("other-thread"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                &[],
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the orchestrator mints the ask on the other thread's row");
+        let reassigned = facade
+            .update_task(
+                &orchestrator,
+                &asked.id,
+                TaskPatch {
+                    owner: Some(thread.label().to_owned()),
+                    version: Some(asked.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the orchestrator reassigns the ask row to another thread");
+        assert_eq!(
+            reassigned.owner.as_ref().map(SessionSlot::label),
+            Some(thread.label()),
+            "the write succeeds with the new owner",
+        );
+        let former = SessionSlot::thread("TestOrg", "myproj", "other-thread");
+        let refused = facade
+            .answer_task(
+                &former,
+                &asked.id,
+                Some("this"),
+                None,
+                None,
+                None,
+                None,
+                reassigned.version,
+            )
+            .expect_err("the former holder no longer holds the row");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a thread records the answer only to an ask on a row it holds; report the \
+                 answer to the row's holder or your orchestrator"
+                    .to_owned()
+            ),
+            "the refusal names the holder rule",
+        );
+        let answered = facade
+            .answer_task(
+                &thread,
+                &asked.id,
+                Some("this"),
+                None,
+                None,
+                Some("go with this"),
+                None,
+                reassigned.version,
+            )
+            .expect("the new holder records the answer");
+        assert_eq!(answered.status, TaskStatus::InProgress, "the row resumes in progress");
+        assert!(
+            answered
+                .request
+                .as_ref()
+                .and_then(|request| request.answer.as_ref())
+                .is_some_and(|answer| answer.value == AnswerValue::Choice("this".to_owned())),
+            "the new holder's answer is the row's record: {:?}",
+            answered.request,
+        );
+    }
+
     /// **The orchestrator takes a thread's ask row and records the answer.**
     /// After the takeover the former thread is refused the answer door, and
     /// the orchestrator answers the row it now holds.
