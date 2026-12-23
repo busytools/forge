@@ -711,9 +711,11 @@ impl Tool for Update {
                 "parked": {
                     "type": "boolean",
                     "description": "Mark a waiting row's wait as parked by design - the user's \
-                                    own deferral - so the chase leaves it alone and the drive \
-                                    leaves it alone until its `due` passes; past it, the board \
-                                    initiates the direct ask. Only a waiting row takes it, \
+                                    own deferral - so the chase leaves it alone; the drive \
+                                    leaves a parked user ask alone until its `due` passes and \
+                                    runs its default past it, while a parked look stays exempt \
+                                    past its due, never runs a default, and is never asked \
+                                    directly. Only a waiting row takes it, \
                                     and only the project orchestrator writes it: the park \
                                     records a deferral the orchestrator heard. A parked wait \
                                     keeps the `due` it holds; a fresh period is stated with \
@@ -784,11 +786,13 @@ impl Tool for Update {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
                     "description": "The NAMED default that runs when `due` passes on a wait on \
-                                    the person, parked or unparked: escalate tells the \
-                                    orchestrator the ask went unanswered; expire ends the row \
+                                    the person, parked or unparked (a parked look never runs \
+                                    one): escalate tells the orchestrator the ask went \
+                                    unanswered and the direct ask is owed; expire ends the row \
                                     canceled with the reason and keeps the record; reask \
-                                    re-notifies the orchestrator and re-arms the deadline. There \
-                                    is no approve default.",
+                                    re-notifies the orchestrator, re-arms the deadline and \
+                                    owes the direct ask the same way. There is no approve \
+                                    default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
             },
@@ -1538,7 +1542,9 @@ impl Tool for Wait {
          the thread holding the row, which asks the user directly, records the answer on \
          its own row with `tasks__answer`, and messages its orchestrator the outcome with \
          `agents__send_message`; the orchestrator records nothing for a row a thread holds. A \
-         parked wait stays exempt only until its `due` passes, never past it; a fresh \
+         parked user ask stays exempt only until its `due` passes, never past it; a parked \
+         look stays exempt past its due, never runs a default, and is never asked directly; \
+         a fresh \
          deferral is two writes (`tasks__update` with `parked: false` and the new \
          `due`/`default`, then park again); a user ask carrying no `due` is given one with \
          `tasks__update` at the sweep (a parked one by that two-write path). A `due` duration \
@@ -1709,11 +1715,13 @@ impl Tool for Wait {
                     "type": "string",
                     "enum": ["escalate", "expire", "reask"],
                     "description": "The NAMED default that runs when `due` passes on a wait on \
-                                    the person, parked or unparked: escalate tells the \
-                                    orchestrator the ask went unanswered; expire ends the row \
+                                    the person, parked or unparked (a parked look never runs \
+                                    one): escalate tells the orchestrator the ask went \
+                                    unanswered and the direct ask is owed; expire ends the row \
                                     canceled with the reason and keeps the record; reask \
-                                    re-notifies the orchestrator and re-arms the deadline. There \
-                                    is no approve default.",
+                                    re-notifies the orchestrator, re-arms the deadline and \
+                                    owes the direct ask the same way. There is no approve \
+                                    default.",
                 },
                 "version": {
                     "type": "integer",
@@ -2158,8 +2166,9 @@ impl Tool for Raise {
          `tasks__answer`, an approve with `tasks__approve`, a send-back: the user's words \
          appended to the row's detail and the row moved back to in_progress with \
          `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
-         wait stays exempt only until its `due` passes, never past it; this verb still \
-         refuses a parked wait. \
+         user ask stays exempt only until its `due` passes, never past it; a parked look \
+         stays exempt past its due, never runs a default, and is never asked directly; this \
+         verb still refuses a parked wait. \
          A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
          parked or its snooze is still active, when the version you named is stale, or when \
@@ -3909,8 +3918,9 @@ mod tests {
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
-            "A parked wait stays exempt only until its `due` passes, never past it; this verb \
-             still refuses a parked wait",
+            "A parked user ask stays exempt only until its `due` passes, never past it; a \
+             parked look stays exempt past its due, never runs a default, and is never asked \
+             directly; this verb still refuses a parked wait",
         ] {
             assert!(
                 raise_text.contains(clause),

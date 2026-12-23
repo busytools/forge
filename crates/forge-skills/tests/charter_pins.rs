@@ -1866,7 +1866,9 @@ fn the_charter_carries_the_zero_waits_goal() {
             "a look carries a deadline but no recommendation",
         ),
         (
-            "a parked wait stays exempt only until its `due` passes, never past it",
+            "a parked user ask stays exempt only until its `due` passes, never past it; a \
+             parked look stays exempt past its due, never runs a default, and is never asked \
+             directly",
             "the parked exemption ends at its due",
         ),
         (

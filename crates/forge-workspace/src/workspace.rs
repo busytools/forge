@@ -493,7 +493,9 @@ comment, a review reply, a Slack post, a published draft - is held for the user'
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
-kept when parked); while the period runs it is re-surfaced with `tasks__raise`, \
+kept when parked; a parked look stays exempt past its due, never runs a default, \
+and is never asked directly); while the period runs it is re-surfaced with \
+`tasks__raise`, \
 and once the period passes (parked or not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
 user directly with `AskUserQuestion` and records the answer on the row \

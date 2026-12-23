@@ -717,7 +717,9 @@ impl std::fmt::Display for MoveError {
             Self::RaiseParkedWait => write!(
                 f,
                 "the wait is parked by the orchestrator's recorded deferral, which this verb \
-                 does not re-raise; a parked wait is asked directly once its `due` passes"
+                 does not re-raise; a parked user ask stays exempt only until its `due` \
+                 passes, never past it, and a parked look stays exempt past its due, never \
+                 runs a default, and is never asked directly"
             ),
             Self::RaiseSnoozedWait => write!(
                 f,

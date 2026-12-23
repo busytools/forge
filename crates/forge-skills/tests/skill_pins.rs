@@ -184,7 +184,9 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "The seat holding the row puts the question to the user directly with `AskUserQuestion`",
         "records the answer on the row itself with `tasks__answer`",
         "you record nothing for a row a thread holds",
-        "A parked wait stays exempt only until its `due` passes, never past it",
+        "A parked user ask stays exempt only until its `due` passes, never past it; past it, \
+         the ask's default runs like any other wait. A parked look stays exempt past its due, \
+         never runs a default, and is never asked directly",
         "a send-back: the user's words appended to the row's detail and the row moved back \
          to in_progress with `tasks__update`, then the owner told to resume with \
          `agents__send_message`",

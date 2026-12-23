@@ -524,8 +524,9 @@ itself with `tasks__answer`, and messages its orchestrator the outcome \
 with `agents__send_message`; the orchestrator records nothing for a row \
 a thread holds. A look stays the orchestrator's to attest: a thread \
 holding a look messages its orchestrator, which records the attestation \
-with `tasks__approve`. A parked wait stays exempt only until its `due` \
-passes, never past it; past it, its default runs like any other. Only the orchestrator mints `tasks__wait` with `kind: user`; \
+with `tasks__approve`. A parked user ask stays exempt only until its `due` \
+passes, never past it; past it, its default runs like any other. A parked look \
+stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; \
 the orchestrator raises every ask on the person - a choice, a fact, a \
 disposition, a lesson, or a manual step only they can perform such as \
 running a release or a restart - as a board row waiting on the user when \
