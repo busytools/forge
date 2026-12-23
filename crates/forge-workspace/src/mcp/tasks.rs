@@ -1645,7 +1645,8 @@ impl Tool for Wait {
          more than one row is refused with the matching rows named. The row must be yours - \
          the orchestrator may put a user ask (`kind: user`) on any owned row in its project, \
          a thread's row included, and the row stays its owner's. Refused for a row you do not \
-         hold, or one that is not there, and for a dependency \
+         hold (except the orchestrator's `kind: user` ask on an owned row), or one that is not \
+         there, and for a dependency \
          wait naming no blocker or more than 16 blockers, a blocker that already ended, the \
          row itself, or a cycle. Returns the record in waiting."
     }
@@ -1727,8 +1728,9 @@ impl Tool for Wait {
                     "type": "string",
                     "description": "A deadline for a wait on the person (\"30m\", \"2h\", \
                                     \"1d\"), the wait's waiting period: the drive runs its \
-                                    default when `due` passes, parked or unparked; a parked wait \
-                                    keeps the `due` it holds. A dependency, resource or \
+                                    default when `due` passes, parked or unparked (a parked \
+                                    look never runs one); a parked wait keeps the `due` it \
+                                    holds. A dependency, resource or \
                                     orchestrator wait refuses it. It arrives with `default` or \
                                     not at all.",
                 },
@@ -6342,9 +6344,10 @@ mod tests {
             "blocker set (in any order)",
             "A wait whose blocker set, words, ask or deadline changed is a new wait",
             "The row and every `on` blocker are named by a full id or any unique prefix of one",
-            "Refused for a row you do not hold, or one that is not there, and for a dependency \
-             wait naming no blocker or more than 16 blockers, a blocker that already ended, the \
-             row itself, or a cycle",
+            "Refused for a row you do not hold (except the orchestrator's `kind: user` ask on \
+             an owned row), or one that is not there, and for a dependency wait naming no \
+             blocker or more than 16 blockers, a blocker that already ended, the row itself, or \
+             a cycle",
         ] {
             assert!(
                 description.contains(clause),

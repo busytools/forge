@@ -953,8 +953,10 @@ impl std::fmt::Display for MoveError {
             ),
             Self::TimerOnParkedWait => write!(
                 f,
-                "a parked wait takes no `due` or `default`: a parked wait keeps the `due` it \
-                 holds"
+                "a write that leaves the wait parked, or parks it in the same write, takes no \
+                 new `due` or `default`: a parked wait keeps the `due` it holds. Send \
+                 `parked: false` with the new `due` and `default` in the same write to state a \
+                 fresh period, then park again"
             ),
             Self::TimerOffWait => write!(
                 f,
