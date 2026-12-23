@@ -9711,70 +9711,52 @@ describe('the HTML and SVG document viewer', () => {
     ).toEqual(['var(--doc-s3)', 'important', '', '']);
   });
 
-  it('draws the SVG band as the first child of the root svg and removes it when the mark clears', async () => {
-    const cases: {
-      name: string;
-      rootCtm: { a: number; b: number; c: number; d: number; e: number; f: number };
-      targetCtm: { a: number; b: number; c: number; d: number; e: number; f: number };
-      box: { x: number; y: number; width: number; height: number };
-      rect: [number, number, number, number];
-    }[] = [
+  it('draws the SVG band as the first child of the root svg and removes it when the mark clears', () => {
+    const rootCtm = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+    const targetCtm = { a: 2, b: 0, c: 0, d: 2, e: 10, f: 40 };
+    const box = { x: 0, y: 0, width: 30, height: 12 };
+    const rect = [-3, 12, 46, 28];
+    const anchor = anchorFor('n', 'Flow', 'Document · text');
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
       {
-        name: 'a viewBox-scaled root',
-        rootCtm: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
-        targetCtm: { a: 2, b: 0, c: 0, d: 2, e: 10, f: 40 },
-        box: { x: 0, y: 0, width: 30, height: 12 },
-        rect: [-3, 12, 46, 28],
+        kind: 'svg',
+        path: SVG_PATH,
+        threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
+        wide: true,
       },
-    ];
-    for (const c of cases) {
-      if (app !== null) {
-        await unmount(app);
-      }
-      app = null;
-      document.body.innerHTML = '';
-      const anchor = anchorFor('n', 'Flow', 'Document · text');
-      mountHtml(
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
-          '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
-        {
-          kind: 'svg',
-          path: SVG_PATH,
-          threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
-          wide: true,
-        },
-      );
-      const root = shadowRoot();
-      const svg = root.querySelector('svg');
-      const text = root.querySelector('text');
-      if (svg === null || text === null) throw new Error(`${c.name}: the SVG did not render`);
-      Object.defineProperty(svg, 'getCTM', { configurable: true, value: () => c.rootCtm });
-      Object.defineProperty(text, 'getCTM', { configurable: true, value: () => c.targetCtm });
-      Object.defineProperty(text, 'getBBox', { configurable: true, value: () => c.box });
+    );
+    const root = shadowRoot();
+    const svg = root.querySelector('svg');
+    const text = root.querySelector('text');
+    if (svg === null || text === null) throw new Error('the SVG did not render');
+    Object.defineProperty(svg, 'getCTM', { configurable: true, value: () => rootCtm });
+    Object.defineProperty(text, 'getCTM', { configurable: true, value: () => targetCtm });
+    Object.defineProperty(text, 'getBBox', { configurable: true, value: () => box });
 
-      document.querySelector<HTMLButtonElement>('.doc-html-add')?.click();
-      flushSync();
-      const band = svg.firstElementChild;
-      expect(band?.localName, `${c.name}: a rect is inserted as the first child`).toBe('rect');
-      expect(band?.hasAttribute('data-forge-band'), `${c.name}: the band is marked`).toBe(true);
-      expect(
-        [
-          Number(band?.getAttribute('x')),
-          Number(band?.getAttribute('y')),
-          Number(band?.getAttribute('width')),
-          Number(band?.getAttribute('height')),
-        ],
-        `${c.name}: the band geometry`,
-      ).toEqual(c.rect);
-      expect(band?.getAttribute('rx'), `${c.name}: rounded corners`).toBe('10');
+    document.querySelector<HTMLButtonElement>('.doc-html-add')?.click();
+    flushSync();
+    const band = svg.firstElementChild;
+    expect(band?.localName, 'a rect is inserted as the first child').toBe('rect');
+    expect(band?.hasAttribute('data-forge-band'), 'the band is marked').toBe(true);
+    expect(
+      [
+        Number(band?.getAttribute('x')),
+        Number(band?.getAttribute('y')),
+        Number(band?.getAttribute('width')),
+        Number(band?.getAttribute('height')),
+      ],
+      'the band geometry',
+    ).toEqual(rect);
+    expect(band?.getAttribute('rx'), 'rounded corners').toBe('10');
 
-      document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
-      flushSync();
-      expect(
-        root.querySelector('[data-forge-band]'),
-        `${c.name}: clearing the mark removes the band`,
-      ).toBeNull();
-    }
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(
+      root.querySelector('[data-forge-band]'),
+      'clearing the mark removes the band',
+    ).toBeNull();
   });
 
   it('marks an SVG target without painting the SVG element box', () => {
