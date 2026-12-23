@@ -505,12 +505,17 @@ markdown or text doc thread against the document it is read with, and a
 landing falls to the viewer's re-anchor against the rendered rows itself. A
 row is one rendered block (a paragraph, heading, list item or quote
 paragraph) or one line of a plain-text document, with its source-line span
-(`row.line` to `row.end`). Each row is scored on the thread's anchored
-identity line only - the first captured line, the line the reader pressed
-and the line the server hashes, except that a markdown block opening with a
-code fence (three backticks or three tildes) or a table header is scored on
-its first content line: a fence's first non-blank code line, or a table's
-first body row, so a delimiter cannot tie blocks. The captured lines after
+(`row.line` to `row.end`): a block row's span reaches the line before the
+next block (or the document's last line), owning the intervening blank
+lines; a document whose first block starts after line 1 carries a leading
+blank-lines row from line 1 to the line before the first block, and an
+all-blank document is one raw row over all its lines. Each row is scored on
+the thread's anchored identity line only - the first captured line, the
+line the reader pressed and the line the server hashes, except that a
+markdown block opening with a code fence (three backticks or three tildes)
+or a table header is scored on its first content line: a fence's first
+non-blank code line, or a table's first body row, so a delimiter cannot tie
+blocks. The captured lines after
 the anchored line are the outdated quote and display context and are never
 scored against a row. The identity is normalized - trimmed, whitespace
 collapsed, lowercased: `exact` is `1` when the normalized identity equals
