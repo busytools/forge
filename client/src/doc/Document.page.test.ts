@@ -116,7 +116,15 @@ import { currentRoute } from '../routes';
 import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
 import { boxed } from '../session/testing/props.svelte';
-import { addDraft, clearDrafts, docScope, draftsFor, forgetFiledReview } from './comments';
+import {
+  addDraft,
+  clearDrafts,
+  docScope,
+  draftsFor,
+  filedReviewFor,
+  forgetFiledReview,
+  noteFiledReview,
+} from './comments';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
@@ -3694,12 +3702,23 @@ describe("the block's own take", () => {
     expect(document.querySelector('.doc-bottom .tc'), "the take's card is gone").toBeNull();
   });
 
-  it('drops the deck panel and feedback state when the parked ask leaves', () => {
-    drawWithDictation();
+  it('drops the deck panel and feedback state when the parked ask leaves', async () => {
+    const page = drawWithDictation();
     push(dictateSeat(DICTATE_IDLE));
+    noteFiledReview('h-1', { reviewId: 'r9', number: 4 });
 
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
     mic.dispatchEvent(
       new KeyboardEvent('keydown', {
         key: 'Enter',
@@ -3710,12 +3729,39 @@ describe("the block's own take", () => {
     );
     flushSync();
     expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+    page.sent.length = 0;
 
+    pendingAsks = [];
     push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
     flushSync();
 
     expect(document.querySelector('.hf-ask'), 'the deck left').toBeNull();
+    expect(page.sent, 'the unsubmitted take was cancelled with the ask').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
     expect(document.querySelector('.doc-bottom .pop'), 'no panel in the deep-link slot').toBeNull();
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card survives').toBeNull();
+    expect(filedReviewFor('h-1'), 'the old ask filed-review entry is gone').toBeNull();
+
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'a push-to-talk hold starts no take after the ask left',
+    ).toBe(false);
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card appears').toBeNull();
+
     const press = new KeyboardEvent('keydown', {
       key: 'Escape',
       bubbles: true,
