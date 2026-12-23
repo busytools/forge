@@ -787,6 +787,9 @@ class CheckCacheTest(unittest.TestCase):
         self.assertNotEqual(over.returncode, 0, "gc did not fail over the cap")
         self.assertIn(str(cache), over.stderr)
         self.assertIn("FORGE_CHECK_CACHE_MAX_GB=0", over.stderr)
+        self.assertIn(str(live_target), over.stderr)
+        self.assertIn(f"worktree={live_dir}", over.stderr)
+        self.assertIn(f"current-key template {tdir / key_root}", over.stderr)
         self.assertTrue(live_w.exists(), "live target removed while over cap")
         self.assertTrue(live_target.exists(), "live target removed while over cap")
 

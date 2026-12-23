@@ -821,7 +821,26 @@ PY
   case "$max_gb" in ''|*[!0-9]*) max_gb=25 ;; esac
   total=$(du -sk "$root" 2>/dev/null | awk '{print $1}')
   if [ "$total" -gt $((max_gb * 1024 * 1024)) ]; then
-    echo "[cache] over FORGE_CHECK_CACHE_MAX_GB=${max_gb}: $((total / 1024 / 1024)) GB in $root; live worktree targets are never removed - end those worktrees or raise the cap" >&2
+    {
+      echo "[cache] over FORGE_CHECK_CACHE_MAX_GB=${max_gb}: $((total / 1024 / 1024)) GB in $root; live worktree targets are never removed - end those worktrees or raise the cap"
+      for w in "$root"/w/* "$root"/w/*/*; do
+        [ -d "$w" ] || continue
+        [ -f "$w/meta" ] || continue
+        worktree=$(sed -n 's/^worktree=//p' "$w/meta" | head -1)
+        [ -n "$worktree" ] || continue
+        [ -d "$worktree" ] || continue
+        sz=$(du -sk "$w/target" 2>/dev/null | awk '{print $1}')
+        printf '[cache] held by live worktree target %s (%s KB) worktree=%s\n' "$w/target" "${sz:-0}" "$worktree"
+      done
+      for t in "$root"/t/*; do
+        [ -d "$t" ] || continue
+        [ -L "$t" ] && continue
+        n=$(basename "$t")
+        [ "$n" = "$cur_root" ] || [ "$n" = "$cur_shell" ] || continue
+        sz=$(du -sk "$t" 2>/dev/null | awk '{print $1}')
+        printf '[cache] held by current-key template %s (%s KB)\n' "$t" "${sz:-0}"
+      done
+    } >&2
     return 1
   fi
   return 0
