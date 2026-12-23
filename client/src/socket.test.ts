@@ -1939,7 +1939,7 @@ describe('the connection', () => {
       );
 
     conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000cc', 'vault');
-    // Before the greeting there is nothing to send on.
+    // The enrolment claim is held until this connection has greeted.
     await quiet(ABSENCE_MS);
     expect(claims(), 'a claim was sent before the greeting').toHaveLength(0);
 
