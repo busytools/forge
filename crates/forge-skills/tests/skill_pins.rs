@@ -177,11 +177,14 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
         "re-raise a user wait (an ask or a look) with `tasks__raise`",
-        "Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, \
-         withdrawn, parked or snoozed",
+        "Re-surface every unparked, unsnoozed user ask at each sweep while its waiting period \
+         runs",
         "a re-surface is `tasks__raise` on the row, never a report line alone",
-        "put the question to the user directly with `AskUserQuestion`",
-        "record the answer on the row",
+        "Give a user ask carrying no `due` one with `tasks__update`",
+        "the seat holding the row puts the question to the user directly with `AskUserQuestion`",
+        "records the answer on the row itself with `tasks__answer`",
+        "you record nothing for a row a thread holds",
+        "A parked wait stays exempt only until its `due` passes, never past it",
         "a send-back: the user's words appended to the row's detail and the row moved back \
          to in_progress with `tasks__update`, then the owner told to resume with \
          `agents__send_message`",
@@ -189,6 +192,7 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
          resource, or say why it stays",
         "waits advanced",
         "waits re-raised",
+        "waits asked directly",
     ] {
         assert!(
             body.contains(clause),
@@ -206,24 +210,39 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         ),
         "the sweep's first read carries the waiting rows: {body}",
     );
+    assert!(
+        !body.contains("a parked wait is left alone"),
+        "the retired parked-wait exemption must not come back: {body}",
+    );
+    assert!(
+        !body.contains("until it is answered, withdrawn, parked or snoozed"),
+        "the retired re-surface-until-cleared rule must not come back: {body}",
+    );
 }
 
 /// **The board sweep's Thread caller rule.** A thread may advance its own
-/// row's waits through the sweep by messaging the orchestrator; it acts
-/// only on rows it owns, never attests a user look, never closes an epic,
-/// and stops at the Thread caller rule while the orchestrator runs the
-/// full sweep.
+/// row's waits through the sweep by messaging the orchestrator for an
+/// orchestrator wait or a look, and for a user ask past its waiting period
+/// it asks the user directly and records the answer; it acts only on rows it
+/// owns, never attests a user look, never closes an epic, and stops at the
+/// Thread caller rule while the orchestrator runs the full sweep.
 #[test]
 fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
         "Threads also use it to advance their own row's waits by messaging the orchestrator.",
+        "For a user ask past its waiting period, a thread asks the user directly and records \
+         the answer with `tasks__answer`",
         "## Thread caller",
         "acts only on rows it owns",
         "never attests a user look",
         "never closes an epic",
         "The orchestrator runs the full sweep",
         "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
+        "for a user ask past its waiting period (or with its acknowledgement forgotten) it \
+         puts the question to the user directly with `AskUserQuestion`, records the answer \
+         on the row itself with `tasks__answer`, and messages its orchestrator the outcome \
+         with `agents__send_message`",
     ] {
         assert!(
             body.contains(clause),
