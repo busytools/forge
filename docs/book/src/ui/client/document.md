@@ -123,7 +123,9 @@ whose path ends with the ask path. When unsent comments wait for that scope,
 Approve files them as one round first, clears them, sends the review-ready
 line and answers with the review id; when none wait, or when no scope
 matches or more than one does, it files nothing and answers with no review
-id. While the round files the card draws `filing your comments...` in place
+id unless an earlier press already filed one for this hand-off, in which
+case the answer names the review that press filed. While the round files
+the card draws `filing your comments...` in place
 of the card's description and actions and the dock's Esc does nothing; a
 refused filing keeps the drafts and draws its sentence on the dock, and a
 retry after a refused answer names the review the first press filed.
