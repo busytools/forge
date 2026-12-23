@@ -11184,6 +11184,169 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  /** **A refused seat read does not hold the deck for an ask the route
+   *  never parked.** An unparked hand-off route's bottom box belongs to the
+   *  document: the refusal leaves the note where the reader typed it, and a
+   *  document change drops the note and a live feedback take with the old
+   *  document. */
+  it('keeps an unparked hand-off route note across a refused seat read and drops it on a document change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-unparked-note-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-unparked-note-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-unparked',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the unparked hand-off route drew no bottom-box note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the refusal did not wipe the bottom-box note',
+    ).toBe('note from A');
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the unparked bottom box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live bottom-box feedback take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
+  /** **A refused seat read does not cancel the Not now beat for an ask that
+   *  already left.** The ask is gone from the readable asks before the
+   *  refusal lands, so the route holds no parked deck for the refusal to
+   *  revive and the beat still leaves for the seat. */
+  it('keeps the Not now return beat when a refused seat read lands after the ask left', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, 'the Not now press holds the answers').toBe(true);
+
+      await vi.advanceTimersByTimeAsync(300);
+      pendingAsks = [];
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the ask left with its pending entry').toBeNull();
+
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(get(currentRoute), 'the refused read did not cancel the return beat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **A failed deck take's line belongs to the deck box.** It stays while
    *  the deck stays parked across a document change, and leaves with the
    *  deck rather than carrying onto the new document. */

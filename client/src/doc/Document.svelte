@@ -1222,10 +1222,31 @@
     return null;
   });
 
-  /** Whether the seat's read is refused while the route names a hand-off: the
-   *  wire goes null and the pending asks cannot be read, so the ask is
-   *  treated as still pending rather than gone. */
-  const refusedHandoff = $derived(handoff !== null && session.refused !== null);
+  /** The route's hand-off id last observed parked in the seat's pending
+   *  asks. A refused read cannot prove that ask left, but only an ask seen
+   *  parked before the refusal is the route's to hold. */
+  let parkedAskId = $state<string | null>(null);
+  $effect(() => {
+    if (parkedHandoff !== null) {
+      parkedAskId = parkedHandoff.id;
+      return;
+    }
+    if (
+      session.wire !== null &&
+      session.refused === null &&
+      handoff !== null &&
+      parkedAskId === handoff
+    ) {
+      parkedAskId = null;
+    }
+  });
+
+  /** Whether the seat's read is refused while the route names a hand-off
+   *  whose ask it was holding: the wire goes null and the pending asks cannot
+   *  be read, so that ask is treated as still pending rather than gone. */
+  const refusedHandoff = $derived(
+    handoff !== null && session.refused !== null && parkedAskId === handoff,
+  );
 
   /** Whether the route still holds the deck's state: the parked hand-off
    *  itself, or a refused seat read that cannot prove the ask left. */
