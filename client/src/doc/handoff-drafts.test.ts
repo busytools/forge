@@ -599,6 +599,10 @@ describe('the dock approve files the viewer drafts', () => {
       document.querySelector('.dock .hc-acts'),
       'the actions stand down while filing',
     ).toBeNull();
+    expect(
+      document.querySelector('.dock .keys'),
+      'the key hints stand down while filing',
+    ).toBeNull();
     const dock = document.querySelector('.dock');
     expect(document.activeElement, 'focus stays in the dock instead of dropping to the body').toBe(
       dock,
@@ -616,6 +620,10 @@ describe('the dock approve files the viewer drafts', () => {
     );
     expect(primary, 'the actions come back').not.toBeNull();
     expect(document.activeElement, 'the keyboard returns to the primary action').toBe(primary);
+    expect(
+      document.querySelector('.dock .keys'),
+      'the key hints come back once the filing failed',
+    ).not.toBeNull();
     expect(
       document.querySelector('.dock .refusal')?.getAttribute('role'),
       'the refusal is announced',
