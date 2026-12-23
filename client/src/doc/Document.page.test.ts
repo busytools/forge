@@ -6391,11 +6391,22 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
     if (comment === null) throw new Error('the HTML composer drew no comment button');
+    expect(
+      target?.hasAttribute('data-forge-active'),
+      'precondition: the composer marks its target',
+    ).toBe(true);
     comment.focus();
     comment.click();
     flushSync();
 
     expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
+    expect(target?.hasAttribute('data-forge-active'), 'the submit clears the target mark').toBe(
+      false,
+    );
+    expect(
+      target instanceof HTMLElement ? target.style.getPropertyValue('background-color') : null,
+      'the submit clears the inline band',
+    ).toBe('');
     expect(
       document.querySelector('.doc-html-panel'),
       'the sheet stays open for the list',
