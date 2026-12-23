@@ -87,6 +87,9 @@ class RunScriptTestsTest(unittest.TestCase):
         (self.root / "crates" / "forge-browser" / "src").mkdir(parents=True)
         (self.root / "justfile").write_text("default:\n    echo ok\n")
         (self.root / "Cargo.toml").write_text("[workspace]\nmembers = []\n")
+        (self.root / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "nightly"\n'
+        )
         (self.root / ".gitignore").write_text("target/\n")
         (self.root / "docs" / "book" / "ui-word-count.sh").write_text(
             "#!/usr/bin/env bash\nexit 0\n"
@@ -218,6 +221,7 @@ class RunScriptTestsTest(unittest.TestCase):
             ("scripts/fake_ok.py", "\n# suite change\n"),
             ("justfile", "\n# justfile change\n"),
             ("Cargo.toml", "\n# manifest change\n"),
+            ("rust-toolchain.toml", "\n# toolchain change\n"),
             ("docs/book/ui-word-count.sh", "\n# word count change\n"),
             ("crates/forge-env/src/git_command.rs", "\n// source change\n"),
             ("crates/forge-browser/src/host.rs", "\n// source change\n"),
@@ -316,6 +320,81 @@ class RunScriptTestsTest(unittest.TestCase):
         self.assertEqual(len(starts), 2, lines)
         self.assertEqual(len(ends), 2, lines)
         self.assertLess(max(starts), min(ends), lines)
+
+    def test_9_tool_version_change_misses(self) -> None:
+        first = self.run_suites("fake_ok")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        old_keys = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(old_keys), 1)
+
+        shim_dir = self.scratch / "shim-bin"
+        shim_dir.mkdir()
+        node = shim_dir / "node"
+        node.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "--version" ]; then\n'
+            "  printf 'v99.0.0\\n'\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        node.chmod(0o755)
+
+        second = self.run_suites(
+            "fake_ok",
+            extra={"PATH": f"{shim_dir}:{os.environ.get('PATH', '')}"},
+        )
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertNotIn("script-tests: cached", second.stdout)
+        self.assertEqual(self.log_lines(), ["fake_ok", "fake_ok"])
+        keys = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(keys - old_keys), 1)
+
+    def test_10_suite_list_change_misses_and_fails(self) -> None:
+        first = self.run_suites("fake_ok")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(self.log_lines(), ["fake_ok"])
+        self.assertEqual(len(self.markers()), 1)
+
+        second = self.run_suites("fake_ok", "fake_fail")
+        self.assertEqual(second.returncode, 2, second.stdout + second.stderr)
+        self.assertNotIn("script-tests: cached", second.stdout)
+        self.assertEqual(self.log_lines(), ["fake_ok", "fake_ok"])
+        self.assertEqual(
+            second.stdout.strip().splitlines()[-1],
+            "[ERROR] script-tests: fake_fail failed",
+        )
+        self.assertEqual(len(self.markers()), 1)
+
+    def test_11_env_change_misses(self) -> None:
+        first = self.run_suites("fake_ok")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        seen_keys = {marker.stem for marker in self.markers()}
+        alt_tmp = self.scratch / "alt-tmp"
+        alt_tmp.mkdir()
+        lang = (
+            "fr_FR.UTF-8"
+            if os.environ.get("LANG") != "fr_FR.UTF-8"
+            else "de_DE.UTF-8"
+        )
+        for label, extra in (
+            ("LANG", {"LANG": lang}),
+            ("TMPDIR", {"TMPDIR": str(alt_tmp)}),
+        ):
+            with self.subTest(env=label):
+                before = len(self.log_lines())
+                result = self.run_suites("fake_ok", extra=extra)
+                self.assertEqual(
+                    result.returncode, 0, result.stdout + result.stderr
+                )
+                self.assertNotIn(
+                    "script-tests: cached", result.stdout, f"{label} did not miss"
+                )
+                self.assertEqual(len(self.log_lines()), before + 1)
+                keys = {marker.stem for marker in self.markers()}
+                new_keys = keys - seen_keys
+                self.assertEqual(len(new_keys), 1, f"{label} wrote no new key")
+                seen_keys = keys
 
     def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
         result = self.run_suites(

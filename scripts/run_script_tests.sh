@@ -5,11 +5,12 @@
 # The gate reuses an all-pass result only while every input the suites
 # depend on is byte-identical and the tools they invoke are the same
 # versions: the files under scripts/**, justfile, Cargo.toml,
-# docs/book/ui-word-count.sh, crates/forge-env/src/git_command.rs and the two
-# forge-browser sources the focus test reads (host.rs, client_application.rs),
-# plus the resolved paths and versions of python3, node, git, bash, sh and just,
-# /bin/bash's version, uname, LANG, LC_ALL and TMPDIR. Any change to any of
-# them misses the gate and runs the suites. A red run is never recorded.
+# rust-toolchain.toml, docs/book/ui-word-count.sh,
+# crates/forge-env/src/git_command.rs and the two forge-browser sources the
+# focus test reads (host.rs, client_application.rs), plus the resolved paths
+# and versions of python3, node, git, bash, sh, just, cargo, rustc, cc and
+# lsof, /bin/bash's version, uname, LANG, LC_ALL and TMPDIR. Any change to any
+# of them misses the gate and runs the suites. A red run is never recorded.
 # Under CI the gate is off and the suites run serially in list order, as
 # before; FORGE_NO_CHECK_CACHE=1 forces a serial run on a developer machine.
 #
@@ -31,11 +32,26 @@ sha256() {
   else shasum -a 256 | cut -d' ' -f1; fi
 }
 
+tool_version() {
+  local t="$1" p
+  p=$(command -v "$t" 2>/dev/null || true)
+  if [ -z "$p" ]; then
+    printf 'absent\n'
+    return 0
+  fi
+  if [ "$t" = "lsof" ]; then
+    lsof -v 2>&1 | head -2 | tr '\n' ' '
+    printf '\n'
+  else
+    "$t" --version 2>&1 | head -1
+  fi
+}
+
 tool_fingerprint() {
   local t
-  for t in python3 node git bash sh just; do
+  for t in python3 node git bash sh just cargo rustc cc lsof; do
     printf '%s=%s ' "$t" "$(command -v "$t" 2>/dev/null || echo absent)"
-    "$t" --version 2>&1 | head -1
+    tool_version "$t"
   done
   printf '/bin/bash='; /bin/bash --version 2>&1 | head -1
   printf 'uname=%s %s\nLANG=%s\nLC_ALL=%s\nTMPDIR=%s\n' \
@@ -45,7 +61,7 @@ tool_fingerprint() {
 gate_key() {
   local fp
   fp=$(cd "$repo" && "$here/check_cache.sh" fingerprint -- \
-    scripts justfile Cargo.toml docs/book/ui-word-count.sh \
+    scripts justfile Cargo.toml rust-toolchain.toml docs/book/ui-word-count.sh \
     crates/forge-env/src/git_command.rs \
     crates/forge-browser/src/host.rs \
     crates/forge-browser/src/client_application.rs) || return 1
