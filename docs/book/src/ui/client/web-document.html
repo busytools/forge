@@ -657,7 +657,7 @@
                         <p class="d-claim" data-anchor="spec-comments-claim">A comment starts where the reader is pointing and lives beside the words it is about.</p>
                         <div class="d-steps" data-anchor="spec-comments-steps">
                           <div class="d-step"><span class="n">01</span><div class="t">Point</div><p>Select words in a block and a comment pill rides above the selection; or use the block's margin marker.</p></div>
-                          <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, not under the whole document: a floating card in the document body's coordinates 8px below the target and clamped inside the body for HTML and SVG (no spacer; no block moves), and in the document flow starting at the block text start for markdown and text.</p></div>
+                          <div class="d-step"><span class="n">02</span><div class="t">Comment</div><p>The composer opens at the anchor, not under the whole document: a floating card in the document body's coordinates 8px below the target and clamped inside the body for HTML and SVG (opening, cancelling, switching or growing the composer inserts no spacer and changes no block position; writing a comment that places the first card at the wide layout adds the 340px comments rail once, narrowing the main column), and in the document flow starting at the block text start for markdown and text.</p></div>
                           <div class="d-step"><span class="n">03</span><div class="t">Thread</div><p>The note draws in the comments rail beside its anchor (the bottom sheet under 1100px); the anchored text keeps a soft neutral band.</p></div>
                           <div class="d-step"><span class="n">04</span><div class="t">Resolve</div><p>A resolved thread collapses to one line; the bar's count is always the truth.</p></div>
                         </div>
@@ -778,7 +778,9 @@
           The specimen carries three comments: one open thread with a reply, one draft, one resolved line, with the
           marked block's soft neutral band, the selection pill above the selected words, the margin markers on the
           rendered targets and the floating composer under the marked block (8px below the target in the document
-          body's coordinates, clamped inside the body, no spacer).</div>
+          body's coordinates, clamped inside the body; opening, cancelling, switching or growing the composer inserts
+          no spacer and changes no block position, while writing a comment that places the first card at the wide
+          layout adds the 340px comments rail once, narrowing the main column).</div>
       </div>
 
       <h2>4. The comment flow</h2>
@@ -807,8 +809,10 @@
           </div>
         </div>
         <div class="tnote">the composer floats in the document body's coordinates, 8px below the target's bottom and
-          clamped inside the body (the body bottom when the target draws no rect): no spacer is inserted and no block
-          moves. Its left and right edges are the main column's content-box edges, it spans the column's width, and
+          clamped inside the body (the body bottom when the target draws no rect): opening, cancelling, switching or
+          growing the composer inserts no spacer and changes no block position, and writing a comment that places
+          the first card at the wide layout adds the 340px comments rail once, narrowing the main column. Its left
+          and right edges are the main column's content-box edges, it spans the column's width, and
           it re-clamps when it grows; once placed, the canvas scrolls only enough to bring it into view (a nearest
           reveal), so switching targets positions from the new target and never scrolls against a stale top. Escape
           closes the composer, clears its mark and returns focus to the trigger. A press

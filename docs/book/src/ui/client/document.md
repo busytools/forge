@@ -64,7 +64,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); one mark at a time (a hovered comment card beats block or focus hover, which beats the selected target) draws one instant soft neutral band (`data-forge-active`: the `--doc-s2` tint, `--doc-s3` over `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`, `d-code` and `details`, a table row or cell taking the tint without the outer 4px shadow, and on SVG a rounded `data-forge-band` rect behind the target) and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
 | The margin marker | one `+` button per rendered target, named `comment on <label>`, starting 4px outside the target's right edge and vertically centred on its top edge; a keyboard-reachable button, drawn hidden until its target carries the mark, with no fade or transition, and always on a coarse pointer at 44px; a press opens the composer anchored to that target | the rendered targets and their measured rects |
 | The selection pill | a `+ comment` button above a text selection that starts inside a rendered target; a press opens the composer anchored to that target; a scroll or opening the composer clears it, and a press on the target while the selection sits in it leaves the composer shut | the browser selection inside the shadow root and the target containing its start |
-| The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows, the document flow never moves (no spacer is inserted and no block changes position), and once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
+| The composer at the anchor | a floating overlay card in the document body's coordinates, 8px below the anchored target's bottom and clamped inside the body (the body bottom when the target draws no rect), spanning the main column's content width: `comment on this part...` with `comment`, `cancel` and the mic; focus enters on open and returns to the trigger on cancel; the anchor is captured at open, re-captured on a revision, and the composer closes if a revision removed its target. It re-clamps when it grows; opening, cancelling, switching or growing the composer inserts no spacer and changes no block position, while writing a comment that places the first card at the wide layout adds the 340px comments rail once, narrowing the main column; once placed the canvas scrolls only enough to bring the composer into view; at narrow widths it opens at the top of the bottom comments sheet | the rendered target and the page's own composer state |
 | The margin track | at the container's wide layout (at least 1100px), the 340px comments rail renders only when the track is open and at least one thread or draft is placed - with no comments the document keeps one full-width column and draws no rail; its cards in document order (a thread before a draft at the same target): thread cards with their turns, `moved from N` and the usual resolve, edit and delete acts, draft cards with `moved from N` and their edit, delete and `drafted` chip acts, a resolved thread collapsed to its marker; each card sits at its anchor's top, clamped below the card before it with a 12px gap and re-measured when the content shifts in place; hovering a card highlights its block without scrolling, a card press highlights and scrolls its anchor, and an anchor press highlights its card. An unplaced thread or draft is not in the track but in the end section | the placed threads, the drafts and the page's own `trackOpen` state |
 | The comments list | at the narrow layout (below 1100px container) the bar's `N comments` control opens a fixed bottom comments sheet over the document listing every card in document order (a thread before a draft at the same target), while a block or marker press opens the sheet filtered to that target's cards with the composer at its top; the sheet's head row names its own list's count (`N comment` / `N comments`) on the left and `close` on the right, then the composer when one is open, then the cards. `close`, Escape (closing the composer first, then the sheet) and hardware Back close it and return focus to the control that opened it; a card press closes the sheet, opens any closed details hiding the target, and marks and scrolls it | the placed threads, the drafts and the page's own panel state |
 | A sanitized notice | `viewed as a static document;` and the reasons something was removed - `scripts removed`, `active content removed`, `unsupported markup removed`, `remote fetch blocked`, `relative asset blocked`, joined with `, ` - above the host; clean HTML and SVG draw no notice | the sanitizer's `stripped` and `reasons` |
@@ -411,7 +411,10 @@ that press. The composer floats in the document body's coordinates: its top
 is 8px below the target's bottom, clamped inside the body (the body bottom
 when the target draws no rect or the box would run past it), its left and
 right edges are the main column's content-box edges, and it re-clamps as it
-grows. It inserts no spacer and changes no block position. At narrow widths
+grows. Opening, cancelling, switching or growing the composer inserts no
+spacer and changes no block position; writing a comment that places the first
+card at the wide layout adds the 340px comments rail once, narrowing the main
+column. At narrow widths
 the same box opens at the top of the bottom comments sheet instead. Its
 textarea is labelled `comment on <label>` with `comment on this part...`,
 `comment`, `cancel` and the mic; Enter comments and Shift+Enter is a newline.
@@ -761,11 +764,14 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   block alone.
 - **An HTML composer**: floating in the document body's coordinates 8px
   below its target and clamped inside the body at wide, or at the top of the
-  bottom comments sheet at narrow, with no spacer and no block movement:
-  `comment on this part...` with `comment`, `cancel` and the mic; it
-  re-clamps when it grows, Escape closes it and clears its mark (after any
-  take or settings panel it owns), and a written comment draws as `drafted`
-  in the rail, the bottom sheet or the end section until an answer files it.
+  bottom comments sheet at narrow; opening, cancelling, switching or growing
+  it inserts no spacer and changes no block position, and writing a comment
+  that places the first card at the wide layout adds the 340px comments rail
+  once, narrowing the main column: `comment on this part...` with `comment`,
+  `cancel` and the mic; it re-clamps when it grows, Escape closes it and
+  clears its mark (after any take or settings panel it owns), and a written
+  comment draws as `drafted` in the rail, the bottom sheet or the end section
+  until an answer files it.
   A press on a link inside the document is the link's and a press on a
   `<summary>` toggles its disclosure; neither opens a composer.
 - **The feedback box**: `feedback on the document...` with `Approve`, `send
