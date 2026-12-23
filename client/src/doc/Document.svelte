@@ -1594,8 +1594,9 @@
    * Esc belongs to one thing at a time, top to bottom: the edit box's
    * settings panel, the open composer's own take, the composer's settings
    * panel, the narrow sheet (its composer first, then the sheet itself), a
-   * live take on the seat, the feedback box's settings panel, then a wide
-   * composer.
+   * live take on the seat, the feedback box's settings panel, then any
+   * remaining composer (the wide floating HTML composer, or the in-flow
+   * markdown and text box at either layout).
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
