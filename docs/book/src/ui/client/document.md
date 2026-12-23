@@ -514,11 +514,12 @@ moved is not drift: it still sits at a line, and the viewer leaves its store
 status alone. An open or addressed thread still stale after re-anchoring - a
 content tie, or an unplaceable anchor - has drifted, and the viewer writes
 the review store's `Outdated` status through the same status command a code
-review thread rides, so the review record reads what the reader sees; a
-markdown or text read carrying no landing (`resolution: null`) leaves its
-store status alone, and for HTML and SVG the server's resolution is always
-null, so the client's own failed placement is the drift that marks the
-thread `Outdated` in the store. `open`, `addressed`, `resolved` and
+review thread rides, so the review record reads what the reader sees. A
+markdown or text read carrying no landing (`resolution: null`, as an older
+server returns) is not drift, so the viewer leaves its store status alone;
+for HTML and SVG the server's resolution is always null, so the client's
+own failed placement is the drift that marks the thread `Outdated` in the
+store. `open`, `addressed`, `resolved` and
 `outdated` are the review store's four states (see [the review
 page](./review.md)). A draft-held echo is neither drawn nor marked while its
 draft row stands in, and a draft whose line no row holds draws only as its
