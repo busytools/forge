@@ -12726,6 +12726,87 @@ describe('the HTML and SVG document viewer', () => {
     ).toContain('the mic is gone');
   });
 
+  /** **A failed deck take's line is the new ask's to clear.** When the route
+   *  re-hands to a new ask at the same path while a composer is open, the
+   *  deck's stale failed take line leaves with its ask rather than drawing in
+   *  the composer. */
+  it('clears a failed deck feedback take line when a new ask arrives at the same path', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open at the same path',
+    ).not.toBeNull();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer stays open at the same path',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      "the deck's failed take line is not the new ask's to carry",
+    ).not.toContain('the mic is gone');
+  });
+
   it('closes the narrow sheet when the route moves to another document', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
