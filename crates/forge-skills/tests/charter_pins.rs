@@ -701,15 +701,18 @@ fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
 }
 
 /// A user-decision wait or a `verify: user` gate is the orchestrator's to
-/// mint. A user wait on a thread's row is minted by the orchestrator and
-/// recorded by the holding thread once the waiting period passes.
+/// mint. A user wait on a thread's row is minted by the orchestrator; the
+/// holder is the row's owner, which records the answer whenever the user
+/// gives it and asks directly once the waiting period passes.
 #[test]
 fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [
         "Only you mint a `verify: user` gate or a `kind: user` wait",
         "a thread hands the ask to you instead",
-        "You mint a user wait on any owned row, a thread's own row included; the holding seat \
-         has it and records the answer once the waiting period passes",
+        "You mint a user wait on any owned row, a thread's own row included. The holder is \
+         the session that owns the row: the orchestrator when it owns the row, otherwise the \
+         row's thread. The holder records any answer whenever the user gives it; once the \
+         waiting period passes, the holder puts the question to the user directly",
         "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
          at its next start and is not gone - or an ask on an unowned row - a row with no \
          owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
