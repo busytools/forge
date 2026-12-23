@@ -15,9 +15,10 @@ const filedReviews = new Map<string, FiledDocumentReview>();
  * The ids already forgotten, newest last. Bounded so a long page life cannot
  * grow it without end; hand-off ids are never reused, so a filing that lands
  * after its ask resolved is dropped instead of resurrecting an entry nothing
- * would clear.
+ * would clear. Exported so the bound's test loops one past the cap rather
+ * than a literal count coupled to it.
  */
-const FORGOTTEN_CAP = 64;
+export const FORGOTTEN_CAP = 64;
 const forgotten = new Set<string>();
 
 function rememberForgotten(handoff: string): void {

@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { joinOfEvents } from '../chat/join';
 import { joinFrom, outcomesOf } from '../chat/outcomes';
 import { machineInForce } from '../composer/wire';
-import { filedReviewFor, forgetFiledReview, noteFiledReview } from '../doc/filed-reviews';
+import {
+  filedReviewFor,
+  forgetFiledReview,
+  FORGOTTEN_CAP,
+  noteFiledReview,
+} from '../doc/filed-reviews';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { SessionUpdate } from '../protocol';
 import {
@@ -1323,7 +1328,9 @@ describe('applyUpdate', () => {
 
       // The late note was dropped, not stored behind the tombstone: evicting
       // the tombstone past the cap must not resurface it.
-      for (let at = 0; at < 70; at += 1) forgetFiledReview(`d-forget-${String(at)}`);
+      for (let at = 0; at < FORGOTTEN_CAP + 1; at += 1) {
+        forgetFiledReview(`d-forget-${String(at)}`);
+      }
       expect(
         filedReviewFor('d-late'),
         'a late note resurfaces once its tombstone is evicted',
