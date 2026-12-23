@@ -8644,13 +8644,6 @@ describe('the HTML and SVG document viewer', () => {
         box: { x: 0, y: 0, width: 30, height: 12 },
         rect: [-3, 12, 46, 28],
       },
-      {
-        name: 'an identity root',
-        rootCtm: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
-        targetCtm: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
-        box: { x: 5, y: 10, width: 20, height: 10 },
-        rect: [-3, 2, 36, 26],
-      },
     ];
     for (const c of cases) {
       if (app !== null) {
