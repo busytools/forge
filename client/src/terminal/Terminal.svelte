@@ -233,6 +233,28 @@
   // the terminal lowers, and a recording take it owned would strand.
   abandonOnDestroy(() => dictate);
 
+  /** Closes the deck's dictation panel and gives the note field its caret back. */
+  function closeDictationPanel(): void {
+    dictate.panel = false;
+    notesField?.focus();
+  }
+
+  // **Escape closes the deck's dictation panel before the terminal sees it.**
+  // The capture-phase listener runs ahead of xterm's own textarea, so one
+  // press closes the panel without sending the escape byte to the PTY.
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const onDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.repeat) return;
+      if (!dictate.panel || !pressedNotes) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDictationPanel();
+    };
+    window.addEventListener('keydown', onDown, true);
+    return () => window.removeEventListener('keydown', onDown, true);
+  });
+
   /** Whether the microphone's open has outlasted {@link OPEN_DRAWN_MS}, the
    *  composer's own delay: an open that lands inside it is the press itself,
    *  so a quick press flashes nothing and the deck draws the wait after it. */
@@ -594,7 +616,16 @@
       >
         Alt
       </button>
-      <button type="button" disabled={!typing} onclick={() => key('\x1b')}> Esc </button>
+      <button
+        type="button"
+        disabled={!typing && !(dictate.panel && pressedNotes)}
+        onclick={() => {
+          if (dictate.panel && pressedNotes) closeDictationPanel();
+          else key('\x1b');
+        }}
+      >
+        Esc
+      </button>
       <button type="button" disabled={!typing} onclick={() => key('\t')}> Tab </button>
       <button type="button" disabled={!typing} onclick={() => key('\x03')}> ^C </button>
       <button type="button" disabled={!typing} onclick={() => key('\x1b[A')}> ↑ </button>
@@ -690,10 +721,7 @@
       {device}
       onaxes={setAxes}
       ondevice={setDevice}
-      onclose={() => {
-        dictate.panel = false;
-        notesField?.focus();
-      }}
+      onclose={closeDictationPanel}
     />
   {/if}
 {/snippet}
