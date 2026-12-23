@@ -10994,7 +10994,7 @@ describe('the HTML and SVG document viewer', () => {
   /** **The deck's settings panel belongs to the deck box, not a running
    *  take.** A panel opened from the deck's mic with no take stays open when
    *  the route moves to another document while the ask stays parked. */
-  it('keeps the deck settings panel open across a document address change with no take running', async () => {
+  it('keeps the deck settings panel open across a document address change with no take running', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
       slot: typeof SLOT;
