@@ -292,14 +292,21 @@ fn an_unreadable_env_file_stops_ask_with_its_own_message() {
     }
 
     // An exit 1 is awk's normal miss, not a read failure, so the prompt proceeds.
-    let scratch = tempfile::tempdir().expect("tempdir");
-    std::fs::write(scratch.path().join(".env"), "A=1\n").expect("write");
-    let path = path_with_failing_awk(scratch.path(), 1).expect("a failing awk on PATH");
-    let output =
-        run(scratch.path(), "ask FOO \"value:\"", &[("PATH", path.as_str())]).expect("run bash");
-    assert!(
-        output.status.success(),
-        "exit 1 is a normal miss, not a read failure: {}",
-        stdout(&output),
-    );
+    for command in ["ask FOO \"value:\"", "ask_secret FOO \"value:\""] {
+        let scratch = tempfile::tempdir().expect("tempdir");
+        std::fs::write(scratch.path().join(".env"), "A=1\n").expect("write");
+        let path = path_with_failing_awk(scratch.path(), 1).expect("a failing awk on PATH");
+
+        let output = run(scratch.path(), command, &[("PATH", path.as_str())]).expect("run bash");
+        assert!(
+            output.status.success(),
+            "{command}: exit 1 is a normal miss, not a read failure: {}",
+            stdout(&output),
+        );
+        assert!(
+            stdout(&output).contains("value:"),
+            "{command}: the prompt is shown: {}",
+            stdout(&output),
+        );
+    }
 }
