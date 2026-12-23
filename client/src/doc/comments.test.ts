@@ -320,6 +320,13 @@ describe('the document comment helpers', () => {
         expected: { line: 2, movedFrom: null, stale: false },
       },
       {
+        name: 'empty first fence stays on its fence row without tying a later fence',
+        before: '```ts\n```\n\nprose\n\n```py\nprint(1)\n```\n',
+        anchorLine: 1,
+        after: '```ts\n```\n\nprose\n\n```py\nprint(1)\n```\n',
+        expected: { line: 1, movedFrom: null, stale: false },
+      },
+      {
         name: 'rewritten anchored line with trailing context unchanged in place',
         before: '# alpha\nline two\n\nbeta line',
         anchorLine: 2,

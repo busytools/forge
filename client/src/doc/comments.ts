@@ -224,8 +224,8 @@ function anchoredIdentity(captured: readonly string[], kind: 'markdown' | 'text'
   if (fence !== null) {
     const marker = fence[1] ?? '';
     const fenceChar = marker.charAt(0);
-    let closeAt = -1;
-    for (let at = captured.length - 1; at >= 1; at -= 1) {
+    let closeAt = captured.length;
+    for (let at = 1; at < captured.length; at += 1) {
       const line = captured[at] ?? '';
       const closing = FENCE_CLOSE.exec(line)?.[1] ?? '';
       if (closing.length >= marker.length && closing.charAt(0) === fenceChar) {
@@ -233,7 +233,7 @@ function anchoredIdentity(captured: readonly string[], kind: 'markdown' | 'text'
         break;
       }
     }
-    const content = closeAt === -1 ? captured.slice(1) : captured.slice(1, closeAt);
+    const content = captured.slice(1, closeAt);
     return content.find((line) => line.trim() !== '') ?? first;
   }
   const second = captured[1];
