@@ -91,8 +91,10 @@ and so does the connection ending; a lower is not something a terminal keeps
 the agent out with. **A parked hand-off raises the surface as a viewer**:
 take control there to type, and the ending returns the keyboard to the agent.
 Outside the role the raised surface is a viewer: the key bar and the
-terminal's own input are inert, and the server refuses a keystroke that
-arrives anyway, while the output frames keep it live. Inside the role,
+terminal's own input are inert - the touch key bar's Esc closes the deck's
+dictation panel while that panel is open, even outside the role, and every
+other key stays inert - and the server refuses a keystroke that arrives
+anyway, while the output frames keep it live. Inside the role,
 Ctrl-C, Ctrl-D, Ctrl-Z and Ctrl-L reach the PTY untouched. **Cmd+J raises and
 lowers the surface on the desktop app**, on a seat whose read answers, where
 the page handles it; a browser tab keeps that chord for itself, so there the
@@ -116,9 +118,11 @@ ending. A send that never crosses draws `Not sent - the connection
 is down.` in the deck's own line, keeps the words in the field and leaves the
 ask and the surface up for the retry. **The deck's mic is the composer's
 own**: a press starts or ends a take, a hold opens the dictation settings
-panel, Escape closes it and returns focus to the note field, the touch key
-bar's Esc closes the open panel too, and the take's words land at the end of
-the field. A running take replaces the field with the shared take card, and
+panel, Escape closes it and returns focus to the note field (or to the take
+card's cancel door, else the deck root, while a take card owns the row), the
+touch key bar's Esc closes the open panel too, and the take's words land at
+the end of the field. With the panel closed, Escape reaches the PTY as
+before. A running take replaces the field with the shared take card, and
 the answer row waits until the card leaves. Every answer lowers the surface;
 the shell, its scrollback and its state stay running behind it.
 
