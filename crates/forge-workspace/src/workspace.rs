@@ -495,8 +495,11 @@ approval; ordinary delivery is ungated. The orchestrator prepares the merge and 
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
 kept when parked), except a thread's four direct cases, which the thread asks \
-directly in its own chat; a parked look stays exempt past its due, never runs a \
-default, and is never asked directly; while the period runs an unparked, unsnoozed \
+directly in its own chat; a parked look stays exempt past its due and never runs a \
+default; an unparked look's due default still runs (`escalate`/`reask` deliver their \
+text, `expire` cancels the row) but never becomes a due-initiated direct ask; a snoozed \
+look is never named in the waiting set and gets no thread reach-out while its deadline \
+runs; while the period runs an unparked, unsnoozed \
 ask is re-surfaced with `tasks__raise`, and once the period passes (parked or \
 not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
@@ -25931,10 +25934,20 @@ mod thread_respawn_tests {
                 "An ask the user must answer is raised as a wait on the task board with its \
                  waiting period (its `due`, kept when parked), except a thread's four direct \
                  cases, which the thread asks directly in its own chat; a parked look stays \
-                 exempt past its due, never runs a default, and is never asked directly"
+                 exempt past its due and never runs a default; an unparked look's due default \
+                 still runs (`escalate`/`reask` deliver their text, `expire` cancels the row) \
+                 but never becomes a due-initiated direct ask; a snoozed look is never named \
+                 in the waiting set and gets no thread reach-out while its deadline runs"
             ),
-            "the preamble names the thread's direct-case carve-out and the parked look's \
-             exemption",
+            "the preamble names the thread's direct-case carve-out and the look's defaults \
+             and snoozed rule",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "a snoozed look is never named in the waiting set and gets no thread reach-out \
+                 while its deadline runs"
+            ),
+            "the preamble keeps the snoozed look quiet while its deadline runs",
         );
         assert!(
             ORCHESTRATOR_DELEGATION_PREAMBLE.contains(

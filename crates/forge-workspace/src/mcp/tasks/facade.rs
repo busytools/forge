@@ -913,9 +913,12 @@ impl TasksFacade for ProdTasksFacade {
                     }
                     // **A parked user ask keeps its minted due: the drive
                     // leaves it alone within the waiting period and initiates
-                    // past it; a parked look stays exempt past its due, never
-                    // runs a default, and is never asked directly.** The park
-                    // is the user's own deferral, so a newly stated deadline
+                    // past it; a parked look stays exempt past its due and
+                    // never runs a default and never becomes a due-initiated
+                    // direct ask; a snoozed look is quiet in the waiting set
+                    // and gets no thread reach-out while its deadline runs.**
+                    // The park is the user's own deferral, so a newly stated
+                    // deadline
                     // beside it - or by the same write that parks it - is
                     // refused: a parked wait keeps the `due` it holds.
                     if patch.parked.unwrap_or(wait.parked) {
@@ -2998,8 +3001,10 @@ mod prod_facade_tests {
 
         // **A parked user ask keeps its minted due: the drive leaves it alone
         // within the waiting period and initiates past it; a parked look stays
-        // exempt past its due and never runs a default.** The write that
-        // parks the wait may not also time it.
+        // exempt past its due and never runs a default and never becomes a
+        // due-initiated direct ask; a snoozed look is quiet in the waiting set
+        // and gets no thread reach-out while its deadline runs.** The write
+        // that parks the wait may not also time it.
         let before = stored(&own.id);
         let refused = facade
             .update_task(

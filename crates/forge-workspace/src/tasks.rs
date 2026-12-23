@@ -259,8 +259,12 @@ pub(crate) enum MoveError {
     TimerOnKindlessWait,
     /// A stated deadline landed on a parked wait, which keeps its minted
     /// due: a parked user ask is left alone within the waiting period and
-    /// initiates past it, while a parked look stays exempt past its due,
-    /// never runs a default, and is never asked directly.
+    /// initiates past it, while a parked look stays exempt past its due
+    /// and never runs a default; an unparked look's due default still runs
+    /// (`escalate`/`reask` deliver their text, `expire` cancels the row)
+    /// but never becomes a due-initiated direct ask; a snoozed look is
+    /// never named in the waiting set and gets no thread reach-out while
+    /// its deadline runs.
     TimerOnParkedWait,
     /// A stated deadline landed on a write that does not keep the row's
     /// wait: the gate keys on the patch's stated status, and a completion
@@ -730,8 +734,11 @@ impl std::fmt::Display for MoveError {
                 f,
                 "the wait is parked by the orchestrator's recorded deferral, which this verb \
                  does not re-raise; a parked user ask stays exempt only until its `due` \
-                 passes, never past it, and a parked look stays exempt past its due, never \
-                 runs a default, and is never asked directly"
+                 passes, never past it, and a parked look stays exempt past its due and \
+                 never runs a default; an unparked look's due default still runs \
+                 (`escalate`/`reask` deliver their text, `expire` cancels the row) but never \
+                 becomes a due-initiated direct ask; a snoozed look is never named in the \
+                 waiting set and gets no thread reach-out while its deadline runs"
             ),
             Self::RaiseSnoozedWait => write!(
                 f,
@@ -5884,10 +5891,20 @@ mod tests {
         assert!(
             said.contains(
                 "a parked user ask stays exempt only until its `due` passes, never past it, \
-                 and a parked look stays exempt past its due, never runs a default, and is \
-                 never asked directly"
+                 and a parked look stays exempt past its due and never runs a default; an \
+                 unparked look's due default still runs (`escalate`/`reask` deliver their \
+                 text, `expire` cancels the row) but never becomes a due-initiated direct \
+                 ask; a snoozed look is never named in the waiting set and gets no thread \
+                 reach-out while its deadline runs"
             ),
             "the refusal scopes the exemption to a parked user ask and names the parked look: {said}",
+        );
+        assert!(
+            said.contains(
+                "a snoozed look is never named in the waiting set and gets no thread reach-out \
+                 while its deadline runs"
+            ),
+            "the refusal states the snoozed-look rule: {said}",
         );
         let row = &ws.tasks_for_project("proj")[0];
         assert_eq!(

@@ -127,7 +127,7 @@ never a row that was never minted, which `tasks__wait` refuses until taken - is 
 with `tasks__update` `owner: \"orchestrator\"` before you ask and record it. For a look, the \
 orchestrator holding a look puts it to the user directly with `AskUserQuestion` (approve or \
 send back) and records the user's approve with `tasks__approve` (a send-back updates the row as \
-before); a thread holding a look messages its orchestrator; a parked look stays exempt. Record \
+before); a thread holding a look messages its orchestrator; a parked look stays exempt past its due and never runs a default; a snoozed look is quiet in the waiting set and gets no thread reach-out while its deadline runs. Record \
 an answer you asked on the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
 send-back: the user's words appended to the row's detail and the row moved back to in_progress \
 with `tasks__update`, then the owner told to resume with `agents__send_message`)";
@@ -2303,7 +2303,9 @@ mod tests {
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt",
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
+             reach-out while its deadline runs",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
@@ -4921,7 +4923,9 @@ mod tests {
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt",
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
+             reach-out while its deadline runs",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -4977,7 +4981,9 @@ mod tests {
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt",
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
+             reach-out while its deadline runs",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -5240,7 +5246,9 @@ mod tests {
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt",
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
+             reach-out while its deadline runs",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",

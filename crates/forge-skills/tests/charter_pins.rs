@@ -1889,9 +1889,18 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "a parked user ask stays exempt only until its `due` passes, never past it; a \
-             parked look stays exempt past its due, never runs a default, and is never asked \
-             directly",
-            "the parked exemption ends at its due",
+             parked look stays exempt past its due and never runs a default; an unparked \
+             look's due default still runs (`escalate`/`reask` deliver their text, `expire` \
+             cancels the row) but never becomes a due-initiated direct ask; a snoozed look \
+             is never named in the waiting set and gets no thread reach-out while its deadline \
+             runs",
+            "the parked exemption ends at its due and the look's defaults and snoozed rule \
+             are stated",
+        ),
+        (
+            "a snoozed look is never named in the waiting set and gets no thread reach-out \
+             while its deadline runs",
+            "a snoozed look stays quiet while its deadline runs",
         ),
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
@@ -1928,7 +1937,11 @@ fn the_charter_carries_the_zero_waits_goal() {
              a thread holds; the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt; a row whose holding \
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             deliver their text, `expire` cancels the row) but never becomes a due-initiated \
+             direct ask; a snoozed look is never named in the waiting set and gets no thread \
+             reach-out while its deadline runs; a row whose holding \
              thread is gone - failed or despawned; a sleeping thread is nudged at its next \
              start and is not gone - or an ask on an unowned row - a row with no owner, never \
              a row that was never minted, which `tasks__wait` refuses until taken - is taken \

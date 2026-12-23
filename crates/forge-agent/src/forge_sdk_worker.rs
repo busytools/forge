@@ -536,7 +536,10 @@ or send back) and records the user's approve with `tasks__approve` (a \
 send-back updates the row as before); a thread holding a look messages its \
 orchestrator. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
-stays exempt past its due, never runs a default, and is never asked directly. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
+stays exempt past its due and never runs a default; an unparked look's due default still \
+runs (`escalate`/`reask` deliver their text, `expire` cancels the row) but never becomes \
+a due-initiated direct ask; a snoozed look is never named in the waiting set and gets no \
+thread reach-out while its deadline runs. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
 cases are asked directly in its own chat, not raised as board rows, and the orchestrator \
 raises every other ask on the person - a choice, a fact, a disposition, a lesson, or a \
 manual step only they can perform such as running a release or a restart - as a board \
