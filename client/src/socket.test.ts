@@ -1953,6 +1953,15 @@ describe('the connection', () => {
       purpose: 'vault',
     });
 
+    // A claim made on an already-greeted open connection goes out at once.
+    conn.claimVaultEnrolment('0192e1c0-0000-7000-8000-0000000000dd', 'vault');
+    await until(() => claims().length === 2, 'the claim on the greeted link to arrive');
+    expect(claims()[1], 'an open greeted connection did not send the claim at once').toEqual({
+      kind: 'vault_enrolment_claim',
+      enrolment: '0192e1c0-0000-7000-8000-0000000000dd',
+      purpose: 'vault',
+    });
+
     server.drop();
     await untilStatus(conn, 'open', 'the reconnect');
     // **The server has the new socket before the greeting goes out**: a
@@ -1960,12 +1969,12 @@ describe('the connection', () => {
     await until(() => server.dials.length === 2, 'the second dial');
     // **A reconnect starts ungreeted**: the claim waits for the new greeting.
     await quiet(ABSENCE_MS);
-    expect(claims(), 'a reconnect claim was sent before its greeting').toHaveLength(1);
+    expect(claims(), 'a reconnect claim was sent before its greeting').toHaveLength(2);
     server.send({ kind: 'greeting', version: 39, settings: DEFAULT_SETTINGS });
-    await until(() => claims().length === 2, 'the reconnect to re-send the claim');
+    await until(() => claims().length === 3, 'the reconnect to re-send the claim');
     expect(claims().at(-1), 'the reconnect did not re-send the claim').toEqual({
       kind: 'vault_enrolment_claim',
-      enrolment: '0192e1c0-0000-7000-8000-0000000000cc',
+      enrolment: '0192e1c0-0000-7000-8000-0000000000dd',
       purpose: 'vault',
     });
   });
