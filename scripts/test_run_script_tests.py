@@ -36,6 +36,7 @@ CLEARED_ENV = (
     "FORGE_SCRIPT_TEST_JOBS",
     "FAKE_LOG",
     "PCS_STUB_FAIL",
+    "PCS_NPM_VERSION",
 )
 
 
@@ -128,6 +129,9 @@ class RunScriptTestsTest(unittest.TestCase):
         )
         (scripts / "fake_fail.py").write_text(
             'print("fake_fail: boom")\nraise SystemExit(2)\n'
+        )
+        (scripts / "fake_fail2.py").write_text(
+            'print("fake_fail2: boom")\nraise SystemExit(3)\n'
         )
         git_init_commit(self.root)
 
@@ -263,12 +267,30 @@ class RunScriptTestsTest(unittest.TestCase):
         self.assertEqual(self.markers(), [])
 
     def test_6_bypass_env_runs_serially_and_writes_no_marker(self) -> None:
-        for _ in range(2):
-            result = self.run_suites("fake_ok", extra={"FORGE_NO_CHECK_CACHE": "1"})
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertNotIn("script-tests: cached", result.stdout)
-        self.assertEqual(self.log_lines(), ["fake_ok", "fake_ok"])
-        self.assertEqual(self.markers(), [])
+        green = self.run_suites("fake_ok")
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        self.assertEqual(self.log_lines(), ["fake_ok"])
+        markers = self.markers()
+        self.assertEqual(len(markers), 1)
+        marker_text = markers[0].read_text()
+        marker_mtime = markers[0].stat().st_mtime_ns
+
+        for var, value in (
+            ("FORGE_NO_CHECK_CACHE", "1"),
+            ("CI", "true"),
+            ("GITHUB_ACTIONS", "true"),
+        ):
+            with self.subTest(env=var):
+                before = len(self.log_lines())
+                result = self.run_suites("fake_ok", extra={var: value})
+                self.assertEqual(
+                    result.returncode, 0, result.stdout + result.stderr
+                )
+                self.assertNotIn("script-tests: cached", result.stdout)
+                self.assertEqual(len(self.log_lines()), before + 1)
+                self.assertEqual(len(self.markers()), 1)
+                self.assertEqual(markers[0].read_text(), marker_text)
+                self.assertEqual(markers[0].stat().st_mtime_ns, marker_mtime)
 
         before = len(self.log_lines())
         serial = self.run_suites(
@@ -280,19 +302,43 @@ class RunScriptTestsTest(unittest.TestCase):
             self.log_lines()[before:],
             ["fake_slow start", "fake_slow end", "fake_ok"],
         )
-        self.assertEqual(self.markers(), [])
+        self.assertEqual(len(self.markers()), 1)
+        self.assertEqual(markers[0].read_text(), marker_text)
 
     def test_7_parallel_run_overlaps(self) -> None:
-        started = time.monotonic()
         result = self.run_suites(
             "fake_slow", "fake_slow", extra={"FORGE_SCRIPT_TEST_JOBS": "2"}
         )
-        elapsed = time.monotonic() - started
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertLess(elapsed, 3.5, f"parallel run took {elapsed:.2f}s")
         lines = self.log_lines()
-        self.assertEqual(lines.count("fake_slow start"), 2, lines)
-        self.assertEqual(lines.count("fake_slow end"), 2, lines)
+        starts = [i for i, line in enumerate(lines) if line == "fake_slow start"]
+        ends = [i for i, line in enumerate(lines) if line == "fake_slow end"]
+        self.assertEqual(len(starts), 2, lines)
+        self.assertEqual(len(ends), 2, lines)
+        self.assertLess(max(starts), min(ends), lines)
+
+    def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
+        result = self.run_suites(
+            "fake_fail", "fake_ok", extra={"FORGE_NO_CHECK_CACHE": "1"}
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.strip().splitlines()[-1],
+            "[ERROR] script-tests: fake_fail failed",
+        )
+        self.assertNotIn("fake_ok: ran", result.stdout)
+        self.assertEqual(self.log_lines(), [])
+
+        two = self.run_suites(
+            "fake_fail", "fake_fail2", extra={"FORGE_NO_CHECK_CACHE": "1"}
+        )
+        self.assertEqual(two.returncode, 2, two.stdout + two.stderr)
+        self.assertEqual(
+            two.stdout.strip().splitlines()[-1],
+            "[ERROR] script-tests: fake_fail failed",
+        )
+        self.assertIn("fake_fail: boom", two.stdout)
+        self.assertNotIn("fake_fail2", two.stdout)
 
     def test_8_unusable_cache_root_bypasses_gate(self) -> None:
         self.cache.write_text("not a directory\n")
@@ -339,7 +385,7 @@ class RunClientTestGateTest(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             f'printf \'%s\\n\' "$*" >> "{self.npm_log}"\n'
             'if [ "${1:-}" = "--version" ]; then\n'
-            "  printf '10.0.0\\n'\n"
+            '  printf \'%s\\n\' "${PCS_NPM_VERSION:-10.0.0}"\n'
             "  exit 0\n"
             "fi\n"
             'if [ "$*" = "--prefix client run test" ]; then\n'
@@ -455,6 +501,14 @@ class RunClientTestGateTest(unittest.TestCase):
         self.assertEqual(len(self.markers()), 2)
 
     def test_4_bypass_env_calls_npm_directly_without_marker(self) -> None:
+        green = self.run_client()
+        self.assertEqual(green.returncode, 0, green.stdout + green.stderr)
+        self.assertEqual(len(self.client_run_calls()), 1)
+        markers = self.markers()
+        self.assertEqual(len(markers), 1)
+        marker_text = markers[0].read_text()
+        marker_mtime = markers[0].stat().st_mtime_ns
+
         for var, value in (
             ("GITHUB_ACTIONS", "true"),
             ("CI", "true"),
@@ -462,12 +516,82 @@ class RunClientTestGateTest(unittest.TestCase):
         ):
             with self.subTest(env=var):
                 before = len(self.npm_calls())
+                before_runs = len(self.client_run_calls())
                 result = self.run_client(extra={var: value})
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 new_calls = self.npm_calls()[before:]
                 self.assertEqual(new_calls, ["--prefix client run test"])
                 self.assertNotIn("client-test: cached", result.stdout)
-                self.assertEqual(self.markers(), [])
+                self.assertEqual(len(self.client_run_calls()), before_runs + 1)
+                self.assertEqual(len(self.markers()), 1)
+                self.assertEqual(markers[0].read_text(), marker_text)
+                self.assertEqual(markers[0].stat().st_mtime_ns, marker_mtime)
+
+    def test_8_client_test_key_inputs_miss(self) -> None:
+        first = self.run_client()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(len(self.client_run_calls()), 1)
+        seen = {marker.stem for marker in self.markers()}
+        self.assertEqual(len(seen), 1)
+
+        def expect_miss(
+            label: str, extra: dict[str, str] | None = None
+        ) -> None:
+            nonlocal seen
+            before_runs = len(self.client_run_calls())
+            result = self.run_client(extra=extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("client-test: cached", result.stdout, label)
+            self.assertEqual(len(self.client_run_calls()), before_runs + 1, label)
+            keys = {marker.stem for marker in self.markers()}
+            self.assertEqual(len(keys - seen), 1, f"{label} wrote no new key")
+            seen = keys
+
+        commit = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(self.root),
+                "-c",
+                "user.name=forge-test",
+                "-c",
+                "user.email=forge-test@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "empty",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(commit.returncode, 0, commit.stdout + commit.stderr)
+        expect_miss("git HEAD")
+
+        expect_miss("npm version", extra={"PCS_NPM_VERSION": "11.0.0"})
+
+        lang = (
+            "fr_FR.UTF-8"
+            if os.environ.get("LANG") != "fr_FR.UTF-8"
+            else "de_DE.UTF-8"
+        )
+        expect_miss("LANG", extra={"LANG": lang})
+        tz = "UTC" if os.environ.get("TZ") != "UTC" else "Asia/Tokyo"
+        expect_miss("TZ", extra={"TZ": tz})
+
+        shim_dir = self.scratch / "uname-bin"
+        shim_dir.mkdir()
+        uname = shim_dir / "uname"
+        uname.write_text(
+            "#!/usr/bin/env bash\n"
+            'case "${1:-}" in\n'
+            "  -s) printf 'FakeOS\\n' ;;\n"
+            "  -m) printf 'fake-arch\\n' ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        uname.chmod(0o755)
+        expect_miss("uname", extra={"PATH": f"{shim_dir}:{self.env()['PATH']}"})
 
     def test_5_node_modules_marker_and_manifest_changes_miss(self) -> None:
         nm = self.root / "client" / "node_modules"
