@@ -193,10 +193,22 @@ describe('a hidden seat waiting for its first record', () => {
     // The page hides before an answer would have arrived.
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
 
+    // **Count the pongs, not a timestamp.** Every ping's pong must be read
+    // before the next advance: the liveness beat re-arms on each inbound
+    // frame, so one 60 s advance can complete several ping/pong round trips,
+    // and the last ping's 65 s deadline would otherwise reach the next
+    // advance. Only the pongs reply during this loop.
+    let heardFrames = 0;
+    stops.push(
+      connection.onHeard(() => {
+        heardFrames += 1;
+      }),
+    );
+
     // The beats land at 5 s, 65 s, 125 s and 185 s on the test clock.
     for (const beat of [5_000, 60_000, 60_000, 60_000]) {
       const pingsBefore = server.received.filter((message) => message.kind === 'ping').length;
-      const heardBefore = connection.lastHeard() ?? 0;
+      const heardBefore = heardFrames;
       await vi.advanceTimersByTimeAsync(beat);
       // A frame-ordered barrier: the server receiving this showing proves any
       // frame a timer sent earlier already reached it on the same socket.
@@ -209,10 +221,8 @@ describe('a hidden seat waiting for its first record', () => {
       );
       const pingsNow = server.received.filter((message) => message.kind === 'ping').length;
       if (pingsNow > pingsBefore) {
-        // **The pong must be read before the next advance.** A ping's 65 s
-        // deadline outlives the 60 s beat: advancing again while the pong is
-        // still in flight would reach the armed deadline and close the link.
-        await realUntil(() => (connection.lastHeard() ?? 0) > heardBefore, 'the pong to be read');
+        const pongs = pingsNow - pingsBefore;
+        await realUntil(() => heardFrames >= heardBefore + pongs, 'the pongs to be read');
       }
       expect(seatAsks(), 'a hidden loading seat re-asked the whole seat').toHaveLength(1);
       expect(seatUnsubscribes(), 'a hidden loading seat gave up its subscription').toEqual([]);
