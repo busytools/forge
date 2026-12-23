@@ -1569,11 +1569,12 @@ impl Tool for Wait {
          `tasks__approve` records the look and completes the row. A user wait is the \
          at-convenience channel: an orchestrator who can continue but wants the person's \
          answer puts the ask on a board row rather than in prose, because prose is not a \
-         surface. **Urgency picks the channel**: an ask needed now goes to the person \
-         directly (record the answer with `tasks__answer`); an ask that is not immediate is \
-         raised here with its waiting period, and once the period passes its default runs: \
-         `escalate` and `reask` mean its holding seat asks directly, and `expire` ends it \
-         canceled. A direct ask parks the whole session: crons, peer messages and thread \
+         surface. **Urgency picks the channel**: mint the row here with `tasks__wait` first, \
+         even for an ask needed now; then a needed-now ask goes to the person directly with \
+         `AskUserQuestion` and the answer is recorded with `tasks__answer`, while an ask \
+         that is not immediate waits out its waiting period, and once the period passes its \
+         default runs: `escalate` and `reask` mean its holding seat asks directly, and \
+         `expire` ends it canceled. A direct ask parks the whole session: crons, peer messages and thread \
          reports queue behind it, so use a direct ask on your own schedule only when the \
          answer changes what this turn does and nothing else can run; once the wait's waiting \
          period has passed (its `due` has run, parked or not, snoozed or not) and the ask is \
@@ -6300,11 +6301,12 @@ mod tests {
             "Every ask on the person is minted here as a board row waiting on the user, with \
              its waiting period: its `due` (24h escalate by default), which stays on the wait \
              when parked",
-            "**Urgency picks the channel**: an ask needed now goes to the person directly \
-             (record the answer with `tasks__answer`); an ask that is not immediate is raised \
-             here with its waiting period, and once the period passes its default runs: \
-             `escalate` and `reask` mean its holding seat asks directly, and `expire` ends it \
-             canceled",
+            "**Urgency picks the channel**: mint the row here with `tasks__wait` first, even \
+             for an ask needed now; then a needed-now ask goes to the person directly with \
+             `AskUserQuestion` and the answer is recorded with `tasks__answer`, while an ask \
+             that is not immediate waits out its waiting period, and once the period passes \
+             its default runs: `escalate` and `reask` mean its holding seat asks directly, \
+             and `expire` ends it canceled",
             "A direct ask parks the whole session: crons, peer messages and thread reports \
              queue behind it, so use a direct ask on your own schedule only when the answer \
              changes what this turn does and nothing else can run",

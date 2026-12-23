@@ -483,8 +483,9 @@ too) on a board row with its waiting period (`due`, kept on park); while it runs
 `tasks__raise`; once it passes (parked or not, snoozed or not): escalate/reask: holding seat \
 asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a forgotten ack \
 asks the same once unparked or past due, unsnoozed; `tasks__approve` a look; send-back: \
-`tasks__update` detail+in_progress, `agents__send_message` owner. **Urgency**: a needed-now ask \
-goes directly (record `tasks__answer`); others wait - blocked, not annotated. Findings: \
+`tasks__update` detail+in_progress, `agents__send_message` owner. **Urgency**: mint \
+`tasks__wait` first even for a needed-now ask, then ask directly (`AskUserQuestion`) and record \
+`tasks__answer`; others wait - blocked, not annotated. Findings: \
 tasks__create, except a defect in the cut's own scope (its thread fixes it); other defects -> \
 issues; nothing else is deferred. A verify=user row's completion waits on the user's look: \
 completing or moving into waiting mints the same park; record the quoted look with \
@@ -707,9 +708,10 @@ mod tests {
                 "the approve and send-back verbs are named",
             ),
             (
-                "**Urgency**: a needed-now ask goes directly (record `tasks__answer`); others \
-                 wait - blocked, not annotated",
-                "the urgency rule names the direct ask",
+                "**Urgency**: mint `tasks__wait` first even for a needed-now ask, then ask \
+                 directly (`AskUserQuestion`) and record `tasks__answer`; others wait - \
+                 blocked, not annotated",
+                "the urgency rule mints the row first, then asks directly",
             ),
             (
                 "on a board row with its waiting period (`due`, kept on park)",
@@ -772,10 +774,6 @@ mod tests {
                 "the board contract drops `{clause}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
             );
         }
-        assert!(
-            !TASK_BOARD_INSTRUCTIONS.contains("mint `tasks__wait` first for every ask"),
-            "the board contract keeps the retired mint-first rule: {TASK_BOARD_INSTRUCTIONS}",
-        );
     }
 
     struct SilentSink;

@@ -493,7 +493,8 @@ without check-ins unless something serious changes it, and new work \
 falling out of an existing task goes the same way: specced or decided, \
 never quietly parked.\n\
 \n\
-The person's attention has two channels, and prose is not a surface. An \
+The person's attention has two channels, and prose is not a surface. Mint \
+the row with `tasks__wait` first, even for a needed-now ask. An \
 ask you need answered now goes to the person directly - the orchestrator \
 uses `AskUserQuestion` and records the answer on the ask's board row \
 (`tasks__answer`), and a thread takes its four direct cases - \
@@ -5344,6 +5345,11 @@ mod tests {
                  its `due` (24h escalate by default), which stays on the wait when parked"
             ),
             "the waiting period is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
+                .contains("Mint the row with `tasks__wait` first, even for a needed-now ask"),
+            "the needed-now ask mints its row before the direct ask",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT

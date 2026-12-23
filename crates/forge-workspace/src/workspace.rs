@@ -506,7 +506,9 @@ records the answer on the row itself with `tasks__answer`, and messages you the 
 outcome with `agents__send_message`, and you record nothing for a row a thread \
 holds; a row whose holding thread is gone, or an ask on an unowned row, you take \
 (`tasks__update` `owner: \"orchestrator\"`) before you ask and record it; an ask \
-you need answered now goes to the user directly.";
+you need answered now is minted with `tasks__wait` first, then goes to the user \
+directly with `AskUserQuestion` and its answer is recorded on the row with \
+`tasks__answer`.";
 
 /// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
@@ -25917,6 +25919,14 @@ mod thread_respawn_tests {
                  and you record nothing for a row a thread holds"
             ),
             "the preamble carries the holder-asks rule",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "an ask you need answered now is minted with `tasks__wait` first, then goes to \
+                 the user directly with `AskUserQuestion` and its answer is recorded on the row \
+                 with `tasks__answer`"
+            ),
+            "the preamble mints the row before a needed-now direct ask",
         );
         assert!(
             !ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
