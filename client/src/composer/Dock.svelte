@@ -1589,20 +1589,23 @@
     }
     documentFiling = true;
     const filing = await fileDocumentDrafts(connection, slot, scope, drafts, null);
-    if (!alive || ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
     documentFiling = false;
+    if (!alive) return;
+    if (ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
     if (!filing.ok) {
       documentRefusal = filing.why;
       return;
     }
     filedDocumentReview = filing.review;
+    if (answered) return;
     direct(filing.review.reviewId);
   }
 
   /** Not now: the answer the core reads as the reader declining, which is
    *  the parked call's only other release. */
   function declineDocument(): void {
-    if (answered || ask.kind !== 'document_hand_off') return;
+    if (answered || ask.kind !== 'document_hand_off' || documentFiling) return;
+    documentRefusal = null;
     const sent = answer(
       { answer_document_hand_off: { key: slot, id: ask.request.id, answer: 'not_now' } },
       () => onanswerfailed?.(slot, ownKey),
@@ -2556,7 +2559,7 @@
       {/if}
     {/if}
 
-    {#if !answered && !vaultSending && !vaultBatchEmpty}
+    {#if !answered && !vaultSending && !vaultBatchEmpty && !documentFiling}
       <div class="keys">
         {#if question}
           {#if onWords}

@@ -490,6 +490,76 @@ describe('the dock approve files the viewer drafts', () => {
     expect(submit?.thread_ids).toEqual([draftId]);
   });
 
+  it('ignores Escape while the dock is filing and answers once with the filed review', async () => {
+    await openAndDraft('h-esc', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    approveAction().click();
+    flushSync();
+    const dock = document.querySelector('.dock');
+    if (!(dock instanceof HTMLElement)) throw new Error('the dock did not draw');
+    dock.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    release();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+
+    expect(
+      variants().filter((name) => name === 'answer_document_hand_off'),
+      'one answer, and no decline was sent alongside the filing',
+    ).toHaveLength(1);
+    expect(
+      commands().filter((command) => 'answer_document_hand_off' in command)[0]?.[
+        'answer_document_hand_off'
+      ],
+      'the single answer is the approve carrying the filed review',
+    ).toEqual({
+      key: SLOT,
+      id: 'h-esc',
+      answer: { approve: { review_id: 'r9', note: null } },
+    });
+    expect(variants(), 'the review-ready nudge follows the filing').toContain('prompt_under');
+    expect(draftsFor(docScope(PATH)), 'the filed drafts are cleared').toEqual([]);
+    expect(answered, 'the ask is marked answered').toEqual(['h-esc']);
+    expect(
+      document.querySelector('.dock .hc-acts'),
+      'the filing no longer blocks the card',
+    ).not.toBeNull();
+  });
+
+  it('clears a refused filing sentence when the reader declines', async () => {
+    submitReply = { body: 'the store refused the review' };
+    await openAndDraft('h-refuse-now', ROUTE_PATH, PATH);
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.dock .refusal')?.textContent).toContain(
+        'the store refused the review',
+      );
+    });
+
+    const notNow = [...document.querySelectorAll<HTMLButtonElement>('.dock .hc-acts button')].find(
+      (button) => button.textContent?.trim() === 'Not now',
+    );
+    if (notNow === undefined) throw new Error('the card drew no Not now');
+    notNow.click();
+    flushSync();
+
+    expect(
+      document.querySelector('.dock .refusal'),
+      'the refused filing sentence goes with the decline',
+    ).toBeNull();
+    expect(commands().find((command) => 'answer_document_hand_off' in command)).toEqual({
+      answer_document_hand_off: { key: SLOT, id: 'h-refuse-now', answer: 'not_now' },
+    });
+  });
+
   it('lets a filed review stand and answers nothing when the dock unmounts mid-filing', async () => {
     await openAndDraft('h-7', ROUTE_PATH, PATH);
     let release: () => void = () => {};
