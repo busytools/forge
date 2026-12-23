@@ -25,6 +25,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().with_name("check_cache.sh")
+CHECK_DELTA = SCRIPT.with_name("check_delta.sh")
 REPO_TOOLCHAIN = SCRIPT.parent.parent / "rust-toolchain.toml"
 
 CLEARED_ENV = (
@@ -1858,6 +1859,268 @@ class CheckCacheTest(unittest.TestCase):
                             "export RUSTFLAGS=-D\\ warnings",
                         ],
                     )
+
+
+    @unittest.skipUnless(sys.platform == "darwin", "cache target dirs are macOS-only")
+    def test_24_target_dir_ignores_other_workspace_cache_target(self) -> None:
+        cache = self.scratch / "ws-iso-cache"
+        root_td = self.target_dir("root", cache=cache)
+        shell_td = self.target_dir("shell", cache=cache)
+        self.assertRegex(
+            root_td, rf"^{re.escape(str(cache))}/w/[0-9a-f]{{12}}/target$"
+        )
+        self.assertRegex(
+            shell_td,
+            rf"^{re.escape(str(cache))}/w/[0-9a-f]{{12}}/shell/target$",
+        )
+
+        def shell_env(ws: str | None, env: dict[str, str]) -> list[str]:
+            args = ["shell-env"] + ([ws] if ws else [])
+            result = self.invoke(*args, cwd=self.root, env=env)
+            self.assert_ok(result, f"shell-env {ws}")
+            return result.stdout.splitlines()
+
+        # A root cache target inherited by the shell workspace is ignored, so
+        # both shell-env shell and target-dir shell resolve the shell target.
+        root_env = self.make_env(cache=cache, extra={"CARGO_TARGET_DIR": root_td})
+        self.assertEqual(self.target_dir("shell", env=root_env), shell_td)
+        self.assertEqual(self.target_dir("root", env=root_env), root_td)
+        lines = shell_env("shell", root_env)
+        self.assertEqual(lines[0], "export FORGE_CHECK_CACHE_WS=shell")
+        self.assertEqual(lines[1], f"export CARGO_TARGET_DIR={shlex.quote(shell_td)}")
+        lines = shell_env(None, root_env)
+        self.assertEqual(lines[0], "export FORGE_CHECK_CACHE_WS=root")
+        self.assertEqual(lines[1], f"export CARGO_TARGET_DIR={shlex.quote(root_td)}")
+
+        # A shell cache target inherited by the root workspace is ignored the
+        # same way, while the shell workspace still honours its own target.
+        shell_env_vars = self.make_env(cache=cache, extra={"CARGO_TARGET_DIR": shell_td})
+        self.assertEqual(self.target_dir("root", env=shell_env_vars), root_td)
+        self.assertEqual(self.target_dir("shell", env=shell_env_vars), shell_td)
+        lines = shell_env(None, shell_env_vars)
+        self.assertEqual(lines[0], "export FORGE_CHECK_CACHE_WS=root")
+        self.assertEqual(lines[1], f"export CARGO_TARGET_DIR={shlex.quote(root_td)}")
+
+        # A trailing slash on the other workspace's target is still ignored.
+        slash_env = self.make_env(
+            cache=cache, extra={"CARGO_TARGET_DIR": root_td + "/"}
+        )
+        self.assertEqual(self.target_dir("shell", env=slash_env), shell_td)
+
+        # A caller-set CARGO_TARGET_DIR that is not a cache-root worktree target
+        # stays honoured for both workspaces.
+        custom_entries = [
+            str(self.scratch / "custom-target"),
+            str(cache / "w" / "zzzzzzzzzzzz" / "target"),
+            str(cache / "w" / "0123456789ab" / "other" / "target"),
+        ]
+        for custom in custom_entries:
+            with self.subTest(custom=custom):
+                env = self.make_env(cache=cache, extra={"CARGO_TARGET_DIR": custom})
+                self.assertEqual(self.target_dir("root", env=env), custom)
+                self.assertEqual(self.target_dir("shell", env=env), custom)
+                lines = shell_env("shell", env)
+                self.assertEqual(lines[1], f"export CARGO_TARGET_DIR={shlex.quote(custom)}")
+                lines = shell_env(None, env)
+                self.assertEqual(lines[1], f"export CARGO_TARGET_DIR={shlex.quote(custom)}")
+
+    def run_check_delta(
+        self, name: str, packages: list[str]
+    ) -> tuple[
+        "subprocess.CompletedProcess[str]", Path, Path, Path, Path
+    ]:
+        tree = self.clone_tree(f"delta-{name}-tree")
+        runner = self.scratch / f"delta-{name}-runner"
+        (runner / "scripts").mkdir(parents=True)
+        cache_script = runner / "scripts" / "check_cache.sh"
+        shutil.copy2(SCRIPT, cache_script)
+        cache_script.chmod(0o755)
+        (runner / "justfile").write_text("# fixture justfile\n")
+        cache = self.scratch / f"delta-{name}-cache"
+        fakebin = self.scratch / f"delta-{name}-bin"
+        fakebin.mkdir()
+        just_log = self.scratch / f"delta-{name}-just.log"
+        cargo_log = self.scratch / f"delta-{name}-cargo.log"
+        real_cargo = shutil.which("cargo") or "/usr/bin/cargo"
+
+        fake_just = fakebin / "just"
+        fake_just.write_text(
+            "#!/usr/bin/env bash\n"
+            f"log={shlex.quote(str(just_log))}\n"
+            f"cache={shlex.quote(str(cache_script))}\n"
+            'printf \'just %s\\n\' "$*" >> "$log"\n'
+            'recipe="${!#}"\n'
+            'case "$recipe" in\n'
+            "    client-tauri-clippy|client-tauri-test|client-android-warnings)\n"
+            '        eval "$("$cache" shell-env shell)"\n'
+            '        if [ -n "${CARGO_TARGET_DIR:-}" ]; then\n'
+            '            mkdir -p "$CARGO_TARGET_DIR/debug/build/marker"\n'
+            '            printf \'%s\\n\' "$recipe" > "$CARGO_TARGET_DIR/debug/build/marker/marker"\n'
+            "        fi\n"
+            "        ;;\n"
+            "esac\n"
+            "exit 0\n"
+        )
+        fake_just.chmod(0o755)
+
+        fake_cargo = fakebin / "cargo"
+        fake_cargo.write_text(
+            "#!/usr/bin/env bash\n"
+            f"log={shlex.quote(str(cargo_log))}\n"
+            f"real={shlex.quote(real_cargo)}\n"
+            'case "${1:-}" in\n'
+            "    fmt|clippy|nextest)\n"
+            '        printf \'cargo %s\\n\' "$*" >> "$log"\n'
+            '        if [ -n "${CARGO_TARGET_DIR:-}" ]; then\n'
+            '            mkdir -p "$CARGO_TARGET_DIR/debug/build/marker"\n'
+            '            printf \'%s\\n\' "$1" > "$CARGO_TARGET_DIR/debug/build/marker/marker"\n'
+            "        fi\n"
+            "        exit 0\n"
+            "        ;;\n"
+            "esac\n"
+            'exec "$real" "$@"\n'
+        )
+        fake_cargo.chmod(0o755)
+
+        env = self.make_env(cache=cache)
+        env["PATH"] = f"{fakebin}:{env.get('PATH', '')}"
+        result = subprocess.run(
+            [
+                str(CHECK_DELTA),
+                str(fake_just),
+                str(runner / "justfile"),
+                " ".join(packages),
+                "check-delta",
+            ],
+            cwd=str(tree),
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        return result, tree, cache, just_log, cargo_log
+
+    def test_25_check_delta_scopes_cache_by_workspace(self) -> None:
+        def marker(target: Path) -> str:
+            return (target / "debug" / "build" / "marker" / "marker").read_text().strip()
+
+        def template(cache: Path, key: str) -> Path:
+            return cache / "t" / key
+
+        # client only: no cargo workspace is touched, so nothing is seeded or
+        # promoted and the multi-GB root target is never cloned.
+        result, tree, cache, just_log, cargo_log = self.run_check_delta(
+            "client", ["client"]
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[OK] check-delta: all green (client)", result.stdout)
+        self.assertFalse(cache.exists(), "client slice created cache state")
+        just_calls = just_log.read_text()
+        for step in ("client-format", "client-lint", "client-typecheck", "client-test"):
+            self.assertIn(step, just_calls, f"client slice skipped {step}")
+        self.assertFalse(cargo_log.exists(), "client slice ran cargo")
+
+        if sys.platform != "darwin":
+            return
+
+        def check(name: str, packages: list[str]):
+            result, tree, cache, just_log, cargo_log = self.run_check_delta(
+                name, packages
+            )
+            self.assertEqual(
+                result.returncode, 0, f"{name}: {result.stdout}\n{result.stderr}"
+            )
+            self.assertIn("[OK] check-delta: all green", result.stdout)
+            root_td = Path(self.target_dir("root", cwd=tree, cache=cache))
+            shell_td = Path(self.target_dir("shell", cwd=tree, cache=cache))
+            root_key = self.key("root", cwd=tree, cache=cache)
+            shell_key = self.key("shell", cwd=tree, cache=cache)
+            return (
+                result,
+                cache,
+                root_td,
+                shell_td,
+                root_key,
+                shell_key,
+                just_log,
+                cargo_log,
+            )
+
+        # client-tauri only: the shell workspace seeds and promotes; no root
+        # target, template or meta is created.
+        (
+            _,
+            cache,
+            root_td,
+            shell_td,
+            root_key,
+            shell_key,
+            _,
+            cargo_log,
+        ) = check("shell", ["client-tauri"])
+        self.assertTrue(template(cache, shell_key).is_dir(), "shell template missing")
+        self.assertFalse(
+            template(cache, root_key).exists(), "root template created for client-tauri"
+        )
+        self.assertEqual(marker(shell_td), "client-tauri-test")
+        self.assertEqual(marker(template(cache, shell_key)), "client-tauri-test")
+        self.assertFalse(root_td.exists(), "root target created for client-tauri")
+        self.assertFalse(
+            (root_td.parent / "meta").exists(), "root meta created for client-tauri"
+        )
+        shell_meta = shell_td.parent / "meta"
+        self.assertTrue(shell_meta.is_file(), "shell meta missing")
+        self.assertIn("workspace=shell", shell_meta.read_text())
+        self.assertFalse(cargo_log.exists(), "client-tauri slice ran cargo directly")
+
+        # A root crate: the root workspace seeds and promotes; no shell target,
+        # template or meta is created.
+        (
+            _,
+            cache,
+            root_td,
+            shell_td,
+            root_key,
+            shell_key,
+            _,
+            cargo_log,
+        ) = check("root", ["a"])
+        self.assertTrue(template(cache, root_key).is_dir(), "root template missing")
+        self.assertFalse(
+            template(cache, shell_key).exists(), "shell template created for root crate"
+        )
+        self.assertEqual(marker(root_td), "nextest")
+        self.assertEqual(marker(template(cache, root_key)), "nextest")
+        self.assertFalse(shell_td.exists(), "shell target created for root crate")
+        self.assertFalse(
+            (shell_td.parent / "meta").exists(), "shell meta created for root crate"
+        )
+        root_meta = root_td.parent / "meta"
+        self.assertTrue(root_meta.is_file(), "root meta missing")
+        self.assertIn("workspace=root", root_meta.read_text())
+        calls = cargo_log.read_text()
+        self.assertIn("fmt -p a --check", calls)
+        self.assertIn("clippy -p a --all-targets -- -D warnings", calls)
+        self.assertIn("clippy -p a --all-targets --all-features -- -D warnings", calls)
+        self.assertIn("nextest run -p a --all-features", calls)
+
+        # A mixed list promotes both workspaces from their own targets: the
+        # shell steps keep the shell target even with the root env exported.
+        (
+            _,
+            cache,
+            root_td,
+            shell_td,
+            root_key,
+            shell_key,
+            _,
+            _,
+        ) = check("mixed", ["a", "client-tauri"])
+        self.assertEqual(marker(root_td), "nextest")
+        self.assertEqual(marker(shell_td), "client-tauri-test")
+        self.assertEqual(marker(template(cache, root_key)), "nextest")
+        self.assertEqual(marker(template(cache, shell_key)), "client-tauri-test")
+        self.assertIn("workspace=root", (root_td.parent / "meta").read_text())
+        self.assertIn("workspace=shell", (shell_td.parent / "meta").read_text())
 
 
 if __name__ == "__main__":

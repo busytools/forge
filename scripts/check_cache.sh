@@ -289,18 +289,62 @@ doc_roots() {
   return 0
 }
 
+# Which workspace a cache-root worktree target belongs to (`root` or `shell`),
+# or nothing when the path is not one of this cache's worktree targets. An
+# inherited CARGO_TARGET_DIR naming the OTHER workspace's cache target (a root
+# shell-env reaching a shell recipe, or the reverse) is ignored so each
+# workspace keeps its own target; any other caller-set value is honoured.
+cache_target_ws() {
+  local td rest name root
+  root=$(cache_root)
+  td="$1"
+  while [ "${td%/}" != "$td" ]; do td="${td%/}"; done
+  case "$td" in
+    "$root"/w/*) ;;
+    *) return 0 ;;
+  esac
+  rest="${td#"$root"/w/}"
+  case "$rest" in
+    */shell/target)
+      name="${rest%/shell/target}"
+      case "$name" in */*) return 0 ;; esac
+      ;;
+    */target)
+      name="${rest%/target}"
+      case "$name" in */*) return 0 ;; esac
+      ;;
+    *) return 0 ;;
+  esac
+  case "$name" in
+    ''|*[!0-9a-f]*) return 0 ;;
+  esac
+  [ "${#name}" -eq 12 ] || return 0
+  case "$rest" in
+    */shell/target) printf 'shell\n' ;;
+    *) printf 'root\n' ;;
+  esac
+}
+
 # The default target dir: a short path under the cache root, because a long
 # worktree path truncates espeak-rs-sys' phoneme file names (CLAUDE.md rule 8).
 target_dir() {
-  local ws top
+  local ws top root td held
   ws=$(ws_of "${1:-}")
-  if [ -n "${CARGO_TARGET_DIR:-}" ]; then printf '%s\n' "$CARGO_TARGET_DIR"; return 0; fi
+  root=$(cache_root)
+  td="${CARGO_TARGET_DIR:-}"
+  if [ -n "$td" ]; then
+    held=$(cache_target_ws "$td")
+    if [ -z "$held" ] || [ "$held" = "$ws" ]; then
+      printf '%s\n' "$td"
+      return 0
+    fi
+  fi
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
   top=$(repo_top) || return 1
   if [ "$ws" = "shell" ]; then
-    printf '%s/w/%s/shell/target\n' "$(cache_root)" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
+    printf '%s/w/%s/shell/target\n' "$root" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
   else
-    printf '%s/w/%s/target\n' "$(cache_root)" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
+    printf '%s/w/%s/target\n' "$root" "$(printf '%s' "$top" | sha256_stdin | cut -c1-12)"
   fi
 }
 
