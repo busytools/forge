@@ -2725,6 +2725,47 @@ mod tests {
         );
     }
 
+    /// **A snoozed look is named once the snooze lapses.** The snooze keeps
+    /// the look quiet while it holds, and the waiting set names it as a look
+    /// after it passes.
+    #[test]
+    fn a_snoozed_look_is_named_once_the_snooze_lapses() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+
+        assert_eq!(pass(&ws, &deliver, 2_001), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(seen.len(), 1, "one nudge: {seen:?}");
+        assert_eq!(seen[0].0, orchestrator(), "the nudge reaches the orchestrator");
+        let text = &seen[0].1;
+        assert!(text.contains("waiting on the user"), "{text}");
+        assert!(text.contains("\"subject t-1\""), "{text}");
+        assert!(text.contains("(look)"), "{text}");
+    }
+
     /// **A thread-owned user wait names its holder**, so the orchestrator
     /// knows whom to reach; a thread with no live seat is not nudged itself.
     #[test]
