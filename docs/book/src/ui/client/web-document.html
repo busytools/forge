@@ -312,7 +312,11 @@
       .doc-html-host [data-forge-active]:is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) {
         background-color: var(--doc-s3) !important;
         box-shadow: 0 0 0 4px var(--doc-s3) !important; }
+      .doc-html-host :is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) [data-forge-active] {
+        background-color: var(--doc-s3) !important;
+        box-shadow: 0 0 0 4px var(--doc-s3) !important; }
       .doc-html-host [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
+      .doc-html-host :is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details) [data-forge-active]:is(tr, td, th) { box-shadow: none !important; }
       .doc-html-host svg [data-forge-band] { fill: var(--doc-s2); pointer-events: none; }
       .doc-html-host :is(.d-figure, .d-callout, .d-kpi, .d-step, .d-tldr, .d-code, details) svg [data-forge-band] { fill: var(--doc-s3); }
       .d-doc { color: var(--doc-text); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
