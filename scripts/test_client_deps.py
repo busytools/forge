@@ -84,12 +84,27 @@ class ClientDepsTest(unittest.TestCase):
             "fi\n"
         )
         npm.chmod(0o755)
+        node = bin_dir / "node"
+        node.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "--version" ]; then\n'
+            '  printf \'%s\\n\' "${PCS_NODE_VERSION:-v20.11.0}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 0\n"
+        )
+        node.chmod(0o755)
         env = {
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "FORGE_CHECK_CACHE": str(self.cache),
         }
-        for name in ("CI", "GITHUB_ACTIONS", "FORGE_NO_CHECK_CACHE"):
+        for name in (
+            "CI",
+            "GITHUB_ACTIONS",
+            "FORGE_NO_CHECK_CACHE",
+            "PCS_NODE_VERSION",
+        ):
             env.pop(name, None)
         self.env = env
 
@@ -137,14 +152,20 @@ class ClientDepsTest(unittest.TestCase):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     def run_deps(
-        self, root: "Path | None" = None, timeout: "float | None" = None
+        self,
+        root: "Path | None" = None,
+        timeout: "float | None" = None,
+        extra: "dict[str, str] | None" = None,
     ) -> "subprocess.CompletedProcess[str]":
+        env = dict(self.env)
+        if extra:
+            env.update(extra)
         return subprocess.run(
             [str(CLIENT_DEPS)],
             cwd=str(root or self.root),
             capture_output=True,
             text=True,
-            env=self.env,
+            env=env,
             timeout=timeout,
         )
 
@@ -425,6 +446,112 @@ class ClientDepsTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--prefix client ci", self.calls())
         self.assertTrue(self.cache.is_file())
+
+    def _reenable_install(self) -> None:
+        now = time.time()
+        os.utime(self.node_modules, (now, now))
+        os.utime(self.lock, (now - 100, now - 100))
+
+    def test_node_version_change_reinstalls(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        self.log.unlink(missing_ok=True)
+
+        first = self.run_deps(timeout=20)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.calls().count("--prefix client ci"), 1)
+        marker = self.node_modules / ".forge-deps-key"
+        old_key = marker.read_text().strip()
+
+        self._reenable_install()
+        self.log.unlink(missing_ok=True)
+        second = self.run_deps(
+            timeout=20, extra={"PCS_NODE_VERSION": "v22.0.0"}
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn(
+            "--prefix client ci",
+            self.calls(),
+            "a node version change kept the stale install",
+        )
+        self.assertNotEqual(marker.read_text().strip(), old_key)
+
+    def test_uname_change_reinstalls(self) -> None:
+        self.write_manifest(self.root, '{"lockfileVersion": 3, "n": 1}\n')
+        self.log.unlink(missing_ok=True)
+
+        first = self.run_deps(timeout=20)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.calls().count("--prefix client ci"), 1)
+        marker = self.node_modules / ".forge-deps-key"
+        old_key = marker.read_text().strip()
+
+        shim_dir = self.root / "uname-bin"
+        shim_dir.mkdir()
+        uname = shim_dir / "uname"
+        uname.write_text(
+            "#!/usr/bin/env bash\n"
+            'case "${1:-}" in\n'
+            "  -s) printf 'FakeOS\\n' ;;\n"
+            "  -m) printf 'fake-arch\\n' ;;\n"
+            "  *) exit 1 ;;\n"
+            "esac\n"
+        )
+        uname.chmod(0o755)
+
+        self._reenable_install()
+        self.log.unlink(missing_ok=True)
+        second = self.run_deps(
+            timeout=20,
+            extra={"PATH": f"{shim_dir}:{self.env['PATH']}"},
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertIn(
+            "--prefix client ci",
+            self.calls(),
+            "a platform change kept the stale install",
+        )
+        self.assertNotEqual(marker.read_text().strip(), old_key)
+
+    @unittest.skipUnless(sys.platform == "darwin", "templates are macOS-only")
+    def test_concurrent_promote_leaves_one_template_and_no_staging(self) -> None:
+        lock_text = '{"lockfileVersion": 3, "n": 1}\n'
+        self.write_manifest(self.root, lock_text)
+        other = self.root / "other"
+        self.write_manifest(other, lock_text)
+        self.log.unlink(missing_ok=True)
+
+        procs = [
+            subprocess.Popen(
+                [str(CLIENT_DEPS)],
+                cwd=str(root),
+                env=self.env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for root in (self.root, other)
+        ]
+        for proc in procs:
+            out, err = proc.communicate(timeout=30)
+            self.assertEqual(proc.returncode, 0, out + err)
+
+        nm = self.cache / "nm"
+        entries = list(nm.iterdir())
+        templates = [
+            path
+            for path in entries
+            if path.is_dir() and not path.name.startswith(".")
+        ]
+        self.assertEqual(len(templates), 1, entries)
+        key = (self.node_modules / ".forge-deps-key").read_text().strip()
+        self.assertEqual(templates[0].name, key)
+        self.assertEqual(list(nm.glob(".tmp.*")), [], entries)
+        self.assertEqual(list(nm.rglob(".tmp.*")), [])
+        self.assertEqual(list(nm.rglob(".lock.*")), [])
+        self.assertEqual(
+            sorted(path.name for path in templates[0].iterdir()),
+            [".forge-deps-key"],
+        )
 
 
 if __name__ == "__main__":
