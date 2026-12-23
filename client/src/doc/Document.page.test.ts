@@ -11964,7 +11964,7 @@ describe('the HTML and SVG document viewer', () => {
    *  the route, a refused seat read leaves the bottom box's note to its
    *  document, so a path change does not carry the note onto the new
    *  document's box. */
-  it('clears a deep-link bottom-box note on a document change during a refused seat read', async () => {
+  it('clears a deep-link bottom-box note on a document change during a refused seat read', () => {
     addDraft(docScope(PATH), {
       id: 'd-note-refused-a',
       line: 2,
