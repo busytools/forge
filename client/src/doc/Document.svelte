@@ -1418,6 +1418,11 @@
    * to the composer.
    */
   $effect(() => {
+    // **A read that is not landed has no rows or targets to place into.**
+    // Reading it as the answer would spend the arm and forget a take whose
+    // target the landed revision still holds, so the notice waits for the
+    // landed read; `held.state` is read so the effect re-runs when it lands.
+    if (held.state !== 'landed') return;
     // **Whether this page's own take produced the words**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this page has no claim on (#3193 review).
@@ -1464,11 +1469,13 @@
     // with forgetTake and returns without appending the words. A composer
     // already on the resolved target is kept as it stands; a composer on
     // another target is replaced by the take's box.
-    if (htmlKind !== null) {
-      const found =
-        takeAt === null
-          ? ({ kind: 'missing' } as const)
-          : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
+    // **The branch is the take's own kind, not the read's**: HTML/SVG takes
+    // stamp their target at take start and markdown/text takes carry none, so
+    // a notice landing while the read is not the kind it began on still
+    // resolves on the branch that can place it.
+    const at = takeAt;
+    if (at !== null) {
+      const found = resolveComposingTarget(at, takeAnchor, htmlTargets);
       if (found.kind !== 'matched') {
         forgetTake();
         return;

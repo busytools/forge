@@ -6071,6 +6071,90 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A landing that arrives while the read is in a re-hand's reading gap
+   *  waits for the landed read.** The arm is not spent and the take is not
+   *  forgotten on the reading state's empty rows: the words settle on the
+   *  row the landed revision holds for the take. */
+  it('reopens a markdown take on its row when its notice lands before the re-handed read', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the reading gap opens no box').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words settle in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the landed revision holds for the take',
+    ).toBe(true);
+    expect(blockTarget('inserted paragraph').classList.contains('target')).toBe(false);
+  });
+
   /** **A vanished composer closes only its own box's take.** A submitted take
    *  bound to another row keeps its binding while the open composer's row is
    *  removed, and its words land and reopen on the row it was spoken into. */
@@ -8974,6 +9058,68 @@ describe('the HTML and SVG document viewer', () => {
       'comment on Pricing · p',
     );
     expect(field?.value, 'with the draft intact').toBe('a draft on pricing');
+  });
+
+  it('reopens an HTML take on its block when its notice lands during a refused read', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the refusal opens no box').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the sheet composer reopens on the block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
   });
 
   /** **A markdown row that removes an open HTML composer's state leaves no
