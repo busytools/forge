@@ -1588,10 +1588,10 @@
     // with forgetTake and returns without appending the words. A composer
     // already on the resolved target is kept as it stands; a composer on
     // another target is replaced by the take's box.
-    // **The branch is the take's own kind, not the read's**: HTML/SVG takes
-    // stamp their target at take start and markdown/text takes carry none, so
-    // a notice landing while the read is not the kind it began on still
-    // resolves on the branch that can place it.
+    // **The branch follows the take's own kind, not the read's**: HTML/SVG
+    // takes stamp their target at take start and markdown/text takes carry
+    // none, so a take of the other kind finds no targets or rows in the
+    // landed read and drops its binding.
     const at = takeAt;
     if (at !== null) {
       const found = resolveComposingTarget(at, takeAnchor, htmlTargets);
