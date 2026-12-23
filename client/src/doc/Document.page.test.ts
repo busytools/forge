@@ -14185,6 +14185,65 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  /** **Escape keys the take to the open composer's own box, not to a
+   *  feedback or edit take that merely shares its target.** A deck feedback
+   *  take started while the narrow HTML sheet composer is open does not
+   *  belong to the composer: Escape closes the composer and leaves the take
+   *  running. */
+  it('closes the narrow sheet composer on Escape while a deck feedback take runs', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+      push(dictateSeat(DICTATE_IDLE));
+      flushSync();
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+      if (door === null) throw new Error('no marker on the pricing block');
+      door.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-html-panel .doc-html-compose'),
+        'precondition: the sheet composer is open',
+      ).not.toBeNull();
+
+      const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+      if (deckMic === null) throw new Error('the deck drew no mic');
+      deckMic.click();
+      await vi.waitFor(
+        () => {
+          expect(document.querySelector('.hf-ask .tc'), "the deck's take card").not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      push(dictateSeat(DICTATE_TAKE));
+      flushSync();
+      const before = page.sent.length;
+
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escape);
+      flushSync();
+      expect(escape.defaultPrevented, 'the sheet composer claims Escape').toBe(true);
+      expect(
+        document.querySelector('.doc-html-panel .doc-html-compose'),
+        'the sheet composer closed',
+      ).toBeNull();
+      expect(page.sent.slice(before), 'the deck take was left running').toEqual([]);
+      expect(
+        document.querySelector('.hf-ask .tc'),
+        "the deck's take card stays drawn",
+      ).not.toBeNull();
+      expect(
+        document.querySelector('.doc-html-panel'),
+        'the sheet stays open on its list',
+      ).not.toBeNull();
+    } finally {
+      back.mockRestore();
+    }
+  });
+
   it('strips file prompt keys from the panel history entry', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     history.replaceState({ base: true, forgeFilePrompt: true, forgeFilePromptToken: 4 }, '');

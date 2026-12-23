@@ -1685,11 +1685,9 @@
    *  the row its own line resolves to, never merely a matching ordinal. */
   function composerOwnsTake(): boolean {
     if (composing === null) return false;
-    if (composingHtml !== null) {
-      return takeAt === composingHtml && takeTarget === composing.target;
-    }
     if (typeof takeIn !== 'number') return false;
     if (takeTarget !== composing.target) return false;
+    if (composingHtml !== null) return takeAt === composingHtml;
     const row = findTakeRow(takeLine ?? takeIn, takeLineText);
     return row !== null && row.line === composing.row;
   }
