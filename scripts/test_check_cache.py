@@ -1062,6 +1062,43 @@ class CheckCacheTest(unittest.TestCase):
         self.assert_ok(test, "cargo test in seeded tree B")
         self.assertIn("b_is_8", test.stdout)
 
+    def test_12_gc_node_modules_word_safe_and_confined(self) -> None:
+        cache = self.scratch / "cache with space"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        decoy = self.scratch / "cache"
+        decoy.mkdir()
+        (decoy / "keep.txt").write_text("do not delete\n")
+        nm = cache / "nm"
+        now = time.time()
+        for i, name in enumerate(("oldest tmpl", "middle tmpl", "newest tmpl")):
+            d = nm / name
+            d.mkdir(parents=True)
+            (d / "pkg").write_text(name)
+            os.utime(d, (now - 300 + i * 100, now - 300 + i * 100))
+        link = nm / "linked"
+        link.symlink_to(decoy)
+
+        dry = self.invoke("gc", "--dry-run", cache=cache)
+        self.assert_ok(dry, "gc --dry-run spaced root")
+        self.assertIn("would remove unreferenced node_modules template", dry.stdout)
+        self.assertTrue((nm / "oldest tmpl").is_dir(), "--dry-run removed nm template")
+        self.assertTrue(decoy.is_dir(), "--dry-run deleted decoy sibling")
+
+        real = self.invoke("gc", cache=cache)
+        self.assert_ok(real, "gc spaced root")
+        self.assertFalse(
+            (nm / "oldest tmpl").exists(), "old node_modules template kept"
+        )
+        self.assertTrue(
+            (nm / "middle tmpl").is_dir(), "node_modules middle template removed"
+        )
+        self.assertTrue(
+            (nm / "newest tmpl").is_dir(), "node_modules newest template removed"
+        )
+        self.assertTrue(decoy.is_dir(), "decoy sibling deleted by gc")
+        self.assertEqual((decoy / "keep.txt").read_text(), "do not delete\n")
+        self.assertTrue(link.is_symlink(), "symlink node_modules entry removed")
+
 
 if __name__ == "__main__":
     unittest.main()

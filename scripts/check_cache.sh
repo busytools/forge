@@ -648,7 +648,7 @@ shell_env() {
 }
 
 gc() {
-  local dry="${1:-}" root w meta worktree cur_root cur_shell cur t referenced sz total max_gb n nm_keep d
+  local dry="${1:-}" root w meta worktree cur_root cur_shell cur t referenced sz total max_gb n nm_keep d nm_root parent_canon
   root=$(cache_root)
   if [ ! -e "$root" ] && [ ! -L "$root" ]; then echo "[cache] nothing to reclaim ($root absent)"; return 0; fi
   if ! ensure_root >/dev/null 2>&1; then
@@ -711,15 +711,51 @@ gc() {
   done
   # node_modules templates: keep the newest two, drop the rest (rebuildable by npm ci).
   nm_keep=2
-  for n in $(ls -1dt "$root"/nm/* 2>/dev/null | tail -n +$((nm_keep + 1))); do
-    [ -d "$n" ] || continue
-    sz=$(du -sk "$n" 2>/dev/null | awk '{print $1}')
-    if [ "$dry" = "--dry-run" ]; then
-      printf '[gc] would remove unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}"
-    else
-      find "$n" -depth -delete 2>/dev/null && printf '[gc] removed unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}" || true
+  if [ -d "$root/nm" ] && [ ! -L "$root/nm" ]; then
+    nm_root=$(cd "$root/nm" 2>/dev/null && pwd -P) || nm_root=""
+    if [ -n "$nm_root" ]; then
+      while IFS= read -r -d '' n; do
+        [ -n "$n" ] || continue
+        [ -L "$n" ] && continue
+        [ -d "$n" ] || continue
+        parent_canon=$(cd "$(dirname "$n")" 2>/dev/null && pwd -P) || continue
+        case "$parent_canon/$(basename "$n")" in
+          "$nm_root"/*) ;;
+          *) continue ;;
+        esac
+        sz=$(du -sk "$n" 2>/dev/null | awk '{print $1}')
+        if [ "$dry" = "--dry-run" ]; then
+          printf '[gc] would remove unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}"
+        else
+          find "$n" -depth -delete 2>/dev/null && printf '[gc] removed unreferenced node_modules template %s (%s KB)\n' "$n" "${sz:-0}" || true
+        fi
+      done < <(python3 - "$nm_root" "$nm_keep" <<'PY'
+import os
+import stat
+import sys
+
+root = sys.argv[1]
+keep = int(sys.argv[2])
+entries = []
+try:
+    names = os.listdir(root)
+except OSError:
+    names = []
+for name in names:
+    path = os.path.join(root, name)
+    try:
+        st = os.lstat(path)
+    except OSError:
+        continue
+    if stat.S_ISDIR(st.st_mode):
+        entries.append((st.st_mtime, name))
+entries.sort(reverse=True)
+for _, name in entries[keep:]:
+    sys.stdout.write(os.path.join(root, name) + "\0")
+PY
+      )
     fi
-  done
+  fi
   max_gb="${FORGE_CHECK_CACHE_MAX_GB:-25}"
   case "$max_gb" in ''|*[!0-9]*) max_gb=25 ;; esac
   total=$(du -sk "$root" 2>/dev/null | awk '{print $1}')
