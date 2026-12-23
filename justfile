@@ -1404,8 +1404,11 @@ ci-watch run_id="":
 # version - measured on 2026-11-07, when five merged fixes were "installed" from the release commit
 # because local main was five commits stale. This fast-forwards a clean main and refuses everything
 # else; `release` already refuses a stale tree, and this is the same rule for the recipes it calls.
+# The fetch inside require-main.sh uses the user's own ssh transport, so it
+# takes the same agent-socket default the release ssh calls do: a shell with
+# SSH_AUTH_SOCK unset still reaches an agent at ~/.ssh/agent.sock.
 sync-main:
-    ./scripts/require-main.sh
+    @{{release_ssh_agent_guard}} ./scripts/require-main.sh
 
 # Build forge from this checkout into ~/.cargo/bin/forge with its shared libraries beside it (release, then zsh completions).
 install: sync-main
