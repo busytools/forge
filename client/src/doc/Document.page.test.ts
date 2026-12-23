@@ -1597,6 +1597,50 @@ describe('the reviewable document', () => {
     expect(document.querySelector('.doc-stale'), 'still not the bottom section').toBeNull();
   });
 
+  /**
+   * **An agent edit keeps the thread on its block.** The captured wording is
+   * gone, so no row matches by content and the positional fallback holds the
+   * recorded line: the thread draws at that block with the reply, not marked
+   * outdated, and the store is not aged.
+   */
+  it('re-anchors an edited markdown thread without drawing it outdated or aging the store', () => {
+    const edited = {
+      ...placedThread('d9', 2, { state: 'outdated', reason: 'gone' }, ['^ the old wording']),
+      comments: [
+        { author: 'User', text: 'from before', at: 'x', review_id: null },
+        {
+          author: { Agent: { label: 'implementer' } },
+          text: 'rewrote this block',
+          at: 'x',
+          review_id: null,
+        },
+      ],
+    };
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two, rewritten\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [edited],
+    });
+
+    const note = document.querySelector('.doc-note:not(.doc-quoted)');
+    expect(note?.textContent, 'the thread draws under the edited block').toContain('from before');
+    expect(note?.textContent, "the agent's reply reads beside it").toContain('rewrote this block');
+    expect(note?.textContent, 'no outdated tag is drawn').not.toContain('outdated');
+    expect(note?.classList.contains('doc-outdated'), 'no stale card mark').toBe(false);
+    expect(
+      blockTarget('line two, rewritten').nextElementSibling?.classList.contains('doc-note'),
+      'the thread is the next sibling of the edited block',
+    ).toBe(true);
+    expect(document.querySelector('.doc-stale'), 'nothing collects at the bottom').toBeNull();
+    const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'set_review_thread_status' in command,
+    );
+    expect(aged, 'no Outdated status command leaves').toEqual([]);
+  });
+
   /** **Only a captured line the document no longer reaches has no place**:
    *  that thread reads in the bottom section, its captured lines kept and
    *  the reason said in words. */
@@ -3987,6 +4031,27 @@ describe('the HTML and SVG document viewer', () => {
     return host.shadowRoot;
   }
 
+  function domRect(top: number, left: number, width: number, height: number): DOMRect {
+    return {
+      top,
+      left,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    };
+  }
+
+  function stubRect(element: Element, rect: DOMRect): void {
+    Object.defineProperty(element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => rect,
+    });
+  }
+
   const SAMPLE_HTML =
     '<article><h1 data-anchor="title">Pricing</h1>' +
     '<p data-anchor="pricing-model">The model bills per seat.</p></article>';
@@ -4419,10 +4484,12 @@ describe('the HTML and SVG document viewer', () => {
       'every marker is a keyboard-reachable button',
     ).toBe(true);
     expect(document.querySelector('.doc-html-badge'), 'no numbered badges exist').toBeNull();
+    expect(document.querySelector('.doc-inline-layer'), 'no inline layer exists').toBeNull();
+    expect(document.querySelector('.doc-inline-card'), 'no inline card exists').toBeNull();
     expect(
-      document.querySelector('.doc-inline-layer .doc-html-card'),
-      'narrow cards draw inline under their anchors',
-    ).not.toBeNull();
+      document.querySelector('.doc-html-card'),
+      'no card draws before the sheet opens from the bar count',
+    ).toBeNull();
 
     const control = commentsControl();
     expect(control?.textContent?.trim(), 'the bar count names every comment').toBe('3 comments');
@@ -4482,12 +4549,16 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('measures the wide layout on the content box, not the padded box', () => {
-    const callbacks: ((entries: ResizeObserverEntry[]) => void)[] = [];
+    const observers: { target: Element | null; callback: ResizeObserverCallback }[] = [];
     class StubObserver {
-      constructor(callback: (entries: ResizeObserverEntry[]) => void) {
-        callbacks.push(callback);
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback };
+        observers.push(this.record);
       }
-      observe(): void {}
+      observe(target: Element): void {
+        this.record.target = target;
+      }
       disconnect(): void {}
       unobserve(): void {}
     }
@@ -4501,16 +4572,27 @@ describe('the HTML and SVG document viewer', () => {
       const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
       mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
       expect(document.querySelector('.doc-html-track'), 'the fallback is wide').not.toBeNull();
+      const bodyObserver = observers.find((record) =>
+        record.target?.classList.contains('doc-html-body'),
+      );
+      expect(bodyObserver, 'the body observer is attached').toBeDefined();
 
-      callbacks.at(-1)?.([{ contentRect: { width: 1090 } } as ResizeObserverEntry]);
+      bodyObserver?.callback(
+        [{ contentRect: { width: 1090 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
       flushSync();
       expect(
         document.querySelector('.doc-html-track'),
         'a content box under 1100 takes the narrow layout',
       ).toBeNull();
-      expect(document.querySelector('.doc-inline-layer'), 'and draws cards inline').not.toBeNull();
+      expect(document.querySelector('.doc-inline-layer'), 'no inline layer draws').toBeNull();
+      expect(document.querySelector('.doc-html-panel'), 'the sheet stays closed').toBeNull();
 
-      callbacks.at(-1)?.([{ contentRect: { width: 1100 } } as ResizeObserverEntry]);
+      bodyObserver?.callback(
+        [{ contentRect: { width: 1100 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
       flushSync();
       expect(
         document.querySelector('.doc-html-track'),
@@ -5260,22 +5342,32 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const control = commentsControl();
-    expect(control?.textContent?.trim(), 'the bar count names both comments').toBe('2 comments');
-    control?.click();
+    const modelBlock = shadowRoot().querySelector<HTMLElement>('p[data-anchor="model"]');
+    if (modelBlock === null) throw new Error('the model block did not render');
+    modelBlock.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     flushSync();
     expect(
-      document.querySelector('.doc-html-panel')?.textContent,
-      'the panel lists both comments',
-    ).toContain('model note');
-    const modelCard = document.querySelector<HTMLElement>(
-      '.doc-html-panel .doc-html-card[data-ordinal="2"]',
-    );
-    modelCard?.click();
-    flushSync();
-    expect(modelCard?.classList.contains('is-active'), 'pressing the model card selects it').toBe(
-      true,
-    );
+      modelBlock.hasAttribute('data-forge-active'),
+      'pressing the model block opens the sheet on its composer and marks it',
+    ).toBe(true);
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'the narrow sheet opens with the composer').not.toBeNull();
+    expect(
+      panel
+        ?.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea')
+        ?.getAttribute('aria-label'),
+      'the composer is labelled for the model target',
+    ).toBe('comment on Pricing · p');
+    expect(
+      panel?.querySelectorAll('.doc-html-card'),
+      'the sheet is filtered to the model card',
+    ).toHaveLength(1);
+    expect(panel?.textContent, 'the model note is listed').toContain('model note');
+    expect(panel?.textContent, 'the support note is filtered out').not.toContain('support note');
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('data-ordinal'),
+      'the model marker is active',
+    ).toBe('2');
 
     page.emit({
       kind: 'document_read',
@@ -5302,17 +5394,32 @@ describe('the HTML and SVG document viewer', () => {
     const introTarget = shadowRoot().querySelector<HTMLElement>('p[data-anchor="intro"]');
     expect(
       modelTarget?.hasAttribute('data-forge-active'),
-      'the active target follows its anchor to the new ordinal',
+      'the mark follows its anchor to the new ordinal',
     ).toBe(true);
     expect(
       introTarget?.hasAttribute('data-forge-active'),
       'the target now holding the old ordinal is not highlighted',
     ).toBe(false);
-    const panel = document.querySelector('.doc-html-panel');
-    const active = panel?.querySelectorAll('.doc-html-card.is-active') ?? [];
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('data-ordinal'),
+      'the active marker moved to the new model ordinal',
+    ).toBe('3');
+    const sheet = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(sheet, 'the sheet stays open').not.toBeNull();
+    expect(
+      sheet
+        ?.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea')
+        ?.getAttribute('aria-label'),
+      'the composer re-resolved to the new model target',
+    ).toBe('comment on Pricing · p');
+    expect(
+      sheet?.querySelectorAll('.doc-html-card'),
+      'the sheet stays filtered to the model card',
+    ).toHaveLength(1);
+    const active = sheet?.querySelectorAll('.doc-html-card.is-active') ?? [];
     expect(active, 'the selected card follows its target').toHaveLength(1);
     expect(active[0]?.textContent, 'and is the model card').toContain('model note');
-    expect(panel?.textContent, 'the list keeps both comments').toContain('support note');
+    expect(sheet?.textContent, 'the support note stays filtered out').not.toContain('support note');
   });
 
   it('ages a stale HTML placement even though the server resolution is null', () => {
@@ -5549,9 +5656,13 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelectorAll('.doc-html-add'),
       'the closed details target earns no + door',
     ).toHaveLength(1);
+    expect(document.querySelector('.doc-inline-layer, .doc-inline-card')).toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet is closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
     expect(
-      document.querySelector('.doc-inline-layer .doc-html-card.doc-html-card-hidden'),
-      'its card draws in the hidden state',
+      document.querySelector('.doc-html-panel .doc-html-card.doc-html-card-hidden'),
+      'its card draws in the hidden state in the opened sheet',
     ).not.toBeNull();
     const details = shadowRoot().querySelector('details');
     if (details === null) throw new Error('the details did not render');
@@ -5748,6 +5859,40 @@ describe('the HTML and SVG document viewer', () => {
     expect(found.map((violation) => violation.id)).toEqual([]);
   });
 
+  it('draws the floating composer and narrow sheet with no axe violations', async () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-overlay > .doc-html-compose')).not.toBeNull();
+    const wideFound = await violationsOf(shadowAwareHtml(document));
+    expect(
+      wideFound.map((violation) => violation.id),
+      'the floating composer is axe clean',
+    ).toEqual([]);
+
+    if (app !== null) await unmount(app);
+    app = null;
+    document.body.innerHTML = '';
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the sheet composer is open',
+    ).not.toBeNull();
+    const narrowFound = await violationsOf(shadowAwareHtml(document));
+    expect(
+      narrowFound.map((violation) => violation.id),
+      'the narrow sheet composer is axe clean',
+    ).toEqual([]);
+  });
+
   it('reports an unnamed control inside a shadow root through the shadow-aware audit', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -5781,20 +5926,263 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('marks a target active on hover and focus inside the shadow root', () => {
-    mountHtml(SAMPLE_HTML);
-    const para = shadowRoot().querySelector('p');
-    expect(para).not.toBeNull();
+  it('marks a block only from real pointer movement and focus, and clears on scroll and pointerleave', () => {
+    const para = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', para, { line: 2 })], wide: true });
+    const root = shadowRoot();
+    const h1 = root.querySelector('h1');
+    const p = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+    if (h1 === null || p === null || card === null || canvas === null) {
+      throw new Error('the targets, card or canvas did not render');
+    }
+    const move = (element: Element, x: number, y: number, pointerType = 'mouse'): void => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: x,
+          clientY: y,
+          pointerType,
+        }),
+      );
+      flushSync();
+    };
+    const active = (): string[] =>
+      [...root.querySelectorAll('[data-forge-active]')].map((element) => element.localName);
 
-    para?.dispatchEvent(new Event('pointerover', { bubbles: true, composed: true }));
+    move(p, 10, 20);
+    expect(active(), 'changed coordinates mark the target under the pointer').toEqual(['p']);
+
+    move(h1, 10, 20);
+    expect(active(), 'unchanged coordinates do not move the mark').toEqual(['p']);
+
+    move(h1, 11, 20);
+    expect(active(), 'changed coordinates mark the new target').toEqual(['h1']);
+
+    move(p, 12, 20, 'touch');
+    expect(active(), 'touch never creates a hover mark').toEqual(['h1']);
+
+    move(card, 13, 20);
+    expect(active(), 'a card hover marks its block').toEqual(['p']);
+    expect(card.classList.contains('is-active'), 'and the card').toBe(true);
+
+    canvas.dispatchEvent(new Event('scroll'));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'hover marks the target').toBe(true);
-    para?.dispatchEvent(new Event('pointerout', { bubbles: true, composed: true }));
+    expect(active(), 'a canvas scroll clears block and card hover').toEqual([]);
+    move(p, 13, 20);
+    expect(
+      active(),
+      'the synthetic move at the last coordinates stays ignored after scroll',
+    ).toEqual([]);
+
+    move(p, 14, 20);
+    expect(active(), 'a changed coordinate marks the block').toEqual(['p']);
+    document.documentElement.dispatchEvent(new Event('pointerleave'));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'leaving clears it').toBe(false);
-    para?.dispatchEvent(new Event('focusin', { bubbles: true, composed: true }));
+    expect(active(), 'pointerleave clears the hover').toEqual([]);
+    move(p, 14, 20);
+    expect(active(), 'a re-entry at the same point marks again').toEqual(['p']);
+
+    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    if (marker === null) throw new Error('no marker for the heading');
+    marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
+    expect(active(), 'marker focusin marks its target').toEqual(['h1']);
+    marker.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    flushSync();
+    expect(active(), 'marker focusout clears it').toEqual([]);
+  });
+
+  it('marks exactly one target with card hover over block hover over selected', () => {
+    const title = anchorFor('title', 'Pricing', 'Document · h1');
+    mountHtml(
+      '<h1 data-anchor="title">Pricing</h1>' +
+        '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      { threads: [htmlThread('t1', title, { line: 1 })], wide: true },
+    );
+    const root = shadowRoot();
+    const h1 = root.querySelector('h1');
+    const model = root.querySelector('p[data-anchor="pricing-model"]');
+    const support = root.querySelector('p[data-anchor="support"]');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    if (h1 === null || model === null || support === null || card === null) {
+      throw new Error('the targets or card did not render');
+    }
+    const activeTargets = (): Element[] => [...root.querySelectorAll('[data-forge-active]')];
+    const activeMarkers = (): Element[] => [
+      ...document.querySelectorAll('.doc-html-add.is-active'),
+    ];
+    const move = (element: Element, x: number, y: number): void => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: x,
+          clientY: y,
+          pointerType: 'mouse',
+        }),
+      );
+      flushSync();
+    };
+
+    support.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(activeTargets(), 'selected marks its target').toEqual([support]);
+    expect(activeMarkers(), 'and one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
+
+    move(model, 10, 20);
+    expect(activeTargets(), 'block hover beats selected').toEqual([model]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('2');
+
+    const scrolled = vi.fn();
+    Object.defineProperty(h1, 'scrollIntoView', { configurable: true, value: scrolled });
+    move(card, 20, 30);
+    expect(activeTargets(), 'card hover beats block hover').toEqual([h1]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('1');
+    expect(card.classList.contains('is-active'), 'the hovered card is active').toBe(true);
+    expect(scrolled, 'hovering a card never scrolls its target').not.toHaveBeenCalled();
+
+    move(document.body, 30, 40);
+    expect(activeTargets(), 'leaving falls back to the selected target').toEqual([support]);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
+  });
+
+  it('bands the marked HTML target inline with important styles and clears them on unmark', () => {
+    mountHtml(
+      '<article>' +
+        '<p data-anchor="p">The model bills per seat.</p>' +
+        '<div class="d-tldr" data-anchor="tldr">Summary.</div>' +
+        '<table><tbody><tr><td data-anchor="cell">Pro</td></tr></tbody></table>' +
+        '</article>',
+      { wide: true },
+    );
+    const root = shadowRoot();
+    const para = root.querySelector<HTMLElement>('p[data-anchor="p"]');
+    const tldr = root.querySelector<HTMLElement>('.d-tldr');
+    const cell = root.querySelector<HTMLElement>('td[data-anchor="cell"]');
+    if (para === null || tldr === null || cell === null) throw new Error('targets did not render');
+    const band = (element: HTMLElement): [string, string, string, string] => [
+      element.style.getPropertyValue('background-color'),
+      element.style.getPropertyPriority('background-color'),
+      element.style.getPropertyValue('box-shadow'),
+      element.style.getPropertyPriority('box-shadow'),
+    ];
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    expect(para.hasAttribute('data-forge-active'), 'the target carries the mark').toBe(true);
+    expect(band(para), 'a plain block takes the s2 tint as an important band').toEqual([
+      'var(--doc-s2)',
+      'important',
+      '0 0 0 4px var(--doc-s2)',
+      'important',
+    ]);
+    expect(root.querySelectorAll('[data-forge-active]'), 'one target marked').toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="3"]')?.click();
+    flushSync();
+    expect(para.hasAttribute('data-forge-active'), 'the old target loses the mark').toBe(false);
+    expect(band(para), 'and its inline band').toEqual(['', '', '', '']);
+    expect(band(cell), 'a cell takes the tint without the outer shadow').toEqual([
+      'var(--doc-s2)',
+      'important',
+      '',
+      '',
+    ]);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(band(tldr), 'a d-* surface takes the s3 tint').toEqual([
+      'var(--doc-s3)',
+      'important',
+      '0 0 0 4px var(--doc-s3)',
+      'important',
+    ]);
+    expect(band(cell), 'the previous target loses its band').toEqual(['', '', '', '']);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(band(tldr), 'unmarking removes the inline band').toEqual(['', '', '', '']);
+    expect(root.querySelectorAll('[data-forge-active]'), 'no target stays marked').toHaveLength(0);
+  });
+
+  it('draws the SVG band as the first child of the root svg and removes it when the mark clears', async () => {
+    const cases: {
+      name: string;
+      rootCtm: { a: number; b: number; c: number; d: number; e: number; f: number };
+      targetCtm: { a: number; b: number; c: number; d: number; e: number; f: number };
+      box: { x: number; y: number; width: number; height: number };
+      rect: [number, number, number, number];
+    }[] = [
+      {
+        name: 'a viewBox-scaled root',
+        rootCtm: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 },
+        targetCtm: { a: 2, b: 0, c: 0, d: 2, e: 10, f: 40 },
+        box: { x: 0, y: 0, width: 30, height: 12 },
+        rect: [-3, 12, 46, 28],
+      },
+      {
+        name: 'an identity root',
+        rootCtm: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+        targetCtm: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+        box: { x: 5, y: 10, width: 20, height: 10 },
+        rect: [-3, 2, 36, 26],
+      },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      const anchor = anchorFor('n', 'Flow', 'Document · text');
+      mountHtml(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+          '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
+        {
+          kind: 'svg',
+          path: SVG_PATH,
+          threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
+          wide: true,
+        },
+      );
+      const root = shadowRoot();
+      const svg = root.querySelector('svg');
+      const text = root.querySelector('text');
+      if (svg === null || text === null) throw new Error(`${c.name}: the SVG did not render`);
+      Object.defineProperty(svg, 'getCTM', { configurable: true, value: () => c.rootCtm });
+      Object.defineProperty(text, 'getCTM', { configurable: true, value: () => c.targetCtm });
+      Object.defineProperty(text, 'getBBox', { configurable: true, value: () => c.box });
+
+      document.querySelector<HTMLButtonElement>('.doc-html-add')?.click();
+      flushSync();
+      const band = svg.firstElementChild;
+      expect(band?.localName, `${c.name}: a rect is inserted as the first child`).toBe('rect');
+      expect(band?.hasAttribute('data-forge-band'), `${c.name}: the band is marked`).toBe(true);
+      expect(
+        [
+          Number(band?.getAttribute('x')),
+          Number(band?.getAttribute('y')),
+          Number(band?.getAttribute('width')),
+          Number(band?.getAttribute('height')),
+        ],
+        `${c.name}: the band geometry`,
+      ).toEqual(c.rect);
+      expect(band?.getAttribute('rx'), `${c.name}: rounded corners`).toBe('10');
+
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+      flushSync();
+      expect(
+        root.querySelector('[data-forge-band]'),
+        `${c.name}: clearing the mark removes the band`,
+      ).toBeNull();
+    }
   });
 
   it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
@@ -5949,7 +6337,7 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('draws a narrow card inline and opens the panel from the bar count for its draft editor', () => {
+  it('opens the narrow sheet from the bar count and edits a draft from it', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     addDraft(docScope(HTML_PATH), {
       id: 'draft-narrow',
@@ -5960,10 +6348,12 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
+    expect(document.querySelector('.doc-inline-layer'), 'no inline layer exists').toBeNull();
+    expect(document.querySelector('.doc-inline-card'), 'no inline card exists').toBeNull();
     expect(
-      document.querySelectorAll('.doc-inline-layer .doc-inline-card .doc-html-card'),
-      'narrow cards draw inline under their anchors',
-    ).toHaveLength(1);
+      document.querySelector('.doc-html-card'),
+      'no card draws before the sheet opens',
+    ).toBeNull();
     expect(document.querySelector('.doc-html-panel'), 'the panel is closed').toBeNull();
     const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
@@ -5971,7 +6361,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       document.querySelectorAll('.doc-html-panel .doc-html-card'),
-      'the panel lists the card once',
+      'the sheet lists the card once',
     ).toHaveLength(1);
     const edit = [
       ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
@@ -5982,6 +6372,167 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelectorAll('.doc-editbox'), 'one editor instance exists').toHaveLength(1);
     const box = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
     expect(document.activeElement, 'the editor takes focus').toBe(box);
+  });
+
+  it('opens the narrow composer at the top of the bottom sheet without reflowing the document', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const p = root.querySelector<HTMLElement>('p');
+    if (body === null || p === null) throw new Error('no body or target');
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 640 });
+    const beforeHeight = body.offsetHeight;
+    const before = p.getBoundingClientRect();
+    const beforeRect = [before.top, before.left, before.width, before.height];
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'the sheet opens from the block press').not.toBeNull();
+    const compose = panel?.querySelector<HTMLElement>('.doc-html-compose') ?? null;
+    expect(compose, 'the composer draws at the top of the sheet').not.toBeNull();
+    expect(
+      compose?.previousElementSibling,
+      'the composer follows the close control, above the cards',
+    ).toBe(panel?.querySelector('.doc-html-panel-close'));
+    const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
+    expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
+    expect(document.activeElement, 'the sheet composer takes the caret').toBe(box);
+    expect(root.querySelector('.doc-forge-pad'), 'no shadow-root spacer exists').toBeNull();
+    expect(
+      document.querySelector('.doc-inline-layer, .doc-inline-card'),
+      'no inline cards exist',
+    ).toBeNull();
+    expect(body.offsetHeight, 'the host height is unchanged').toBe(beforeHeight);
+    const after = p.getBoundingClientRect();
+    expect([after.top, after.left, after.width, after.height], 'the target does not move').toEqual(
+      beforeRect,
+    );
+    expect(p.hasAttribute('data-forge-active'), 'the target is marked').toBe(true);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the close control closes the sheet',
+    ).toBeNull();
+  });
+
+  it('focuses the narrow composer on a press and keeps the sheet focus from the bar count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const p = root.querySelector<HTMLElement>('p');
+    if (p === null) throw new Error('the paragraph did not render');
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const first = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .doc-html-compose textarea',
+    );
+    expect(first?.getAttribute('aria-label'), 'the composer is labelled for the block').toBe(
+      'comment on Pricing · p',
+    );
+    expect(document.activeElement, 'a block press lands the caret in the composer').toBe(first);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    const second = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .doc-html-compose textarea',
+    );
+    expect(second?.getAttribute('aria-label'), 'the composer switches to the new target').toBe(
+      'comment on Document · h1',
+    );
+    expect(document.activeElement, 'the new composer takes the caret').toBe(second);
+    expect(document.querySelectorAll('.doc-html-panel'), 'one sheet stays open').toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    const control = commentsControl();
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the bar count opens the list only',
+    ).toBeNull();
+    expect(document.activeElement, 'the bar-count open focuses the sheet').toBe(
+      document.querySelector('.doc-html-panel'),
+    );
+  });
+
+  it('presses a sheet card to close the sheet and reveal its target', () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    mountHtml(
+      '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      {
+        threads: [
+          htmlThread('t1', model, { line: 1, text: 'model note' }),
+          htmlThread('t2', support, { line: 2, text: 'support note' }),
+        ],
+      },
+    );
+    const root = shadowRoot();
+    const target = [...root.querySelectorAll('p')].find(
+      (el) => el.textContent === 'The model bills per seat.',
+    );
+    if (target === undefined) throw new Error('the target did not render');
+    const scrolled = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrolled });
+
+    const openCard = (text: string): HTMLElement => {
+      if (document.querySelector('.doc-html-panel') === null) {
+        commentsControl()?.click();
+        flushSync();
+      }
+      const card = [
+        ...document.querySelectorAll<HTMLElement>('.doc-html-panel .doc-html-card'),
+      ].find((candidate) => candidate.textContent?.includes(text));
+      if (card === undefined) throw new Error(`no sheet card for ${text}`);
+      return card;
+    };
+
+    openCard('model note').click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the card press closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'and marks its target').toBe(true);
+    expect(scrolled, 'the target scrolls into view').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const enterCard = openCard('model note');
+    enterCard.focus();
+    enterCard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Enter closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'Enter marks the target').toBe(true);
+    expect(scrolled, 'Enter scrolls the target').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const spaceCard = openCard('model note');
+    spaceCard.focus();
+    spaceCard.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Space closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'Space marks the target').toBe(true);
+    expect(scrolled, 'Space scrolls the target').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const hoverCard = openCard('model note');
+    hoverCard.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 5,
+        clientY: 6,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'hover keeps the sheet open').not.toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'hover marks its block').toBe(true);
+    expect(scrolled, 'hover never scrolls').not.toHaveBeenCalled();
   });
 
   it('moves focus into the narrow panel, contains Tab, and returns focus on close', () => {
@@ -6619,9 +7170,20 @@ describe('the HTML and SVG document viewer', () => {
   }
 
   it('raises the selection pill above a selection and opens the composer at that target', () => {
-    const page = mountHtml(SAMPLE_HTML);
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
     const host = document.querySelector<HTMLElement>('.doc-html-host');
-    if (host === null) throw new Error('no host');
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const para = shadowRoot().querySelector<HTMLElement>('p');
+    if (host === null || body === null || main === null || para === null) {
+      throw new Error('no host, body, main or target');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(para, domRect(300, 38, 200, 20));
     selectShadowText('p', 4, 12);
     host.dispatchEvent(new Event('pointerup'));
     flushSync();
@@ -6633,12 +7195,18 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     expect(document.querySelector('.doc-html-pill'), 'the pill clears on open').toBeNull();
-    const compose = document.querySelector<HTMLElement>('.doc-html-main > .doc-html-compose');
-    expect(compose, 'the composer renders inside the main column').not.toBeNull();
+    const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+    expect(compose, 'the composer renders in the body overlay').not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-main .doc-html-compose'),
+      'the composer is not inside the main column',
+    ).toBeNull();
     const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
     expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
     expect(document.activeElement, 'focus enters the anchor composer').toBe(box);
-    expect(compose?.getAttribute('style'), 'the composer carries its anchor top').toContain('top:');
+    expect(compose?.style.top, 'the composer carries its body top').toBe('328px');
+    expect(compose?.style.left, 'the composer carries its left inset').toBe('38px');
+    expect(compose?.style.right, 'the composer carries its right inset').toBe('38px');
 
     if (box !== null) {
       box.value = 'a note on the selection';
@@ -6801,65 +7369,108 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('disables the comment doors motion under reduced motion', () => {
+  it('draws the comment doors instant and covers the transitioning + under reduced motion', () => {
     const sheet = readFileSync('src/assets/web.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const blocks = [
       ...sheet.matchAll(
         /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,
       ),
     ].map((match) => match[1] ?? '');
-    const block = blocks.find(
-      (text) => text.includes('.doc-add') && text.includes('.doc-html-add'),
-    );
-    expect(block, 'a reduced-motion block covers both comment doors').toBeDefined();
+    const block = blocks.find((text) => text.includes('.doc-add'));
+    expect(block, 'a reduced-motion block covers the block +').toBeDefined();
     const rules = [...(block ?? '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
       selector: match[1] ?? '',
       body: match[2] ?? '',
     }));
-    for (const selector of ['.doc-add', '.doc-html-add']) {
-      const rule = rules.find((candidate) =>
-        candidate.selector.split(',').some((part) => part.trim().endsWith(selector)),
-      );
-      expect(rule, `reduced motion covers ${selector}`).toBeDefined();
-      expect(rule?.body ?? '', `${selector} turns its transition off`).toMatch(
-        /transition:\s*none/,
-      );
+    for (const rule of rules) {
+      for (const part of rule.selector.split(',').map((selector) => selector.trim())) {
+        expect(rule.body, `${part} turns its transition off`).toMatch(/transition:\s*none/);
+        const declared = new RegExp(
+          `${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{[^}]*transition:`,
+        ).test(sheet);
+        expect(declared, `${part} still declares a transition in the sheet`).toBe(true);
+      }
     }
+    const markerRules = [...sheet.matchAll(/([^{}]*\.doc-html-add[^{}]*)\{([^{}]*)\}/g)].map(
+      (match) => ({ selector: match[1] ?? '', body: match[2] ?? '' }),
+    );
+    const exact = markerRules.find((rule) => rule.selector.trim().endsWith('.doc-html-add'));
+    expect(exact, 'the HTML marker rule exists').toBeDefined();
+    expect(exact?.body, 'the HTML marker has no fade transition').not.toMatch(/transition:/);
+    expect(block ?? '', 'the HTML marker is not listed under reduced motion').not.toContain(
+      '.doc-html-add',
+    );
   });
 
-  it('focuses the anchor composer, pads its block host, and returns focus to the marker on cancel', () => {
-    mountHtml(SAMPLE_HTML);
+  it('opens the anchor composer as a floating overlay without a spacer or a shifted block host', () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const root = shadowRoot();
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = root.querySelector<HTMLElement>('p');
     const door = document.querySelector<HTMLButtonElement>(
       '.doc-html-add[aria-label="comment on Pricing · p"]',
     );
-    if (door === null) throw new Error('no margin marker');
+    if (body === null || main === null || target === null || door === null) {
+      throw new Error('no body, main, target or marker');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(target, domRect(300, 38, 200, 20));
+
     door.click();
     flushSync();
 
-    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(box, 'the composer floats in the body overlay').not.toBeNull();
     expect(document.activeElement, 'focus enters the composer').toBe(box);
-    const pad = shadowRoot().querySelector('.doc-forge-pad');
-    expect(pad, 'a spacer reserves the composer height').not.toBeNull();
-    expect(pad?.previousElementSibling?.localName, 'the spacer follows its block host').toBe('p');
-    expect(pad?.getAttribute('style')).toContain('height:');
+    expect(root.querySelector('.doc-forge-pad'), 'no shadow-root spacer is inserted').toBeNull();
+    expect(target.nextElementSibling, 'the block host keeps its neighbours').toBeNull();
+    expect(body.offsetHeight, 'the host height is unchanged').toBe(900);
+    expect(
+      document.querySelector('.doc-inline-layer, .doc-inline-card'),
+      'no inline card layer exists',
+    ).toBeNull();
+    const compose = box?.closest<HTMLElement>('.doc-html-compose') ?? null;
+    expect(compose?.style.top, 'the composer floats below its target').toBe('328px');
+    expect(compose?.style.left, 'at the main content box left inset').toBe('38px');
+    expect(compose?.style.right, 'at the main content box right inset').toBe('38px');
 
     document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
     flushSync();
     expect(document.querySelector('.doc-html-compose'), 'cancel closes the composer').toBeNull();
-    expect(shadowRoot().querySelector('.doc-forge-pad'), 'the spacer goes with it').toBeNull();
+    expect(root.querySelector('.doc-forge-pad'), 'still no spacer').toBeNull();
+    expect(target.nextElementSibling, 'the block host is still untouched').toBeNull();
     expect(document.activeElement, 'cancel returns focus to the trigger').toBe(door);
   });
 
-  it('highlights the card whose anchor opens the composer', () => {
+  it('marks the selected target and its card when the anchor composer opens', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
     const p = shadowRoot().querySelector('p');
     p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     flushSync();
+    expect(shadowRoot().querySelectorAll('[data-forge-active]'), 'one target marked').toHaveLength(
+      1,
+    );
+    expect(p?.hasAttribute('data-forge-active'), 'the selected target carries the mark').toBe(true);
+    expect(
+      document.querySelectorAll('.doc-html-card.is-active'),
+      'its card is the only active card',
+    ).toHaveLength(1);
     expect(
       document.querySelector('.doc-html-card')?.classList.contains('is-active'),
       'opening on the anchor highlights its card',
     ).toBe(true);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'and its marker is the only active one',
+    ).toHaveLength(1);
   });
 
   it('positions wide track cards by their anchors with collision clamping', async () => {
@@ -6915,50 +7526,79 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
-  it('reserves narrow inline card height with a shadow-root spacer', async () => {
-    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
-    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', model, { line: 2 })] });
-    const cards = [...document.querySelectorAll<HTMLElement>('.doc-inline-card')];
-    expect(cards, 'the card draws inline').toHaveLength(1);
-    Object.defineProperty(cards[0] as HTMLElement, 'offsetHeight', {
-      configurable: true,
-      value: 70,
-    });
+  it('floats the composer in body coordinates under its target and clamps it inside the body', async () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = shadowRoot().querySelector<HTMLElement>('p');
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (body === null || main === null || target === null || door === null) {
+      throw new Error('no body, main, target or marker');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(target, domRect(300, 38, 200, 20));
 
+    door.click();
+    flushSync();
+
+    const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+    expect(compose, 'the composer floats in the body overlay').not.toBeNull();
+    expect(
+      compose?.style.top,
+      'the composer sits 8px below its target bottom from the body top',
+    ).toBe('328px');
+    expect(compose?.style.left, 'the left edge is the main content box left').toBe('38px');
+    expect(compose?.style.right, 'the right inset is the main content box right').toBe('38px');
+
+    Object.defineProperty(compose as HTMLElement, 'offsetHeight', {
+      configurable: true,
+      value: 100,
+    });
+    stubRect(target, domRect(1400, 38, 200, 20));
     window.dispatchEvent(new Event('resize'));
     await vi.waitFor(() => {
-      expect(shadowRoot().querySelector('.doc-forge-pad')?.getAttribute('style')).toContain(
-        'height: 82px',
-      );
+      expect(compose?.style.top, 'a target past the body clamps to the body bottom').toBe('792px');
+    });
+
+    stubRect(target, domRect(-220, 38, 200, 20));
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(compose?.style.top, 'a target above the body clamps to its top').toBe('0px');
     });
   });
 
-  it('opens the anchor composer without scrolling the canvas to the top', () => {
-    mountHtml(SAMPLE_HTML);
-    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+  it('switches an open composer to another target without scrolling against a stale top', () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
     const main = document.querySelector<HTMLElement>('.doc-html-main');
-    const target = shadowRoot().querySelector('p');
-    if (canvas === null || main === null || target === null) throw new Error('no canvas');
-    const box = (top: number, height: number): DOMRect => ({
-      top,
-      left: 0,
-      width: 100,
-      height,
-      right: 100,
-      bottom: top + height,
-      x: 0,
-      y: top,
-      toJSON: () => ({}),
-    });
-    Object.defineProperty(main, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => box(100, 800),
-    });
-    Object.defineProperty(target, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => box(300, 20),
-    });
-    canvas.scrollTop = 420;
+    const root = shadowRoot();
+    const h1 = root.querySelector<HTMLElement>('h1');
+    const p = root.querySelector<HTMLElement>('p');
+    const first = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    const second = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (
+      body === null ||
+      main === null ||
+      h1 === null ||
+      p === null ||
+      first === null ||
+      second === null
+    ) {
+      throw new Error('no body, main, targets or markers');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(h1, domRect(100, 38, 300, 20));
+    stubRect(p, domRect(400, 38, 300, 20));
 
     const scrolled: { element: Element; options: unknown; top: string }[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
@@ -6975,34 +7615,40 @@ describe('the HTML and SVG document viewer', () => {
     const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'focus');
     const realFocus = descriptor?.value as
       ((this: HTMLElement, options?: FocusOptions) => void) | undefined;
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
     const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
       this: HTMLElement,
       options?: FocusOptions,
     ) {
-      // Model the browser's scroll-to-focus: a focus without preventScroll
-      // brings the element into view, which for the unmounted top 0 is the
-      // top of the canvas.
-      if (options?.preventScroll !== true) canvas.scrollTop = 0;
+      if (options?.preventScroll !== true && canvas !== null) canvas.scrollTop = 0;
       realFocus?.call(this, options);
     });
     try {
-      document
-        .querySelector<HTMLButtonElement>('.doc-html-add[aria-label="comment on Pricing · p"]')
-        ?.click();
+      first.click();
       flushSync();
-      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
-      expect(compose, 'the composer opens').not.toBeNull();
-      expect(compose?.style.top, 'the composer carries its anchor top').toBe('228px');
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+      expect(compose, 'the composer opens in the body overlay').not.toBeNull();
+      expect(compose?.style.top, 'placed from the first target').toBe('128px');
+      expect(scrolled, 'one nearest reveal scroll runs on the placed composer').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '128px' },
+      ]);
       expect(focus, 'focus is applied without a scroll').toHaveBeenCalledWith({
         preventScroll: true,
       });
-      expect(document.activeElement, 'the composer takes focus').toBe(
-        compose?.querySelector('textarea'),
+      expect(h1.hasAttribute('data-forge-active'), 'the first target is marked').toBe(true);
+
+      scrolled.length = 0;
+      second.click();
+      flushSync();
+      expect(compose?.style.top, 'switching positions from the new target, not a stale top').toBe(
+        '428px',
       );
-      expect(canvas.scrollTop, 'the canvas stays where the reader left it').toBe(420);
-      expect(scrolled, 'the placed composer is revealed where it sits').toEqual([
-        { element: compose, options: { block: 'nearest' }, top: '228px' },
+      expect(scrolled, 'the switch reveals the composer once at its new top').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '428px' },
       ]);
+      expect(p.hasAttribute('data-forge-active'), 'the new target is marked').toBe(true);
+      expect(h1.hasAttribute('data-forge-active'), 'the old target is cleared').toBe(false);
+      expect(document.querySelectorAll('.doc-html-add.is-active')).toHaveLength(1);
     } finally {
       if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
       else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
@@ -7036,7 +7682,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(space.defaultPrevented, 'a held Space too').toBe(true);
   });
 
-  it('re-measures the composer spacer when the composer grows', async () => {
+  it('re-clamps the floating composer when it grows', async () => {
     const observers: {
       target: Element | null;
       callback: ResizeObserverCallback;
@@ -7058,18 +7704,32 @@ describe('the HTML and SVG document viewer', () => {
     }
     vi.stubGlobal('ResizeObserver', StubObserver);
     try {
-      mountHtml(SAMPLE_HTML);
-      const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+      mountHtml(SAMPLE_HTML, { wide: true });
+      const body = document.querySelector<HTMLElement>('.doc-html-body');
+      const main = document.querySelector<HTMLElement>('.doc-html-main');
+      const target = shadowRoot().querySelector<HTMLElement>('p');
+      if (body === null || main === null || target === null) {
+        throw new Error('no body, main or target');
+      }
+      stubRect(body, domRect(0, 0, 704, 900));
+      Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+      stubRect(main, domRect(0, 0, 704, 900));
+      main.style.paddingLeft = '38px';
+      main.style.paddingRight = '38px';
+      stubRect(target, domRect(1380, 38, 200, 20));
+      const door = document.querySelector<HTMLButtonElement>(
+        '.doc-html-add[aria-label="comment on Pricing · p"]',
+      );
       if (door === null) throw new Error('no margin marker');
       door.click();
       flushSync();
 
-      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
       if (compose === null) throw new Error('no composer');
+      expect(compose.style.top, 'the composer starts clamped to the body bottom').toBe('892px');
       const watched = observers.find((record) => record.target === compose);
       expect(watched, 'the open composer is observed').toBeDefined();
-      const pad = shadowRoot().querySelector<HTMLElement>('.doc-forge-pad');
-      expect(pad, 'the composer has a spacer').not.toBeNull();
+      expect(shadowRoot().querySelector('.doc-forge-pad'), 'no spacer exists').toBeNull();
 
       Object.defineProperty(compose, 'offsetHeight', { configurable: true, value: 180 });
       watched?.callback(
@@ -7077,14 +7737,138 @@ describe('the HTML and SVG document viewer', () => {
         {} as ResizeObserver,
       );
       await vi.waitFor(() => {
-        expect(pad?.getAttribute('style'), 'the spacer follows the grown composer').toContain(
-          'height: 192px',
-        );
+        expect(compose.style.top, 'the grown composer re-clamps inside the body').toBe('712px');
       });
 
       document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
       flushSync();
       expect(watched?.disconnected, 'closing the composer stops observing it').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes an open composer when the layout flips between wide and narrow', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const cases: { name: string; fromWide: boolean; width: number }[] = [
+      { name: 'wide to narrow', fromWide: true, width: 1024 },
+      { name: 'narrow to wide', fromWide: false, width: 1600 },
+    ];
+    try {
+      for (const c of cases) {
+        if (app !== null) {
+          await unmount(app);
+        }
+        app = null;
+        document.body.innerHTML = '';
+        history.replaceState(null, '', location.href);
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.fromWide ? 1600 : 1024,
+        });
+        const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+        mountHtml(SAMPLE_HTML, {
+          threads: [htmlThread('t1', anchor, { line: 2 })],
+          wide: c.fromWide,
+        });
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (door === null) throw new Error(`${c.name}: no marker`);
+        door.click();
+        flushSync();
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer open`,
+        ).not.toBeNull();
+
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.width,
+        });
+        window.dispatchEvent(new Event('resize'));
+        flushSync();
+
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer closed`,
+        ).toBeNull();
+        expect(
+          document.querySelector('.doc-html-panel'),
+          `${c.name}: no sheet stays open`,
+        ).toBeNull();
+        if (c.width >= 1100) {
+          expect(
+            document.querySelector('.doc-html-track'),
+            `${c.name}: the wide track draws`,
+          ).not.toBeNull();
+        }
+      }
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  it('re-measures rail cards when the host content shifts in place', async () => {
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    try {
+      const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+      mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+      const host = document.querySelector<HTMLElement>('.doc-html-host');
+      const track = document.querySelector<HTMLElement>('.doc-html-track');
+      const target = shadowRoot().querySelector<HTMLElement>('p');
+      const card = document.querySelector<HTMLElement>('.doc-track-card');
+      if (host === null || track === null || target === null || card === null) {
+        throw new Error('no host, track, target or card');
+      }
+      stubRect(track, domRect(0, 0, 340, 500));
+      const shift = (top: number): void => {
+        stubRect(target, domRect(top, 0, 100, 20));
+      };
+      const hostObserver = (): ResizeObserverCallback => {
+        const record = observers
+          .filter((entry) => entry.target === host && !entry.disconnected)
+          .at(-1);
+        if (record === undefined) throw new Error('no host observer');
+        return record.callback;
+      };
+
+      shift(40);
+      hostObserver()([], {} as ResizeObserver);
+      await vi.waitFor(() => {
+        expect(card.style.top, 'the host observer re-measures the rail card').toBe('40px');
+      });
+
+      shift(140);
+      hostObserver()([], {} as ResizeObserver);
+      await vi.waitFor(() => {
+        expect(card.style.top, 'a further in-place shift re-measures again').toBe('140px');
+      });
+
+      shift(220);
+      shadowRoot().dispatchEvent(new Event('load'));
+      await vi.waitFor(() => {
+        expect(card.style.top, 'a shadow-root load re-measures the rail card').toBe('220px');
+      });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -7164,7 +7948,7 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
+  it('orders Escape through the composer popover, the composer and then the narrow sheet', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const page = mountHtml(SAMPLE_HTML, {
@@ -7179,6 +7963,10 @@ describe('the HTML and SVG document viewer', () => {
     if (door === null) throw new Error('the + door did not draw');
     door.click();
     flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the sheet opened',
+    ).not.toBeNull();
     const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
     if (mic === null) throw new Error('the HTML composer drew no mic');
     mic.dispatchEvent(
@@ -7189,10 +7977,11 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose .pop'),
       'precondition: dictation settings open',
     ).not.toBeNull();
-    const control = commentsControl();
-    control?.click();
-    flushSync();
-    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+    const target = shadowRoot().querySelector('p');
+    expect(
+      target?.hasAttribute('data-forge-active'),
+      'precondition: the composer marks its target',
+    ).toBe(true);
 
     const first = new KeyboardEvent('keydown', {
       key: 'Escape',
@@ -7201,26 +7990,125 @@ describe('the HTML and SVG document viewer', () => {
     });
     window.dispatchEvent(first);
     flushSync();
-    expect(first.defaultPrevented, 'the open panel consumes the first Escape').toBe(true);
-    expect(document.querySelector('.doc-html-panel'), 'the narrow panel closed').toBeNull();
-    expect(JSON.stringify(page.sent), 'the take was not cancelled').not.toContain('dictate_stop');
+    expect(first.defaultPrevented, 'the settings popover consumes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-compose .pop'), 'the popover closed').toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'the composer stays open').not.toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet stays open').not.toBeNull();
+    expect(JSON.stringify(page.sent), 'the take on the seat was not stopped').not.toContain(
+      'dictate_stop',
+    );
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'the composer consumes the next Escape').toBe(true);
+    expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
     expect(
-      document.querySelector('.doc-html-compose .pop'),
-      'the dictation settings stay open',
+      document.querySelector('.doc-html-panel'),
+      'the sheet stays open on its list',
     ).not.toBeNull();
+    expect(target?.hasAttribute('data-forge-active'), 'the composer mark cleared').toBe(false);
+    expect(JSON.stringify(page.sent), 'the take was still not stopped').not.toContain(
+      'dictate_stop',
+    );
 
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }),
     );
     flushSync();
-    expect(JSON.stringify(page.sent), 'the held repeat sent no stop for the take').not.toContain(
-      'dictate_stop',
-    );
     expect(
-      document.querySelector('.doc-html-compose .pop'),
-      'dictate.panel is unchanged',
+      document.querySelector('.doc-html-panel'),
+      'a held repeat leaves the sheet open',
     ).not.toBeNull();
-    expect(back, 'the panel stepped back once').toHaveBeenCalledTimes(1);
+    expect(back, 'and steps no history').not.toHaveBeenCalled();
+
+    const third = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(third);
+    flushSync();
+    expect(third.defaultPrevented, 'the sheet consumes the third Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
+    expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(page.sent), 'the take was never cancelled').not.toContain('dictate_stop');
+  });
+
+  it('closes the composer and clears its mark before the sheet on Escape', async () => {
+    const cases: { name: string; wide: boolean }[] = [
+      { name: 'wide overlay', wide: true },
+      { name: 'narrow sheet', wide: false },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      history.replaceState(null, '', location.href);
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+      try {
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.wide ? 1600 : 1024,
+        });
+        mountHtml(SAMPLE_HTML, { wide: c.wide });
+        const target = shadowRoot().querySelector('p');
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        door.click();
+        flushSync();
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the open composer marks its target`,
+        ).toBe(true);
+        if (!c.wide) {
+          expect(document.querySelector('.doc-html-panel'), `${c.name}: sheet open`).not.toBeNull();
+        }
+
+        const first = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(first);
+        flushSync();
+        expect(first.defaultPrevented, `${c.name}: Escape is claimed`).toBe(true);
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer closed`,
+        ).toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: mark cleared`).toBe(false);
+        expect(document.activeElement, `${c.name}: focus returns to the marker`).toBe(door);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open on its list`,
+          ).not.toBeNull();
+          const second = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          });
+          window.dispatchEvent(second);
+          flushSync();
+          expect(second.defaultPrevented, `${c.name}: the next Escape owns the sheet`).toBe(true);
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: second Escape closes the sheet`,
+          ).toBeNull();
+          expect(back, `${c.name}: the sheet steps back`).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        back.mockRestore();
+      }
+    }
   });
 
   it('strips file prompt keys from the panel history entry', () => {
