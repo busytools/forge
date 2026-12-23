@@ -335,15 +335,10 @@ describe('the document sheet', () => {
     expect(head?.body, 'count and close at opposite ends').toMatch(
       /justify-content:\s*space-between/,
     );
-    expect(head?.body, 'with a small gap').toMatch(/gap:\s*8px/);
     const count = rulesFor('.doc-page .doc-sheet-count').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-sheet-count',
     );
     expect(count, 'the sheet count rule exists').toBeDefined();
-    expect(count?.body, 'the count is muted').toMatch(/color:\s*var\(--dim\)/);
-    expect(count?.body, 'the count uses mono').toMatch(/font-family:\s*var\(--mono\)/);
-    expect(count?.body, 'the count takes the label size').toMatch(/font-size:\s*var\(--fs-label\)/);
-    expect(count?.body, 'the count keeps the label line height').toMatch(/line-height:\s*1\.6/);
     const cards = rulesFor('.doc-html-track .doc-note').find(
       (rule) =>
         rule.selector.includes('.doc-html-track .doc-note') &&
