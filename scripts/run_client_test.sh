@@ -30,6 +30,18 @@ if ! gate_on; then
   exec npm --prefix client run test
 fi
 
+# An unusable cache root, a failed fingerprint or a missing HEAD makes the
+# key untrustworthy; fail closed and run the suite with no marker.
+root=$("$here/check_cache.sh" ensure-root 2>/dev/null) || root=""
+if [ -z "$root" ]; then
+  exec npm --prefix client run test
+fi
+fp=$(cd "$repo" && "$here/check_cache.sh" fingerprint 2>/dev/null) || fp=""
+head_sha=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || head_sha=""
+if [ -z "$fp" ] || [ -z "$head_sha" ]; then
+  exec npm --prefix client run test
+fi
+
 deps_marker=absent
 if [ -f "$repo/client/node_modules/.forge-deps-key" ]; then
   deps_marker=$(cat "$repo/client/node_modules/.forge-deps-key" 2>/dev/null || echo absent)
@@ -46,29 +58,31 @@ else:
     names = sorted(os.listdir(os.fsencode(root)))
     print(hashlib.sha256(b"\0".join(names)).hexdigest())
 PY
-) || nm_manifest="error"
+) || nm_manifest=""
+if [ -z "$nm_manifest" ]; then
+  exec npm --prefix client run test
+fi
 
 key=$(
   {
-    printf 'client-test-v1\n%s\n%s\n' \
-      "$("$here/check_cache.sh" fingerprint 2>/dev/null)" \
-      "$(git -C "$repo" rev-parse HEAD 2>/dev/null)"
+    printf 'client-test-v1\n%s\n%s\n' "$fp" "$head_sha"
     printf 'deps=%s\nnm=%s\n' "$deps_marker" "$nm_manifest"
     printf 'node=%s npm=%s %s %s\n' "$(node --version 2>/dev/null)" "$(npm --version 2>/dev/null)" "$(uname -s)" "$(uname -m)"
     printf 'LANG=%s LC_ALL=%s TZ=%s\n' "${LANG:-}" "${LC_ALL:-}" "${TZ:-}"
     sha256 < "$repo/client/package-lock.json" 2>/dev/null || echo absent
   } | sha256
-)
-root=$(cd "$repo" && "$here/check_cache.sh" root 2>/dev/null || true)
-marker=""
-[ -n "$root" ] && marker="$root/results/client-test/$key.ok"
-if [ -n "$marker" ] && [ -f "$marker" ] && [ "$(cut -d' ' -f2 "$marker")" = "$key" ]; then
+) || key=""
+if [ -z "$key" ]; then
+  exec npm --prefix client run test
+fi
+marker="$root/results/client-test/$key.ok"
+if [ -f "$marker" ] && [ "$(cut -d' ' -f2 "$marker")" = "$key" ]; then
   echo "[OK] client-test: cached - exact inputs unchanged since $(cut -d' ' -f1 "$marker")"
   exit 0
 fi
 npm --prefix client run test
 rc=$?
-if [ "$rc" -eq 0 ] && [ -n "$marker" ]; then
+if [ "$rc" -eq 0 ]; then
   mkdir -p "$(dirname "$marker")" 2>/dev/null || true
   tmp="$marker.tmp.$$"
   if printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$key" > "$tmp"; then

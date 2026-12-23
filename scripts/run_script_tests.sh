@@ -103,10 +103,13 @@ if ! gate_on; then
   run_serial "$@"; exit $?
 fi
 
-root=$(cd "$repo" && "$here/check_cache.sh" root 2>/dev/null || true)
+root=$(cd "$repo" && "$here/check_cache.sh" ensure-root 2>/dev/null) || root=""
+if [ -z "$root" ]; then
+  run_pool "$@"; exit $?
+fi
 key=$(gate_key "$@" 2>/dev/null || true)
 marker=""
-if [ -n "$root" ] && [ -n "$key" ]; then
+if [ -n "$key" ]; then
   marker="$root/results/script-tests/$key.ok"
   if [ -f "$marker" ] && [ "$(cut -d' ' -f2 "$marker")" = "$key" ]; then
     echo "[OK] script-tests: cached - exact inputs unchanged since $(cut -d' ' -f1 "$marker")"

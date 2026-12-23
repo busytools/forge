@@ -294,6 +294,16 @@ class RunScriptTestsTest(unittest.TestCase):
         self.assertEqual(lines.count("fake_slow start"), 2, lines)
         self.assertEqual(lines.count("fake_slow end"), 2, lines)
 
+    def test_8_unusable_cache_root_bypasses_gate(self) -> None:
+        self.cache.write_text("not a directory\n")
+
+        result = self.run_suites("fake_ok")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("script-tests: cached", result.stdout)
+        self.assertEqual(self.log_lines(), ["fake_ok"])
+        self.assertEqual(self.markers(), [])
+
 
 class RunClientTestGateTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -492,6 +502,61 @@ class RunClientTestGateTest(unittest.TestCase):
         self.assertEqual(len(self.client_run_calls()), 4)
         keys3 = {marker.stem for marker in self.markers()}
         self.assertEqual(len(keys3 - keys2), 1)
+
+    def test_6_fingerprint_and_head_failures_bypass_gate(self) -> None:
+        first = self.run_client()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(len(self.client_run_calls()), 1)
+        markers = self.markers()
+        self.assertEqual(len(markers), 1)
+        marker_text = markers[0].read_text()
+        before_calls = len(self.npm_calls())
+
+        missing_tmp = self.scratch / "missing-tmp"
+        fingerprint_failed = self.run_client(
+            extra={"TMPDIR": str(missing_tmp)}
+        )
+        self.assertEqual(
+            fingerprint_failed.returncode,
+            0,
+            fingerprint_failed.stdout + fingerprint_failed.stderr,
+        )
+        self.assertNotIn("client-test: cached", fingerprint_failed.stdout)
+        self.assertEqual(
+            self.npm_calls()[before_calls:], ["--prefix client run test"]
+        )
+        self.assertEqual(len(self.markers()), 1)
+        self.assertEqual(markers[0].read_text(), marker_text)
+
+        ref = subprocess.run(
+            ["git", "-C", str(self.root), "symbolic-ref", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        (self.root / ".git" / ref).unlink()
+        before_calls = len(self.npm_calls())
+        head_failed = self.run_client()
+        self.assertEqual(
+            head_failed.returncode, 0, head_failed.stdout + head_failed.stderr
+        )
+        self.assertNotIn("client-test: cached", head_failed.stdout)
+        self.assertEqual(
+            self.npm_calls()[before_calls:], ["--prefix client run test"]
+        )
+        self.assertEqual(len(self.markers()), 1)
+        self.assertEqual(markers[0].read_text(), marker_text)
+
+    def test_7_unusable_cache_root_bypasses_gate(self) -> None:
+        self.cache.write_text("not a directory\n")
+
+        result = self.run_client()
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("client-test: cached", result.stdout)
+        self.assertEqual(self.client_run_calls(), ["--prefix client run test"])
+        self.assertEqual(self.markers(), [])
+        self.assertTrue(self.cache.is_file())
 
 
 if __name__ == "__main__":
