@@ -11285,11 +11285,11 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('');
   });
 
-  /** **A held hand-off id does not outlive the route that named it.** Once
-   *  the route moves to another hand-off, the old ask is no longer the route's
-   *  to hold: a refusal after the route names the old id again does not revive
-   *  the deck, so the document-owned bottom box keeps its typed note across
-   *  the refusal and drops it on a document change. */
+  /** **A held hand-off id does not outlive the route that named it.** The
+   *  route moves to h-2 and a readable empty asks read clears the hold; a
+   *  note is typed in the bottom box, a refusal lands, and the route names
+   *  h-1 again during the refusal; no deck hold revives, so the note is kept
+   *  and a document change drops it. */
   it('does not hold a hand-off ask after the route names another id', () => {
     addDraft(docScope(PATH), {
       id: 'd-held-old-a',
