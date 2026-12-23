@@ -397,9 +397,9 @@ export interface Connection {
    * have died while the page slept, and the deadline is what turns that into
    * the reconnect the page needs.
    *
-   * **Only a connection that has greeted is asked**, and a probe already out
-   * is left standing rather than re-armed - a person returning every few
-   * seconds must not keep a dead link open.
+   * **The page probes only once this connection has greeted**, and a probe
+   * already out is left standing rather than re-armed - a person returning
+   * every few seconds must not keep a dead link open.
    */
   probe(): void;
   close(): void;
