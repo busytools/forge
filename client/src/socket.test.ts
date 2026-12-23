@@ -3422,8 +3422,9 @@ describe('the liveness probe', () => {
   });
 
   /**
-   * **The page's own probe waits for a greeting.** A return can land before
-   * the greeting is read; there is nothing for the probe to ask yet.
+   * **The page's own probe waits for a greeting.** A return that lands before
+   * this connection has read its greeting frame is left to the quiet beat
+   * armed at open; the return probe fires once the greeting has landed.
    */
   it('does not probe on a return before the greeting is read', () => {
     vi.useFakeTimers();

@@ -1065,8 +1065,10 @@ export function connect(
   /**
    * The page's own probe, on a return.
    *
-   * **Only once this connection has greeted.** A return can land before the
-   * greeting has been read, and there is nothing for the probe to ask yet.
+   * **Only once this connection has greeted.** A return that lands before
+   * the greeting frame has been read is left to the quiet beat, which
+   * `armQuiet` arms when the socket opens; the return probe fires once the
+   * greeting has landed.
    */
   function probeNow(): void {
     if (!greeted) return;
