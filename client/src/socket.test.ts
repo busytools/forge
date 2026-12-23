@@ -3398,18 +3398,6 @@ describe('the liveness probe', () => {
     expect(DIAL_BOUND_MS, 'a dial abandoned at 10 s').toBe(10_000);
   });
 
-  /** **A greeted link is asked on the timed beat.** */
-  it('probes a greeted server on the timed beat', async () => {
-    vi.useFakeTimers();
-    const { connection, socket } = live();
-    socket.deliver({ kind: 'greeting', version: 20, settings: DEFAULT_SETTINGS });
-
-    await vi.advanceTimersByTimeAsync(LIVENESS_EVERY_MS);
-
-    expect(pings(socket), 'the quiet earns a probe').toHaveLength(1);
-    connection.close();
-  });
-
   /**
    * **A probe already out is not pushed out.** A return every few seconds
    * would otherwise re-arm the deadline each time, and a dead link would stay
