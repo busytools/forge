@@ -1559,6 +1559,29 @@
     documentRefusal = null;
   });
 
+  /** Whether the keyboard was in the card's actions when the filing stood
+   *  them down, so a failed filing can hand it back to the primary action. */
+  let filedFromActs = $state(false);
+  $effect.pre(() => {
+    const filing = documentFiling;
+    const acts = root?.querySelector('.hc-acts') ?? null;
+    const active = document.activeElement;
+    if (!filing || acts === null) return;
+    if (!(active instanceof HTMLElement) || !acts.contains(active)) return;
+    filedFromActs = true;
+    root?.focus({ preventScroll: true });
+  });
+
+  $effect(() => {
+    const filing = documentFiling;
+    const refusal = documentRefusal;
+    if (filing || !filedFromActs) return;
+    filedFromActs = false;
+    if (refusal === null) return;
+    const primary = root?.querySelector<HTMLButtonElement>('.hc-acts [data-act="primary"]');
+    primary?.focus({ preventScroll: true });
+  });
+
   /** Approve without opening: the answer the core reads as the reader
    *  accepting the document as it stands, the parked call's other release.
    *  Drafts written in the viewer are filed as one review first, and the
@@ -2659,7 +2682,7 @@
   {/if}
 
   {#if documentRefusal !== null}
-    <div class="refusal">{documentRefusal}</div>
+    <div class="refusal" role="alert">{documentRefusal}</div>
   {/if}
 
   {#if takeline !== null}

@@ -560,6 +560,49 @@ describe('the dock approve files the viewer drafts', () => {
     });
   });
 
+  it('moves focus to the dock while filing and back to the primary action when it fails', async () => {
+    await openAndDraft('h-focus', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    submitReply = { reject: 'the store is not open' };
+
+    const approve = approveAction();
+    approve.focus();
+    approve.click();
+    flushSync();
+
+    const live = document.querySelector('.dock .hc-live');
+    expect(live?.getAttribute('role'), 'the live line is announced').toBe('status');
+    expect(live?.textContent?.trim()).toBe('filing your comments...');
+    expect(
+      document.querySelector('.dock .hc-acts'),
+      'the actions stand down while filing',
+    ).toBeNull();
+    const dock = document.querySelector('.dock');
+    expect(document.activeElement, 'focus stays in the dock instead of dropping to the body').toBe(
+      dock,
+    );
+
+    release();
+    await vi.waitFor(() => {
+      flushSync();
+      expect(document.querySelector('.dock .refusal')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    const primary = document.querySelector<HTMLButtonElement>(
+      '.dock .hc-acts [data-act="primary"]',
+    );
+    expect(primary, 'the actions come back').not.toBeNull();
+    expect(document.activeElement, 'the keyboard returns to the primary action').toBe(primary);
+    expect(
+      document.querySelector('.dock .refusal')?.getAttribute('role'),
+      'the refusal is announced',
+    ).toBe('alert');
+  });
+
   it('lets a filed review stand and answers nothing when the dock unmounts mid-filing', async () => {
     await openAndDraft('h-7', ROUTE_PATH, PATH);
     let release: () => void = () => {};
