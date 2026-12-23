@@ -786,8 +786,9 @@ receives it - and the `pong` exists so a quiet peer is always asked something.
 The page closes the socket on its own deadline (65 seconds; worst-case
 detection is about 80) and lets the ordinary reconnect
 run. The server clears its own keepalive on it like any other frame and
-answers with `pong`. **Every greeted connection is asked**, whatever number
-the greeting named.
+answers with `pong`. **The client probes every connection that has received
+the greeting**, whatever number the greeting named; a connection has greeted
+once its greeting frame has been read, not merely once the socket opened.
 
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
