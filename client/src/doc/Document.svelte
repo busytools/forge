@@ -2063,6 +2063,24 @@
     };
   });
 
+  /** The deck's open settings panel keeps the keyboard when a refused seat
+   *  read unmounted the deck and the seat answers again: the remounted deck
+   *  puts focus inside the panel, or its note field, rather than leaving it
+   *  on the page body. */
+  $effect(() => {
+    if (!deckShown || !pressedFeedback || !dictate.panel) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const control = document.querySelector<HTMLElement>(
+      '.hf-ask .pop button, .hf-ask .pop input, .hf-ask .pop select, .hf-ask .pop textarea, .hf-ask .pop a[href]',
+    );
+    if (control !== null) {
+      control.focus({ preventScroll: true });
+      return;
+    }
+    feedbackField?.focus({ preventScroll: true });
+  });
+
   /** Whether the seat's pending asks still hold the document hand-off `id`.
    *  A refused seat read sets the wire null, so the asks cannot be read and
    *  the ask is treated as still pending rather than gone: a route or parked

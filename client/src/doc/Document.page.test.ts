@@ -11347,6 +11347,84 @@ describe('the HTML and SVG document viewer', () => {
     }
   });
 
+  /** **A refused seat read leaves the deck's open settings panel focusable.**
+   *  The refusal unmounts the deck; when the seat answers and the deck draws
+   *  again with its panel still open, the keyboard returns inside that panel
+   *  rather than staying on the page body. */
+  it('returns focus to the deck settings panel after a refused seat read', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    const close = document.querySelector<HTMLButtonElement>(
+      '.hf-ask .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the deck panel drew no close button');
+    close.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: focus is inside the deck panel').toBe(close);
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: the refused read unmounts the deck',
+    ).toBeNull();
+
+    pushAsk('h-1');
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the recovered deck draws its open panel',
+    ).not.toBeNull();
+    const active = document.activeElement;
+    expect(active, 'focus does not fall to the page body').not.toBe(document.body);
+    const deck = document.querySelector('.hf-ask');
+    expect(
+      active instanceof Element && deck !== null && deck.contains(active),
+      'focus lands inside the recovered deck',
+    ).toBe(true);
+  });
+
   /** **A failed deck take's line belongs to the deck box.** It stays while
    *  the deck stays parked across a document change, and leaves with the
    *  deck rather than carrying onto the new document. */
