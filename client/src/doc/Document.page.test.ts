@@ -8381,9 +8381,18 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose'),
       'nothing reopens on a tied duplicate-key anchor',
     ).toBeNull();
-    expect(document.body.textContent ?? '', 'the words are not appended anywhere').not.toContain(
-      'the second line reads well',
-    );
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'the words are not in any composer field',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
 
     // A fresh press opens an empty box: the tied landing left no take binding.
     const first = shadowRoot().querySelector('p');
