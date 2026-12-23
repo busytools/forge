@@ -102,6 +102,11 @@ pub(crate) enum MoveError {
     OpenChildren(Vec<String>),
     /// The caller does not own the row it is trying to wait.
     NotOwner,
+    /// A seat other than the project orchestrator would change the owner of
+    /// a row waiting on a user ask: the holder answers and records it, so a
+    /// thread cannot take another's ask row; the orchestrator takes it with
+    /// `owner: "orchestrator"` and then asks and records it.
+    UserAskOwnerOrchestratorOnly,
     /// No row carries the id.
     NotFound,
     /// The stated id matched more than one row, each named.
@@ -705,6 +710,12 @@ impl std::fmt::Display for MoveError {
                 }
             }
             Self::NotOwner => write!(f, "you do not own this row"),
+            Self::UserAskOwnerOrchestratorOnly => write!(
+                f,
+                "a row waiting on a user ask keeps its owner: only the project orchestrator \
+                 takes it over with `owner: \"orchestrator\"`, and the row's holder asks the \
+                 user directly and records the answer"
+            ),
             Self::NotFound => write!(f, "no such row"),
             Self::Ambiguous(candidates) => write!(f, "{}", ambiguous_words(candidates)),
             Self::NotWaitingVerification => write!(f, "this row is not waiting on your look"),

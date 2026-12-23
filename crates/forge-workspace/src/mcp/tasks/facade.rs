@@ -935,6 +935,21 @@ impl TasksFacade for ProdTasksFacade {
                         return Err(MoveError::TimerOffWait);
                     }
                 }
+                // **A non-orchestrator seat cannot reassign an ask row.** A
+                // row waiting on a user ask is answered and recorded by its
+                // holder, so a thread taking another's row by `owner` would
+                // steal the holder door; only the project orchestrator takes
+                // an ask row over, and it does so to ask and record it.
+                let owner_changes = patch.owner.as_deref().is_some_and(|owner| {
+                    task.owner.as_ref().map(SessionSlot::label) != Some(owner)
+                });
+                let on_user_ask = task.status == TaskStatus::Waiting
+                    && task.waiting_on.as_ref().is_some_and(|wait| {
+                        !wait.verification && wait.kind == Some(WaitingKind::User)
+                    });
+                if caller.label() != crate::ORCHESTRATOR_LABEL && owner_changes && on_user_ask {
+                    return Err(MoveError::UserAskOwnerOrchestratorOnly);
+                }
                 patch.apply(task, &cx.project_org, &cx.project_name, estimate, at);
                 if let Some(deadline) = deadline
                     && let Some(wait) = task.waiting_on.as_mut()
@@ -4635,6 +4650,76 @@ mod prod_facade_tests {
             stored.request,
         );
         assert_eq!(stored.version, asked.version, "and the row's version is untouched");
+    }
+
+    /// **A thread cannot reassign another thread's user ask row.** The holder
+    /// answers and records the ask, so a non-orchestrator owner write on a row
+    /// waiting on a user ask is refused and stores nothing; the orchestrator's
+    /// takeover still works.
+    #[test]
+    fn a_thread_cannot_reassign_anothers_user_ask_row() {
+        let (ws, facade, orchestrator, thread) = fixture();
+        let row = facade
+            .create_task(&orchestrator, draft("someone else's ask", Some("other-thread"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                &[],
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the orchestrator mints the ask on the other thread's row");
+        let patch = TaskPatch {
+            owner: Some(thread.label().to_owned()),
+            version: Some(asked.version),
+            ..TaskPatch::default()
+        };
+        let refused = facade
+            .update_task(&thread, &asked.id, patch)
+            .expect_err("a thread cannot take another thread's ask row");
+        assert_eq!(
+            refused,
+            TasksError::Refused(
+                "a row waiting on a user ask keeps its owner: only the project orchestrator \
+                 takes it over with `owner: \"orchestrator\"`, and the row's holder asks the \
+                 user directly and records the answer"
+                    .to_owned()
+            ),
+            "the refusal names the owner rule",
+        );
+        let stored = ws
+            .tasks_for_project("myproj")
+            .into_iter()
+            .find(|task| task.id == row.id)
+            .expect("the row is stored");
+        assert_eq!(
+            stored.owner.as_ref().map(SessionSlot::label),
+            Some("other-thread"),
+            "the refused write left the owner alone",
+        );
+        assert_eq!(stored.version, asked.version, "the refused write stored nothing");
+
+        let takeover = facade
+            .update_task(
+                &orchestrator,
+                &asked.id,
+                TaskPatch {
+                    owner: Some("orchestrator".to_owned()),
+                    version: Some(asked.version),
+                    ..TaskPatch::default()
+                },
+            )
+            .expect("the orchestrator takes the ask row over");
+        assert_eq!(
+            takeover.owner.as_ref().map(SessionSlot::label),
+            Some("orchestrator"),
+            "the orchestrator owns the row now",
+        );
     }
 
     /// **A thread's teaching answer writes the project policy note.** The
