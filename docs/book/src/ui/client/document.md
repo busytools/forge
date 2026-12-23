@@ -570,14 +570,22 @@ feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
 on the focused mic) opens the dictation settings panel for that box; and the
 take's bar takes the box's own line while the take runs. When the take
 settles, the words are appended to the end of the box that began it, read
-off the seat's record. If the block comment composer was submitted and then
-closed or moved before the words landed, the page reopens the composer on
-the block and line where the take began, with the words in it. The edit and
-feedback boxes are not reopened: a take begun in the edit box still lands in
-the page's edit text after that box closes. An open edit box shows its words
-appended; with no edit box open they sit in the page's edit text, and the next
-edit box opened starts from its own text. A take begun at the feedback box
-lands in its note. Words from a take this page did
+off the seat's record. A dictation take whose comment box closed or moved
+before its words landed - a take the reader submitted, finished with the
+mic; an unsubmitted take is cancelled when its box closes or moves - reopens
+the composer on the target the take began on, resolved against the current
+revision: for HTML and SVG by the target's captured anchor, for markdown and
+text by the taken line's row and source text. A composer still open on that
+resolved target is kept as it stands, with the words appended; a composer
+open on another target is replaced by the take's box, its typed text
+discarded so the other box's words are not filed against the take's target.
+A target a revision removed or left ambiguous drops the take's binding
+explicitly - the words are dropped and not appended, and no composer is
+reopened for it. The edit and feedback boxes are not reopened: a take begun
+in the edit box still lands in the page's edit text after that box closes.
+An open edit box shows its words appended; with no edit box open they sit
+in the page's edit text, and the next edit box opened starts from its own
+text. A take begun at the feedback box lands in its note. Words from a take this page did
 not begin - another view's take, or one from before a reload - are not
 placed here at all. The push-to-talk key is honoured while a box is open,
 the same press and release the composer's box reads.
