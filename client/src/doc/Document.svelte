@@ -243,11 +243,12 @@
   const markOrdinal = $derived(cardHoverOrdinal ?? hoverOrdinal ?? selectedOrdinal);
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
-  /** Whether a composer's field must take the caret when it next draws: set
-   *  on a deliberate open or target switch and on a landed take's reopen or
-   *  replacement; a revision's HTML re-resolution never sets it. An in-flow
-   *  markdown/text row move carries the caret through `composerFieldFocused`
-   *  instead. */
+  /** Whether a composer's field must take the caret when it next draws: a
+   *  deliberate open or target switch sets it when the field mounts,
+   *  including a landed take's reopen or replacement. A same-row switch on
+   *  the mounted field focuses directly and leaves nothing pending; a
+   *  revision's HTML re-resolution never sets it. An in-flow markdown/text
+   *  row move carries the caret through `composerFieldFocused` instead. */
   let focusComposerPending = $state(false);
   /** Whether the caret was last in an in-flow markdown/text composer's field.
    *  Plain, not reactive: a field mount reads it once, and the listeners
