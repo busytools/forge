@@ -5843,8 +5843,10 @@ describe("the block's own take", () => {
     expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['first line'] });
   });
 
-  /** **A displaced markdown composer loses its typed draft.** The box moves
-   *  to the block that began the take, and only the take's words remain. */
+  /** **A displaced markdown composer loses its typed draft, and the landed
+   *  take's reopened box takes the caret like a deliberate open.** The box
+   *  moves to the block that began the take, only the take's words remain,
+   *  and the fresh field it mounts with takes focus. */
   it('discards a displaced markdown composer draft when the take lands', async () => {
     const page = drawTakeDoc('# hi\n\nline two\n\nline three');
     blockTarget('line two').click();
@@ -5869,6 +5871,11 @@ describe("the block's own take", () => {
     box.value = 'a draft on line three';
     box.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
 
     landWords();
     await vi.waitFor(
@@ -5884,56 +5891,15 @@ describe("the block's own take", () => {
       document.querySelector('.doc-block.target')?.textContent,
       'the box moved to the block that began the take',
     ).toContain('line two');
+    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
     buttonByText('comment').click();
     flushSync();
     const thread = filedThread(page);
     expect(thread?.anchor).toMatchObject({ line: 3, context: ['line two'] });
     expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
       'the second line reads well',
-    );
-  });
-
-  /** **A landed take that reopens the markdown composer gives it the caret.**
-   *  The replacement box is a fresh field, and the reopened composer takes
-   *  the caret like a deliberate open. */
-  it('focuses the markdown composer when a landed take reopens it on its own row', async () => {
-    drawTakeDoc('# hi\n\nline two\n\nline three');
-    blockTarget('line two').click();
-    flushSync();
-    await startComposerTake();
-    submitComposerTake();
-    cancelComposer();
-    blockTarget('line three').click();
-    flushSync();
-    push(dictateSeat(DICTATE_IDLE));
-    flushSync();
-    await vi.waitFor(
-      () => {
-        expect(
-          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
-          'the displaced composer draws its field',
-        ).not.toBeNull();
-      },
-      { timeout: 2000 },
-    );
-    const outside = document.querySelector<HTMLElement>('.doc-block');
-    if (outside === null) throw new Error('no block to hold focus');
-    outside.focus();
-    flushSync();
-    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
-
-    landWords();
-    await vi.waitFor(
-      () => {
-        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
-        expect(field?.value, 'the take reopened the composer on its row').toBe(
-          'the second line reads well',
-        );
-      },
-      { timeout: 2000 },
-    );
-    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
-      document.querySelector('.doc-compose textarea'),
     );
   });
 
