@@ -3542,6 +3542,131 @@ describe("the block's own take", () => {
     });
   });
 
+  /** Write one draft through the page's own comment box. */
+  function draftOneComment(): void {
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'a note to file';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+  }
+
+  /** Delete the only draft through the draft card's own confirm flow. */
+  function deleteTheDraft(): void {
+    const del = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (del === undefined) throw new Error('the draft drew no delete act');
+    del.click();
+    flushSync();
+    const go = [...document.querySelectorAll<HTMLButtonElement>('.rv-delask .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (go === undefined) throw new Error('the delete did not ask');
+    go.click();
+    flushSync();
+  }
+
+  it('cancels a feedback take and drops the panel when the last draft is deleted', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    deleteTheDraft();
+
+    expect(page.sent, 'the unsubmitted take was cancelled when its box left').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-bottom .mic'), 'the box is gone').toBeNull();
+    expect(document.querySelector('.doc-bottom .pop'), 'no feedback panel remains').toBeNull();
+    expect(document.querySelector('.doc-bottom .tc'), "the take's card is gone").toBeNull();
+  });
+
+  it('drops the deck panel and feedback state when the parked ask leaves', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask'), 'the deck left').toBeNull();
+    expect(document.querySelector('.doc-bottom .pop'), 'no panel in the deep-link slot').toBeNull();
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+  });
+
+  it('keeps focus off the page body when the panel loses its deep-link box', () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    deleteTheDraft();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */

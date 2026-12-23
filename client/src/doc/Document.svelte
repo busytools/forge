@@ -1260,7 +1260,9 @@
         event.stopPropagation();
         dictate.panel = false;
         // The box the take's mic belongs to gets the caret back.
-        (pressedFeedback ? feedbackField : field)?.focus();
+        const target = pressedFeedback ? feedbackField : field;
+        if (target !== null) target.focus();
+        else focusAfterPanel();
         return;
       }
     };
@@ -1309,6 +1311,11 @@
 
   /** Whether the deck is drawn: a parked ask, before any finish lands. */
   const deckShown = $derived(parkedHandoff !== null && finishState.kind !== 'done');
+
+  /** Whether the deep-link feedback box is drawn. */
+  const feedbackBox = $derived(held.path !== null && drafts.length > 0);
+  /** Whether either feedback box is on screen: the deck, or the deep-link box. */
+  const feedbackHome = $derived(deckShown || feedbackBox);
 
   /** The finish sentence the bottom slot draws after an answer or a done. */
   const finishLine = $derived.by(() => {
@@ -1384,11 +1391,21 @@
     }
   }
 
-  /** The deck's own take ends when the deck leaves the page. */
+  /** The feedback box's own take ends, and its panel closes, when the box
+   *  leaves the page. */
   $effect(() => {
-    if (!deckShown) return;
+    if (!feedbackHome) return;
     return () => {
       cancelFeedbackTake();
+      if (pressedFeedback) {
+        pressedFeedback = false;
+        dictate.panel = false;
+        // The panel went with the box; a keyboard that was in either must not
+        // fall to the page body.
+        if (document.activeElement === null || document.activeElement === document.body) {
+          focusAfterPanel();
+        }
+      }
     };
   });
 
@@ -1404,8 +1421,18 @@
   $effect(() => {
     const id = parkedHandoff?.id ?? null;
     if (id === lastParkedId) return;
+    const previous = lastParkedId;
     lastParkedId = id;
-    if (id === null) return;
+    if (id === null) {
+      if (previous !== null) {
+        cancelFeedbackTake();
+        pressedFeedback = false;
+        dictate.panel = false;
+        takeIn = null;
+        deckLine = null;
+      }
+      return;
+    }
     askGeneration += 1;
     cancelBeat();
     cancelFeedbackTake();
@@ -3293,7 +3320,7 @@
         {#if dictation && held.path !== null && drafts.length > 0}
           <DictateControl {dictate} onpress={onFeedbackMic} onhold={onFeedbackMic} />
         {/if}
-        {@render feedbackPanel()}
+        {#if feedbackBox}{@render feedbackPanel()}{/if}
       </div>
     </div>
   {/if}
