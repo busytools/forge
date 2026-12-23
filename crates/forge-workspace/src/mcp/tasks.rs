@@ -1553,9 +1553,9 @@ impl Tool for Wait {
          default, and every other wait refuses the pair. A user wait that the orchestrator has \
          not parked (`parked: true`, its recorded deferral) and the person has not snoozed \
          (`snooze`, their own deferral until it passes) carries its recommendation in one word \
-         in `detail` when one exists. A forgotten acknowledgement initiates the direct ask the \
-         same way once the ask is not parked (or is past its due) and no snooze is active: the \
-         holding seat puts the question to the user directly, the holding thread records the \
+         in `detail` when one exists. When the drive names an acknowledgement as forgotten, \
+         the direct ask is owed the same way: the holding seat puts the question to the user \
+         directly, the holding thread records the \
          answer on the row itself with `tasks__answer` and messages its orchestrator the \
          outcome, while the orchestrator asks and records the asks on rows it holds \
          (`tasks__answer` for an ask, `tasks__approve` for an approve, a send-back: the user's \
@@ -1582,9 +1582,8 @@ impl Tool for Wait {
          answer changes what this turn does and nothing else can run; once the wait's waiting \
          period has passed (its `due` has run, parked or not, snoozed or not) and the ask is \
          still unanswered, its default runs - `escalate` and `reask` make the direct ask owed, \
-         and `expire` ends the row canceled - and a forgotten acknowledgement makes the direct \
-         ask owed the same way once the ask is not parked (or is past its due) and no snooze \
-         is active. When a recommendation exists and other work can \
+         and `expire` ends the row canceled - and when the drive names an acknowledgement as \
+         forgotten the direct ask is owed the same way. When a recommendation exists and other work can \
          proceed, put the ask on the board with its waiting period, proceed on the \
          recommendation, and report both. Route a decision to the person when they asked for \
          a hold, when something is still genuinely ambiguous after the decision model, peer \
@@ -2158,11 +2157,11 @@ impl Tool for Raise {
          unparked, unsnoozed user wait while its waiting period runs, never a report line \
          alone. Once a user wait's waiting period has passed (its `due` has run, parked or \
          not, snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
-         and `reask` initiate the direct ask, and `expire` ends the row canceled; a forgotten \
-         acknowledgement initiates the direct ask once the ask is not parked (or is past its \
-         due) and no snooze is active. The seat holding the row puts the question to the user \
-         directly with `AskUserQuestion` (the row's question and its options) and records the \
-         answer on the row - the orchestrator when it \
+         and `reask` initiate the direct ask, and `expire` ends the row canceled; when the \
+         drive names an acknowledgement as forgotten, the direct ask is owed the same way. \
+         The seat holding the row puts the question to the user directly with \
+         `AskUserQuestion` (the row's question and its options) and records the answer on the \
+         row - the orchestrator when it \
          holds the row, including a row whose holding thread is gone after it takes the row; \
          a thread holding it asks the user directly, records the answer on the row itself \
          with `tasks__answer`, and messages its orchestrator the outcome with \
@@ -3915,9 +3914,8 @@ mod tests {
             "AskUserQuestion",
             "Once a user wait's waiting period has passed (its `due` has run, parked or not, \
              snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
-             and `reask` initiate the direct ask, and `expire` ends the row canceled; a \
-             forgotten acknowledgement initiates the direct ask once the ask is not parked \
-             (or is past its due) and no snooze is active",
+             and `reask` initiate the direct ask, and `expire` ends the row canceled; when the \
+             drive names an acknowledgement as forgotten, the direct ask is owed the same way",
             "parked or its snooze is still active",
             "(the row's question and its options)",
             "the orchestrator holding a look puts it to the user directly with `AskUserQuestion` \
@@ -3947,8 +3945,8 @@ mod tests {
              unanswered - parked or unparked, snoozed or not - its default runs: `escalate` \
              and `reask` initiate the direct ask, and `expire` ends the row canceled",
             "the orchestrator records nothing for a row a thread holds",
-            "A forgotten acknowledgement initiates the direct ask the same way once the ask is \
-             not parked (or is past its due) and no snooze is active",
+            "When the drive names an acknowledgement as forgotten, the direct ask is owed the \
+             same way",
         ] {
             assert!(
                 wait_text.contains(clause),
@@ -6335,8 +6333,8 @@ mod tests {
              passes) carries its recommendation in one word in `detail` when one exists",
             "re-surfaced at each board sweep - at session start, on a drive nudge, and on \
              demand - with `tasks__raise`",
-            "A forgotten acknowledgement initiates the direct ask the same way once the ask is \
-             not parked (or is past its due) and no snooze is active",
+            "When the drive names an acknowledgement as forgotten, the direct ask is owed the \
+             same way",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
             "put it in waiting here and take up ready work",

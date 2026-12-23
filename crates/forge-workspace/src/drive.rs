@@ -583,9 +583,9 @@ impl Claims {
              a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
              any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
              re-surfaced, and every user ask past its waiting period (parked or not, snoozed \
-             or not) whose default is `escalate` or `reask`, or with a forgotten \
-             acknowledgement once the ask is not parked (or is past its due) and no snooze is \
-             active, has its holding seat put the question to the user directly with \
+             or not) whose default is `escalate` or `reask`, or whose acknowledgement the \
+             drive names as forgotten, has its holding seat put the question to the user \
+             directly with \
              `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you when \
              you hold the row; a thread holding it asks and records itself and messages you \
              the outcome, and you record nothing for a row a thread holds - never merely \
@@ -924,8 +924,9 @@ impl Workspace {
                     ),
                     ReachOutKind::UserAsk => format!(
                         "task board: \"{}\" is past its waiting period with a default that \
-                         initiates the direct ask, or its acknowledgement was forgotten. Put \
-                         the question to the user directly with `AskUserQuestion` now, record \
+                         initiates the direct ask, or the drive names an acknowledgement as \
+                         forgotten. Put the question to the user directly with \
+                         `AskUserQuestion` now, record \
                          the answer on the row yourself with `tasks__answer`, and message your \
                          orchestrator the outcome with `agents__send_message` - a waiting \
                          state is never a resting state - rather than sitting idle. Run \
@@ -957,9 +958,10 @@ impl Workspace {
                 let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
                 format!(
                     "task board: {} rows of yours are waiting ({}{more}). For a user ask past \
-                     its waiting period with a default that initiates the direct ask or with a \
-                     forgotten acknowledgement, put the question to the user directly with \
-                     `AskUserQuestion` now, record the answer on the row yourself with \
+                     its waiting period with a default that initiates the direct ask or whose \
+                     acknowledgement the drive names as forgotten, put the question to the \
+                     user directly with `AskUserQuestion` now, record the answer on the row \
+                     yourself with \
                      `tasks__answer`, and message your orchestrator the outcome with \
                      `agents__send_message`; for any other wait message your orchestrator with \
                      `agents__send_message` about them now - a waiting state is never a \
@@ -1209,7 +1211,8 @@ impl Workspace {
             {
                 let text = format!(
                     "task board: \"{}\" was acknowledged {} ago and is still unanswered; the \
-                     board initiates the direct ask. For an ask, the seat holding the row puts \
+                     drive names the acknowledgement as forgotten, so the board initiates the \
+                     direct ask. For an ask, the seat holding the row puts \
                      the question to the user directly with `AskUserQuestion` (the row's \
                      question and options) - you when you hold the row; a thread holding the \
                      row asks the user directly, records the answer on the row itself with \
@@ -1756,8 +1759,8 @@ mod tests {
         assert!(
             text.contains(
                 "every user ask past its waiting period (parked or not, snoozed or not) whose \
-                 default is `escalate` or `reask`, or with a forgotten acknowledgement once the \
-                 ask is not parked (or is past its due) and no snooze is active"
+                 default is `escalate` or `reask`, or whose acknowledgement the drive names as \
+                 forgotten"
             ),
             "and the direct ask past the waiting period: {text}",
         );
@@ -1765,10 +1768,10 @@ mod tests {
             text.contains(
                 "Every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, \
                  and every user ask past its waiting period (parked or not, snoozed or not) \
-                 whose default is `escalate` or `reask`, or with a forgotten acknowledgement \
-                 once the ask is not parked (or is past its due) and no snooze is active, has \
-                 its holding seat put the question to the user directly with `AskUserQuestion` \
-                 and record the answer on the row (`tasks__answer`)"
+                 whose default is `escalate` or `reask`, or whose acknowledgement the drive \
+                 names as forgotten, has its holding seat put the question to the user \
+                 directly with `AskUserQuestion` and record the answer on the row \
+                 (`tasks__answer`)"
             ),
             "the nudge states the standing obligation: {text}",
         );

@@ -499,9 +499,8 @@ and is never asked directly); while the period runs it is re-surfaced with \
 and once the period passes (parked or not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
 user directly with `AskUserQuestion` and records the answer on the row \
-(`tasks__answer`), and `expire` ends the row canceled; a forgotten acknowledgement \
-means the same direct ask once the ask is not parked (or is past its due) and no \
-snooze is active - you on a row you hold; a thread holding the row asks directly, \
+(`tasks__answer`), and `expire` ends the row canceled; when the drive names an \
+acknowledgement as forgotten the same direct ask is owed - you on a row you hold; a thread holding the row asks directly, \
 records the answer on the row itself with `tasks__answer`, and messages you the \
 outcome with `agents__send_message`, and you record nothing for a row a thread \
 holds; a row whose holding thread is gone, or an ask on an unowned row, you take \

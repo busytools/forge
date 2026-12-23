@@ -242,10 +242,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
         "The orchestrator runs the full sweep",
         "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
         "for a user ask past its waiting period whose default initiates the direct ask (or \
-         with a forgotten acknowledgement once the ask is not parked or is past its due and \
-         no snooze is active) it puts the question to the user directly with \
-         `AskUserQuestion`, records the answer on the row itself with `tasks__answer`, and \
-         messages its orchestrator the outcome with `agents__send_message`",
+         when the drive names an acknowledgement as forgotten) it puts the question to the \
+         user directly with `AskUserQuestion`, records the answer on the row itself with \
+         `tasks__answer`, and messages its orchestrator the outcome with \
+         `agents__send_message`",
     ] {
         assert!(
             body.contains(clause),

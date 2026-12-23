@@ -166,8 +166,8 @@ orchestrator and talk to the user directly for its own work in the \
 four direct cases - non-convergence, a look door, a fact only the user \
 has, and the brainstorm you own - and, beyond those, when a user ask \
 on a row you hold is past its waiting period with a default that initiates \
-the direct ask, or has a forgotten acknowledgement once the ask is not parked \
-(or is past its due) and no snooze is active: then you put the question to \
+the direct ask, or the drive names its acknowledgement as forgotten: then \
+you put the question to \
 the user directly with \
 `AskUserQuestion`, record the answer on the row yourself with \
 `tasks__answer`, and message your orchestrator the outcome with \
@@ -507,9 +507,9 @@ unsnoozed ask is re-surfaced with `tasks__raise` on the row, never a \
 report line alone; a snoozed ask is quiet, and its due keeps running. \
 Once the waiting period has passed (its `due` has run, parked or not, \
 snoozed or not) and the ask is still unanswered, its default runs: `escalate` \
-and `reask` initiate the direct ask, and `expire` ends the row canceled; a \
-forgotten acknowledgement initiates the direct ask once the ask is not parked \
-(or is past its due) and no snooze is active. The seat holding the row puts \
+and `reask` initiate the direct ask, and `expire` ends the row canceled; \
+when the drive names an acknowledgement as forgotten, the direct ask is owed \
+the same way. The seat holding the row puts \
 the question to the person directly with \
 `AskUserQuestion` (the row's question and options) and records the answer \
 on the row. The orchestrator asks \
@@ -5372,9 +5372,9 @@ mod tests {
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "Once the waiting period has passed (its `due` has run, parked or not, snoozed \
                  or not) and the ask is still unanswered, its default runs: `escalate` and \
-                 `reask` initiate the direct ask, and `expire` ends the row canceled; a \
-                 forgotten acknowledgement initiates the direct ask once the ask is not parked \
-                 (or is past its due) and no snooze is active. The seat holding the row puts \
+                 `reask` initiate the direct ask, and `expire` ends the row canceled; when the \
+                 drive names an acknowledgement as forgotten, the direct ask is owed the same \
+                 way. The seat holding the row puts \
                  the question to the person directly with `AskUserQuestion` (the row's question \
                  and options) and records the answer on the row"
             ),
@@ -5894,8 +5894,8 @@ mod tests {
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
                 "when a user ask on a row you hold is past its waiting period with a default \
-                 that initiates the direct ask, or has a forgotten acknowledgement once the ask \
-                 is not parked (or is past its due) and no snooze is active"
+                 that initiates the direct ask, or the drive names its acknowledgement as \
+                 forgotten"
             ),
             "the held user ask past its waiting period is pinned",
         );

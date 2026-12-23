@@ -481,8 +481,8 @@ no tool writes them. An orchestrator who can continue but wants the person's rev
 same wait - prose is not a surface; the orchestrator puts every ask on the person (manual steps \
 too) on a board row with its waiting period (`due`, kept on park); while it runs re-surface with \
 `tasks__raise`; once it passes (parked or not, snoozed or not): escalate/reask: holding seat \
-asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a forgotten ack \
-asks the same once unparked or past due, unsnoozed; `tasks__approve` a look; send-back: \
+asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; when the drive \
+names an ack forgotten it asks the same; `tasks__approve` a look; send-back: \
 `tasks__update` detail+in_progress, `agents__send_message` owner. **Urgency**: mint \
 `tasks__wait` first even for a needed-now ask, then ask directly (`AskUserQuestion`) and record \
 `tasks__answer`; others wait - blocked, not annotated. Findings: \
@@ -697,10 +697,10 @@ mod tests {
             ),
             (
                 "once it passes (parked or not, snoozed or not): escalate/reask: holding seat \
-                 asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a \
-                 forgotten ack asks the same once unparked or past due, unsnoozed",
-                "a passed waiting period runs its default and a forgotten ack has the holding \
-                 seat ask directly",
+                 asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; \
+                 when the drive names an ack forgotten it asks the same",
+                "a passed waiting period runs its default and a named forgotten ack has the \
+                 holding seat ask directly",
             ),
             (
                 "`tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
