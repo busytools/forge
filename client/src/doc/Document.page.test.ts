@@ -11435,6 +11435,102 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelector('.hf-ask'), 'the deck stays drawn').not.toBeNull();
   });
 
+  /** **A failed composer take's line goes with its document even after its
+   *  binding was forgotten.** A revision that removes the taken row drops the
+   *  take's binding while the deck stays parked; a document change then
+   *  clears the line rather than drawing it under the new document's
+   *  composer. */
+  it('clears a failed composer take line whose row was removed when the parked deck route changes document', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line three').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the revision closed the box with its row',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask'), 'precondition: the deck stays parked').not.toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the forgotten take failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
   /** **A hand-off route whose ask is not parked draws the bottom box, and
    *  that box is the document's.** Its feedback take is cancelled and
    *  forgotten when the route moves to another document, its settings panel
