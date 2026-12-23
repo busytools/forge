@@ -58,7 +58,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The shell and its bar | the shared hand-off bar: **back to chat**, the document mark, the title - `document hand-off · <name>` (the file's name, the path's last segment) when the route came from an ask's Open, else `document · <name>` - the resolved path as the subtitle, and on a reviewable HTML or SVG document with one or more comments, the `N comment` / `N comments` control, pressed while the 340px comments rail (wide, which renders only when comments exist) or the bottom comments sheet (narrow) is open | the route, the read's path, and the placed, unplaced and resolved comments |
 | The canvas            | the document, filling the window between the bar and the bottom slot with its own scroll: full-bleed, no centred 1400px column, no outer margin and no rounded card; no bar on the canvas other than the theme's one scrollbar skin, its corner included. Running prose is capped at a reading measure while structured blocks span the column | the `document_read` answer: `document_kind` and the bytes                                                                    |
 | The document          | markdown rendered by the chat's own renderer; plain text as text; HTML and SVG sanitized into an open shadow host; a PDF in the surface's own viewer; any other kind named as itself                                                                        | the `document_read` answer: `document_kind` and the bytes                                                                    |
-| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus; its composer and comment cards start at the block text start | the answer's `threads` and the page's own drafts                                                                             |
+| A readable markdown or text document | its rendered targets - a paragraph or heading, one item of a list, one paragraph of a quote - each one a comment target with a `+` in the left margin at its first line, revealed on hover or focus; its composer and open comment cards start at the block text start (the block's content edge), while a collapsed resolved marker (`.rv-marker`) has no inset rule and starts at the content left at 760px and below | the answer's `threads` and the page's own drafts                                                                             |
 | An HTML document | one self-contained static file, parsed and sanitized, drawn inside an open shadow root: `<style>` blocks and inline SVG kept, scripts and active content removed; a reviewable one adds the margin markers, the selection pill, the floating composer under its anchor, the 340px comments rail (only when comments exist) or the bottom comments sheet at narrow, and a read-only one draws the same body with no comment chrome | the `document_read` answer: `document_kind` `html`, the bytes and the `threads` |
 | An SVG document | one self-contained `.svg` parsed as XML and sanitized, with a single `<svg>` root drawn inside the same shadow host; SVG `text` and anchored groups are targets with the same comment chrome, a marked SVG target drawing its band as a rounded `data-forge-band` rect behind it; a rootless or malformed file draws its refusal and attaches no host | the `document_read` answer: `document_kind` `svg`, the bytes and the `threads` |
 | An HTML or SVG target | every `[data-anchor]`, every element with an `id`, and the auto leaves (headings, paragraphs, list items, blockquotes, `pre`, `figcaption`, `dt`/`dd`, table cells and captions, links and SVG `text`) that do not sit inside a `[data-anchor]` ancestor (an auto leaf inside one is a target only when it carries its own `data-anchor` or `id`); one mark at a time (a hovered comment card beats block or focus hover, which beats the selected target) draws one instant soft neutral band (`data-forge-active`: the `--doc-s2` tint, `--doc-s3` over `d-tldr`, `d-callout`, `d-kpi`, `d-step`, `d-figure`, `d-code` and `details`, a table row or cell taking the tint without the outer 4px shadow, and on SVG a rounded `data-forge-band` rect behind the target) and the target's margin marker, and a press on the target or its marker opens the composer at the anchor (a press on a link with an `href` is the link's and a press on a `<summary>` toggles its disclosure; neither opens the composer) | the rendered shadow DOM and the target's captured anchor |
@@ -194,10 +194,14 @@ quote and display context. The anchor
 also carries the line's own hash, the same FNV-1a a code anchor hashes its
 line with. The highlight is a neutral ground, never an accent bar, and the
 `+` is a plain mark in the margin rather than a chip. The composer and the
-comment cards under a block start at the block's text start, not at an extra
-indent: one shared inset (`--doc-text-inset`: `0px` at a wide fine pointer,
-`2.1rem` on a phone, `3rem` on a phone coarse pointer) matches the block's
-own left padding, and the files reader's blocks keep their own rules. A
+open comment cards under a block start at the block's text start, its content
+edge: at wide the block's 12px left padding cancels its -12px margin, so the
+text starts at the inset, and on a phone the block's left padding equals the
+inset. One shared inset (`--doc-text-inset`: `0px` at a wide fine pointer,
+`2.1rem` on a phone, `3rem` on a phone coarse pointer) applies to the composer
+and the open cards only - a collapsed resolved marker (`.rv-marker`) has no
+inset rule and starts at the content left at 760px and below. The files
+reader's blocks keep their own rules. A
 plain-text document has no blocks, so each of its source lines is a comment
 target of its own, drawn as the text it is, each with its own `+`.
 
@@ -601,10 +605,13 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   and structured blocks span the column. A PDF takes the window.
 - **A readable markdown or text document**: its rendered targets, each one a
   comment target with a `+` in the left margin at its first line shown on
-  hover or focus, its comments and drafts placed under their targets at the
-  block text start, the composer opening in the flow at the block text
-  start, its draft echo suppressed and the draft row standing in - a cold
-  open included, which draws the same body a hand-off's Open does.
+  hover or focus, its open comment cards and drafts placed under their
+  targets at the block text start (the block's content edge; only the composer
+  and the open `.doc-note` cards take the inset, while a collapsed resolved
+  marker has no inset rule and starts at the content left at 760px and
+  below), the composer opening in the flow at the block text start, its draft
+  echo suppressed and the draft row standing in - a cold open included, which
+  draws the same body a hand-off's Open does.
 - **A comment being written**: the composer opens at the anchor - floating
   under its block for HTML and SVG, in the flow at the block text start for
   markdown and text - with its own comment and cancel pair and its mic; a
@@ -850,12 +857,16 @@ table. Below 760px the canvas body takes `28px 20px 30px`, and long tokens
 wrap (`anywhere`) - the canvas has no sideways scroller and this page brings
 none.
 
-**Markdown and text share one composer inset.** The composer and comment
-cards under a markdown or text block start at the block's text start: a
-shared `--doc-text-inset` on `.doc-blocks` is `0px` at a wide fine pointer,
-`2.1rem` at 760px and below, and `3rem` on a coarse pointer at 760px and
-below, matching the block's own left padding; the files reader's blocks are
-unchanged.
+**Markdown and text share one composer inset.** The composer and the open
+comment cards under a markdown or text block start at the block's text start,
+its content edge: at wide the block's 12px left padding cancels its -12px
+margin, so the text starts at the inset, and on a phone the block's left
+padding equals the inset. A shared `--doc-text-inset` on `.doc-blocks` is
+`0px` at a wide fine pointer, `2.1rem` at 760px and below, and `3rem` on a
+coarse pointer at 760px and below; only the composer and the open `.doc-note`
+cards take the inset - a collapsed resolved marker (`.rv-marker`) has no
+inset rule and starts at the content left at 760px and below; the files
+reader's blocks are unchanged.
 
 **The HTML layout breaks on the body's container, not the window.**
 `.doc-html-layout` is one column until `@container (min-width: 1100px)`,

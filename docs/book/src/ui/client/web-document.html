@@ -923,9 +923,13 @@
         <div class="tnote">markdown draws as the chat's own rendered blocks, each a comment target with a <b>+</b> on
           its own line drawn on hover or focus (always on a finger). A press on the block comments on its first line
           with the block's source lines captured as context, capped at 12, a press on the <b>+</b> comments on that
-          source line; the composer opens in the flow under its block, and both the composer and the cards start at
-          the block text start (one shared text inset: <b>0</b> wide, <b>2.1rem</b> on a phone, <b>3rem</b> on a
-          phone coarse pointer). A thread on a block the agent edited re-anchors to that block by the content score
+          source line; the composer opens in the flow under its block, and the composer and the open cards start
+          at the block text start, its content edge: at wide the block's 12px left padding cancels its -12px margin,
+          so the text starts at the inset, and on a phone the block's left padding equals the inset (one shared text
+          inset: <b>0</b> wide, <b>2.1rem</b> on a phone, <b>3rem</b> on a phone coarse pointer). Only the composer
+          and the open <b>.doc-note</b> cards take the inset; a collapsed resolved marker (<b>.rv-marker</b>) has no
+          inset rule and starts at the content left at 760px and below. A thread on a block the agent edited
+          re-anchors to that block by the content score
           of its anchored line - the first captured line, normalized, exact against the row's source lines then
           Dice over its word tokens; the captured lines after it are display context never scored - falling back to
           the row at its recorded line, and draws with its reply and no <b>outdated</b> tag; a content tie, or an
