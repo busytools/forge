@@ -1167,6 +1167,10 @@ describe('the reviewable document', () => {
     expect(nudge?.text, 'and promises no hand-off answer that never comes').not.toContain(
       'hand-off answer',
     );
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'an empty box sends no summary').toBeNull();
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
     );
@@ -1303,9 +1307,10 @@ describe('the reviewable document', () => {
     );
   });
 
-  /** **A deep link has no deck and no feedback box.** Its only door is the
-   *  one done row, which names the drafts it would file. */
-  it('draws no deck or feedback box on a deep link and keeps done (n)', () => {
+  /** **The feedback box draws only when it has a job.** A parked call always
+   *  carries it as the answer note; a deep link has no call, so the box is
+   *  the review's description and appears only once a draft needs one. */
+  it('draws the feedback box on a deep link only when there is a review to describe', () => {
     const fake = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -1320,7 +1325,7 @@ describe('the reviewable document', () => {
     expect(document.querySelector('.hf-ask'), 'a bare deep link has no deck').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'and no feedback box',
+      'a bare deep link has no box',
     ).toBeNull();
     expect(buttonByText('done'), 'the done row is drawn').toBeDefined();
     expect(
@@ -1340,12 +1345,86 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
-    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'and no feedback box after a draft',
+      'a draft gives the description a box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-hint'),
+      'no hint line in the deep-link bottom slot',
     ).toBeNull();
+    expect(document.querySelector('.doc-bottom .doc-hint'), 'nor the old hint class').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-bottom button')].some((button) => {
+        const label = button.textContent?.trim();
+        return label === 'send feedback' || label === 'Approve';
+      }),
+      'no send-feedback or Approve buttons on a deep link',
+    ).toBe(false);
     expect(buttonByText('done (1)'), 'the done row names the draft').toBeDefined();
+    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
+  });
+
+  /** **The box's words are the round's description.** A deep link has no
+   *  parked call to note, so what the reader writes in the box rides the
+   *  filed review's summary, and nothing answers a call that does not exist. */
+  it("files the deep-link round with the feedback box's words as its summary", async () => {
+    const fake = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const box = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder^="feedback on the document"]',
+    );
+    if (box === null) throw new Error('no feedback box');
+    box.value = 'the second paragraph is stale';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    fake.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
+    });
+
+    const submit = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as
+      { summary?: unknown; branch?: unknown; thread_ids?: unknown[] } | undefined;
+    expect(submit?.summary, "the box's words ride the summary").toBe(
+      'the second paragraph is stale',
+    );
+    expect(submit?.branch, 'filed under the document scope').toBe(`doc:${PATH}`);
+    expect(submit?.thread_ids, 'one draft threads the review').toHaveLength(1);
+    const nudge = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'prompt_under' in command,
+    )?.['prompt_under'] as { text?: unknown } | undefined;
+    expect(nudge?.text, 'the nudge names the review and the scope').toContain(
+      'Review #4 ready on the document',
+    );
+    expect(nudge?.text).toContain(`doc:${PATH}`);
+    const answered = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'answer_document_hand_off' in command,
+    );
+    expect(answered, 'a deep link answers nothing').toBeUndefined();
   });
 
   /** Nothing to release (a deep link): the one door is still the way back,
@@ -3203,8 +3282,9 @@ describe('the hand-off answers', () => {
  * strikes, over this page's one box.
  */
 describe("the block's own take", () => {
-  /** The viewer with the dictation offer on, which every mic is gated by. */
-  function drawWithDictation(): ReturnType<typeof fakeDoc> {
+  /** The viewer with the dictation offer on, which every mic is gated by. A
+   *  null hand-off is a deep link: no parked call, only the route's own read. */
+  function drawWithDictation(handoff: string | null = 'h-1'): ReturnType<typeof fakeDoc> {
     const page = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -3214,17 +3294,26 @@ describe("the block's own take", () => {
     });
     app = mount(Document, {
       target: document.body,
-      props: {
-        slot: SLOT,
-        path: PATH,
-        reviewable: true,
-        handoff: 'h-1',
-        connection: page.connection,
-        dictation: true,
-      },
+      props:
+        handoff === null
+          ? {
+              slot: SLOT,
+              path: PATH,
+              reviewable: false,
+              connection: page.connection,
+              dictation: true,
+            }
+          : {
+              slot: SLOT,
+              path: PATH,
+              reviewable: true,
+              handoff,
+              connection: page.connection,
+              dictation: true,
+            },
     });
     flushSync();
-    pushAsk('h-1');
+    if (handoff !== null) pushAsk(handoff);
     return page;
   }
 
@@ -3329,6 +3418,65 @@ describe("the block's own take", () => {
     expect(answered?.answer?.approve?.note, 'and the note rides the answer').toBe(
       'the second line reads well',
     );
+  });
+
+  /** **A deep link's feedback box takes dictation too.** The box draws its
+   *  mic once drafts wait on the document, and the landed words ride the
+   *  review's summary with no parked call to answer. */
+  it('lands the words in the deep-link feedback box and carries them as the summary', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback?.value, 'the words land in the deep-link feedback box').toBe(
+      'the second line reads well',
+    );
+
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
+    });
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'the landed words ride the summary').toBe('the second line reads well');
   });
 
   /** **The deck's feedback take says its own line.** A refused answer must
@@ -6118,6 +6266,43 @@ describe('the HTML and SVG document viewer', () => {
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
     expect(document.activeElement, 'focus falls back to the comments control').toBe(control);
+  });
+
+  it('returns focus to the sheet when only unplaceable comments remain', () => {
+    const placedAnchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-1', placedAnchor, { line: 2 }), htmlThread('t-gone', gone)],
+    });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    expect(control.tagName, 'the placed card draws a button control').toBe('BUTTON');
+    control.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'panel lists the placed card',
+    ).toHaveLength(1);
+    // Re-read: the placed thread's anchor vanished, the unplaced one remains.
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa('<article><p data-anchor="other">Other words.</p></article>'),
+      reviewable: true,
+      content_hash: '99',
+      threads: [htmlThread('t-gone', gone)],
+      reviews: [],
+    });
+    flushSync();
+    const ctl = document.querySelector<HTMLElement>('.doc-shell .hf-bar .hf-btn.sm');
+    expect(ctl?.tagName, 'only the unplaceable comment remains: control is a span').toBe('SPAN');
+    expect(ctl?.textContent?.trim()).toBe('1 comment');
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'panel closed').toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('.doc-page'));
   });
 
   it('drops the narrow panel history entry when the viewer unmounts while it is open', async () => {

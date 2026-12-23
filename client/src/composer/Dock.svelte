@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import Prose from '../chat/Prose.svelte';
   import { NO_WORD_AFTER_MS } from '../chat/queue';
   import { availability, reasonOf, type Availability } from '../biometric';
@@ -21,6 +22,8 @@
   import TakeCard from './TakeCard.svelte';
   import HandoffCard from '../handoff/HandoffCard.svelte';
   import { answerLabel, handoffTitle } from '../handoff/ask';
+  import { draftsFor, draftScopeFor, scopeForHandoff } from '../doc/comments';
+  import { fileDocumentDrafts, type FiledDocumentReview } from '../doc/filing';
   import DictateControl from './DictateControl.svelte';
   import type { Dictation } from './dictate.svelte';
   import type { Command } from '../protocol';
@@ -1535,22 +1538,65 @@
     });
   }
 
+  /** The review a dock filing landed, kept across a refused answer so a
+   *  retry names it rather than answering with no review. */
+  let filedDocumentReview = $state<FiledDocumentReview | null>(null);
+  /** Whether the dock's document Approve is filing the document's drafts. */
+  let documentFiling = $state(false);
+  /** Why the dock's filing or answer failed, drawn in the dock's refusal row. */
+  let documentRefusal = $state<string | null>(null);
+  let alive = true;
+  onDestroy(() => {
+    alive = false;
+  });
+  let shownDocumentAsk: string | null = null;
+  $effect(() => {
+    if (ask.kind !== 'document_hand_off') return;
+    if (shownDocumentAsk === ask.request.id) return;
+    shownDocumentAsk = ask.request.id;
+    filedDocumentReview = null;
+    documentFiling = false;
+    documentRefusal = null;
+  });
+
   /** Approve without opening: the answer the core reads as the reader
-   *  accepting the document as it stands, the parked call's other release. */
-  function approveDocument(): void {
-    if (answered || ask.kind !== 'document_hand_off') return;
+   *  accepting the document as it stands, the parked call's other release.
+   *  Drafts written in the viewer are filed as one review first, and the
+   *  answer names the review the filing landed. */
+  async function approveDocument(): Promise<void> {
+    if (answered || ask.kind !== 'document_hand_off' || documentFiling) return;
+    documentRefusal = null;
     const id = ask.request.id;
-    const sent = answer(
-      {
-        answer_document_hand_off: {
-          key: slot,
-          id,
-          answer: { approve: { review_id: null, note: null } },
+    const scope = scopeForHandoff(id) ?? draftScopeFor(ask.request.path);
+    const drafts = scope === null ? [] : draftsFor(scope);
+    const direct = (reviewId: string | null): void => {
+      const sent = answer(
+        {
+          answer_document_hand_off: {
+            key: slot,
+            id,
+            answer: { approve: { review_id: reviewId, note: null } },
+          },
         },
-      },
-      () => onanswerfailed?.(slot, ownKey),
-    );
-    if (sent) onanswer(id);
+        () => onanswerfailed?.(slot, ownKey),
+      );
+      if (sent) onanswer(id);
+      else documentRefusal = 'the answer was not sent';
+    };
+    if (scope === null || drafts.length === 0) {
+      direct(filedDocumentReview?.reviewId ?? null);
+      return;
+    }
+    documentFiling = true;
+    const filing = await fileDocumentDrafts(connection, slot, scope, drafts, null);
+    if (!alive || ask.kind !== 'document_hand_off' || ask.request.id !== id) return;
+    documentFiling = false;
+    if (!filing.ok) {
+      documentRefusal = filing.why;
+      return;
+    }
+    filedDocumentReview = filing.review;
+    direct(filing.review.reviewId);
   }
 
   /** Not now: the answer the core reads as the reader declining, which is
@@ -2108,8 +2154,9 @@
           ask.request.reviewable ? ', where the session asked for comments' : ''
         }; the session waits until you finish. Approve answers without opening; Not now tells it you are not reading this one.`}
         fold={foldButton}
+        live={documentFiling ? 'filing your comments...' : null}
         open={{ label: 'Open document', onpress: openDocument }}
-        primary={{ label: answerLabel('document'), onpress: approveDocument }}
+        primary={{ label: answerLabel('document'), onpress: () => void approveDocument() }}
         notNow={{ onpress: declineDocument }}
       />
     {:else if ask.kind === 'settings_write'}
@@ -2606,6 +2653,10 @@
   {#if notice !== null}
     <!-- A refusal is a row of its own, in the tone of a thing gone wrong. -->
     <div class="refusal">{notice}</div>
+  {/if}
+
+  {#if documentRefusal !== null}
+    <div class="refusal">{documentRefusal}</div>
   {/if}
 
   {#if takeline !== null}

@@ -64,13 +64,7 @@
   import ThreadDelete from '../review/ThreadDelete.svelte';
   import ThreadTurn from '../review/ThreadTurn.svelte';
   import { statusName } from '../review/view';
-  import {
-    deleteCommand,
-    statusCommand,
-    submitCommand,
-    upsertCommand,
-    withEditedTurn,
-  } from '../review/write';
+  import { deleteCommand, statusCommand, upsertCommand, withEditedTurn } from '../review/write';
   import WordsBox from '../review/WordsBox.svelte';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
@@ -84,6 +78,7 @@
     editDraftText,
     lineContext,
     linesOf,
+    noteHandoffScope,
     placeThreads,
     rowsOf,
     type DocDraft,
@@ -104,6 +99,7 @@
   } from './html';
   import type { HtmlAnchor, HtmlTarget } from './html-types';
   import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
+  import { fileDocumentDrafts } from './filing';
   import { watchDocument, type DocRead } from './live';
   import { isOwnDocPanelState, mintDocPanelToken, setLiveDocPanelToken } from './panel-owner';
   import Pdf from './Pdf.svelte';
@@ -280,6 +276,10 @@
 
   /** The scope this document's comments are stored under. */
   const scope = $derived(docScope(held.path ?? path));
+
+  $effect(() => {
+    if (handoff !== null && held.path !== null) noteHandoffScope(handoff, scope);
+  });
 
   /** The unsent comments on this document, read from the module map so they
    *  survive the viewer leaving and a second hand-off arriving. The version
@@ -2035,7 +2035,7 @@
   /** Where focus goes when the panel closes and its opener is gone: the bar's
    *  comment count while comments remain, else the focusable shell. */
   function focusAfterPanel(): void {
-    const control = document.querySelector<HTMLElement>('.doc-shell .hf-bar .hf-btn.sm');
+    const control = document.querySelector<HTMLElement>('.doc-shell .hf-bar button.hf-btn.sm');
     if (control !== null) {
       control.focus();
       return;
@@ -2226,78 +2226,28 @@
     // must answer with the review the first press filed rather than telling
     // the agent a review exists and handing it no id.
     if (drafts.length === 0 && filedReview !== null) return filedReview;
-    let reviewId: string | null = null;
-    let number: number | null = null;
-    if (held.path !== null && drafts.length > 0) {
-      const ids = drafts.map((draft) => draft.id);
-      let filed: unknown;
-      const summary = feedbackText.trim();
-      try {
-        filed = await connection.dispatch(
-          submitCommand(pressSlot, turnScope, ids, summary === '' ? null : summary),
-          pressSlot,
-        );
-      } catch (why) {
-        if (askMoved(turn, askId)) return null;
-        finishState = { kind: 'refused', answer, why: reasonOf(why) };
-        return null;
-      }
-      const moved = askMoved(turn, askId);
-      if (typeof filed === 'string') {
-        if (!moved) finishState = { kind: 'refused', answer, why: filed };
-        return null;
-      }
-      if (filed === null || filed === undefined) {
-        if (!moved) {
-          finishState = { kind: 'refused', answer, why: 'the review could not be filed' };
-        }
-        return null;
-      }
-      // **The filing landed and is the store's already.** The drafts went with
-      // the sealed review, so the local effects commit even when the deck
-      // moved on underneath the press: the drafts clear once and the review
-      // is announced, while only this press's continuation is dropped and a
-      // review never attaches to an ask that did not file it.
-      clearDrafts(turnScope, ids);
-      draftsVersion += 1;
-      const held = filed as { id?: unknown; number?: unknown };
-      reviewId = typeof held.id === 'string' ? held.id : null;
-      number = typeof held.number === 'number' ? held.number : null;
-      if (!moved) filedReview = { reviewId, number };
-      // **The nudge the view this client replaced sent on its own drop**, so
-      // the chat shows the review to the reader AND reaches the agent - one
-      // line, not the comments - with the document's scope named. It stands
-      // alone: a reload mounts the viewer with no hand-off to answer, so no
-      // following answer can be promised, and it names no review tool.
-      if (number !== null) {
-        try {
-          // The filed review's nudge is this client's own send, so the id is
-          // remembered before it leaves. The chat column is not drawn on this
-          // page, though: a parked reader's place is left to reopen rather
-          // than carried to the foot, which is the rule stated for the
-          // column's own surfaces in the book's session page.
-          const uuid = mintPromptId();
-          echoes.remember(boxKey(pressSlot), uuid);
-          void connection.dispatch(
-            {
-              prompt_under: {
-                key: pressSlot,
-                text: `Review #${number} ready on the document - scope ${turnScope}. Read it back under that scope.`,
-                attachments: [],
-                uuid,
-                source: 'you',
-              },
-            },
-            pressSlot,
-          );
-        } catch {
-          // The review is filed either way; a nudge that could not leave is
-          // the reader's own line missing, never a lost review.
-        }
-      }
-      if (moved) return null;
+    if (held.path === null || drafts.length === 0) {
+      return { reviewId: filedReview?.reviewId ?? null, number: filedReview?.number ?? null };
     }
-    return { reviewId, number };
+    const summary = feedbackText.trim();
+    return fileDocumentDrafts(
+      connection,
+      pressSlot,
+      turnScope,
+      drafts,
+      summary === '' ? null : summary,
+    ).then((filed) => {
+      if (!filed.ok) {
+        if (!askMoved(turn, askId)) {
+          finishState = { kind: 'refused', answer, why: filed.why };
+        }
+        return null;
+      }
+      draftsVersion += 1;
+      if (askMoved(turn, askId)) return null;
+      filedReview = filed.review;
+      return filed.review;
+    });
   }
 
   /**
@@ -3294,18 +3244,53 @@
   {:else if finishState.kind === 'done'}
     <p class="doc-left">{finishLine}</p>
   {:else if held.state !== 'reading' && pendingAnswer !== 'not_now'}
-    <div class="doc-bottom">
+    <div class="doc-bottom" class:doc-deep={held.path !== null && drafts.length > 0}>
       {#if deckLine !== null}
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
         <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
       {/if}
-      <button
-        class="hf-btn p"
-        type="button"
-        disabled={finishState.kind === 'sending'}
-        onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
-      >
+      {#if held.path !== null && drafts.length > 0}
+        <div class="line" class:takeline={takeIn === 'feedback' && rowPhase !== null}>
+          {#if takeIn === 'feedback' && rowPhase !== null}
+            <TakeCard
+              take={composer.take}
+              wire={rowWire}
+              phase={rowPhase}
+              oncancel={() => {
+                landing.drop();
+                dictate.act('cancel');
+              }}
+              spread
+              silent={rowSilent}
+            />
+          {:else}
+            <Field
+              editor="nowhere"
+              class="rv-txarea"
+              rows={2}
+              placeholder="feedback on the document..."
+              aria={{ label: 'feedback on the document' }}
+              bind:value={feedbackText}
+              field={(el: HTMLElement | null) => {
+                feedbackField = el;
+              }}
+            />
+          {/if}
+        </div>
+      {/if}
+      <div class="rv-finishacts">
+        <button
+          class="hf-btn p"
+          type="button"
+          disabled={finishState.kind === 'sending'}
+          onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
+        >
+        {#if dictation && held.path !== null && drafts.length > 0}
+          <DictateControl {dictate} onpress={onFeedbackMic} onhold={onFeedbackMic} />
+        {/if}
+        {@render feedbackPanel()}
+      </div>
     </div>
   {/if}
 </main>

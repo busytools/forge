@@ -1,0 +1,546 @@
+// @vitest-environment jsdom
+/**
+ * The dock's document Approve files the drafts written in the viewer. The
+ * reader opens a handed document, writes an unsent comment, backs out to chat
+ * and presses Approve on the dock's hand-off card; the answer carries the
+ * review the filing landed rather than a null review id.
+ */
+import { flushSync, mount, unmount } from 'svelte';
+import { get } from 'svelte/store';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const seat = vi.hoisted(() => ({ listeners: new Set<(read: unknown) => void>() }));
+
+vi.mock('../session/live', () => ({
+  watchSession: () => ({
+    subscribe: (fn: (read: unknown) => void) => {
+      seat.listeners.add(fn);
+      return () => {
+        seat.listeners.delete(fn);
+      };
+    },
+  }),
+}));
+
+vi.mock('../models/live', () => ({
+  watchModels: () => ({
+    subscribe: (fn: (read: { wire: null; refused: null }) => void) => {
+      fn({ wire: null, refused: null });
+      return () => {};
+    },
+  }),
+}));
+
+vi.mock('../composer/mic', () => ({
+  Microphone: {
+    open: (): Promise<unknown> =>
+      Promise.resolve({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      }),
+  },
+  inputs: vi.fn((): Promise<unknown[]> => Promise.resolve([])),
+  inputLine: (): string => 'the inputs could not be listed \u{b7} try again',
+  micSilence: (): Promise<null> => Promise.resolve(null),
+  silenceCause: (): null => null,
+}));
+
+import { currentRoute } from '../routes';
+import { boxed } from '../session/testing/props.svelte';
+import { clearDrafts, docScope, draftsFor, scopeForHandoff } from './comments';
+import { fakeDoc, SLOT } from './testing';
+import Document from './Document.svelte';
+import Dock from '../composer/Dock.svelte';
+import type { Ask } from '../composer/wire';
+
+const PATH = '/proj/docs/plan.md';
+const ROUTE_PATH = '/proj/docs/plan.md';
+const RELATIVE_PATH = 'docs/plan.md';
+
+function enc(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+function buttonByText(text: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === text,
+  );
+  if (!(found instanceof HTMLButtonElement)) throw new Error(`no button reads "${text}"`);
+  return found;
+}
+
+function pushAsk(id: string, path: string): void {
+  const read = {
+    wire: {
+      composer: {
+        take: null,
+        notice: null,
+        machine: null,
+        signIn: null,
+        bind: 'right_cmd',
+        mode: 'auto',
+      },
+      pending_asks: [
+        {
+          kind: 'document_hand_off',
+          request: {
+            id,
+            path,
+            reviewable: true,
+            reason: 'Read the plan and leave comments on the rollout.',
+          },
+        },
+      ],
+    },
+    refused: null,
+  };
+  for (const fn of [...seat.listeners]) fn(read);
+}
+
+let submitReply: { body: unknown } | { reject: string } = { body: { id: 'r9', number: 4 } };
+let submitGate: Promise<void> | null = null;
+let rejectAnswer = false;
+const dispatched: unknown[] = [];
+const answered: string[] = [];
+const answerFailed: string[] = [];
+const connection = {
+  claimVaultEnrolment: () => {},
+  dispatch: (command: unknown, slot: unknown) => {
+    dispatched.push({ command, slot });
+    const variant = typeof command === 'object' && command !== null ? Object.keys(command)[0] : '';
+    if (variant === 'submit_review') {
+      if (submitGate !== null) {
+        return submitGate.then(() => {
+          if ('reject' in submitReply) return Promise.reject(new Error(submitReply.reject));
+          return Promise.resolve(submitReply.body);
+        });
+      }
+      if ('reject' in submitReply) return Promise.reject(new Error(submitReply.reject));
+      return Promise.resolve(submitReply.body);
+    }
+    if (variant === 'answer_document_hand_off' && rejectAnswer) {
+      rejectAnswer = false;
+      return Promise.reject(new Error('the socket is not open'));
+    }
+    return Promise.resolve(null);
+  },
+  onMessage: () => () => {},
+};
+
+let ask: Ask = {
+  kind: 'document_hand_off',
+  request: {
+    id: 'h-0',
+    path: PATH,
+    reviewable: true,
+    reason: 'Read the plan and leave comments on the rollout.',
+  },
+};
+let dockProps: { answered: boolean } | null = null;
+const props = boxed({
+  ask,
+  slot: SLOT,
+  connection,
+  onanswer: (id: string | null) => {
+    if (id !== null) answered.push(id);
+    if (dockProps !== null) dockProps.answered = true;
+  },
+  onanswerfailed: () => {
+    answerFailed.push('failed');
+    if (dockProps !== null) dockProps.answered = false;
+  },
+  carried: null,
+  answered: false,
+});
+dockProps = props;
+
+let docApp: Record<string, unknown> | null = null;
+let dockApp: Record<string, unknown> | null = null;
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function commands(): Record<string, unknown>[] {
+  return dispatched.map((entry) => asRecord(asRecord(entry)['command']));
+}
+
+function variants(): string[] {
+  return commands().map((command) => Object.keys(command)[0] ?? '');
+}
+
+function approveAction(): HTMLButtonElement {
+  const found = [...document.querySelectorAll<HTMLButtonElement>('.dock .hc-acts button')].find(
+    (button) => button.textContent?.trim() === 'Approve',
+  );
+  if (found === undefined) throw new Error('the dock drew no Approve');
+  return found;
+}
+
+function mountDock(id: string, askPath: string): void {
+  ask = {
+    kind: 'document_hand_off',
+    request: {
+      id,
+      path: askPath,
+      reviewable: true,
+      reason: 'Read the plan and leave comments on the rollout.',
+    },
+  };
+  props.ask = ask;
+  props.answered = false;
+  dockProps = props;
+  dockApp = mount(Dock, { target: document.body, props });
+  flushSync();
+}
+
+/**
+ * Open the document from its route, write one unsent comment, back out to
+ * chat, unmount the viewer and mount the dock holding the parked ask. Returns
+ * the held draft's id.
+ */
+async function openAndDraft(
+  handoff: string | null,
+  routePath: string,
+  askPath: string,
+  askId: string | null = handoff,
+): Promise<string> {
+  if (askId === null) throw new Error('the dock ask needs an id');
+  const page = fakeDoc({
+    kind: 'landed',
+    document_kind: 'markdown',
+    bytes: enc('# hi\nline two\nline three'),
+    reviewable: true,
+    content_hash: '42',
+  });
+  docApp =
+    handoff === null
+      ? mount(Document, {
+          target: document.body,
+          props: {
+            slot: SLOT,
+            path: routePath,
+            reviewable: true,
+            connection: page.connection,
+          },
+        })
+      : mount(Document, {
+          target: document.body,
+          props: {
+            slot: SLOT,
+            path: routePath,
+            reviewable: true,
+            handoff,
+            connection: page.connection,
+          },
+        });
+  flushSync();
+  if (handoff !== null) {
+    pushAsk(handoff, routePath);
+    flushSync();
+  }
+
+  const block = [...document.querySelectorAll<HTMLElement>('.doc-block')].find((candidate) =>
+    (candidate.textContent ?? '').includes('line two'),
+  );
+  if (block === undefined) throw new Error('no comment target for line two');
+  block.click();
+  flushSync();
+  const box = document.querySelector('textarea');
+  if (!(box instanceof HTMLTextAreaElement)) throw new Error('no comment composer');
+  box.value = 'the draft I never sent';
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  buttonByText('comment').click();
+  flushSync();
+
+  const scope = docScope(routePath);
+  const draftId = draftsFor(scope)[0]?.id;
+  if (draftId === undefined) throw new Error('the draft is not held');
+  expect(
+    draftsFor(scope).map((draft) => draft.text),
+    'the draft is held',
+  ).toEqual(['the draft I never sent']);
+  expect(
+    (page.sent as Record<string, unknown>[]).some(
+      (command) => 'answer_document_hand_off' in command,
+    ),
+    'no answer was sent by writing a comment',
+  ).toBe(false);
+
+  buttonByText('back to chat').click();
+  flushSync();
+  expect(get(currentRoute).name, 'the reader is back on the session route').toBe('session');
+  expect(
+    (page.sent as Record<string, unknown>[]).some(
+      (command) => 'answer_document_hand_off' in command,
+    ),
+    'backing out answers nothing: the call is still parked',
+  ).toBe(false);
+
+  await unmount(docApp);
+  docApp = null;
+  document.body.innerHTML = '';
+
+  mountDock(askId, askPath);
+  return draftId;
+}
+
+function resetScript(): void {
+  dispatched.length = 0;
+  answered.length = 0;
+  answerFailed.length = 0;
+  submitReply = { body: { id: 'r9', number: 4 } };
+  submitGate = null;
+  rejectAnswer = false;
+}
+
+beforeEach(() => {
+  resetScript();
+});
+
+afterEach(async () => {
+  URL.revokeObjectURL = () => {};
+  if (docApp !== null) await unmount(docApp);
+  docApp = null;
+  if (dockApp !== null) await unmount(dockApp);
+  dockApp = null;
+  document.body.innerHTML = '';
+  const scope = docScope(PATH);
+  clearDrafts(
+    scope,
+    draftsFor(scope).map((draft) => draft.id),
+  );
+  vi.restoreAllMocks();
+});
+
+describe('the dock approve files the viewer drafts', () => {
+  it('files the held drafts from the dock approve and answers with the review', async () => {
+    const draftId = await openAndDraft('h-1', ROUTE_PATH, PATH);
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+
+    const sent = commands();
+    expect(sent[0], 'the review is filed first').toEqual({
+      submit_review: {
+        project: SLOT.project,
+        branch: `doc:${PATH}`,
+        summary: null,
+        thread_ids: [draftId],
+        origin: SLOT,
+      },
+    });
+    const nudge = (
+      sent[1] as
+        | {
+            prompt_under?: {
+              key?: unknown;
+              text?: unknown;
+              attachments?: unknown;
+              source?: unknown;
+            };
+          }
+        | undefined
+    )?.prompt_under;
+    expect(Object.keys(sent[1] ?? {}), 'the nudge carries only the prompt').toEqual([
+      'prompt_under',
+    ]);
+    expect(nudge?.key, 'the nudge rides the slot').toEqual(SLOT);
+    expect(nudge?.text, 'the review-ready line follows the filing').toBe(
+      `Review #4 ready on the document - scope doc:${PATH}. Read it back under that scope.`,
+    );
+    expect(nudge?.attachments, 'the nudge carries no attachments').toEqual([]);
+    expect(nudge?.source, 'the nudge is from you').toBe('you');
+    expect(sent[2], 'the answer carries the filed review id').toEqual({
+      answer_document_hand_off: {
+        key: SLOT,
+        id: 'h-1',
+        answer: { approve: { review_id: 'r9', note: null } },
+      },
+    });
+    expect(draftsFor(docScope(PATH)), 'the filed drafts are cleared').toEqual([]);
+    expect(answered, 'the ask is marked answered').toEqual(['h-1']);
+  });
+
+  it('resolves the dock ask path against the scope the viewer landed on', async () => {
+    const draftId = await openAndDraft('h-2', ROUTE_PATH, RELATIVE_PATH);
+    expect(scopeForHandoff('h-2'), 'the viewer recorded the resolved scope').toBe(
+      `doc:${ROUTE_PATH}`,
+    );
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+
+    const sent = commands();
+    expect(sent[0], 'the filing uses the scope the viewer landed on').toEqual({
+      submit_review: {
+        project: SLOT.project,
+        branch: `doc:${ROUTE_PATH}`,
+        summary: null,
+        thread_ids: [draftId],
+        origin: SLOT,
+      },
+    });
+    expect(sent[2], 'the answer carries the filed review id').toEqual({
+      answer_document_hand_off: {
+        key: SLOT,
+        id: 'h-2',
+        answer: { approve: { review_id: 'r9', note: null } },
+      },
+    });
+    expect(draftsFor(docScope(ROUTE_PATH)), 'the filed drafts are cleared').toEqual([]);
+    expect(answered).toEqual(['h-2']);
+  });
+
+  it('resolves a fresh relative ask path by its unique suffix scope', async () => {
+    const draftId = await openAndDraft(null, ROUTE_PATH, RELATIVE_PATH, 'h-3');
+    expect(scopeForHandoff('h-3'), 'no viewer hand-off recorded this ask').toBeNull();
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+
+    const sent = commands();
+    expect(sent[0], 'the unique suffix match finds the document scope').toEqual({
+      submit_review: {
+        project: SLOT.project,
+        branch: `doc:${ROUTE_PATH}`,
+        summary: null,
+        thread_ids: [draftId],
+        origin: SLOT,
+      },
+    });
+    expect(sent[2], 'the answer carries the filed review id').toEqual({
+      answer_document_hand_off: {
+        key: SLOT,
+        id: 'h-3',
+        answer: { approve: { review_id: 'r9', note: null } },
+      },
+    });
+    expect(draftsFor(docScope(ROUTE_PATH)), 'the filed drafts are cleared').toEqual([]);
+    expect(answered).toEqual(['h-3']);
+  });
+
+  const refusedCases: [string, { body: unknown } | { reject: string }, string][] = [
+    ['sentence', { body: 'the store refused the review' }, 'h-4'],
+    ['rejection', { reject: 'the store is not open' }, 'h-5'],
+  ];
+  it.each(refusedCases)(
+    'keeps the drafts and answers nothing when the filing is refused (%s)',
+    async (kind, reply, askId) => {
+      submitReply = reply;
+      const draftId = await openAndDraft(askId, ROUTE_PATH, PATH);
+      const why = kind === 'sentence' ? 'the store refused the review' : 'the store is not open';
+
+      approveAction().click();
+      await vi.waitFor(() => {
+        expect(document.querySelector('.dock .refusal')?.textContent).toContain(why);
+      });
+
+      expect(variants(), 'no answer was sent for a refused filing').not.toContain(
+        'answer_document_hand_off',
+      );
+      expect(
+        draftsFor(docScope(PATH)).map((draft) => draft.id),
+        'the drafts are kept for the retry',
+      ).toEqual([draftId]);
+      expect(approveAction(), 'the card is live again').toBeDefined();
+      expect(
+        document.querySelector('.dock .hc-acts'),
+        'the actions are drawn again',
+      ).not.toBeNull();
+    },
+  );
+
+  it('sends one filing for a double press while the first is filing', async () => {
+    const draftId = await openAndDraft('h-6', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const approve = approveAction();
+    approve.click();
+    approve.click();
+    flushSync();
+    release();
+    await vi.waitFor(() => {
+      expect(variants()).toContain('answer_document_hand_off');
+    });
+
+    expect(
+      variants().filter((name) => name === 'submit_review'),
+      'one filing',
+    ).toHaveLength(1);
+    expect(
+      variants().filter((name) => name === 'answer_document_hand_off'),
+      'one answer',
+    ).toHaveLength(1);
+    const submit = commands().find((command) => 'submit_review' in command)?.['submit_review'] as
+      { thread_ids?: unknown[] } | undefined;
+    expect(submit?.thread_ids).toEqual([draftId]);
+  });
+
+  it('lets a filed review stand and answers nothing when the dock unmounts mid-filing', async () => {
+    await openAndDraft('h-7', ROUTE_PATH, PATH);
+    let release: () => void = () => {};
+    submitGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    approveAction().click();
+    flushSync();
+    if (dockApp === null) throw new Error('the dock did not mount');
+    await unmount(dockApp);
+    dockApp = null;
+    release();
+
+    await vi.waitFor(() => {
+      expect(variants(), 'the filed review is announced').toContain('prompt_under');
+    });
+    expect(variants(), 'no answer is sent after the dock unmounted').not.toContain(
+      'answer_document_hand_off',
+    );
+    expect(draftsFor(docScope(PATH)), 'the filed drafts cleared').toEqual([]);
+  });
+
+  it('names the filed review id on a retry after the answer failed', async () => {
+    await openAndDraft('h-8', ROUTE_PATH, PATH);
+    rejectAnswer = true;
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(answerFailed).toHaveLength(1);
+    });
+    await vi.waitFor(() => {
+      expect(approveAction()).toBeDefined();
+    });
+
+    approveAction().click();
+    await vi.waitFor(() => {
+      expect(variants().filter((name) => name === 'answer_document_hand_off')).toHaveLength(2);
+    });
+
+    const answers = commands()
+      .filter((command) => 'answer_document_hand_off' in command)
+      .map((command) => {
+        const held = command['answer_document_hand_off'] as
+          { answer?: { approve?: { review_id?: unknown } } } | undefined;
+        return held?.answer?.approve?.review_id;
+      });
+    expect(answers, 'both answers name the filed review').toEqual(['r9', 'r9']);
+    expect(
+      variants().filter((name) => name === 'submit_review'),
+      'the landed filing is not sent again',
+    ).toHaveLength(1);
+  });
+});
