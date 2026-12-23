@@ -665,10 +665,11 @@ drafts stay where they were, and the `done (n)` row stays to press again.
 - **A finish with no review**: when nothing was commented the
   ` - review left (R{n})` clause is absent: `approved - the agent has it.`,
   `sent back - the agent has it.` or `done.`.
-- **A resolved thread**: its card collapses to the shared `ResolvedMarker`
-  line (the first comment's words and where it sits) in the rail or the
-  bottom sheet; a press opens the full thread, where `reopen` and `collapse`
-  sit.
+- **A resolved thread**: on markdown and text its card collapses to the
+  shared `ResolvedMarker` line (the first comment's words and where it sits)
+  inline under its block; on HTML and SVG it collapses to that marker in the
+  rail or the bottom sheet. A press opens the full thread, where `reopen` and
+  `collapse` sit.
 - **A moved thread**: drawn at its new line with `moved from N` beside its
   mark, the agent's reply still in the thread - a markdown or text thread
   re-anchored by its anchored line's content score then block position after
