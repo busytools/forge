@@ -12921,9 +12921,9 @@ describe('the HTML and SVG document viewer', () => {
       'precondition: the composer stays open at the same path',
     ).not.toBeNull();
     expect(
-      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      document.querySelector('.doc-compose .doc-dictateline'),
       "the deck's failed take line is not the new ask's to carry",
-    ).not.toContain('the mic is gone');
+    ).toBeNull();
   });
 
   it('closes the narrow sheet when the route moves to another document', () => {

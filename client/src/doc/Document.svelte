@@ -2131,8 +2131,8 @@
     lastParkedId = id;
     if (id === null) {
       if (previous !== null) {
-        // The deck's own take's line goes with the deck; a composer's or an
-        // edit box's line is not the deck's to clear.
+        // A feedback take's line goes with its deck; a composer's or an edit
+        // box's line is not the deck's to clear.
         const deckTake = takeIn === 'feedback';
         cancelFeedbackTake();
         // Only the deck's own take goes: a submitted feedback take keeps its
