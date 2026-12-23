@@ -9640,11 +9640,36 @@ describe('the HTML and SVG document viewer', () => {
         expect(card.style.top, 'a further in-place shift re-measures again').toBe('140px');
       });
 
+      const root = shadowRoot();
       shift(220);
-      shadowRoot().dispatchEvent(new Event('load'));
+      root.dispatchEvent(new Event('load'));
       await vi.waitFor(() => {
         expect(card.style.top, 'a shadow-root load re-measures the rail card').toBe('220px');
       });
+
+      const measured = vi.fn(() => domRect(220, 0, 100, 20));
+      Object.defineProperty(target, 'getBoundingClientRect', {
+        configurable: true,
+        value: measured,
+      });
+      if (app !== null) await unmount(app);
+      app = null;
+      const hostRecords = observers.filter((entry) => entry.target === host);
+      expect(hostRecords.length, 'the host observer existed').toBeGreaterThan(0);
+      expect(
+        hostRecords.every((entry) => entry.disconnected),
+        'the host observer disconnects on teardown',
+      ).toBe(true);
+      measured.mockClear();
+      root.dispatchEvent(new Event('load'));
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+        else resolve();
+      });
+      expect(
+        measured,
+        'a shadow-root load after teardown does not re-measure',
+      ).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
