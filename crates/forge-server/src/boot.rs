@@ -910,10 +910,12 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // row, or after taking a row whose holding thread is gone or an unowned
     // row, and the holding thread on its own row. Looks never join the
     // past-period initiation: a parked look stays exempt past its due and
-    // never runs a default, while an unparked look's default still fires its
-    // text but is never treated as past-period; a live thread holding an
-    // unparked look or an unparked orchestrator answer wait is nudged to
-    // message its orchestrator once that orchestrator's session is running. A
+    // never runs a default, while an unparked look's due default still runs
+    // (`escalate`/`reask` deliver their text; `expire` cancels the row) but is
+    // never treated as past-period; a snoozed look is quiet in the waiting
+    // set, and a live thread holding an unparked, unsnoozed look or an
+    // unparked orchestrator answer wait is nudged to message its orchestrator
+    // once that orchestrator's session is running. A
     // live thread holding a user ask whose
     // direct ask is initiated, or whose acknowledgement the drive names as
     // forgotten, is nudged to ask the user directly and record the answer
