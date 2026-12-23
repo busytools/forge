@@ -517,8 +517,11 @@ and records the asks on rows it holds (an ask's with `tasks__answer`, an \
 approve with `tasks__approve`, a send-back: the user's words appended to \
 the row's detail and the row moved back to in_progress with \
 `tasks__update`, then the owner told to resume with `agents__send_message`), \
-and takes a row whose holding thread is gone (`tasks__update` \
-`owner: \"orchestrator\"`) before it asks and records it; a thread \
+and takes a row whose holding thread is gone - failed or despawned; a sleeping \
+thread is nudged at its next start and is not gone - or an ask on an unowned \
+row - a row with no owner, never a row that was never minted, which \
+`tasks__wait` refuses until taken - with `tasks__update` `owner: \"orchestrator\"` \
+before it asks and records it; a thread \
 holding a row asks the user directly, records the answer on the row \
 itself with `tasks__answer`, and messages its orchestrator the outcome \
 with `agents__send_message`; the orchestrator records nothing for a row \
@@ -5384,6 +5387,16 @@ mod tests {
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT
                 .contains("the orchestrator records nothing for a row a thread holds"),
             "the orchestrator records nothing for a thread-held row",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "takes a row whose holding thread is gone - failed or despawned; a sleeping \
+                 thread is nudged at its next start and is not gone - or an ask on an unowned \
+                 row - a row with no owner, never a row that was never minted, which \
+                 `tasks__wait` refuses until taken - with `tasks__update` \
+                 `owner: \"orchestrator\"` before it asks and records it"
+            ),
+            "the conduct block defines a gone holder and an unowned row",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(

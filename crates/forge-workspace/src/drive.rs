@@ -591,7 +591,12 @@ impl Claims {
              the outcome, and you record nothing for a row a thread holds - never merely \
              annotated: a re-surface is `tasks__raise` on the row, never a report line alone, \
              and an `expire` default ends the row canceled; a hand-over wait is held only to \
-             its cut's merge or close. Run forge-board-sweep to work the board.",
+             its cut's merge or close. A row whose holding thread is gone - failed or \
+             despawned; a sleeping thread is nudged at its next start and is not gone - or an \
+             ask on an unowned row - a row with no owner, never a row that was never minted, \
+             which `tasks__wait` refuses until taken - is taken by you with `tasks__update` \
+             `owner: \"orchestrator\"` before you ask and record it. Run forge-board-sweep to \
+             work the board.",
             facts.join("; ")
         )
     }
@@ -1111,7 +1116,13 @@ impl Workspace {
                              options) - you when you hold the row; a thread holding the row \
                              asks the user directly, records the answer on the row itself with \
                              `tasks__answer`, and messages you the outcome, and you record \
-                             nothing for a row a thread holds. For a look, the orchestrator \
+                             nothing for a row a thread holds. A row whose holding thread is \
+                             gone - failed or despawned; a sleeping thread is nudged at its \
+                             next start and is not gone - or an ask on an unowned row - a row \
+                             with no owner, never a row that was never minted, which \
+                             `tasks__wait` refuses until taken - is taken by you with \
+                             `tasks__update` `owner: \"orchestrator\"` before you ask and \
+                             record it. For a look, the orchestrator \
                              holding a look puts it to the user directly with \
                              `AskUserQuestion` (approve or send back) and records the user's \
                              approve with `tasks__approve` (a send-back updates the row as \
@@ -1144,7 +1155,13 @@ impl Workspace {
                              question and options) - you when you hold the row; a thread \
                              holding the row asks the user directly, records the answer on the \
                              row itself with `tasks__answer`, and messages you the outcome, and \
-                             you record nothing for a row a thread holds. For a look, the \
+                             you record nothing for a row a thread holds. A row whose holding \
+                             thread is gone - failed or despawned; a sleeping thread is nudged \
+                             at its next start and is not gone - or an ask on an unowned row - \
+                             a row with no owner, never a row that was never minted, which \
+                             `tasks__wait` refuses until taken - is taken by you with \
+                             `tasks__update` `owner: \"orchestrator\"` before you ask and \
+                             record it. For a look, the \
                              orchestrator holding a look puts it to the user directly with \
                              `AskUserQuestion` (approve or send back) and records the user's \
                              approve with `tasks__approve` (a send-back updates the row as \
@@ -1217,7 +1234,12 @@ impl Workspace {
                      question and options) - you when you hold the row; a thread holding the \
                      row asks the user directly, records the answer on the row itself with \
                      `tasks__answer`, and messages you the outcome, and you record nothing for \
-                     a row a thread holds. For a look, the orchestrator holding a look puts it \
+                     a row a thread holds. A row whose holding thread is gone - failed or \
+                     despawned; a sleeping thread is nudged at its next start and is not gone \
+                     - or an ask on an unowned row - a row with no owner, never a row that was \
+                     never minted, which `tasks__wait` refuses until taken - is taken by you \
+                     with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
+                     it. For a look, the orchestrator holding a look puts it \
                      to the user directly with `AskUserQuestion` (approve or send back) and \
                      records the user's approve with `tasks__approve` (a send-back updates the \
                      row as before); a thread holding a look messages its orchestrator; a \
@@ -1788,6 +1810,16 @@ mod tests {
             "the nudge keeps the hand-over hold: {text}",
         );
         assert!(
+            text.contains(
+                "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+                 nudged at its next start and is not gone - or an ask on an unowned row - a row \
+                 with no owner, never a row that was never minted, which `tasks__wait` refuses \
+                 until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+                 before you ask and record it"
+            ),
+            "the nudge defines a gone holder and an unowned row: {text}",
+        );
+        assert!(
             text.contains("Run forge-board-sweep to work the board."),
             "the nudge names the board-sweep skill: {text}",
         );
@@ -2201,6 +2233,11 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
@@ -4544,6 +4581,11 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
@@ -4593,6 +4635,11 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
@@ -4881,6 +4928,11 @@ mod tests {
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
             "you record nothing for a row a thread holds",
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
             "For a look, the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \

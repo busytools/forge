@@ -187,6 +187,11 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "A parked user ask stays exempt only until its `due` passes, never past it; past it, \
          the ask's default runs like any other wait. A parked look stays exempt past its due, \
          never runs a default, and is never asked directly",
+        "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
+         at its next start and is not gone - or an ask on an unowned row - a row with no \
+         owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
+         is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
+         record it",
         "a send-back: the user's words appended to the row's detail and the row moved back \
          to in_progress with `tasks__update`, then the owner told to resume with \
          `agents__send_message`",

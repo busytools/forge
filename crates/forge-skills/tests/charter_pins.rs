@@ -710,6 +710,11 @@ fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
         "a thread hands the ask to you instead",
         "You mint a user wait on any owned row, a thread's own row included; the holding seat \
          has it and records the answer once the waiting period passes",
+        "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
+         at its next start and is not gone - or an ask on an unowned row - a row with no \
+         owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
+         is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
+         record it",
         "Acknowledge and snooze are the user's own acts on the board",
     ] {
         assert!(
@@ -1906,10 +1911,12 @@ fn the_charter_carries_the_zero_waits_goal() {
              a thread holds; the orchestrator holding a look puts it to the user directly with \
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt; a row whose holding thread \
-             is gone, or an ask \
-             on an unowned row, you take (`tasks__update` `owner: \"orchestrator\"`) before \
-             you ask and record it; an approve is `tasks__approve`, a send-back: the user's \
+             messages its orchestrator; a parked look stays exempt; a row whose holding \
+             thread is gone - failed or despawned; a sleeping thread is nudged at its next \
+             start and is not gone - or an ask on an unowned row - a row with no owner, never \
+             a row that was never minted, which `tasks__wait` refuses until taken - is taken \
+             by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
+             it; an approve is `tasks__approve`, a send-back: the user's \
              words appended to the row's detail and the row moved back to in_progress with \
              `tasks__update`, then the owner told to resume with `agents__send_message`",
             "the sweep's decision door re-raises through the row",
@@ -1945,6 +1952,14 @@ fn the_charter_carries_the_zero_waits_goal() {
         (
             "When the wait is the user's, the thread hands the ask to you",
             "the thread hands a user ask over",
+        ),
+        (
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
+            "the takeover rule defines a gone holder and an unowned row",
         ),
         (
             "every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and \

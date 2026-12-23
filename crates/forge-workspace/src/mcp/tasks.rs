@@ -1538,7 +1538,11 @@ impl Tool for Wait {
          and `expire` ends the row canceled. When the direct ask is initiated, the seat \
          holding the row puts the question to the user directly with `AskUserQuestion` and \
          records the answer on the row (`tasks__answer`) - the orchestrator when it holds \
-         the row, including a row whose holding thread is gone after it takes the row, or \
+         the row, including a row whose holding thread is gone - failed or despawned; a \
+         sleeping thread is nudged at its next start and is not gone - or an ask on an \
+         unowned row - a row with no owner, never a row that was never minted, which \
+         `tasks__wait` refuses until taken - after it takes the row with `tasks__update` \
+         `owner: \"orchestrator\"`, or \
          the thread holding the row, which asks the user directly, records the answer on \
          its own row with `tasks__answer`, and messages its orchestrator the outcome with \
          `agents__send_message`; the orchestrator records nothing for a row a thread holds. A \
@@ -2042,8 +2046,10 @@ impl Tool for Answer {
          waiting period has passed, records the answer here, and messages its orchestrator \
          the outcome with `agents__send_message`, while the orchestrator records a row a \
          thread holds only after taking it (`tasks__update` `owner: \"orchestrator\"`), as \
-         it does a row whose holding thread is gone; a thread records only an ask on a row it \
-         holds. **Never answer with your own opinion**: the ask is the person's to answer, \
+         it does a row whose holding thread is gone - failed or despawned; a sleeping thread \
+         is nudged at its next start and is not gone - or an ask on an unowned row, a row \
+         with no owner, never a row that was never minted, which `tasks__wait` refuses \
+         until taken; a thread records only an ask on a row it holds. **Never answer with your own opinion**: the ask is the person's to answer, \
          and if they have not answered the row stays waiting for them. A look is not an ask - \
          that door is tasks__approve. A task is named by its full id or any unique prefix of \
          one. Refused when the row is not waiting on an ask for the person, when the value's \
@@ -2162,8 +2168,12 @@ impl Tool for Raise {
          The seat holding the row puts the question to the user directly with \
          `AskUserQuestion` (the row's question and its options) and records the answer on the \
          row - the orchestrator when it \
-         holds the row, including a row whose holding thread is gone after it takes the row; \
-         a thread holding it asks the user directly, records the answer on the row itself \
+         holds the row, including a row whose holding thread is gone - failed or despawned; \
+         a sleeping thread is nudged at its next start and is not gone - or an ask on an \
+         unowned row - a row with no owner, never a row that was never minted, which \
+         `tasks__wait` refuses until taken - after it takes the row with `tasks__update` \
+         `owner: \"orchestrator\"`; a thread holding it asks the user directly, records the \
+         answer on the row itself \
          with `tasks__answer`, and messages its orchestrator the outcome with \
          `agents__send_message`, while the orchestrator records nothing for a row a thread \
          holds; the orchestrator holding a look puts it to the user directly with \
@@ -3924,6 +3934,10 @@ mod tests {
              orchestrator; a parked look stays exempt",
             "a thread holding it asks the user directly, records the answer on the row itself \
              with `tasks__answer`",
+            "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - after it takes the row with `tasks__update` `owner: \"orchestrator\"`",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -3947,6 +3961,10 @@ mod tests {
             "the orchestrator records nothing for a row a thread holds",
             "When the drive names an acknowledgement as forgotten, the direct ask is owed the \
              same way",
+            "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - after it takes the row with `tasks__update` `owner: \"orchestrator\"`",
         ] {
             assert!(
                 wait_text.contains(clause),
@@ -5997,6 +6015,10 @@ mod tests {
             "the workflow puts a live thread's ask in the holding thread's hands",
             "the orchestrator records a row a thread holds only after taking it (`tasks__update` \
              `owner: \"orchestrator\"`)",
+            "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row, a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken",
             "a thread records only an ask on a row it holds",
         ] {
             assert!(

@@ -503,8 +503,11 @@ user directly with `AskUserQuestion` and records the answer on the row \
 acknowledgement as forgotten the same direct ask is owed - you on a row you hold; a thread holding the row asks directly, \
 records the answer on the row itself with `tasks__answer`, and messages you the \
 outcome with `agents__send_message`, and you record nothing for a row a thread \
-holds; a row whose holding thread is gone, or an ask on an unowned row, you take \
-(`tasks__update` `owner: \"orchestrator\"`) before you ask and record it; an ask \
+holds; a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+nudged at its next start and is not gone - or an ask on an unowned row - a row with no \
+owner, never a row that was never minted, which `tasks__wait` refuses until taken - is \
+taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
+it; an ask \
 you need answered now is minted with `tasks__wait` first, then goes to the user \
 directly with `AskUserQuestion` and its answer is recorded on the row with \
 `tasks__answer`.";
@@ -25926,6 +25929,16 @@ mod thread_respawn_tests {
                  with `tasks__answer`"
             ),
             "the preamble mints the row before a needed-now direct ask",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+                 nudged at its next start and is not gone - or an ask on an unowned row - a row \
+                 with no owner, never a row that was never minted, which `tasks__wait` refuses \
+                 until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+                 before you ask and record it"
+            ),
+            "the preamble defines a gone holder and an unowned row",
         );
         assert!(
             !ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
