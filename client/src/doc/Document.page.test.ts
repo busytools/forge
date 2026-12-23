@@ -5627,6 +5627,56 @@ describe("the block's own take", () => {
     expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['first line'] });
   });
 
+  /** **A displaced markdown composer loses its typed draft.** The box moves
+   *  to the block that began the take, and only the take's words remain. */
+  it('discards a displaced markdown composer draft when the take lands', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    blockTarget('line three').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the displaced composer draws its field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the displaced composer drew no field');
+    box.value = 'a draft on line three';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replace the displaced draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-block.target')?.textContent,
+      'the box moved to the block that began the take',
+    ).toContain('line two');
+    buttonByText('comment').click();
+    flushSync();
+    const thread = filedThread(page);
+    expect(thread?.anchor).toMatchObject({ line: 3, context: ['line two'] });
+    expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
+      'the second line reads well',
+    );
+  });
+
   /** **A revision closes the composer and cancels its live take when the row
    *  is gone**, leaving no binding for a later landing to place words into. */
   it('closes the composer and cancels its live take when a revision removes the row', async () => {
@@ -7278,6 +7328,89 @@ describe('the HTML and SVG document viewer', () => {
       'The model bills per seat.',
     );
     expect(thread?.comments[0]?.text, 'with the landed words').toBe('the second line reads well');
+  });
+
+  it('discards a displaced HTML composer draft when the take lands', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (b === undefined) throw new Error('no block B');
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document
+            .querySelector<HTMLTextAreaElement>('.doc-html-overlay > .doc-html-compose textarea')
+            ?.getAttribute('aria-label'),
+          'precondition: the composer moved to B',
+        ).toBe('comment on Support · p');
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer field on B');
+    box.value = 'a draft on B';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer reopens on A').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, "the take's words replace the displaced draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against block A').toBe(2);
+    expect(thread?.anchor.html['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
+      'the second line reads well',
+    );
   });
 
   it('reopens the narrow sheet composer on the block a landed take was spoken into', async () => {

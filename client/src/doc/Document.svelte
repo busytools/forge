@@ -1445,6 +1445,9 @@
         selectedOrdinal = line;
         revealPending = true;
         focusComposerPending = true;
+        // A composer displaced from another target loses its typed draft:
+        // the box is the take's, and only its words belong in it.
+        commentText = '';
         if (!layoutWide) {
           const opener = document.querySelector<HTMLElement>(
             `.doc-html-add[data-ordinal="${line}"]`,
@@ -1465,6 +1468,9 @@
       if (!onTake) {
         composing = { row: row.line, line: row.line, target: takeTarget };
         composingLineText = lines[row.line - 1]?.text ?? null;
+        // A composer displaced from another row loses its typed draft: the
+        // box is the take's, and only its words belong in it.
+        commentText = '';
       }
     }
     commentText = joined(commentText, words);
