@@ -4859,7 +4859,7 @@ mod prod_facade_tests {
                 WaitingKind::Dependency,
                 None,
                 None,
-                &[blocker.id.clone()],
+                std::slice::from_ref(&blocker.id),
                 None,
                 row.version,
             )
