@@ -10309,6 +10309,86 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe(false);
   });
 
+  /** **A failed take's line belongs to the document it was spoken on.** The
+   *  route moving to another document clears the old box's failure, so the
+   *  new document's composer opens without the stale sentence. */
+  it('clears a failed take line when the route moves to another document', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: '/proj/docs/a.md',
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/a.md',
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'the failed take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old document failure line is gone',
+    ).toBeNull();
+  });
+
   it('closes the narrow sheet when the route moves to another document', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{

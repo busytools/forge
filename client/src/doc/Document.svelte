@@ -1456,6 +1456,9 @@
     cardHoverOrdinal = null;
     cardHoverKey = null;
     hoverOrdinal = null;
+    // A failed take's line belongs to the document it was spoken on; a kept
+    // feedback take's line stays with the deck's box.
+    if (takeIn !== 'feedback') dictateLine = null;
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
   }
 
