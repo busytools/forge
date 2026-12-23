@@ -1495,7 +1495,9 @@
         if (deckPanel) dictate.panel = false;
         deckLine = null;
         feedbackLanded = false;
-        forgetFiledReview(previous);
+        // A refused seat read is not the ask leaving: the fresh read
+        // re-delivers the ask, so its filed review stays on record.
+        if (session.refused === null) forgetFiledReview(previous);
       }
       return;
     }

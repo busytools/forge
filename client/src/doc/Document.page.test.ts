@@ -2069,6 +2069,48 @@ describe('the hand-off answers', () => {
     expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
   });
 
+  /** **A refused seat read is not the ask leaving.** The wire goes null on
+   *  the refusal; the parked ask's filed review must survive it so the fresh
+   *  read re-delivers the ask with its review still on record and the Approve
+   *  retry answers with that review rather than a null id. */
+  it('keeps the filed review across a refused seat read', async () => {
+    const id = 'h-refused-read';
+    const page = drawReviewable(undefined, id);
+    try {
+      noteFiledReview(id, { reviewId: 'r9', number: 4 });
+      expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+      expect(filedReviewFor(id), 'the refused read forgot the still-parked ask').not.toBeNull();
+
+      pushAsk(id);
+      flushSync();
+      expect(filedReviewFor(id), 'the fresh ask lost its filed review').not.toBeNull();
+
+      page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (page.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the deck answered',
+        ).toBe(true);
+      });
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the retry names the review filed before the refusal').toEqual({
+        key: SLOT,
+        id,
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+    } finally {
+      forgetFiledReview(id);
+    }
+  });
+
   /** **A remounted viewer names the review its first mount filed.** The map
    *  is the only memory of a filing whose answer was refused, so a fresh
    *  mount with no drafts answers with that review rather than a null id. */

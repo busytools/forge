@@ -37,6 +37,7 @@ import { conversationsFor, places } from '../chat/conversations';
 import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
+import { filedReviewFor, forgetFiledReview, noteFiledReview } from '../doc/filed-reviews';
 import sessionFixture from '../dev/fixtures/session.json';
 import type { AskEvent, ServerMessage, SessionUpdate, SnapshotPush, Subject } from '../protocol';
 import { PROTOCOL_VERSION, SUBSCRIBE_TURNS, seatOfSubject, subjectKey } from '../protocol';
@@ -3380,6 +3381,59 @@ describe('the record a page holds over an update stream', () => {
     expect(page.read().refused, 'the fresh seat answer did not clear the fault').toBeNull();
     expect(page.read().wire?.work.branch, 'the fresh seat answer did not land').toBe('B');
     page.stop();
+  });
+
+  /**
+   * **A refused publication is not an ask leaving.** A refusal carries no
+   * record, so it must not sweep the still-parked document hand-offs: the
+   * review filed for one stays on record and the fresh record that
+   * re-delivers the ask still finds it.
+   */
+  it('keeps a filed document review across a refused publication', () => {
+    const id = 'h-refused-publish';
+    const ask = {
+      kind: 'document_hand_off',
+      request: { id, path: '/proj/docs/plan.md', reviewable: true },
+    };
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, pending_asks: [ask] },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+    try {
+      page.land({
+        kind: 'error',
+        what: 'snapshot_push',
+        why: 'the pushed record could not be built in time',
+        seat: ORCHESTRATOR,
+      });
+      paint();
+      expect(page.read().refused, 'precondition: the refusal published').not.toBeNull();
+      expect(filedReviewFor(id), 'the refusal tombstoned the still-parked ask').not.toBeNull();
+
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, pending_asks: [ask] },
+          { epoch: 'A', seq: 2 },
+        ),
+      );
+      paint();
+      expect(
+        filedReviewFor(id),
+        'the fresh record re-delivered the ask, and its review is still on record',
+      ).not.toBeNull();
+    } finally {
+      page.stop();
+      forgetFiledReview(id);
+    }
   });
 
   /**

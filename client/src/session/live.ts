@@ -1385,8 +1385,12 @@ function createSeat(
       }
     }
     // A whole record can drop a document hand-off with no resolution frame
-    // (a reconnect read, a refusal): forget the reviews filed for asks gone.
-    forgetDroppedDocumentHandOffs(seat.wire?.pending_asks ?? [], record?.pending_asks ?? []);
+    // (a reconnect read): forget the reviews filed for asks gone. A refusal
+    // carries no record and is not the ask leaving - the fresh read
+    // re-delivers the still-parked ask.
+    if (record !== null) {
+      forgetDroppedDocumentHandOffs(seat.wire?.pending_asks ?? [], record.pending_asks);
+    }
     seat.wire = record;
     seat.refused = refused;
     // A refusal has no record for a read to have produced, so it is no
