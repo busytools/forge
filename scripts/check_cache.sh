@@ -109,6 +109,8 @@ ensure_root() {
 
 # sha256 over sorted "path<TAB>blob-sha1" lines of tracked plus untracked,
 # non-ignored files under the given pathspecs (the whole tree with none).
+# Paths stay NUL-delimited until the file list is written, so a non-ASCII or
+# quoted name is hashed raw rather than dropped as a C-quoted string.
 fingerprint() {
   if [ "${1:-}" = "--" ]; then shift; fi
   local top list rc
@@ -116,11 +118,38 @@ fingerprint() {
   list=$(mktemp "${TMPDIR:-/tmp}/forge-fp.XXXXXX") || return 1
   (
     cd "$top" || exit 1
-    { git ls-files -- "$@"; git ls-files -o --exclude-standard -- "$@"; } |
-      LC_ALL=C sort -u |
-      while IFS= read -r f; do
-        [ -n "$f" ] && [ -e "$f" ] && [ ! -d "$f" ] && printf '%s\n' "$f"
-      done > "$list"
+    python3 - "$list" "$@" <<'PY'
+import os
+import subprocess
+import sys
+
+out = sys.argv[1]
+pathspecs = sys.argv[2:]
+raw = []
+for command in (
+    ["git", "ls-files", "-z", "--", *pathspecs],
+    ["git", "ls-files", "-o", "--exclude-standard", "-z", "--", *pathspecs],
+):
+    result = subprocess.run(command, stdout=subprocess.PIPE)
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+    raw.extend(p for p in result.stdout.split(b"\0") if p)
+seen = set()
+kept = []
+for path in sorted(raw):
+    if path in seen:
+        continue
+    seen.add(path)
+    try:
+        if not os.path.exists(path) or os.path.isdir(path):
+            continue
+    except OSError:
+        continue
+    kept.append(path)
+with open(os.fsencode(out), "wb") as f:
+    for path in kept:
+        f.write(path + b"\n")
+PY
     git hash-object --stdin-paths < "$list" | paste -d '\t' "$list" - | sha256_stdin
   )
   rc=$?

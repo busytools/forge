@@ -1204,6 +1204,41 @@ class CheckCacheTest(unittest.TestCase):
         self.assertTrue(kept_build.is_dir(), "registry-looking build dir was stripped")
         self.assertFalse(dead_build.exists(), "hashed path-package build dir was kept")
 
+    def test_14_fingerprint_non_ascii_paths(self) -> None:
+        def fingerprint(*pathspecs: str) -> str:
+            args = ["fingerprint"]
+            if pathspecs:
+                args.extend(["--", *pathspecs])
+            result = self.invoke(*args)
+            self.assert_ok(result, "check_cache fingerprint")
+            value = result.stdout.strip()
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+            return value
+
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        tracked = scripts / "café.json"
+        tracked.write_text('{"a": 1}\n')
+        self.git_commit("add non-ascii tracked file")
+        fp0 = fingerprint()
+        sp0 = fingerprint("scripts")
+        tracked.write_text('{"a": 2}\n')
+        fp1 = fingerprint()
+        sp1 = fingerprint("scripts")
+        self.assertNotEqual(fp0, fp1, "edited non-ASCII tracked file missed")
+        self.assertNotEqual(sp0, sp1, "pathspec non-ASCII tracked file missed")
+        untracked = scripts / "naïve café.txt"
+        untracked.write_text("one\n")
+        fp2 = fingerprint()
+        sp2 = fingerprint("scripts")
+        self.assertNotEqual(fp1, fp2, "new non-ASCII untracked file missed")
+        self.assertNotEqual(sp1, sp2, "pathspec non-ASCII untracked file missed")
+        untracked.write_text("two\n")
+        fp3 = fingerprint()
+        sp3 = fingerprint("scripts")
+        self.assertNotEqual(fp2, fp3, "edited non-ASCII untracked file missed")
+        self.assertNotEqual(sp2, sp3, "pathspec non-ASCII untracked file missed")
+
 
 if __name__ == "__main__":
     unittest.main()
