@@ -11066,6 +11066,124 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  /** **A refused seat read is not the ask leaving.** The refusal publishes a
+   *  null wire, so the parked ask cannot be read and the deck cannot draw; a
+   *  document change in that window must keep the deck's submitted feedback
+   *  take and its settings panel rather than forgetting them, and the words
+   *  reach the deck note once the seat recovers. */
+  it('keeps a parked feedback take and its panel across a document change during a refused seat read', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const submit = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (submit === null) throw new Error('the deck mic went away mid-take');
+    submit.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: a refused seat read leaves no parked ask to draw',
+    ).toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    pushAsk('h-1');
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'the deck draws with the recovered seat',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel survived the refused read and document change",
+    ).not.toBeNull();
+    expect(page.sent, 'the submitted feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck note',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A failed deck take's line belongs to the deck box.** It stays while
    *  the deck stays parked across a document change, and leaves with the
    *  deck rather than carrying onto the new document. */

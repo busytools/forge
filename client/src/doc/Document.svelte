@@ -1222,6 +1222,15 @@
     return null;
   });
 
+  /** Whether the seat's read is refused while the route names a hand-off: the
+   *  wire goes null and the pending asks cannot be read, so the ask is
+   *  treated as still pending rather than gone. */
+  const refusedHandoff = $derived(handoff !== null && session.refused !== null);
+
+  /** Whether the route still holds the deck's state: the parked hand-off
+   *  itself, or a refused seat read that cannot prove the ask left. */
+  const deckHere = $derived(parkedHandoff !== null || refusedHandoff);
+
   /** The shell bar's title and path: the hand-off's kind title while parked,
    *  else the viewer's own name. */
   const shownPath = $derived(held.path ?? path);
@@ -1462,7 +1471,6 @@
     // Only the parked deck's feedback box is the deck's; a deep link's
     // bottom-box feedback take, or one spoken into an ask this route does
     // not hold parked, belongs to the document it was spoken on.
-    const deckHere = parkedHandoff !== null;
     const deckFeedback =
       takeIn === 'feedback' && takeAsk !== null && takeAsk === handoff && deckHere;
     const forgotTake = takeIn !== null && !deckFeedback;
@@ -1916,8 +1924,9 @@
 
   /** Whether the deep-link feedback box is drawn. */
   const feedbackBox = $derived(held.path !== null && drafts.length > 0);
-  /** Whether either feedback box is on screen: the deck, or the deep-link box. */
-  const feedbackHome = $derived(deckShown || feedbackBox);
+  /** Whether either feedback box is on screen - the deck, or the deep-link
+   *  box - or a refused seat read still holds the deck's box state. */
+  const feedbackHome = $derived(deckShown || feedbackBox || refusedHandoff);
 
   /** The finish sentence the bottom slot draws after an answer or a done. */
   const finishLine = $derived.by(() => {
@@ -2064,7 +2073,9 @@
   });
 
   $effect(() => {
-    const id = parkedHandoff?.id ?? null;
+    // A refused seat read cannot prove the route's ask left, so the id stays
+    // the route's hand-off until the seat answers again.
+    const id = parkedHandoff?.id ?? (refusedHandoff ? handoff : null);
     if (id === lastParkedId) return;
     const previous = lastParkedId;
     lastParkedId = id;
