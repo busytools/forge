@@ -224,11 +224,12 @@ second watcher never moves the page under the first. **The browser resize
 tool follows the same rule**: an agent's `browser_resize` resizes the
 profile's window only while no viewer is attached; while someone watches
 or controls a tab of that profile the call is refused and the window
-stays at that viewer's surface. **The role's layout is remembered**: each
-attached viewer's last requested surface is kept, so taking control,
-releasing it or a viewer leaving puts the new owner's own surface back,
-when that viewer has one and no other tab holds a controller, without
-waiting for it to re-measure. **The profile's window is one window for
+stays where it stands. **The role's layout is remembered**: each
+attached viewer's last requested surface is kept, so a take lays the
+taker's surface out at once when it has one, while releasing the role or
+a viewer leaving puts the new owner's own surface back when that viewer
+has one and no other tab holds a controller, without waiting for it to
+re-measure. **The profile's window is one window for
 its tabs**: while any tab has a controller, a watcher's report, even one
 that owns another tab's layout, is remembered but does not move it. The
 bar's **take control** moves the role to this surface (the previous

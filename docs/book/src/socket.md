@@ -938,10 +938,11 @@ longest-watching viewer, never to whoever asks - which is what lets a page
 lay out its view without taking control, while a second
 watcher cannot move the page under the first. A size the page already has
 asks nothing, so a re-attach or a re-measure does not move it. **Each
-attached viewer's last surface is remembered**: when the role moves (a
-take, a release, or a controller or longest watcher leaving), the new
-owner's last reported size is laid out at once, when that viewer has one
-and no other tab holds a controller, without waiting for another report.
+attached viewer's last surface is remembered**: a take lays out the
+taker's last reported size at once when it has one; a release, or a
+controller or longest watcher leaving, puts the new owner's last
+reported size back when that viewer has one and no other tab holds a
+controller; with no remembered size nothing moves; no report is needed.
 The host adopts the size on its next pump and the next frame is a key
 frame at it.
 
