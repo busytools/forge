@@ -1503,6 +1503,15 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
+    const feedbackWords = 'the second paragraph is stale';
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    if (feedback === null) throw new Error('the deep-link feedback box did not draw');
+    feedback.value = feedbackWords;
+    feedback.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
     page.submitAnswer = { reject: 'the store is not open' };
     buttonByText('done (1)').click();
     await vi.waitFor(() => {
@@ -1513,6 +1522,24 @@ describe('the reviewable document', () => {
     expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
     expect(buttonByText('done (1)'), 'the done row still names the draft').toBeDefined();
     expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="feedback on the document..."]',
+      )?.value,
+      'the box keeps the words that did not file',
+    ).toBe(feedbackWords);
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(JSON.stringify(page.sent), 'the retry filed the review').toContain('submit_review');
+    });
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'the box words ride the filed review as its summary').toBe(
+      feedbackWords,
+    );
   });
 
   /** **The deep-link done draws its finish line before it leaves.** The
