@@ -1258,20 +1258,24 @@ impl TasksFacade for ProdTasksFacade {
         if ws.durable_tasks_unavailable() {
             return Err(TasksError::Unavailable);
         }
+        // **The stated id resolves once, before the lock.** The row the
+        // caller named - a full id or a unique prefix - is the one the move
+        // lands on, so a prefix cannot resolve to one row here and another
+        // under the lock.
+        let resolved = match ws.resolve_task_id(&cx.project_name, id) {
+            Ok(resolved) => resolved,
+            Err(IdError::NotFound) => {
+                return Err(missing_task_error(&ws, &cx.project_name, id));
+            }
+            Err(error @ IdError::Ambiguous(_)) => {
+                return Err(TasksError::Refused(error.to_string()));
+            }
+        };
         // **A thread records only the answer to an ask on a row it holds.**
         // The orchestrator stands behind any ask in its project; a thread
         // holds its own rows and asks the person directly once the waiting
         // period has passed.
         if caller.label() != crate::ORCHESTRATOR_LABEL {
-            let resolved = match ws.resolve_task_id(&cx.project_name, id) {
-                Ok(resolved) => resolved,
-                Err(IdError::NotFound) => {
-                    return Err(missing_task_error(&ws, &cx.project_name, id));
-                }
-                Err(error @ IdError::Ambiguous(_)) => {
-                    return Err(TasksError::Refused(error.to_string()));
-                }
-            };
             let holds = ws
                 .tasks_for_project(&cx.project_name)
                 .iter()
@@ -1310,7 +1314,7 @@ impl TasksFacade for ProdTasksFacade {
         // the thread that typed it.
         match ws.answer_decision_at_version(
             &cx.project_name,
-            id,
+            &resolved,
             By::User,
             value,
             note,
@@ -4542,6 +4546,48 @@ mod prod_facade_tests {
             Some(&By::User),
             "the answer is stored as the person's own act: {history:?}",
         );
+    }
+
+    /// **A prefix id answers the row it resolved to.** The resolution runs
+    /// once and the move lands on the resolved id rather than re-resolving
+    /// the stated prefix under the lock.
+    #[test]
+    fn an_answer_by_prefix_id_lands_on_the_resolved_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (ws, facade, orchestrator, thread) = fixture();
+        let db = crate::store::Db::open(&dir.path().join("db.redb")).expect("the store");
+        ws.attach_store_for_test(db);
+        let row = facade
+            .create_task(&orchestrator, draft("the thread's ask", Some("reviewer"), None))
+            .expect("create");
+        let asked = facade
+            .wait_task(
+                &orchestrator,
+                &row.id,
+                WaitingKind::User,
+                None,
+                None,
+                &[],
+                Some(decision_ask("Which way?", &["this", "that"])),
+                row.version,
+            )
+            .expect("the orchestrator mints the ask on the thread's row");
+        let prefix = TaskId::from(&asked.id.as_str()[..6]);
+        assert_ne!(prefix, asked.id, "the stated id is a strict prefix of the row's id");
+        let answered = facade
+            .answer_task(
+                &thread,
+                &prefix,
+                Some("this"),
+                None,
+                None,
+                Some("note"),
+                None,
+                asked.version,
+            )
+            .expect("the holder records the answer by prefix");
+        assert_eq!(answered.id, asked.id, "the answer lands on the row the prefix resolved to");
+        assert_eq!(answered.status, TaskStatus::InProgress, "the row resumes in progress");
     }
 
     /// **A thread does not record the answer to another row's ask.** It
