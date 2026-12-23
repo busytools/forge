@@ -2326,9 +2326,11 @@
     if (!wasOpen) return;
     if (opener !== null && opener.isConnected) {
       opener.focus();
-      return;
+    } else {
+      focusAfterPanel();
     }
-    focusAfterPanel();
+    // The restored focus is a return, not a hover: closing clears the band.
+    hoverOrdinal = null;
   }
 
   /** Close the panel and step back over its history entry, when it has one. */

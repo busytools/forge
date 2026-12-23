@@ -8169,6 +8169,49 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-panel'),
       'the close control closes the sheet',
     ).toBeNull();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the composer closed with the sheet',
+    ).toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'the target loses its mark with the sheet').toBe(
+      false,
+    );
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'a second press reopens the sheet with its composer',
+    ).not.toBeNull();
+  });
+
+  it('drops the sheet composer and its mark on a hardware Back', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const p = root.querySelector<HTMLElement>('p');
+    if (p === null) throw new Error('no target');
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the sheet composer is open',
+    ).not.toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'precondition: the target is marked').toBe(true);
+
+    history.replaceState(null, '', location.href);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Back closes the sheet').toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'and its composer').toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'and clears the target mark').toBe(false);
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'a second press opens the sheet composer again',
+    ).not.toBeNull();
   });
 
   it('focuses the narrow composer on a press and keeps the sheet focus from the bar count', () => {
