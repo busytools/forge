@@ -496,10 +496,11 @@ the user presses it unless the project carries an override. An ask the user must
 answer is raised as a wait on the task board with its waiting period (its `due`, \
 kept when parked), except a thread's four direct cases, which the thread asks \
 directly in its own chat; a parked look stays exempt past its due and never runs a \
-default; an unparked look's due default still runs (`escalate`/`reask` deliver their \
-text, `expire` cancels the row) but never becomes a due-initiated direct ask; a snoozed \
-look is never named in the waiting set and gets no thread reach-out while its deadline \
-runs; while the period runs an unparked, unsnoozed \
+default; an unparked look's due default still runs (`escalate`/`reask` send the \
+orchestrator a message and spend or re-arm the deadline; `expire` cancels the row) but \
+the look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+path; a snoozed look is not named in the drive's nudge and no thread is nudged for it \
+while its snooze holds; while the period runs an unparked, unsnoozed \
 ask is re-surfaced with `tasks__raise`, and once the period passes (parked or \
 not, snoozed or not) its default runs: \
 `escalate` and `reask` mean the seat holding the row puts the question to the \
@@ -25936,19 +25937,14 @@ mod thread_respawn_tests {
                  waiting period (its `due`, kept when parked), except a thread's four direct \
                  cases, which the thread asks directly in its own chat; a parked look stays \
                  exempt past its due and never runs a default; an unparked look's due default \
-                 still runs (`escalate`/`reask` deliver their text, `expire` cancels the row) \
-                 but never becomes a due-initiated direct ask; a snoozed look is never named \
-                 in the waiting set and gets no thread reach-out while its deadline runs"
+                 still runs (`escalate`/`reask` send the orchestrator a message and spend or \
+                 re-arm the deadline; `expire` cancels the row) but the look never becomes a \
+                 due-initiated direct ask and keeps its own approve/send-back path; a snoozed \
+                 look is not named in the drive's nudge and no thread is nudged for it while \
+                 its snooze holds"
             ),
             "the preamble names the thread's direct-case carve-out and the look's defaults \
              and snoozed rule",
-        );
-        assert!(
-            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
-                "a snoozed look is never named in the waiting set and gets no thread reach-out \
-                 while its deadline runs"
-            ),
-            "the preamble keeps the snoozed look quiet while its deadline runs",
         );
         assert!(
             ORCHESTRATOR_DELEGATION_PREAMBLE.contains(

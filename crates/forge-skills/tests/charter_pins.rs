@@ -1891,17 +1891,13 @@ fn the_charter_carries_the_zero_waits_goal() {
         (
             "a parked user ask stays exempt only until its `due` passes, never past it; a \
              parked look stays exempt past its due and never runs a default; an unparked \
-             look's due default still runs (`escalate`/`reask` deliver their text, `expire` \
-             cancels the row) but never becomes a due-initiated direct ask; a snoozed look \
-             is never named in the waiting set and gets no thread reach-out while its deadline \
-             runs",
+             look's due default still runs (`escalate`/`reask` send the orchestrator a \
+             message and spend or re-arm the deadline; `expire` cancels the row) but the \
+             look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+             path; a snoozed look is not named in the drive's nudge and no thread is nudged \
+             for it while its snooze holds",
             "the parked exemption ends at its due and the look's defaults and snoozed rule \
              are stated",
-        ),
-        (
-            "a snoozed look is never named in the waiting set and gets no thread reach-out \
-             while its deadline runs",
-            "a snoozed look stays quiet while its deadline runs",
         ),
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
@@ -1940,9 +1936,10 @@ fn the_charter_carries_the_zero_waits_goal() {
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
              messages its orchestrator; a parked look stays exempt past its due and never \
              runs a default; an unparked look's due default still runs (`escalate`/`reask` \
-             deliver their text, `expire` cancels the row) but never becomes a due-initiated \
-             direct ask; a snoozed look is never named in the waiting set and gets no thread \
-             reach-out while its deadline runs; a row whose holding \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds; a row whose holding \
              thread is gone - failed or despawned; a sleeping thread is nudged at its next \
              start and is not gone - or an ask on an unowned row - a row with no owner, never \
              a row that was never minted, which `tasks__wait` refuses until taken - is taken \

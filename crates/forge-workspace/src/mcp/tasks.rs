@@ -725,11 +725,13 @@ impl Tool for Update {
                                     leaves a parked user ask alone until its `due` passes and \
                                     runs its default past it, while a parked look stays exempt \
                                     past its due and never runs a default; an unparked look's \
-                                    due default still runs (`escalate`/`reask` deliver their \
-                                    text, `expire` cancels the row) but never becomes a \
-                                    due-initiated direct ask; a snoozed look is never named in \
-                                    the waiting set and gets no thread reach-out while its \
-                                    deadline runs. Only a waiting row takes it, \
+                                    due default still runs (`escalate`/`reask` send the \
+                                    orchestrator a message and spend or re-arm the deadline; \
+                                    `expire` cancels the row) but the look never becomes a \
+                                    due-initiated direct ask and keeps its own approve/send-back \
+                                    path; a snoozed look is not named in the drive's nudge and \
+                                    no thread is nudged for it while its snooze holds. Only a \
+                                    waiting row takes it, \
                                     and only the project orchestrator writes it: the park \
                                     records a deferral the orchestrator heard. A parked wait \
                                     keeps the `due` it holds; a fresh period is stated with \
@@ -806,14 +808,15 @@ impl Tool for Update {
                     "description": "The NAMED default that runs when `due` passes on a wait on \
                                     the person, parked or unparked (a parked look never runs \
                                     one; an unparked look's due default still runs \
-                                    (`escalate`/`reask` deliver their text, `expire` cancels \
-                                    the row) but never becomes a due-initiated direct ask): \
-                                    escalate tells the orchestrator the ask went \
-                                    unanswered and the direct ask is owed; expire ends the row \
-                                    canceled with the reason and keeps the record; reask \
-                                    re-notifies the orchestrator, re-arms the deadline and \
-                                    owes the direct ask the same way. There is no approve \
-                                    default.",
+                                    (`escalate`/`reask` send the orchestrator a message and \
+                                    spend or re-arm the deadline; `expire` cancels the row) \
+                                    but the look never becomes a due-initiated direct ask): \
+                                    escalate tells the orchestrator the wait went \
+                                    unanswered and, for an ask, the direct ask is owed; expire \
+                                    ends the row canceled with the reason and keeps the \
+                                    record; reask re-notifies the orchestrator, re-arms the \
+                                    deadline and, for an ask, owes the direct ask the same \
+                                    way. There is no approve default.",
                 },
                 "estimate": { "type": "string", "description": "A duration estimate." },
             },
@@ -1575,9 +1578,11 @@ impl Tool for Wait {
          `agents__send_message`; the orchestrator records nothing for a row a thread holds. A \
          parked user ask stays exempt only until its `due` passes, never past it; a parked \
          look stays exempt past its due and never runs a default; an unparked look's due \
-         default still runs (`escalate`/`reask` deliver their text, `expire` cancels the \
-         row) but never becomes a due-initiated direct ask; a snoozed look is never named in \
-         the waiting set and gets no thread reach-out while its deadline runs; \
+         default still runs (`escalate`/`reask` send the orchestrator a message and spend or \
+         re-arm the deadline; `expire` cancels the row) but the look never becomes a \
+         due-initiated direct ask and keeps its own approve/send-back path; a snoozed look \
+         is not named in the drive's nudge and no thread is nudged for it while its snooze \
+         holds; \
          a fresh \
          deferral is two writes (`tasks__update` with `parked: false` and the new \
          `due`/`default`, then park again); a user ask carrying no `due` is given one with \
@@ -1768,14 +1773,15 @@ impl Tool for Wait {
                     "description": "The NAMED default that runs when `due` passes on a wait on \
                                     the person, parked or unparked (a parked look never runs \
                                     one; an unparked look's due default still runs \
-                                    (`escalate`/`reask` deliver their text, `expire` cancels \
-                                    the row) but never becomes a due-initiated direct ask): \
-                                    escalate tells the orchestrator the ask went \
-                                    unanswered and the direct ask is owed; expire ends the row \
-                                    canceled with the reason and keeps the record; reask \
-                                    re-notifies the orchestrator, re-arms the deadline and \
-                                    owes the direct ask the same way. There is no approve \
-                                    default.",
+                                    (`escalate`/`reask` send the orchestrator a message and \
+                                    spend or re-arm the deadline; `expire` cancels the row) \
+                                    but the look never becomes a due-initiated direct ask): \
+                                    escalate tells the orchestrator the wait went \
+                                    unanswered and, for an ask, the direct ask is owed; expire \
+                                    ends the row canceled with the reason and keeps the \
+                                    record; reask re-notifies the orchestrator, re-arms the \
+                                    deadline and, for an ask, owes the direct ask the same \
+                                    way. There is no approve default.",
                 },
                 "version": {
                     "type": "integer",
@@ -2236,9 +2242,10 @@ impl Tool for Raise {
          `tasks__update`, then the owner told to resume with `agents__send_message`. A parked \
          user ask stays exempt only until its `due` passes, never past it; a parked look \
          stays exempt past its due and never runs a default; an unparked look's due default \
-         still runs (`escalate`/`reask` deliver their text, `expire` cancels the row) but \
-         never becomes a due-initiated direct ask; a snoozed look is never named in the \
-         waiting set and gets no thread reach-out while its deadline runs; this \
+         still runs (`escalate`/`reask` send the orchestrator a message and spend or re-arm \
+         the deadline; `expire` cancels the row) but the look never becomes a due-initiated \
+         direct ask and keeps its own approve/send-back path; a snoozed look is not named \
+         in the drive's nudge and no thread is nudged for it while its snooze holds; this \
          verb still refuses a parked wait. \
          A task is named by its full id or any unique \
          prefix of one. Refused when the row is not waiting on the user, when the wait is \
@@ -3998,12 +4005,11 @@ mod tests {
              `agents__send_message`",
             "A parked user ask stays exempt only until its `due` passes, never past it; a \
              parked look stays exempt past its due and never runs a default; an unparked \
-             look's due default still runs (`escalate`/`reask` deliver their text, `expire` \
-             cancels the row) but never becomes a due-initiated direct ask; a snoozed look is \
-             never named in the waiting set and gets no thread reach-out while its deadline \
-             runs; this verb still refuses a parked wait",
-            "a snoozed look is never named in the waiting set and gets no thread reach-out \
-             while its deadline runs",
+             look's due default still runs (`escalate`/`reask` send the orchestrator a \
+             message and spend or re-arm the deadline; `expire` cancels the row) but the \
+             look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+             path; a snoozed look is not named in the drive's nudge and no thread is nudged \
+             for it while its snooze holds; this verb still refuses a parked wait",
         ] {
             assert!(
                 raise_text.contains(clause),
@@ -4389,10 +4395,12 @@ mod tests {
         for clause in [
             "runs when `due` passes on a wait on the person, parked or unparked (a parked look \
              never runs one; an unparked look's due default still runs (`escalate`/`reask` \
-             deliver their text, `expire` cancels the row) but never becomes a due-initiated \
-             direct ask)",
-            "the direct ask is owed",
-            "owes the direct ask the same way",
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask)",
+            "tells the orchestrator the wait went unanswered and, for an ask, the direct ask \
+             is owed",
+            "re-notifies the orchestrator, re-arms the deadline and, for an ask, owes the \
+             direct ask the same way",
         ] {
             assert!(
                 default.contains(clause),
@@ -5849,12 +5857,11 @@ mod tests {
         for clause in [
             "the drive leaves a parked user ask alone until its `due` passes and runs its \
              default past it, while a parked look stays exempt past its due and never runs a \
-             default; an unparked look's due default still runs (`escalate`/`reask` deliver \
-             their text, `expire` cancels the row) but never becomes a due-initiated direct \
-             ask; a snoozed look is never named in the waiting set and gets no thread \
-             reach-out while its deadline runs",
-            "a snoozed look is never named in the waiting set and gets no thread reach-out \
-             while its deadline runs",
+             default; an unparked look's due default still runs (`escalate`/`reask` send the \
+             orchestrator a message and spend or re-arm the deadline; `expire` cancels the \
+             row) but the look never becomes a due-initiated direct ask and keeps its own \
+             approve/send-back path; a snoozed look is not named in the drive's nudge and no \
+             thread is nudged for it while its snooze holds",
             "a fresh period is stated with `parked: false` and the new `due`/`default` in the \
              same write, then the wait is parked again",
         ] {
@@ -6496,6 +6503,19 @@ mod tests {
                 "tasks__wait does not carry the zero-waits rule ({clause}): {description}",
             );
         }
+        assert!(
+            description.contains(
+                "A parked user ask stays exempt only until its `due` passes, never past it; a \
+                 parked look stays exempt past its due and never runs a default; an unparked \
+                 look's due default still runs (`escalate`/`reask` send the orchestrator a \
+                 message and spend or re-arm the deadline; `expire` cancels the row) but the \
+                 look never becomes a due-initiated direct ask and keeps its own \
+                 approve/send-back path; a snoozed look is not named in the drive's nudge and \
+                 no thread is nudged for it while its snooze holds"
+            ),
+            "the wait description states the look's parked exemption, unparked default and \
+             snoozed rule",
+        );
         for clause in [
             "Put a row you hold into waiting and state what it waits on",
             "the orchestrator may put a `kind: user` ask on any owned row in its project, a \
@@ -6615,10 +6635,12 @@ mod tests {
         for clause in [
             "runs when `due` passes on a wait on the person, parked or unparked (a parked look \
              never runs one; an unparked look's due default still runs (`escalate`/`reask` \
-             deliver their text, `expire` cancels the row) but never becomes a due-initiated \
-             direct ask)",
-            "the direct ask is owed",
-            "owes the direct ask the same way",
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask)",
+            "tells the orchestrator the wait went unanswered and, for an ask, the direct ask \
+             is owed",
+            "re-notifies the orchestrator, re-arms the deadline and, for an ask, owes the \
+             direct ask the same way",
         ] {
             assert!(
                 default.contains(clause),

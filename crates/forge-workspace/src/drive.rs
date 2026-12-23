@@ -49,9 +49,10 @@
 //! user directly. A parked user ask stays exempt only until its `due` passes,
 //! never past it; a parked look stays exempt past its due and never runs a
 //! default; an unparked look's due default still runs (`escalate`/`reask`
-//! deliver their text, `expire` cancels the row) but never becomes a
-//! due-initiated direct ask; a snoozed look is never named in the waiting set
-//! and gets no thread reach-out while its deadline runs.
+//! send the orchestrator a message and spend or re-arm the deadline; `expire`
+//! cancels the row) but the look never becomes a due-initiated direct ask and
+//! keeps its own approve/send-back path; a snoozed look is not named in the
+//! drive's nudge and no thread is nudged for it while its snooze holds.
 //!
 //! A live thread holding a wait on the orchestrator's answer, on an unparked,
 //! unsnoozed look or on a stale park is nudged directly, in a turn of its own,
@@ -68,9 +69,11 @@
 //! instead. An orchestrator-held ask is asked and recorded by the
 //! orchestrator. A look gets only the look reach-out (or a stale park's): a
 //! parked look stays exempt past its due and never runs a default; an
-//! unparked look's due default still runs but never becomes a due-initiated
-//! direct ask; a snoozed look is quiet in the waiting set and gets no thread
-//! reach-out while its deadline runs. The
+//! unparked look's due default still runs (`escalate`/`reask` send the
+//! orchestrator a message and spend or re-arm the deadline; `expire` cancels
+//! the row) but the look never becomes a due-initiated direct ask and keeps
+//! its own approve/send-back path; a snoozed look is not named in the drive's
+//! nudge and no thread is nudged for it while its snooze holds. The
 //! message-orchestrator reach-outs wait for a pooled orchestrator session:
 //! with none to receive them the turns are wasted, so that project's thread
 //! clocks keep until the orchestrator's next start, while a user-ask holder's
@@ -138,7 +141,12 @@ never a row that was never minted, which `tasks__wait` refuses until taken - is 
 with `tasks__update` `owner: \"orchestrator\"` before you ask and record it. For a look, the \
 orchestrator holding a look puts it to the user directly with `AskUserQuestion` (approve or \
 send back) and records the user's approve with `tasks__approve` (a send-back updates the row as \
-before); a thread holding a look messages its orchestrator; a parked look stays exempt past its due and never runs a default; a snoozed look is quiet in the waiting set and gets no thread reach-out while its deadline runs. Record \
+before); a thread holding a look messages its orchestrator; a parked look stays exempt past its \
+due and never runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+send the orchestrator a message and spend or re-arm the deadline; `expire` cancels the row) \
+but the look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+path; a snoozed look is not named in the drive's nudge and no thread is nudged for it while \
+its snooze holds. Record \
 an answer you asked on the row (`tasks__answer` for an ask, `tasks__approve` for an approve, a \
 send-back: the user's words appended to the row's detail and the row moved back to in_progress \
 with `tasks__update`, then the owner told to resume with `agents__send_message`)";
@@ -2319,8 +2327,11 @@ mod tests {
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
              messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
-             reach-out while its deadline runs",
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds",
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
@@ -4970,8 +4981,11 @@ mod tests {
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
              messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
-             reach-out while its deadline runs",
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -5028,8 +5042,11 @@ mod tests {
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
              messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
-             reach-out while its deadline runs",
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -5293,8 +5310,11 @@ mod tests {
              `AskUserQuestion` (approve or send back) and records the user's approve with \
              `tasks__approve` (a send-back updates the row as before); a thread holding a look \
              messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; a snoozed look is quiet in the waiting set and gets no thread \
-             reach-out while its deadline runs",
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",

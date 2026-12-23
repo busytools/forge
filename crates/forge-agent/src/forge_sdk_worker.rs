@@ -538,9 +538,10 @@ send-back updates the row as before); a thread holding a look messages its \
 orchestrator. A parked user ask stays exempt only until its `due` \
 passes, never past it; past it, its default runs like any other. A parked look \
 stays exempt past its due and never runs a default; an unparked look's due default still \
-runs (`escalate`/`reask` deliver their text, `expire` cancels the row) but never becomes \
-a due-initiated direct ask; a snoozed look is never named in the waiting set and gets no \
-thread reach-out while its deadline runs. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
+runs (`escalate`/`reask` send the orchestrator a message and spend or re-arm the deadline; \
+`expire` cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+its own approve/send-back path; a snoozed look is not named in the drive's nudge and no \
+thread is nudged for it while its snooze holds. Only the orchestrator mints `tasks__wait` with `kind: user`; a thread's four direct \
 cases are asked directly in its own chat, not raised as board rows, and the orchestrator \
 raises every other ask on the person - a choice, a fact, a disposition, a lesson, or a \
 manual step only they can perform such as running a release or a restart - as a board \
@@ -5445,6 +5446,17 @@ mod tests {
                  look messages its orchestrator"
             ),
             "the look's direct-ask procedure is pinned",
+        );
+        assert!(
+            FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
+                "A parked look stays exempt past its due and never runs a default; an \
+                 unparked look's due default still runs (`escalate`/`reask` send the \
+                 orchestrator a message and spend or re-arm the deadline; `expire` cancels \
+                 the row) but the look never becomes a due-initiated direct ask and keeps its \
+                 own approve/send-back path; a snoozed look is not named in the drive's nudge \
+                 and no thread is nudged for it while its snooze holds"
+            ),
+            "the look's parked exemption, unparked default and snoozed rule are pinned",
         );
         // A thread blocked on its orchestrator parks the row as data and
         // reaches out in the same turn: a waiting state is never a resting
