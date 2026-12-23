@@ -899,16 +899,24 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // resource, its own blockers (up to three subjects per fact; the holder
     // shown for a user, dependency or resource row a thread owns), an in-flight
     // row no live owner is moving - and one ask: continue, hand off, answer,
-    // advance, re-raise with `tasks__raise` while a user wait's waiting period
-    // runs, or mint a user wait with `tasks__wait` `kind: user`, never merely
-    // annotated; a user wait past its waiting period (parked or not) has its
-    // holding seat put the question to the user directly with `AskUserQuestion`
-    // and record the answer on the row. A live thread holding a user ask past
-    // its waiting period or with a forgotten acknowledgement is nudged to ask
-    // the user directly and record the answer itself; a live thread holding an
-    // unparked look or an unparked orchestrator answer wait is nudged to
-    // message its orchestrator once that orchestrator's session is running; a
-    // sleeping session is never woken. At most once per claim per 30 minutes.
+    // advance, re-raise with `tasks__raise` while a user ask's waiting period
+    // runs (an unparked, unsnoozed ask), or mint a user wait with `tasks__wait`
+    // `kind: user`, never merely annotated. A user ask past its waiting period
+    // (parked or not, snoozed or not) runs its due default: `escalate` and
+    // `reask` initiate the direct ask and `expire` ends the row canceled; once
+    // initiated, or when the drive names an acknowledgement as forgotten, the
+    // holding seat puts the question to the user directly with `AskUserQuestion`
+    // and records the answer on the row - the orchestrator when it holds the
+    // row, or after taking a row whose holding thread is gone or an unowned
+    // row, and the holding thread on its own row. Looks are excluded: a parked
+    // look stays exempt past its due, never runs a default, and is never asked
+    // directly, and a live thread holding an unparked look or an unparked
+    // orchestrator answer wait is nudged to message its orchestrator once that
+    // orchestrator's session is running. A live thread holding a user ask whose
+    // direct ask is initiated, or whose acknowledgement the drive names as
+    // forgotten, is nudged to ask the user directly and record the answer
+    // itself. A sleeping session is never woken. At most once per claim per 30
+    // minutes.
     workspace.start_drive();
 
     // Start the Gotify subsystem when configured with at least one

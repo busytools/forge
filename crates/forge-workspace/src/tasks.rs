@@ -258,8 +258,9 @@ pub(crate) enum MoveError {
     /// cannot time.
     TimerOnKindlessWait,
     /// A stated deadline landed on a parked wait, which keeps its minted
-    /// due: the drive leaves it alone within the waiting period and
-    /// initiates past it.
+    /// due: a parked user ask is left alone within the waiting period and
+    /// initiates past it, while a parked look stays exempt past its due,
+    /// never runs a default, and is never asked directly.
     TimerOnParkedWait,
     /// A stated deadline landed on a write that does not keep the row's
     /// wait: the gate keys on the patch's stated status, and a completion
@@ -3067,9 +3068,12 @@ impl Workspace {
             let owner = tasks[index].owner.as_ref().map(SessionSlot::label).map(str::to_owned);
             // **The project orchestrator may raise a user ask on any owned row
             // in its project, a thread's own row included.** The row stays its
-            // owner's, and that owner is the seat that asks the user directly
-            // once the waiting period passes. Every other wait stays the
-            // holder's own to state.
+            // owner's, and that owner is the seat that records any answer the
+            // user gives and, once the waiting period passes unanswered with a
+            // default that initiates the direct ask (`escalate` or `reask`),
+            // or when the drive names the acknowledgement as forgotten, puts
+            // the question to the user directly; an `expire` default ends the
+            // row canceled. Every other wait stays the holder's own to state.
             let orchestrator_user_wait = kind == WaitingKind::User
                 && owner.is_some()
                 && slot.is_orchestrator()

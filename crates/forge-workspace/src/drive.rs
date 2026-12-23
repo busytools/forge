@@ -13,8 +13,9 @@
 //!   is the orchestrator's work queue: every wait whose wait states a kind is
 //!   answered, advanced or handed into an ask; a row with no stated kind is
 //!   left to the board, the facts name up to DRIVE_NAMES subjects of each kind
-//!   and count the rest, a parked wait is skipped only inside its waiting
-//!   period, a parked user ask past its `due` is named like any other, a
+//!   and count the rest, an unparked, unsnoozed wait on the user is named
+//!   inside its period and a parked user ask once its `due` passes, a parked
+//!   or snoozed look is never named, any other parked wait is skipped, a
 //!   dependency whose chain ends on a user wait is skipped, and an
 //!   orchestrator-answer fact carries no holder);
 //! - an in-flight row has not moved and no one will move it (its thread is
@@ -40,22 +41,30 @@
 //! hand-over wait is held only to its cut's merge or close. A wait on the
 //! user is a claim like any other: the drive names it so the orchestrator
 //! re-raises it at its next sweep or says why it stays, and once the ask is
-//! past its waiting period the holding seat asks the user directly. A parked
-//! ask stays exempt only until its `due` passes, never past it.
+//! past its waiting period with a default that initiates the direct ask, or
+//! the drive names its acknowledgement as forgotten, the holding seat asks the
+//! user directly. A parked user ask stays exempt only until its `due` passes,
+//! never past it; a parked look stays exempt past its due, never runs a
+//! default, and is never asked directly.
 //!
 //! A live thread holding a wait on the orchestrator's answer, on the user's
 //! look or on a stale park is nudged directly, in a turn of its own, to message
 //! its orchestrator rather than sit idle - a waiting state is never a resting
 //! state. A thread holding a user ask inside its waiting period is not nudged;
-//! past due (parked or not, snoozed or not) or with a forgotten
-//! acknowledgement, it is nudged to put the question to the user directly with
-//! `AskUserQuestion`, record the answer on its own row with `tasks__answer`,
-//! and message its orchestrator the outcome with `agents__send_message`. An
-//! orchestrator-held ask is asked and recorded by the orchestrator. The
+//! once the period passes unanswered (parked or not, snoozed or not) with a
+//! default that initiates the direct ask (`escalate` or `reask`), or with a
+//! forgotten acknowledgement once no snooze holds, it is nudged to put the
+//! question to the user directly with `AskUserQuestion`, record the answer on
+//! its own row with `tasks__answer`, and message its orchestrator the outcome
+//! with `agents__send_message`; an `expire` default ends the row canceled
+//! instead. An orchestrator-held ask is asked and recorded by the
+//! orchestrator. A look gets only the look reach-out (or a stale park's): a
+//! parked look stays exempt past its due and is never asked directly. The
 //! message-orchestrator reach-outs wait for a pooled orchestrator session:
 //! with none to receive them the turns are wasted, so that project's thread
-//! clocks keep until the orchestrator's next start; a thread holding a user
-//! ask past its waiting period is nudged without one.
+//! clocks keep until the orchestrator's next start, while a user-ask holder's
+//! clock is kept: its direct ask needs no orchestrator session and is nudged
+//! without one.
 //!
 //! Caps: one outstanding nudge per project - the same claim is never
 //! re-sent, and a CHANGED claim waits out [`DRIVE_MIN_GAP_SECS`] so a
@@ -792,13 +801,16 @@ impl Workspace {
     }
 
     /// The reach-outs live threads owe: rows they own that wait on the
-    /// orchestrator's answer, on the user's ask past its waiting period or
-    /// with a forgotten acknowledgement, on the user's look, or on a stale
-    /// park. A parked wait is skipped only until its `due` passes; a thread
-    /// holding an ask inside its waiting period is not nudged, and a snoozed
-    /// ask is quiet until its `due` passes. `initiated` names the rows whose
+    /// orchestrator's answer, on a user ask whose waiting period passed with a
+    /// default that initiates the direct ask or whose acknowledgement the
+    /// drive names as forgotten, on the user's look, or on a stale park. A
+    /// parked user ask is skipped only until its `due` passes, and a parked
+    /// look stays skipped always; a thread holding an ask inside its waiting
+    /// period is not nudged, a snoozed ask is quiet until its `due` passes,
+    /// and a settled class gets no reach-out. `initiated` names the asks whose
     /// due default initiated a direct ask on this pass, so a re-armed
-    /// deadline still counts as past its period for the pass.
+    /// deadline still counts as past its period for the pass; a look's default
+    /// never joins it.
     fn thread_reach_outs(
         &self,
         project: &str,
@@ -874,7 +886,8 @@ impl Workspace {
     }
 
     /// Nudge the live threads holding a wait: a thread holding a user ask
-    /// past its waiting period or with a forgotten acknowledgement is told to
+    /// whose waiting period passed with a default that initiates the direct
+    /// ask, or whose acknowledgement the drive names as forgotten, is told to
     /// put the question to the user directly, record the answer on its own
     /// row, and message its orchestrator the outcome; a thread holding an
     /// orchestrator answer wait, an unparked look or a stale park reaches its
@@ -882,10 +895,11 @@ impl Workspace {
     /// only reached for the message-orchestrator kinds when its orchestrator
     /// can receive the message - with no pooled orchestrator session those
     /// turns would be wasted, so that project's thread clocks wait for the
-    /// orchestrator's next start. A thread holding a user ask past its
-    /// waiting period is nudged without a pooled orchestrator: the holder
-    /// asks and records the answer itself, and the outcome message is
-    /// best-effort. One outstanding message per claim, and a changed claim
+    /// orchestrator's next start, while a user-ask holder's clock is kept: its
+    /// direct ask needs no orchestrator session. A thread holding a user ask
+    /// whose direct ask is initiated is nudged without a pooled orchestrator:
+    /// the holder asks and records the answer itself, and the outcome message
+    /// is best-effort. One outstanding message per claim, and a changed claim
     /// waits out [`DRIVE_MIN_GAP_SECS`] - the orchestrator's own caps - and
     /// at most [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are served in one
     /// pass, so a burst is spread over ticks rather than starving later
@@ -1128,8 +1142,10 @@ impl Workspace {
     /// the policy note, because a settled class is already answered; then
     /// the acknowledged-but-forgotten state, named to the orchestrator once.
     /// A parked user ask is skipped only inside its waiting period: once its
-    /// `due` has passed the park no longer exempts it and its default runs,
-    /// while a parked look stays skipped. Returns how many messages reached a
+    /// `due` has passed the park no longer exempts it and its default runs
+    /// (`escalate`/`reask` initiate the direct ask and `expire` cancels the
+    /// row); a parked look stays skipped, and an unparked look's default is
+    /// never counted as past its waiting period. Returns how many messages reached a
     /// session, and the ids whose due default initiated a direct ask
     /// (escalate and reask; an expire ends the row canceled instead) so the
     /// same pass sees those rows as past their waiting period even after a

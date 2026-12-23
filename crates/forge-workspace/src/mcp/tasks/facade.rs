@@ -911,12 +911,13 @@ impl TasksFacade for ProdTasksFacade {
                         }
                         None => return Err(MoveError::TimerOnKindlessWait),
                     }
-                    // **A parked wait keeps its minted due: the drive leaves
-                    // it alone within the waiting period and initiates past
-                    // it.** The park is the user's own deferral, so a newly
-                    // stated deadline beside it - or by the same write that
-                    // parks it - is refused: a parked wait keeps the `due` it
-                    // holds.
+                    // **A parked user ask keeps its minted due: the drive
+                    // leaves it alone within the waiting period and initiates
+                    // past it; a parked look stays exempt past its due, never
+                    // runs a default, and is never asked directly.** The park
+                    // is the user's own deferral, so a newly stated deadline
+                    // beside it - or by the same write that parks it - is
+                    // refused: a parked wait keeps the `due` it holds.
                     if patch.parked.unwrap_or(wait.parked) {
                         return Err(MoveError::TimerOnParkedWait);
                     }
@@ -2995,8 +2996,9 @@ mod prod_facade_tests {
             due.at,
         );
 
-        // **A parked wait keeps its minted due: the drive leaves it alone
-        // within the waiting period and initiates past it.** The write that
+        // **A parked user ask keeps its minted due: the drive leaves it alone
+        // within the waiting period and initiates past it; a parked look stays
+        // exempt past its due and never runs a default.** The write that
         // parks the wait may not also time it.
         let before = stored(&own.id);
         let refused = facade
