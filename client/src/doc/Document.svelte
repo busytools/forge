@@ -1393,6 +1393,17 @@
     }
   }
 
+  /**
+   * Whether the feedback take is a submitted one still on its way back: its
+   * words are coming to the box, so its binding must outlive the ask reset.
+   * Anything else leaves nothing to wait for.
+   */
+  function feedbackTakeToLand(): boolean {
+    if (takeIn !== 'feedback' || dictate.opening) return false;
+    const live = dictate.take;
+    return live !== null && live.submitted;
+  }
+
   /** The feedback box's own take ends, and its panel closes, when the box
    *  leaves the page. */
   $effect(() => {
@@ -1428,9 +1439,14 @@
     if (id === null) {
       if (previous !== null) {
         cancelFeedbackTake();
+        // Only the deck's own take goes: a submitted feedback take keeps its
+        // binding so its words reach the box, and a row or edit take is not
+        // the deck's to clear.
+        if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
+        const deckPanel = pressedFeedback;
         pressedFeedback = false;
-        dictate.panel = false;
-        takeIn = null;
+        // A comment or edit panel is not the deck's to close.
+        if (deckPanel) dictate.panel = false;
         deckLine = null;
         forgetFiledReview(previous);
       }
@@ -1439,17 +1455,18 @@
     askGeneration += 1;
     cancelBeat();
     cancelFeedbackTake();
+    if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
     finishState = { kind: 'idle' };
     pendingAnswer = null;
     filedReview = null;
-    takeIn = null;
     promptedWords = null;
     dictateLine = null;
+    const deckPanel = pressedFeedback;
     pressedFeedback = false;
-    dictate.panel = false;
+    if (deckPanel) dictate.panel = false;
   });
 
   /**

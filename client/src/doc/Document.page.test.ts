@@ -4293,6 +4293,90 @@ describe("the block's own take", () => {
       { dictate_stop: { key: SLOT, submit: false } },
     ]);
   });
+
+  /** **The ask leaving is the deck's reset, not a block take's.** The block
+   *  composer keeps its take and its landing when the parked hand-off leaves;
+   *  clearing the page's take binding would consume the words and drop them. */
+  it('keeps a block-comment take when the parked ask leaves, so its words land', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), 'the bar goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+      'the words still land in the block box that began the take',
+    ).toBe('the second line reads well');
+  });
+
+  /** **A submitted feedback take is left to land when the ask leaves.** Its
+   *  words are already on their way back to the box; the deck reset keeps the
+   *  binding so they reach it. */
+  it('lets a submitted feedback take land in its box when the ask leaves', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    // Finish the take so it is submitted and still draining when the ask goes.
+    mic.click();
+    flushSync();
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(page.sent, 'a submitted take is not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            'textarea[placeholder="feedback on the document..."]',
+          )?.value,
+          'the submitted words land in the box once the deck is gone',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
 });
 
 function enc(text: string): Uint8Array {
