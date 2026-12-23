@@ -2,9 +2,9 @@
  * The viewer's comment path, pure: where the document's lines are, what a
  * draft carries, and the two spellings the store takes.
  *
- * **The server's landing places a thread when it has one; otherwise the
- * viewer re-anchors it onto the rendered block by the content score of the
- * anchored identity line, then by the block at the recorded line.** The
+ * **A `placed` server landing in range places the thread; an outdated,
+ * out-of-range or absent landing falls to the viewer's re-anchor by the
+ * anchored line's content score, then by the row at the recorded line.** The
  * anchored identity line is the first captured line, except that a markdown
  * block opening with a code fence or a table header is scored on its first
  * content line (a fence's first non-blank code line; a table's first body
@@ -266,21 +266,21 @@ function scoreRow(row: DocRow, identity: string, lines: readonly DocLine[]): Row
 /**
  * Every thread of the document, where this version lets it draw.
  *
- * **The server's landing places when it has one; otherwise the viewer
- * re-anchors onto the rendered block by the content score of the anchored
- * identity line, then by the block at the recorded line.** The anchored
- * identity line is the first captured line, except that a markdown block
- * opening with a code fence or a table header is scored on its first content
- * line (a fence's first non-blank code line; a table's first body row), so a
- * delimiter cannot tie blocks; the lines after the anchored line are display
- * context and are never scored. Two rows matching the anchored line exactly
- * tie; otherwise the unique top by (exact, dice) places at the row's first
- * line. A landing in range draws where it says, naming the line it moved
- * from. A thread the revision left behind draws at the unique top-scoring
- * row, or the row holding its recorded line when no row qualifies; a tie, or
- * an anchor past the last line with no qualifying content match, stays
- * outdated, and one past the last line with nowhere to draw carries the
- * sentence saying so.
+ * **A `placed` server landing in range places the thread; an outdated,
+ * out-of-range or absent landing falls to the viewer's re-anchor by the
+ * anchored line's content score, then by the row at the recorded line.** The
+ * anchored identity line is the first captured line, except that a markdown
+ * block opening with a code fence or a table header is scored on its first
+ * content line (a fence's first non-blank code line; a table's first body
+ * row), so a delimiter cannot tie blocks; the lines after the anchored line
+ * are display context and are never scored. Two rows matching the anchored
+ * line exactly tie; otherwise the unique top by (exact, dice) places at the
+ * row's first line. A landing in range draws where it says, naming the line
+ * it moved from. A thread the revision left behind draws at the unique
+ * top-scoring row, or the row holding its recorded line when no row
+ * qualifies; a tie, or an anchor past the last line with no qualifying
+ * content match, stays outdated, and one past the last line with nowhere to
+ * draw carries the sentence saying so.
  */
 export function placeThreads(
   threads: ReviewThreadRecord[],
