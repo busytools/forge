@@ -719,8 +719,9 @@ impl Tool for Update {
                                     and only the project orchestrator writes it: the park \
                                     records a deferral the orchestrator heard. A parked wait \
                                     keeps the `due` it holds; a fresh period is stated with \
-                                    `parked: false` and the new `due`/`default` before the wait \
-                                    is parked again. Re-stating the same wait on a row that has \
+                                    `parked: false` and the new `due`/`default` in the same \
+                                    write, then the wait is parked again. Re-stating the same \
+                                    wait on a row that has \
                                     not ended keeps it; a wait whose blocker set, words, ask or \
                                     deadline changed clears it, and a restate on a row that has \
                                     ended starts a fresh ask.",
@@ -776,11 +777,13 @@ impl Tool for Update {
                     "type": "string",
                     "description": "A deadline for the row's current wait (\"30m\", \"2h\", \
                                     \"1d\"), which must be an unparked wait on the person: a \
-                                    parked wait takes no newly stated `due` or `default` and \
-                                    keeps the `due` it holds. It arrives with `default` or not \
-                                    at all; a look takes one as any unparked wait on the person \
-                                    does, and a move that takes the row off `waiting` refuses \
-                                    the pair.",
+                                    write that leaves the wait parked, or parks it in the same \
+                                    write, takes no new `due`/`default` and keeps the `due` the \
+                                    wait holds; send `parked: false` with the new `due`/`default` \
+                                    in the same write to state a fresh period, then park again. \
+                                    It arrives with `default` or not at all; a look takes one as \
+                                    any unparked wait on the person does, and a move that takes \
+                                    the row off `waiting` refuses the pair.",
                 },
                 "default": {
                     "type": "string",
@@ -4292,8 +4295,15 @@ mod tests {
             .to_owned();
         assert!(
             due.contains("which must be an unparked wait on the person")
-                && due.contains("a parked wait takes no newly stated `due` or `default`"),
-            "the due property says what a deadline rides: {due}",
+                && due.contains(
+                    "a write that leaves the wait parked, or parks it in the same write, takes \
+                     no new `due`/`default`"
+                )
+                && due.contains(
+                    "send `parked: false` with the new `due`/`default` in the same write to \
+                     state a fresh period, then park again"
+                ),
+            "the due property says what a deadline rides and the two-write fresh period: {due}",
         );
         let default = schema["properties"]["default"]["description"]
             .as_str()
