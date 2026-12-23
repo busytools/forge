@@ -56,6 +56,8 @@ import {
   docScope,
   draftScopeFor,
   draftsFor,
+  filedReviewFor,
+  forgetFiledReview,
   scopeForHandoff,
 } from './comments';
 import type { DocDraft } from './comments';
@@ -849,6 +851,78 @@ describe('the dock approve files the viewer drafts', () => {
       id: 'h-r2',
       answer: { approve: { review_id: null, note: null } },
     });
+  });
+
+  it('names the review a viewer filed after a refused answer when the dock approves with no drafts', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    docApp = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: ROUTE_PATH,
+        reviewable: true,
+        handoff: 'h-viewer',
+        connection: page.connection,
+      },
+    });
+    flushSync();
+    pushAsk('h-viewer', ROUTE_PATH);
+    flushSync();
+
+    const block = [...document.querySelectorAll<HTMLElement>('.doc-block')].find((candidate) =>
+      (candidate.textContent ?? '').includes('line two'),
+    );
+    if (block === undefined) throw new Error('no comment target for line two');
+    block.click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no comment composer');
+    box.value = 'the draft I never sent';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+    expect(draftsFor(docScope(ROUTE_PATH)), 'the draft is held').toHaveLength(1);
+
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    page.answerReject = 'the socket is not open';
+    try {
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          filedReviewFor('h-viewer')?.reviewId,
+          'the viewer recorded the review its filing landed',
+        ).toBe('r9');
+      });
+      expect(draftsFor(docScope(ROUTE_PATH)), 'the filed drafts are cleared').toEqual([]);
+
+      await unmount(docApp);
+      docApp = null;
+      document.body.innerHTML = '';
+      mountDock('h-viewer', PATH);
+      approveAction().click();
+      await vi.waitFor(() => {
+        expect(variants(), 'the dock answers').toContain('answer_document_hand_off');
+      });
+      expect(
+        commands().find((command) => 'answer_document_hand_off' in command),
+        'the dock names the review the viewer filed',
+      ).toEqual({
+        answer_document_hand_off: {
+          key: SLOT,
+          id: 'h-viewer',
+          answer: { approve: { review_id: 'r9', note: null } },
+        },
+      });
+    } finally {
+      forgetFiledReview('h-viewer');
+    }
   });
 });
 

@@ -22,6 +22,7 @@ import { outcomesOf } from '../chat/outcomes';
 import { fold } from '../chat/units';
 import { FALLBACK_FLOOR_DB, fractionOf } from '../composer/meter';
 import { surfaceFrom } from '../composer/wire';
+import { forgetFiledReview } from '../doc/filed-reviews';
 import { noteDictateFrame, type TakePhase } from '../perf';
 import { slotOfPayload, SUBSCRIBE_TURNS, type SessionUpdate } from '../protocol';
 import { promptStateFrom } from '../wire/lifecycle';
@@ -420,10 +421,13 @@ export const HANDLERS: Record<string, Apply> = {
     // Same shape as the browser hand-off's: the ask left the core's registry
     // - finished in whichever view, declined, or its asking session gone -
     // and its own id is what clears a parked one this view never answered.
+    // The review filed for it is remembered page-wide, so it is forgotten
+    // here whether or not a viewer is mounted.
     const id = text(payload['id']);
     if (id === null) return held;
     const pending_asks = held.pending_asks.filter((ask) => askKey(ask) !== `doc:${id}`);
     if (pending_asks.length === held.pending_asks.length) return held;
+    forgetFiledReview(id);
     return { ...held, pending_asks };
   },
 

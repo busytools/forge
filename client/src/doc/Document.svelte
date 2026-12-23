@@ -76,9 +76,11 @@
     docThread,
     draftsFor,
     editDraftText,
+    filedReviewFor,
     forgetFiledReview,
     lineContext,
     linesOf,
+    noteFiledReview,
     noteHandoffScope,
     placeThreads,
     rowsOf,
@@ -2274,10 +2276,12 @@
     // **A review already filed by a refused answer is still this round's.**
     // The drafts went with the filing, so a retry has nothing to submit; it
     // must answer with the review the first press filed rather than telling
-    // the agent a review exists and handing it no id.
-    if (drafts.length === 0 && filedReview !== null) return filedReview;
+    // the agent a review exists and handing it no id. A remounted viewer reads
+    // the module map the filing recorded it in.
+    const known = filedReview ?? (askId === null ? null : filedReviewFor(askId));
+    if (drafts.length === 0 && known !== null) return known;
     if (held.path === null || drafts.length === 0) {
-      return { reviewId: filedReview?.reviewId ?? null, number: filedReview?.number ?? null };
+      return { reviewId: known?.reviewId ?? null, number: known?.number ?? null };
     }
     const summary = feedbackText.trim();
     return fileDocumentDrafts(
@@ -2294,6 +2298,9 @@
         return null;
       }
       draftsVersion += 1;
+      // The filing landed whatever the page did next, so the review is
+      // remembered under the ask even when this press's ask has moved on.
+      if (askId !== null) noteFiledReview(askId, filed.review);
       if (askMoved(turn, askId)) return null;
       filedReview = filed.review;
       return filed.review;

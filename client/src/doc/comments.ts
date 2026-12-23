@@ -19,8 +19,9 @@ import { renderProseTargets } from '../chat/prose';
 import { anchorHash } from '../review/write';
 import type { ReviewThreadRecord } from '../session/wire';
 import type { ThreadPayload } from '../review/write';
-import type { FiledDocumentReview } from './filing';
 import type { HtmlAnchor } from './html-types';
+
+export { filedReviewFor, forgetFiledReview, noteFiledReview } from './filed-reviews';
 
 /** One line of the document, numbered from one. */
 interface DocLine {
@@ -302,22 +303,6 @@ export function noteHandoffScope(handoff: string, scope: string): void {
 
 export function scopeForHandoff(handoff: string): string | null {
   return handoffScopes.get(handoff) ?? null;
-}
-
-/** The review each hand-off's filing landed, kept module-wide so a dock that
- *  unmounted mid-filing or before its answer can still name it. */
-const filedReviews = new Map<string, FiledDocumentReview>();
-
-export function noteFiledReview(handoff: string, review: FiledDocumentReview): void {
-  filedReviews.set(handoff, review);
-}
-
-export function filedReviewFor(handoff: string): FiledDocumentReview | null {
-  return filedReviews.get(handoff) ?? null;
-}
-
-export function forgetFiledReview(handoff: string): void {
-  filedReviews.delete(handoff);
 }
 
 /** The scope whose drafts belong to a document path: the exact scope when

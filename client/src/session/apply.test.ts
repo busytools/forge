@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { joinOfEvents } from '../chat/join';
 import { joinFrom, outcomesOf } from '../chat/outcomes';
 import { machineInForce } from '../composer/wire';
+import { filedReviewFor, noteFiledReview } from '../doc/filed-reviews';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { SessionUpdate } from '../protocol';
 import {
@@ -1268,6 +1269,31 @@ describe('applyUpdate', () => {
         { id: 'v1', needsUnlock: false },
         { id: 'v2', needsUnlock: true },
       ]);
+    });
+
+    it('forgets the filed document review when the resolved update drops its ask', () => {
+      const parked = applyUpdate(empty(), {
+        document_hand_off_pending: {
+          key: SLOT,
+          id: 'd1',
+          path: '/proj/docs/plan.md',
+          reviewable: true,
+        },
+      });
+      noteFiledReview('d1', { reviewId: 'r9', number: 4 });
+
+      const wrong = applyUpdate(parked, {
+        document_hand_off_resolved: { key: SLOT, id: 'd2' },
+      });
+      expect(wrong.pending_asks, 'a resolution naming another ask keeps this one').toHaveLength(1);
+      expect(filedReviewFor('d1'), 'and keeps the review filed for it').not.toBeNull();
+
+      const resolved = applyUpdate(parked, {
+        document_hand_off_resolved: { key: SLOT, id: 'd1' },
+      });
+
+      expect(resolved.pending_asks, 'the resolved ask leaves the queue').toEqual([]);
+      expect(filedReviewFor('d1'), 'the review filed for it is forgotten').toBeNull();
     });
   });
 
