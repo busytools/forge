@@ -892,6 +892,17 @@
     if (panelEl !== null) panelEl.focus();
   });
 
+  /** **A wide composer moved to another target keeps the caret.** The
+   *  field's mount focus runs once, so a switch would otherwise leave focus
+   *  on the marker that was pressed; narrow keeps its panel effect above. */
+  $effect(() => {
+    const at = composingHtml;
+    const node = composerEl;
+    const wide = layoutWide;
+    if (!wide || at === null || node === null) return;
+    node.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
+  });
+
   /**
    * The drift is written back where it is drawn: a diff's overlay ages a
    * drifted code thread as it re-anchors it, and this viewer is the
