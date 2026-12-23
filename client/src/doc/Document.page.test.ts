@@ -11050,6 +11050,103 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
+  /** **A hand-off route whose ask is not parked draws the bottom box, and
+   *  that box is the document's.** Its feedback take is cancelled and
+   *  forgotten when the route moves to another document, its settings panel
+   *  closes, and no card or words follow it onto the new document. */
+  it('cancels a bottom-box feedback take when the route hand-off is not parked', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-unparked-live',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-unparked-live-other',
+      line: 2,
+      text: 'a note on the other document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'precondition: no ask is parked').toBeNull();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the bottom feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'precondition: the bottom settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    expect(page.sent, 'the bottom-box feedback take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the bottom settings panel closed with its box',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      "the old document's words did not reach the new document's box",
+    ).toBe(false);
+  });
+
   /** **A deep link's feedback take belongs to its document, not the deck.**
    *  A live take from the bottom box is cancelled and forgotten when the
    *  route moves to another document, its settings panel closes, and no
