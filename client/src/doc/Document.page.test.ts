@@ -6879,6 +6879,10 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose'),
       'a revision that removed the target closes the composer',
     ).toBeNull();
+    expect(
+      shadowRoot().querySelectorAll('[data-forge-active]'),
+      'no target stays marked after the target leaves',
+    ).toHaveLength(0);
   });
 
   it('opens the composer on a keyless target whose text repeats, by click and by its + door', () => {
