@@ -9,7 +9,6 @@ import {
   DESIGN_STYLE,
   adoptIntoHost,
   bandRectFor,
-  blockHostOf,
   captureAnchor,
   collectTargets,
   markSvgBand,
@@ -2342,68 +2341,5 @@ describe('the selection target and block host helpers', () => {
     const loose = paragraph?.element.parentElement?.querySelector('div')?.firstChild ?? null;
     expect(loose, 'the loose node exists').not.toBeNull();
     expect(targetForNode(targets, loose)).toBeNull();
-  });
-
-  it('follows a block to the element the inline spacer follows', () => {
-    const result = sanitizeDocument(
-      '<article><p data-anchor="p1"><span id="inline">one</span></p>' +
-        '<ul><li><a id="anchor-link" href="#x">two</a></li></ul>' +
-        '<table><tbody><tr><td id="cell">three</td></tr></tbody></table></article>',
-      'html',
-    );
-    const body = bodyOf(result);
-    const p = body.querySelector('p');
-    const span = body.querySelector('#inline');
-    const li = body.querySelector('li');
-    const link = body.querySelector('#anchor-link');
-    const cell = body.querySelector('#cell');
-    expect(p).not.toBeNull();
-    expect(span).not.toBeNull();
-    expect(li).not.toBeNull();
-    expect(link).not.toBeNull();
-    expect(cell).not.toBeNull();
-    const ul = body.querySelector('ul');
-    expect(ul, 'the list wrapper exists').not.toBeNull();
-    if (p !== null) expect(blockHostOf(p)).toBe(p);
-    if (span !== null && p !== null) expect(blockHostOf(span)).toBe(p);
-    if (li !== null && ul !== null) expect(blockHostOf(li)).toBe(ul);
-    if (link !== null && ul !== null) expect(blockHostOf(link)).toBe(ul);
-    if (cell !== null) expect(blockHostOf(cell)?.localName).toBe('table');
-  });
-
-  it('uses the enclosing block for an SVG text node', () => {
-    const result = sanitizeDocument(
-      '<article><p>caption</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
-        '<g><text data-anchor="n">Flow</text></g></svg></article>',
-      'html',
-    );
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const root = adoptIntoHost(host, result);
-    if (root === null) throw new Error('expected a shadow root');
-    const text = root.querySelector('text');
-    const article = root.querySelector('article');
-    expect(text).not.toBeNull();
-    expect(article).not.toBeNull();
-    expect(article?.parentElement).toBeNull();
-    if (text !== null && article !== null) expect(blockHostOf(text)).toBe(article);
-  });
-
-  it('uses the top-level SVG root as the block host for a standalone SVG text node', () => {
-    const result = sanitizeDocument(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
-        '<g><text data-anchor="n">Flow</text></g></svg>',
-      'svg',
-    );
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-    const root = adoptIntoHost(host, result);
-    if (root === null) throw new Error('expected a shadow root');
-    const svg = root.querySelector('svg');
-    const text = root.querySelector('text');
-    expect(svg).not.toBeNull();
-    expect(text).not.toBeNull();
-    expect(svg?.parentElement).toBeNull();
-    if (text !== null && svg !== null) expect(blockHostOf(text)).toBe(svg);
   });
 });

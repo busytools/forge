@@ -1555,74 +1555,9 @@ export function targetForNode(
   return null;
 }
 
-const BLOCK_FLOW = new Set([
-  'p',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'li',
-  'blockquote',
-  'pre',
-  'figcaption',
-  'dt',
-  'dd',
-  'figure',
-  'table',
-  'ul',
-  'ol',
-  'dl',
-  'section',
-  'article',
-  'div',
-  'header',
-  'footer',
-  'aside',
-  'main',
-  'details',
-]);
-const RESTRICTED_PARENT = new Set([
-  'tr',
-  'tbody',
-  'thead',
-  'tfoot',
-  'table',
-  'ul',
-  'ol',
-  'dl',
-  'colgroup',
-  'svg',
-  'p',
-]);
-
-/** The block-level element the narrow inline note spacer follows. */
-export function blockHostOf(el: Element): Element {
-  let cur: Element | null = el;
-  let top: Element | null = null;
-  while (cur !== null) {
-    const parent: Element | null = cur.parentElement;
-    const tag = cur.localName.toLowerCase();
-    if (
-      BLOCK_FLOW.has(tag) &&
-      (parent === null || !RESTRICTED_PARENT.has(parent.localName.toLowerCase()))
-    ) {
-      return cur;
-    }
-    top = cur;
-    cur = parent;
-  }
-  // A shadow-root content root has no parentElement; a standalone SVG root
-  // is not in BLOCK_FLOW but the spacer still lands in HTML flow after it.
-  if (top !== null && top.localName.toLowerCase() === 'svg') return top;
-  return el;
-}
-
 function streamOf(targets: readonly HtmlTarget[]): string {
   return targets.map((target) => target.quote).join(' ');
 }
-
 function streamOffset(targets: readonly HtmlTarget[], target: HtmlTarget): number {
   let sum = 0;
   for (const other of targets) {
