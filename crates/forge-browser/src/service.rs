@@ -11642,6 +11642,101 @@ mod tests {
         crate::osr::Ring::unlink(&ring_name);
     }
 
+    /// **A failed start holds the resize serial across its restore.** A
+    /// viewer resize holds the serial while the fail arrives, so the task
+    /// waits: the take stays recorded and the ring unmoved until the serial
+    /// drops, and the restore runs after it.
+    #[tokio::test]
+    async fn a_failed_start_holds_the_resize_serial_across_its_restore() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-start-serial-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let (arrived, mut arrived_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
+                    if matches!(parsed, crate::input::HostInput::RecordStart { .. }) {
+                        let _ = arrived.send(());
+                        let _ = answer_rx.recv();
+                        answers.send_replace(Some(super::RecordingState {
+                            started: false,
+                            seconds: 0,
+                            bytes: 0,
+                            capped: false,
+                            error: Some("the writer did not open".to_owned()),
+                        }));
+                    }
+                }
+            })
+        };
+        let runner = Arc::clone(&service);
+        let caller = seat.clone();
+        let mut starting = tokio::spawn(async move { runner.record_start(&caller).await });
+        arrived_rx.recv().await.expect("the start reaches the host");
+        // Hold the resize serial before the host answers, so the failed
+        // start's restore parks on it rather than running.
+        let serial = profile.resize.lock().await;
+        answer.send(()).expect("the host may answer");
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), &mut starting).await.is_err(),
+            "the failed start waits on the resize serial before restoring"
+        );
+        assert!(
+            profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_some(),
+            "the take stays recorded while the serial is held",
+        );
+        assert_eq!(
+            ring.requested(),
+            (4, 4, 1_000, 0),
+            "the restore does not move the ring while the serial is held",
+        );
+        drop(serial);
+        let refused =
+            starting.await.expect("the start joins").expect_err("the writer did not open");
+        assert!(refused.contains("the writer did not open"), "{refused}");
+        assert!(
+            profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "the refused take is cleared once its restore runs",
+        );
+        assert_eq!(
+            ring.requested(),
+            (2000, 1400, 2_000, 1),
+            "the stored surface returns to the ring after the refusal",
+        );
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize {
+                    tab: resized,
+                    width: 2000,
+                    height: 1400,
+                    scale_milli: 2000,
+                } if *resized == tab
+            )),
+            "the tab returns to the stored surface: {seen:?}",
+        );
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
     /// **A stop refuses by name when there is no take**, and never starts a
     /// browser to look for one.
     #[tokio::test]
