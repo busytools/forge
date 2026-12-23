@@ -519,14 +519,15 @@ next block (or the document's last line), owning the intervening blank
 lines; a document whose first block starts after line 1 carries a leading
 blank-lines row from line 1 to the line before the first block, and an
 all-blank document is one raw row over all its lines. Each row is scored on
-the thread's anchored identity line only - the first captured line, the
-line the reader pressed and the line the server hashes, except that a
-markdown block opening with a code fence (three backticks or three tildes)
-or a table header is scored on its first content line: a fence's first
-non-blank code line, or a table's first body row, so a delimiter cannot tie
-blocks. The captured lines after
-the anchored line are the outdated quote and display context and are never
-scored against a row. The identity is normalized - trimmed, whitespace
+the thread's anchored identity line only - the first captured line, except
+that a markdown block opening with a code fence (three backticks or three
+tildes) or a table header is scored on its first content line: a fence's
+first non-blank code line, or a table's first body row, so a delimiter
+cannot tie blocks. The anchor's `content_hash` is separate: it hashes the
+first captured line - the fence opener or table header for those blocks -
+and the server re-finds a document thread by that hash across a revision,
+not by the scored identity. The captured lines after the anchored line are
+the outdated quote and display context and are never scored against a row. The identity is normalized - trimmed, whitespace
 collapsed, lowercased: `exact` is `1` when the normalized identity equals
 one of the row's normalized source lines, and `dice` is the raw, unrounded
 Dice score over the word tokens of the identity against the row's source
