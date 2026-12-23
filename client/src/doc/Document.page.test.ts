@@ -10724,7 +10724,7 @@ describe('the HTML and SVG document viewer', () => {
   /** **An edit box's settings panel goes with the document too.** Reset with
    *  the edit box, it cannot own the next document's Escape ahead of the
    *  composer the reader opened there. */
-  it('drops the edit box settings panel on a document change so Escape closes the new composer', async () => {
+  it('drops the edit box settings panel on a document change so Escape closes the new composer', () => {
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
       writable: true,
