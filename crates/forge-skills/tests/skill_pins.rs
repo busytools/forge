@@ -246,8 +246,9 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     for clause in [
         "Threads also use it to advance their own row's waits by messaging the orchestrator.",
         "For a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
-         ask past its waiting period whose default initiates the direct ask, a thread asks the \
-         user directly and records the answer with `tasks__answer`",
+         ask past its waiting period whose default initiates the direct ask (or when the drive \
+         names an acknowledgement as forgotten), a thread asks the user directly and records \
+         the answer with `tasks__answer`",
         "## Thread caller",
         "acts only on rows it owns",
         "never attests a user look",

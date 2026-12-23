@@ -1,6 +1,6 @@
 ---
 name: forge-board-sweep
-description: "Sweeps the board and reports one line: the rows that moved, the waits answered, the epics to close, the next three orchestrator-owned backlog rows. Use when the orchestrator starts a session, when the drive nudges, when the user says status, 'where are we' or 'sweep the board'. Threads also use it to advance their own row's waits by messaging the orchestrator. For a needed-now ask its orchestrator minted on its row and told it to ask, or a user ask past its waiting period whose default initiates the direct ask, a thread asks the user directly and records the answer with `tasks__answer`. Not for a single row's edit (tasks__update)."
+description: "Sweeps the board and reports one line: the rows that moved, the waits answered, the epics to close, the next three orchestrator-owned backlog rows. Use when the orchestrator starts a session, when the drive nudges, when the user says status, 'where are we' or 'sweep the board'. Threads also use it to advance their own row's waits by messaging the orchestrator. For a needed-now ask its orchestrator minted on its row and told it to ask, or a user ask past its waiting period whose default initiates the direct ask (or when the drive names an acknowledgement as forgotten), a thread asks the user directly and records the answer with `tasks__answer`. Not for a single row's edit (tasks__update)."
 ---
 
 # forge-board-sweep
