@@ -23,6 +23,9 @@
 # a non-Darwin host: recipes are no-ops there and cargo uses its default target
 # directory exactly as before.
 set -u
+# The default cache root lives under /private/tmp, which is world-readable:
+# nothing this script creates there may be readable by another user.
+umask 077
 
 SCHEME="v2"
 
@@ -47,6 +50,61 @@ cache_root() {
   if [ -n "${FORGE_CHECK_CACHE:-}" ]; then printf '%s\n' "$FORGE_CHECK_CACHE"; return 0; fi
   if [ "$(uname -s)" = "Darwin" ]; then printf '/private/tmp/forge-cache\n'
   else printf '%s/forge-check-cache\n' "${XDG_CACHE_HOME:-$HOME/.cache}"; fi
+}
+
+# Why the cache root cannot be trusted, or nothing when it is safe or absent.
+# A root another local user can replace or write is a build-artifact poisoning
+# vector; a symlink can point anywhere.
+root_problem() {
+  local root="$1" uid owner
+  if [ -L "$root" ]; then printf 'is a symlink\n'; return 0; fi
+  if [ ! -e "$root" ]; then return 0; fi
+  if [ ! -d "$root" ]; then printf 'is not a directory\n'; return 0; fi
+  uid=$(id -u)
+  owner=$(ls -nd "$root" 2>/dev/null | awk 'NR == 1 { print $3 }')
+  if [ "$owner" != "$uid" ]; then
+    printf 'is owned by uid %s, not %s\n' "${owner:-unknown}" "$uid"
+    return 0
+  fi
+  if [ -n "$(find "$root" -maxdepth 0 \( -perm -0020 -o -perm -0002 \) -print 2>/dev/null)" ]; then
+    printf 'is group or other writable\n'
+  fi
+  return 0
+}
+
+# Create the cache root and its layout directories when absent, and refuse an
+# unsafe root. Every entry point calls this before touching the cache.
+ensure_root() {
+  local root reason dir
+  root=$(cache_root)
+  if [ ! -e "$root" ] && [ ! -L "$root" ]; then
+    if ! mkdir -p "$root" 2>/dev/null; then
+      printf 'check_cache: cannot create cache root %s\n' "$root" >&2
+      return 1
+    fi
+  fi
+  reason=$(root_problem "$root")
+  if [ -n "$reason" ]; then
+    printf 'check_cache: unsafe cache root %s: %s' "$root" "$reason" >&2
+    return 1
+  fi
+  for dir in w t nm results .locks; do
+    if [ -L "$root/$dir" ]; then
+      printf 'check_cache: unsafe cache root %s: %s is a symlink\n' "$root" "$dir" >&2
+      return 1
+    fi
+    if [ -e "$root/$dir" ] && [ ! -d "$root/$dir" ]; then
+      printf 'check_cache: unsafe cache root %s: %s is not a directory\n' "$root" "$dir" >&2
+      return 1
+    fi
+    if [ ! -d "$root/$dir" ]; then
+      if ! mkdir -p "$root/$dir" 2>/dev/null; then
+        printf 'check_cache: cannot create %s\n' "$root/$dir" >&2
+        return 1
+      fi
+    fi
+  done
+  return 0
 }
 
 # sha256 over sorted "path<TAB>blob-sha1" lines of tracked plus untracked,
@@ -142,28 +200,51 @@ lock_acquire() {
 
 lock_release() { find "$1" -depth -delete 2>/dev/null || true; }
 
+# Write a file atomically with a mode-0600 temp file in the destination
+# directory, so a symlink planted at the destination is replaced rather than
+# followed and a killed writer leaves no half-written file.
+write_atomic() {
+  local dest="$1" tmp
+  tmp=$(mktemp "$(dirname "$dest")/.$(basename "$dest").XXXXXX" 2>/dev/null) || return 1
+  if ! cat > "$tmp" 2>/dev/null; then rm -f "$tmp"; return 1; fi
+  if mv -f "$tmp" "$dest" 2>/dev/null; then return 0; fi
+  rm -f "$tmp"
+  return 1
+}
+
+# True when the target holds anything besides the cache's own marker.
+target_has_files() {
+  local target="$1"
+  [ -d "$target" ] || return 1
+  [ -n "$(find "$target" -mindepth 1 -maxdepth 1 ! -name '.forge-seed-key' -print 2>/dev/null | head -1)" ]
+}
+
 # Record a cache-root worktree target for gc. Only targets under the root's
 # w/ tree are recorded: a caller-set CARGO_TARGET_DIR elsewhere is not gc's.
 # Written even when no template exists yet, because the first cold target is
 # the largest one a dead worktree can leave behind.
 write_meta() {
-  local target="$1" ws="${2:-root}" top root
+  local target="$1" ws="${2:-root}" top root parent tmp
   root=$(cache_root)
   case "$target" in
     "$root"/w/*/target|"$root"/w/*/*/target) ;;
     *) return 0 ;;
   esac
   top=$(repo_top) || return 0
-  mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
+  parent=$(dirname "$target")
+  mkdir -p "$parent" 2>/dev/null || return 0
+  tmp=$(mktemp "$parent/.meta.XXXXXX" 2>/dev/null) || return 0
   {
     printf 'worktree=%s\n' "$top"
     printf 'workspace=%s\n' "$ws"
     printf 'target=%s\n' "$target"
     printf 'created=%s\n' "$(date +%s)"
-    if [ -f "$target/.forge-seed-key" ]; then
+    if [ ! -L "$target/.forge-seed-key" ] && [ -f "$target/.forge-seed-key" ]; then
       printf 'template=%s\n' "$(cut -d'|' -f2 "$target/.forge-seed-key")"
     fi
-  } > "$(dirname "$target")/meta" 2>/dev/null || true
+  } > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+  mv -f "$tmp" "$parent/meta" 2>/dev/null || rm -f "$tmp"
+  return 0
 }
 
 # Remove everything a seeded worktree must rebuild from its own tree: every
@@ -247,23 +328,24 @@ seed() {
   target="${target:-$(target_dir "$ws")}"
   [ -n "$target" ] || return 0
   root=$(cache_root)
+  ensure_root >/dev/null 2>&1 || return 0
   write_meta "$target" "$ws"
   k=$(template_key "$ws") || return 0
   marker="$target/.forge-seed-key"
-  if [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then return 0; fi
+  if [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then return 0; fi
   # Never overwrite a real warm target that was built without a seed.
-  if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then return 0; fi
+  if target_has_files "$target"; then return 0; fi
   tmpl="$root/t/$k"
-  [ -d "$tmpl" ] || return 0
+  if [ -L "$tmpl" ] || [ ! -d "$tmpl" ]; then return 0; fi
   mkdir -p "$(dirname "$target")" || return 0
   # Serialize seeds of one target: `just check` runs four groups that each
   # eval shell-env, and cargo must not start on a half-cloned directory.
   lock=$(dirname "$target")/.lock
   lock_acquire "$lock" || return 0
-  if [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then
+  if [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then
     lock_release "$lock"; return 0
   fi
-  if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then
+  if target_has_files "$target"; then
     lock_release "$lock"; return 0
   fi
   if [ -d "$target" ]; then
@@ -271,7 +353,9 @@ seed() {
   else
     if ! /bin/cp -cRp "$tmpl" "$target"; then lock_release "$lock"; return 0; fi
   fi
-  printf '%s|%s\n' "$k" "$tmpl" > "$marker"
+  if ! printf '%s|%s\n' "$k" "$tmpl" | write_atomic "$marker"; then
+    lock_release "$lock"; return 0
+  fi
   write_meta "$target" "$ws"
   lock_release "$lock"
   return 0
@@ -289,8 +373,9 @@ promote() {
   [ -n "$target" ] || return 0
   k=$(template_key "$ws") || return 0
   root=$(cache_root)
+  ensure_root >/dev/null 2>&1 || return 0
   tmpl="$root/t/$k"
-  [ -e "$tmpl" ] && return 0
+  [ -e "$tmpl" ] || [ -L "$tmpl" ] && return 0
   if [ ! -d "$target/debug/build" ] && [ ! -d "$target/release/build" ] &&
      [ ! -d "$target/aarch64-linux-android/debug/build" ]; then
     return 0
@@ -298,7 +383,7 @@ promote() {
   mkdir -p "$root/t" || return 0
   lock="$root/t/.lock.$k"
   lock_acquire "$lock" || return 0
-  if [ -e "$tmpl" ]; then lock_release "$lock"; return 0; fi
+  if [ -e "$tmpl" ] || [ -L "$tmpl" ]; then lock_release "$lock"; return 0; fi
   tmp="$root/t/.tmp.$k.$$"
   find "$tmp" -depth -delete 2>/dev/null || true
   if ! /bin/cp -cRp "$target" "$tmp"; then
@@ -322,8 +407,11 @@ promote() {
 
 shell_env() {
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
-  local ws td
+  local ws root td
   ws=$(ws_of "${1:-}")
+  root=$(cache_root)
+  ensure_root >/dev/null 2>&1 || return 0
+  [ -w "$root" ] || return 0
   td=$(target_dir "$ws") || return 0
   [ -n "$td" ] || return 0
   seed "$td" "$ws"
@@ -335,7 +423,11 @@ shell_env() {
 gc() {
   local dry="${1:-}" root w meta worktree cur_root cur_shell cur t referenced sz total max_gb n nm_keep d
   root=$(cache_root)
-  if [ ! -d "$root" ]; then echo "[cache] nothing to reclaim ($root absent)"; return 0; fi
+  if [ ! -e "$root" ] && [ ! -L "$root" ]; then echo "[cache] nothing to reclaim ($root absent)"; return 0; fi
+  if ! ensure_root >/dev/null 2>&1; then
+    echo "[cache] nothing to reclaim ($root unsafe)"
+    return 0
+  fi
   # Dead worktree targets: leaves first (w/<hash>/shell), then w/<hash>.
   for w in "$root"/w/*/* "$root"/w/*; do
     [ -d "$w" ] || continue
@@ -362,11 +454,13 @@ gc() {
   cur_shell=$(template_key shell 2>/dev/null || true)
   for t in "$root"/t/*; do
     [ -d "$t" ] || continue
+    [ -L "$t" ] && continue
     case "$(basename "$t")" in .tmp.*) continue ;; esac
     [ "$(basename "$t")" = "$cur_root" ] && continue
     [ "$(basename "$t")" = "$cur_shell" ] && continue
     referenced=0
     for w in "$root"/w/* "$root"/w/*/*; do
+      [ -L "$w/target/.forge-seed-key" ] && continue
       [ -f "$w/target/.forge-seed-key" ] || continue
       if [ "$(cut -d'|' -f2 "$w/target/.forge-seed-key")" = "$t" ]; then referenced=1; break; fi
     done
@@ -416,7 +510,8 @@ status() {
   k_shell=$(template_key shell 2>/dev/null || true)
   max_gb="${FORGE_CHECK_CACHE_MAX_GB:-25}"
   echo "cache root: $root (cap ${max_gb} GB)"
-  if [ ! -d "$root" ]; then echo "  (absent)"; return 0; fi
+  if [ ! -e "$root" ] && [ ! -L "$root" ]; then echo "  (absent)"; return 0; fi
+  if ! ensure_root >/dev/null 2>&1; then echo "  (unsafe)"; return 0; fi
   total_kb=$(du -sk "$root" 2>/dev/null | awk '{print $1}')
   printf '  total: %s MB\n' "$((total_kb / 1024))"
   echo "template key (root): ${k_root:-unknown}"
@@ -444,6 +539,7 @@ cmd="${1:-}"
 shift 2>/dev/null || true
 case "$cmd" in
   root) cache_root ;;
+  ensure-root) if ensure_root >/dev/null; then cache_root; else exit 1; fi ;;
   key) template_key "${1:-}" ;;
   target-dir) target_dir "${1:-}" ;;
   shell-env) shell_env "${1:-}" ;;
@@ -453,5 +549,5 @@ case "$cmd" in
   gc) gc "${1:-}" ;;
   status) status ;;
   clean-strip) clean_strip "${1:-}" "${2:-}" ;;
-  *) echo "usage: check_cache.sh {root|key|target-dir|shell-env|seed|promote|fingerprint|gc|status}" >&2; exit 2 ;;
+  *) echo "usage: check_cache.sh {root|ensure-root|key|target-dir|shell-env|seed|promote|fingerprint|gc|status}" >&2; exit 2 ;;
 esac

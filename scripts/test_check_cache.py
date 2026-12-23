@@ -14,6 +14,7 @@ status run on every host.
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -596,7 +597,10 @@ class CheckCacheTest(unittest.TestCase):
         (target1 / "debug" / "deps").mkdir(parents=True)
         (target1 / "debug" / "deps" / "note.txt").write_text("x\n")
         self.assert_ok(self.invoke("promote", cache=cache1), "promote without build dir")
-        self.assertFalse((cache1 / "t").exists(), "promoted without a build dir")
+        tdir1 = cache1 / "t"
+        self.assertFalse(
+            tdir1.exists() and any(tdir1.iterdir()), "promoted without a build dir"
+        )
 
         # Promote clones and strips once; a second promote leaves it.
         cache2 = self.scratch / "cache2"
@@ -789,6 +793,110 @@ class CheckCacheTest(unittest.TestCase):
         self.assertIn(f"  template {key_root} (", out)
         self.assertIn(f"  worktree target {live_w} (", out)
         self.assertIn(f"ws=root {live_dir}", out)
+
+    def test_9_root_trust_and_symlinks(self) -> None:
+        # ensure-root creates the root and its layout children mode 0700.
+        cache = self.scratch / "trust-cache"
+        result = self.invoke("ensure-root", cache=cache)
+        self.assert_ok(result, "ensure-root")
+        self.assertEqual(result.stdout.strip(), str(cache))
+        self.assertTrue(cache.is_dir(), "ensure-root did not create the root")
+        self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o700)
+        for child in ("w", "t", "nm", "results", ".locks"):
+            path = cache / child
+            self.assertTrue(path.is_dir(), f"{child} missing under created root")
+            self.assertEqual(
+                stat.S_IMODE(path.stat().st_mode), 0o700, f"{child} mode is not 0700"
+            )
+
+        # A symlinked root is rejected: every entry point degrades with rc 0
+        # and touches nothing inside the link target.
+        real_root = self.scratch / "real-root"
+        real_root.mkdir()
+        os.chmod(real_root, 0o700)
+        link_root = self.scratch / "link-root"
+        link_root.symlink_to(real_root)
+        self.assertNotEqual(
+            self.invoke("ensure-root", cache=link_root).returncode,
+            0,
+            "ensure-root accepted a symlinked root",
+        )
+        self.assertIn("symlink", self.invoke("ensure-root", cache=link_root).stderr)
+        b = self.clone_tree("trust-b")
+        self.assert_ok(self.invoke("seed", cwd=b, cache=link_root), "seed on symlink root")
+        self.assert_ok(self.invoke("promote", cache=link_root), "promote on symlink root")
+        gc_link = self.invoke("gc", cache=link_root)
+        self.assert_ok(gc_link, "gc on symlink root")
+        self.assertIn("nothing to reclaim", gc_link.stdout)
+        shell_link = self.invoke("shell-env", cwd=b, cache=link_root)
+        self.assert_ok(shell_link, "shell-env on symlink root")
+        self.assertEqual(shell_link.stdout, "")
+        self.assertEqual(list(real_root.iterdir()), [], "symlinked root was written through")
+
+        # A group/other-writable root is rejected even with artifacts in it.
+        bad = self.scratch / "unsafe-cache"
+        bad_tmpl = bad / "t" / "deadbeefdeadbeef"
+        bad_tmpl.mkdir(parents=True)
+        artifact = bad_tmpl / "artifact"
+        artifact.write_text("planted\n")
+        os.chmod(artifact, 0o644)
+        os.chmod(bad_tmpl, 0o755)
+        os.chmod(bad, 0o777)
+        self.addCleanup(lambda: os.chmod(bad, 0o700))
+        bad_ensure = self.invoke("ensure-root", cache=bad)
+        self.assertNotEqual(bad_ensure.returncode, 0, "ensure-root accepted 0777 root")
+        self.assertIn("writable", bad_ensure.stderr)
+        bad_target = Path(self.target_dir(cwd=b, cache=bad))
+        self.assert_ok(self.invoke("seed", cwd=b, cache=bad), "seed on unsafe root")
+        self.assertFalse(
+            (bad_target / ".forge-seed-key").exists(), "seed served an unsafe root"
+        )
+        self.assert_ok(self.invoke("promote", cache=bad), "promote on unsafe root")
+        self.assertEqual(sorted(p.name for p in (bad / "t").iterdir()), ["deadbeefdeadbeef"])
+        bad_gc = self.invoke("gc", cache=bad)
+        self.assert_ok(bad_gc, "gc on unsafe root")
+        self.assertIn("nothing to reclaim", bad_gc.stdout)
+        self.assertTrue(bad_tmpl.is_dir(), "gc touched an unsafe root")
+        bad_shell = self.invoke("shell-env", cwd=b, cache=bad)
+        self.assert_ok(bad_shell, "shell-env on unsafe root")
+        self.assertEqual(bad_shell.stdout, "")
+        bad_status = self.invoke("status", cache=bad)
+        self.assert_ok(bad_status, "status on unsafe root")
+        self.assertIn("(unsafe)", bad_status.stdout)
+
+        # A symlinked template directory is never used.
+        safe = self.scratch / "safe-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=safe), "ensure-root safe")
+        key = self.key(cache=safe)
+        outside_tmpl = self.scratch / "outside-tmpl"
+        outside_tmpl.mkdir()
+        (outside_tmpl / "payload.txt").write_text("outside\n")
+        (safe / "t" / key).symlink_to(outside_tmpl)
+        sb = self.clone_tree("trust-symtmpl")
+        sb_target = Path(self.target_dir(cwd=sb, cache=safe))
+        self.assert_ok(self.invoke("seed", cwd=sb, cache=safe), "seed with symlink template")
+        self.assertFalse(sb_target.exists(), "seed followed a symlinked template dir")
+
+        # A symlinked marker is treated as a miss: seeding replaces the link
+        # and copies the real template.
+        (safe / "t" / key).unlink()
+        real_tmpl = safe / "t" / key
+        real_tmpl.mkdir()
+        (real_tmpl / "payload.txt").write_text("template\n")
+        sc = self.clone_tree("trust-symmarker")
+        sc_target = Path(self.target_dir(cwd=sc, cache=safe))
+        sc_target.mkdir(parents=True)
+        fake_key = self.scratch / "fake-marker"
+        fake_key.write_text(f"{key}|{real_tmpl}\n")
+        (sc_target / ".forge-seed-key").symlink_to(fake_key)
+        self.assert_ok(self.invoke("seed", cwd=sc, cache=safe), "seed with symlink marker")
+        marker = sc_target / ".forge-seed-key"
+        self.assertFalse(marker.is_symlink(), "seed trusted a symlinked marker")
+        self.assertEqual(marker.read_text().strip(), f"{key}|{real_tmpl}")
+        self.assertEqual((sc_target / "payload.txt").read_text(), "template\n")
+        self.assertEqual(
+            stat.S_IMODE(marker.stat().st_mode) & 0o077, 0, "marker is group/other accessible"
+        )
 
 
 if __name__ == "__main__":
