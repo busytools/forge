@@ -4052,7 +4052,18 @@ impl BrowserService {
         // change or resize stored during the take is put back on the tab and
         // asked of the ring together.
         let serial = profile.resize.lock().await;
-        restore_tab_surface(&profile, &input, tab);
+        let active_tab = profile
+            .recording
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|(active, _)| *active);
+        // **A new take owns its tab**: an earlier stop's restore must not
+        // resize the tab a second session's take laid out while the stop
+        // waited on the host.
+        if active_tab != Some(tab) {
+            restore_tab_surface(&profile, &input, tab);
+        }
         restore_profile_ring(&profile).await;
         drop(serial);
         if delivered.is_err() {
@@ -4913,6 +4924,11 @@ async fn recording_answer(
 /// without moving the ring, so the ring is asked again alongside the tab's
 /// own restore.
 async fn restore_profile_ring(profile: &Arc<Profile>) {
+    // **A take owns the layout**: an earlier take's stop must not ask the
+    // ring for a surface while a newer take is running.
+    if profile.recording.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+        return;
+    }
     let (width, height, scale) = *profile.surface.lock().unwrap_or_else(PoisonError::into_inner);
     let state = profile.state.lock().await;
     if let Some(host) = state.host.as_ref() {
@@ -11158,6 +11174,153 @@ mod tests {
 
         service.call(&seat, "browser_record_stop", json!({})).await.expect("the take stops");
         host.join().expect("the fake host ends");
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **A new take keeps its layout when an earlier stop restores.** A stop
+    /// waits for the host's answer after taking the old take's entry, so a
+    /// second session on the shared profile can start a take during that
+    /// wait; the old stop's restore must not ask the ring for the old stored
+    /// surface or resize the tab the new take laid out.
+    #[tokio::test]
+    async fn a_new_take_keeps_its_layout_when_an_earlier_stop_restores() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let ring_name = format!("/forge-stop-keep-take-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tab, profile.dir.join("old.mp4")));
+        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
+                    if matches!(parsed, crate::input::HostInput::RecordStop) {
+                        let _ = stopped.send(());
+                        let _ = answer_rx.recv();
+                        answers.send_replace(Some(super::RecordingState {
+                            started: false,
+                            seconds: 1,
+                            bytes: 1024,
+                            capped: false,
+                            error: None,
+                        }));
+                    }
+                }
+            })
+        };
+        let runner = Arc::clone(&service);
+        let caller = seat.clone();
+        let stopping = tokio::spawn(async move { runner.record_stop(&caller).await });
+        stopped_rx.recv().await.expect("the stop reaches the host");
+        // The second session's take starts while the first stop waits on the
+        // host, on the same tab the earlier take laid out.
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tab, profile.dir.join("new.mp4")));
+        answer.send(()).expect("the host may answer");
+        stopping.await.expect("the stop joins").expect("the stop answers");
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        assert_eq!(
+            ring.requested(),
+            (4, 4, 1_000, 0),
+            "an earlier stop does not ask the ring for a surface a new take owns",
+        );
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            !seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize { tab: resized, .. } if *resized == tab
+            )),
+            "and it does not resize the tab the new take laid out: {seen:?}",
+        );
+        crate::osr::Ring::unlink(&ring_name);
+    }
+
+    /// **An earlier stop still restores its own tab when the new take is on
+    /// another one**: only the tab the new take owns is left alone, and the
+    /// ring stays under the take's layout either way.
+    #[tokio::test]
+    async fn a_stop_restores_its_own_tab_when_a_new_take_is_on_another() {
+        let (_dir, service) = test_service();
+        let seat = other_seat();
+        let profile = service.entry(&seat).await.expect("the profile");
+        let tab = seed_tab(&profile, &seat);
+        let other = {
+            let mut tabs = profile.tabs.lock().unwrap_or_else(PoisonError::into_inner);
+            tabs.adopt(2, seat.clone(), "T2", "", "about:blank").expect("the second tab")
+        };
+        let ring_name = format!("/forge-stop-own-tab-{}", std::process::id());
+        let (input, lines) =
+            install_active_host(&profile, profile.dir.clone(), 9, &ring_name).await;
+        let ring = crate::osr::Ring::open(&ring_name).expect("the ring");
+        *profile.surface.lock().unwrap_or_else(PoisonError::into_inner) = (2000, 1400, 2.0);
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((tab, profile.dir.join("old.mp4")));
+        let (stopped, mut stopped_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (answer, answer_rx) = std::sync::mpsc::channel::<()>();
+        let answers = profile.recorded.clone();
+        let seen: Arc<Mutex<Vec<crate::input::HostInput>>> = Arc::new(Mutex::new(Vec::new()));
+        let host = {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                while let Ok(line) = lines.recv() {
+                    let Some(parsed) = crate::input::parse_host_line(&line) else { continue };
+                    seen.lock().unwrap_or_else(PoisonError::into_inner).push(parsed.clone());
+                    if matches!(parsed, crate::input::HostInput::RecordStop) {
+                        let _ = stopped.send(());
+                        let _ = answer_rx.recv();
+                        answers.send_replace(Some(super::RecordingState {
+                            started: false,
+                            seconds: 1,
+                            bytes: 1024,
+                            capped: false,
+                            error: None,
+                        }));
+                    }
+                }
+            })
+        };
+        let runner = Arc::clone(&service);
+        let caller = seat.clone();
+        let stopping = tokio::spawn(async move { runner.record_stop(&caller).await });
+        stopped_rx.recv().await.expect("the stop reaches the host");
+        *profile.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((other, profile.dir.join("new.mp4")));
+        answer.send(()).expect("the host may answer");
+        stopping.await.expect("the stop joins").expect("the stop answers");
+        profile.state.lock().await.host = None;
+        drop(input);
+        host.join().expect("the fake host ends");
+        assert_eq!(
+            ring.requested(),
+            (4, 4, 1_000, 0),
+            "an earlier stop does not ask the ring for a surface a new take owns",
+        );
+        let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            seen.iter().any(|input| matches!(
+                input,
+                crate::input::HostInput::TabResize {
+                    tab: resized,
+                    width: 2000,
+                    height: 1400,
+                    scale_milli: 2000,
+                } if *resized == tab
+            )),
+            "the stopped tab returns to the stored surface: {seen:?}",
+        );
         crate::osr::Ring::unlink(&ring_name);
     }
 
