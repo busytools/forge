@@ -1017,8 +1017,9 @@
   });
 
   /** The narrow panel takes the keyboard when it opens, or when it moves
-   *  to another target's cards - and its composer takes the caret only on a
-   *  deliberate open or target switch, never on a revision re-resolution. */
+   *  to another target's cards - and its composer takes the caret on a
+   *  deliberate open or target switch, or on a landed take's reopen or
+   *  replacement, never on a revision re-resolution. */
   let panelComposerShown = false;
   $effect(() => {
     const pending = focusComposerPending;
@@ -1044,11 +1045,12 @@
   });
 
   /** **A wide composer takes the caret on a deliberate open or target
-   *  switch, never on a revision re-resolution.** The field's mount focus
-   *  runs once, so a switch would otherwise leave focus on the marker that
-   *  was pressed; narrow keeps its panel effect above. A revision
-   *  re-resolves the target without setting `focusComposerPending`, so this
-   *  effect never focuses the textarea and focus stays wherever it was. */
+   *  switch, or on a landed take's reopen or replacement, never on a
+   *  revision re-resolution.** The field's mount focus runs once, so a
+   *  switch would otherwise leave focus on the marker that was pressed;
+   *  narrow keeps its panel effect above. A revision re-resolves the target
+   *  without setting `focusComposerPending`, so this effect never focuses
+   *  the textarea and focus stays wherever it was. */
   $effect(() => {
     const pending = focusComposerPending;
     const at = composingHtml;
