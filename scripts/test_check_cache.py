@@ -1470,6 +1470,73 @@ class CheckCacheTest(unittest.TestCase):
         leftovers = sorted(p.name for p in tmp.iterdir())
         self.assertEqual(leftovers, [], f"fingerprint temp survived: {leftovers}")
 
+    def test_19_gc_keeps_locked_template(self) -> None:
+        cache = self.scratch / "gc-lock-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        k_root = self.key("root")
+        k_shell = self.key("shell")
+        dead = "bbbbbbbbbbbbbbbb"
+        while dead in (k_root, k_shell):
+            dead = "d" + dead[1:]
+        tmpl = cache / "t" / dead
+        tmpl.mkdir(parents=True)
+        (tmpl / "payload").write_text("x\n")
+        lock = cache / "t" / f".lock.{dead}"
+        lock.mkdir()
+        (lock / "pid").write_text(f"{os.getpid()}\n")
+        self.assert_ok(self.invoke("gc", cache=cache), "gc with held template lock")
+        self.assertTrue(tmpl.is_dir(), "gc removed a template whose lock is held")
+        self.assertTrue(lock.is_dir(), "gc removed a held template lock dir")
+
+    @unittest.skipUnless(sys.platform == "darwin", "seeding is macOS-only")
+    def test_20_seed_atomic_staging(self) -> None:
+        cache = self.scratch / "stage-cache"
+        self.assert_ok(self.invoke("ensure-root", cache=cache), "ensure-root")
+        key = self.key(cache=cache)
+
+        b = self.clone_tree("stage-b")
+        b_target = Path(self.target_dir(cwd=b, cache=cache))
+        self.assert_ok(self.invoke("seed", cwd=b, cache=cache), "seed without template")
+        meta = b_target.parent / "meta"
+        self.assertTrue(meta.is_file(), "meta not written when no template exists")
+        self.assertIn("workspace=root", meta.read_text())
+        self.assertFalse(b_target.exists(), "seed created a target with no template")
+
+        tmpl = cache / "t" / key
+        tmpl.mkdir(parents=True)
+        (tmpl / "payload.txt").write_text("ok\n")
+        blocked = tmpl / "blocked"
+        blocked.mkdir()
+        (blocked / "secret").write_text("s\n")
+        os.chmod(blocked, 0)
+        c = self.clone_tree("stage-c")
+        c_target = Path(self.target_dir(cwd=c, cache=cache))
+        try:
+            self.assert_ok(
+                self.invoke("seed", cwd=c, cache=cache), "seed with failing copy"
+            )
+            self.assertFalse(c_target.exists(), "failed copy left a partial target")
+            leftovers = [
+                p.name
+                for p in c_target.parent.iterdir()
+                if p.name.startswith(".seed.")
+            ]
+            self.assertEqual(leftovers, [], f"failed copy left staging dirs: {leftovers}")
+        finally:
+            os.chmod(blocked, 0o755)
+        self.assert_ok(self.invoke("seed", cwd=c, cache=cache), "seed after failed copy")
+        self.assertTrue((c_target / ".forge-seed-key").is_file(), "later seed missed")
+        self.assertEqual((c_target / "payload.txt").read_text(), "ok\n")
+
+        d = self.clone_tree("stage-d")
+        d_target = Path(self.target_dir(cwd=d, cache=cache))
+        d_target.mkdir(parents=True)
+        self.assert_ok(self.invoke("seed", cwd=d, cache=cache), "seed into empty target")
+        self.assertTrue(
+            (d_target / ".forge-seed-key").is_file(), "empty target dir was not seeded"
+        )
+        self.assertEqual((d_target / "payload.txt").read_text(), "ok\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -430,8 +430,8 @@ PY
 # to the seeded target's own path, verify none of the old path remains in the
 # listed files, and remove the template metadata from the seeded target.
 relocate_seeded() {
-  local target="$1" tmpl="$2" new_src
-  new_src=$(abs_target "$target")
+  local target="$1" tmpl="$2" new_src="${3:-}"
+  if [ -z "$new_src" ]; then new_src=$(abs_target "$target"); fi
   python3 - "$target" "$tmpl" "$new_src" <<'PY'
 import os
 import sys
@@ -705,7 +705,7 @@ PY
 }
 
 seed() {
-  local target="${1:-}" ws k top root tmpl marker lock
+  local target="${1:-}" ws k top root tmpl marker lock tlock parent stage
   if in_ci || [ "$(uname -s)" != "Darwin" ]; then return 0; fi
   ws=$(ws_of "${2:-}")
   top=$(repo_top) || return 0
@@ -721,33 +721,66 @@ seed() {
   if target_has_files "$target"; then return 0; fi
   tmpl="$root/t/$k"
   if [ -L "$tmpl" ] || [ ! -d "$tmpl" ]; then return 0; fi
-  mkdir -p "$(dirname "$target")" || return 0
+  parent=$(dirname "$target")
+  mkdir -p "$parent" || return 0
   # Serialize seeds of one target: `just check` runs four groups that each
   # eval shell-env, and cargo must not start on a half-cloned directory.
-  lock=$(dirname "$target")/.lock
+  lock="$parent/.lock"
   lock_acquire "$lock" || return 0
+  # Hold the template's key lock across the copy so gc skips it while a seed
+  # is reading it, and re-check the template once the lock is held.
+  tlock="$root/t/.lock.$k"
+  if ! lock_acquire "$tlock"; then lock_release "$lock"; return 0; fi
+  if [ -L "$tmpl" ] || [ ! -d "$tmpl" ]; then
+    lock_release "$tlock"; lock_release "$lock"; return 0
+  fi
   if [ ! -L "$marker" ] && [ -f "$marker" ] && [ "$(cut -d'|' -f1 "$marker")" = "$k" ]; then
-    lock_release "$lock"; return 0
+    lock_release "$tlock"; lock_release "$lock"; return 0
   fi
   if target_has_files "$target"; then
-    lock_release "$lock"; return 0
+    lock_release "$tlock"; lock_release "$lock"; return 0
   fi
-  if [ -d "$target" ]; then
-    if ! /bin/cp -cRp "$tmpl/." "$target/"; then lock_release "$lock"; return 0; fi
-  else
-    if ! /bin/cp -cRp "$tmpl" "$target"; then lock_release "$lock"; return 0; fi
+  # Clone into a sibling staging directory, prepare the clone there, then
+  # rename into place: a failed copy or interrupt never leaves a partial
+  # markerless target, and the target appears complete with its marker.
+  stage="$parent/.seed.$$"
+  find "$stage" -depth -delete 2>/dev/null || true
+  if ! /bin/cp -cRp "$tmpl" "$stage"; then
+    find "$stage" -depth -delete 2>/dev/null || true
+    lock_release "$tlock"; lock_release "$lock"
+    return 0
   fi
-  if ! relocate_seeded "$target" "$tmpl"; then lock_release "$lock"; return 0; fi
+  if ! relocate_seeded "$stage" "$tmpl" "$(abs_target "$target")"; then
+    find "$stage" -depth -delete 2>/dev/null || true
+    lock_release "$tlock"; lock_release "$lock"
+    return 0
+  fi
   if [ -f "$tmpl/.forge-template-rerun" ]; then
     while IFS= read -r crate; do
       [ -n "$crate" ] || continue
-      drop_crate_artifacts "$target" "$crate"
+      drop_crate_artifacts "$stage" "$crate"
     done < "$tmpl/.forge-template-rerun"
   fi
-  if ! printf '%s|%s\n' "$k" "$tmpl" | write_atomic "$marker"; then
-    lock_release "$lock"; return 0
+  if ! printf '%s|%s\n' "$k" "$tmpl" | write_atomic "$stage/.forge-seed-key"; then
+    find "$stage" -depth -delete 2>/dev/null || true
+    lock_release "$tlock"; lock_release "$lock"
+    return 0
+  fi
+  if [ -d "$target" ]; then
+    if [ -L "$marker" ] || [ -f "$marker" ]; then rm -f "$marker" 2>/dev/null || true; fi
+    if ! rmdir "$target" 2>/dev/null; then
+      find "$stage" -depth -delete 2>/dev/null || true
+      lock_release "$tlock"; lock_release "$lock"
+      return 0
+    fi
+  fi
+  if ! mv "$stage" "$target" 2>/dev/null; then
+    find "$stage" -depth -delete 2>/dev/null || true
+    lock_release "$tlock"; lock_release "$lock"
+    return 0
   fi
   write_meta "$target" "$ws"
+  lock_release "$tlock"
   lock_release "$lock"
   return 0
 }
@@ -853,7 +886,10 @@ gc() {
   for t in "$root"/t/*; do
     [ -d "$t" ] || continue
     [ -L "$t" ] && continue
-    case "$(basename "$t")" in .tmp.*) continue ;; esac
+    case "$(basename "$t")" in .tmp.*|.lock.*) continue ;; esac
+    if [ -e "$root/t/.lock.$(basename "$t")" ] || [ -L "$root/t/.lock.$(basename "$t")" ]; then
+      continue
+    fi
     [ "$(basename "$t")" = "$cur_root" ] && continue
     [ "$(basename "$t")" = "$cur_shell" ] && continue
     referenced=0
@@ -971,6 +1007,7 @@ status() {
   echo "template key (shell): ${k_shell:-unknown}"
   for t in "$root"/t/*; do
     [ -d "$t" ] || continue
+    case "$(basename "$t")" in .tmp.*|.lock.*) continue ;; esac
     printf '  template %s (%s)\n' "$(basename "$t")" "$(du -sh "$t" 2>/dev/null | awk '{print $1}')"
   done
   for w in "$root"/w/* "$root"/w/*/*; do
