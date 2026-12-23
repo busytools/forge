@@ -2064,6 +2064,11 @@ describe('the reviewable document', () => {
       { project: SLOT.project, branch: `doc:${PATH}`, thread_id: 'd1', status: 'Outdated' },
       { project: SLOT.project, branch: `doc:${PATH}`, thread_id: 'd2', status: 'Outdated' },
     ]);
+    const card = document.querySelector<HTMLElement>('.doc-note:not(.doc-quoted)');
+    expect(card?.classList.contains('doc-outdated'), 'the tied thread draws marked outdated').toBe(
+      true,
+    );
+    expect(card?.textContent, 'and names the drift in words').toContain('outdated');
   });
 
   /** The rendered document with a composer open, through axe: every block
