@@ -52,7 +52,15 @@ import {
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, IGNORED, isTakeUpdate, RECORD_BACKED, variantOf } from './apply';
+import {
+  applyTake,
+  applyUpdate,
+  forgetDroppedDocumentHandOffs,
+  IGNORED,
+  isTakeUpdate,
+  RECORD_BACKED,
+  variantOf,
+} from './apply';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -233,6 +241,12 @@ interface Seat {
    * frame's publish states no refusal of its own.
    */
   refused: string | null;
+  /**
+   * The pending asks the record listed when a refusal set `wire` null, kept
+   * for the fresh record's sweep so a document ask dropped during the refused
+   * window is still forgotten. Cleared once that sweep runs.
+   */
+  pendingBeforeRefusal: readonly unknown[] | null;
   /** The connection's own store for the subject, which a read is read from. */
   held: Store | null;
   /** What the seat is subscribed as: a later reader that can answer raises it. */
@@ -870,6 +884,7 @@ function createSeat(
     view: writable<SessionRead>(NOTHING, showing),
     wire: null,
     wireStale: false,
+    pendingBeforeRefusal: null,
     unanchored: false,
     unanchoredSeen: 0,
     heldTakes: [],
@@ -1375,6 +1390,22 @@ function createSeat(
         }
         clearHeld();
       }
+    }
+    // A whole record can drop a document hand-off with no resolution frame
+    // (a reconnect read): forget the reviews filed for asks gone. A refusal
+    // carries no record and is not the ask leaving - the fresh read
+    // re-delivers the still-parked ask - but a refusal sets the wire null, so
+    // the pending asks it listed are remembered for the fresh record's sweep.
+    // An ask dropped while the seat was refused is then forgotten like any
+    // other, while one still listed keeps its review.
+    if (record !== null) {
+      forgetDroppedDocumentHandOffs(
+        seat.pendingBeforeRefusal ?? seat.wire?.pending_asks ?? [],
+        record.pending_asks,
+      );
+      seat.pendingBeforeRefusal = null;
+    } else if (refused !== null && seat.wire !== null && seat.pendingBeforeRefusal === null) {
+      seat.pendingBeforeRefusal = seat.wire.pending_asks;
     }
     seat.wire = record;
     seat.refused = refused;
@@ -2306,6 +2337,9 @@ function createSeat(
           report('a seat patch carried no field this client draws', message.data);
           return;
         }
+        // A patch that replaces the pending list can drop a document hand-off
+        // with no resolution frame; its filed review goes with it.
+        forgetDroppedDocumentHandOffs(seat.wire.pending_asks, patched.pending_asks);
         // **A patch carries no take, and this connection's own must survive
         // it**: the same rule a whole-record answer keeps (#1880). A landing
         // marks its seat on the server (`mark_patches`), which sends this

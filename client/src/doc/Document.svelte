@@ -27,7 +27,7 @@
    * one feedback box, which is also the review's description - so the agent
    * hears the reading's result and never reads a bare done as approval.
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
   import { report, type Connection } from '../socket';
@@ -64,13 +64,7 @@
   import ThreadDelete from '../review/ThreadDelete.svelte';
   import ThreadTurn from '../review/ThreadTurn.svelte';
   import { statusName } from '../review/view';
-  import {
-    deleteCommand,
-    statusCommand,
-    submitCommand,
-    upsertCommand,
-    withEditedTurn,
-  } from '../review/write';
+  import { deleteCommand, statusCommand, upsertCommand, withEditedTurn } from '../review/write';
   import WordsBox from '../review/WordsBox.svelte';
   import { watchSession, type SessionRead } from '../session/live';
   import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
@@ -82,8 +76,12 @@
     docThread,
     draftsFor,
     editDraftText,
+    filedReviewFor,
+    forgetFiledReview,
     lineContext,
     linesOf,
+    noteFiledReview,
+    noteHandoffScope,
     placeThreads,
     rowsOf,
     type DocDraft,
@@ -104,6 +102,7 @@
   } from './html';
   import type { HtmlAnchor, HtmlTarget } from './html-types';
   import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
+  import { fileDocumentDrafts } from './filing';
   import { watchDocument, type DocRead } from './live';
   import { isOwnDocPanelState, mintDocPanelToken, setLiveDocPanelToken } from './panel-owner';
   import Pdf from './Pdf.svelte';
@@ -280,6 +279,10 @@
 
   /** The scope this document's comments are stored under. */
   const scope = $derived(docScope(held.path ?? path));
+
+  $effect(() => {
+    if (handoff !== null && held.path !== null) noteHandoffScope(handoff, scope);
+  });
 
   /** The unsent comments on this document, read from the module map so they
    *  survive the viewer leaving and a second hand-off arriving. The version
@@ -801,6 +804,12 @@
    *  was - a line comment must not come back as a section comment. */
   let takeLine = $state<number | null>(null);
   let takeTarget = $state<'block' | 'line'>('block');
+  /** The route hand-off id the feedback take was spoken into, so neither its
+   *  card nor its landed words ever reach another ask's box. */
+  let takeAsk = $state<string | null>(null);
+  /** Whether a feedback take just landed in the deck's box, so its status
+   *  line (a truncated take's warning) outlives the take's binding. */
+  let feedbackLanded = $state(false);
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
   /** Whether the take being attempted began at an EDIT box's mic. */
@@ -933,6 +942,7 @@
       // The take belongs to the box the press came from, which is the open
       // one: the mic is drawn only inside a box.
       takeIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : (composing?.row ?? null);
+      takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
       takeTarget = composing?.target ?? 'block';
       dictateLine = null;
@@ -941,6 +951,7 @@
       // with the take rather than masking its opening and failure lines.
       if (takeIn === 'feedback') {
         deckLine = null;
+        feedbackLanded = false;
         if (finishState.kind === 'refused') finishState = { kind: 'idle' };
       }
       // The arm this take's landing waits on, set at the press, on the seat
@@ -984,6 +995,11 @@
   const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
   const deckOpening = $derived(takeIn === 'feedback' && openingShown);
+  /** Whether a feedback take owns the box: its card is drawn, or the
+   *  microphone open is in flight or past its drawn delay. */
+  const feedbackTakeOpen = $derived(
+    takeIn === 'feedback' && (rowPhase !== null || deckOpening || dictate.opening),
+  );
   const rowWire = $derived(takeCounts(dictate, slot));
   /** What the row says when the device is feeding this page's capture nothing. */
   const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
@@ -1040,9 +1056,11 @@
     },
     press: () => {
       pressedEdit = true;
+      pressedFeedback = false;
     },
     hold: () => {
       pressedEdit = true;
+      pressedFeedback = false;
     },
     field: (el: HTMLElement | null) => {
       editField = el;
@@ -1102,8 +1120,17 @@
       return;
     }
     if (takeIn === 'feedback') {
+      const sameAsk = takeAsk === handoff;
+      takeIn = null;
+      takeAsk = null;
+      // The words belong to the ask they were spoken into: once the route
+      // moved on, the binding is dropped without filling the new box.
+      if (!sameAsk) return;
+      feedbackLanded = true;
       feedbackText = joined(feedbackText, words);
       feedbackField?.focus();
+      // The landing is the take's end: nothing is left on its way back, so
+      // the box's binding clears with it.
       return;
     }
     // The words were submitted: a box closed or moved between the release
@@ -1166,10 +1193,12 @@
     }
     if (edit.thread !== null || edit.draftId !== null) return 'edit';
     if (composing !== null) return 'composing';
-    // A take already running keeps its box, so the key's release can end it.
-    if (takeIn !== null) {
+    // A take already running keeps its box, so the key's release can end it -
+    // a feedback binding only while its box is still drawn.
+    if (takeIn !== null && (takeIn !== 'feedback' || feedbackBox)) {
       return takeIn === 'feedback' ? 'feedback' : takeIn === 'edit' ? 'edit' : 'composing';
     }
+    if (feedbackBox) return 'feedback';
     return parkedHandoff !== null && finishState.kind !== 'done' ? 'feedback' : null;
   }
 
@@ -1235,6 +1264,7 @@
         event.preventDefault();
         event.stopPropagation();
         dictate.panel = false;
+        pressedEdit = false;
         // The settings hang off the edit box, so its field gets the caret back.
         editField?.focus();
         return;
@@ -1250,14 +1280,23 @@
         event.stopPropagation();
         landing.drop();
         dictate.act('cancel');
+        // The abandoned take has nothing landing, so its binding goes.
+        if (takeIn === 'feedback') {
+          takeIn = null;
+          takeAsk = null;
+        }
         return;
       }
       if (dictate.panel) {
         event.preventDefault();
         event.stopPropagation();
         dictate.panel = false;
+        const wasFeedback = pressedFeedback;
+        pressedFeedback = false;
         // The box the take's mic belongs to gets the caret back.
-        (pressedFeedback ? feedbackField : field)?.focus();
+        const target = wasFeedback ? feedbackField : field;
+        if (target !== null) target.focus();
+        else focusAfterPanel();
         return;
       }
     };
@@ -1307,6 +1346,11 @@
   /** Whether the deck is drawn: a parked ask, before any finish lands. */
   const deckShown = $derived(parkedHandoff !== null && finishState.kind !== 'done');
 
+  /** Whether the deep-link feedback box is drawn. */
+  const feedbackBox = $derived(held.path !== null && drafts.length > 0);
+  /** Whether either feedback box is on screen: the deck, or the deep-link box. */
+  const feedbackHome = $derived(deckShown || feedbackBox);
+
   /** The finish sentence the bottom slot draws after an answer or a done. */
   const finishLine = $derived.by(() => {
     if (finishState.kind !== 'done') return '';
@@ -1351,7 +1395,7 @@
         ? { tone: 'muted', text: 'sending...' }
         : finishState.kind === 'refused'
           ? { tone: 'bad', text: finishState.why }
-          : takeIn === 'feedback'
+          : takeIn === 'feedback' || (takeIn === null && feedbackLanded)
             ? handoffLine(blockLine)
             : null),
   );
@@ -1381,42 +1425,123 @@
     }
   }
 
-  /** The deck's own take ends when the deck leaves the page. */
+  /**
+   * Whether the feedback take is a submitted one still on its way back: its
+   * words are coming to the box, so its binding must outlive the ask reset.
+   * Anything else leaves nothing to wait for.
+   */
+  function feedbackTakeToLand(): boolean {
+    if (takeIn !== 'feedback' || dictate.opening) return false;
+    const live = dictate.take;
+    return live !== null && live.submitted;
+  }
+
+  /** The feedback box's own take ends, and its panel closes, when the box
+   *  leaves the page. */
   $effect(() => {
-    if (!deckShown) return;
+    if (!feedbackHome) return;
     return () => {
       cancelFeedbackTake();
+      // A cancelled take leaves nothing to land, so its binding goes with the
+      // box; a submitted take keeps it for the landing that clears it.
+      if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
+      if (pressedFeedback) {
+        pressedFeedback = false;
+        dictate.panel = false;
+        // The panel went with the box; a keyboard that was in either must not
+        // fall to the page body.
+        if (document.activeElement === null || document.activeElement === document.body) {
+          focusAfterPanel();
+        }
+      }
     };
   });
 
+  /** Whether the seat's pending asks still hold the document hand-off `id`.
+   *  A refused seat read sets the wire null, so the asks cannot be read and
+   *  the ask is treated as still pending rather than gone: a route or parked
+   *  change must never forget a review it cannot prove left. Read untracked so
+   *  a pending-asks change never re-runs an ask-tracking effect. */
+  function docAskPending(id: string): boolean {
+    const asks = untrack(() => {
+      if (session.wire === null || session.refused !== null) return null;
+      return session.wire.pending_asks;
+    });
+    if (asks === null) return true;
+    for (const raw of asks) {
+      const ask = askFrom(raw);
+      if (ask?.kind === 'document_hand_off' && ask.request.id === id) return true;
+    }
+    return false;
+  }
+
   /** The route's hand-off id is the ask every press belongs to: another id
    *  (null included) moves the ask even before its call is parked, so an
-   *  answer continuation or beat still crossing for the old one drops. */
+   *  answer continuation or beat still crossing for the old one drops. A
+   *  left route forgets the review filed under its hand-off id once that ask
+   *  is no longer parked; one still in the seat's pending asks keeps it. */
+  let lastRouteHandoff: string | null = null;
   $effect(() => {
-    void handoff;
+    const id = handoff;
     askGeneration += 1;
     cancelBeat();
+    if (id === lastRouteHandoff) return;
+    const previous = lastRouteHandoff;
+    lastRouteHandoff = id;
+    if (previous !== null && !docAskPending(previous)) forgetFiledReview(previous);
   });
 
   $effect(() => {
     const id = parkedHandoff?.id ?? null;
     if (id === lastParkedId) return;
+    const previous = lastParkedId;
     lastParkedId = id;
-    if (id === null) return;
+    if (id === null) {
+      if (previous !== null) {
+        cancelFeedbackTake();
+        // Only the deck's own take goes: a submitted feedback take keeps its
+        // binding so its words reach the box, and a row or edit take is not
+        // the deck's to clear. The deep link's box is the same ask context
+        // only while the route still names the ask the take was spoken into;
+        // a take from another route is dropped with its binding.
+        if (takeIn === 'feedback' && (!feedbackTakeToLand() || takeAsk !== handoff)) {
+          takeIn = null;
+          takeAsk = null;
+        }
+        const deckPanel = pressedFeedback && dictate.panel;
+        pressedFeedback = false;
+        // A comment or edit panel is not the deck's to close.
+        if (deckPanel) dictate.panel = false;
+        deckLine = null;
+        feedbackLanded = false;
+        // A refused seat read is not the ask leaving, and an ask the seat
+        // still lists is not gone either: its filed review stays on record.
+        if (session.refused === null && !docAskPending(previous)) forgetFiledReview(previous);
+      }
+      return;
+    }
     askGeneration += 1;
     cancelBeat();
     cancelFeedbackTake();
+    // A submitted feedback take outlives the reset only for the ask it was
+    // spoken into; another ask's take is dropped with its binding rather
+    // than drawn or landed in the new box.
+    if (takeIn === 'feedback' && (takeAsk !== id || !feedbackTakeToLand())) {
+      takeIn = null;
+      takeAsk = null;
+    }
     feedbackText = '';
     feedbackHint = false;
     deckLine = null;
+    feedbackLanded = false;
     finishState = { kind: 'idle' };
     pendingAnswer = null;
     filedReview = null;
-    takeIn = null;
     promptedWords = null;
     dictateLine = null;
+    const deckPanel = pressedFeedback && dictate.panel;
     pressedFeedback = false;
-    dictate.panel = false;
+    if (deckPanel) dictate.panel = false;
   });
 
   /**
@@ -1894,12 +2019,22 @@
     composerTrigger = trigger instanceof HTMLElement ? trigger : null;
   }
 
+  /** Whether the keyboard is in the block composer that a submit is about to
+   *  unmount, so the box's close hands it back rather than dropping it to the
+   *  page body. */
+  function keyboardInComposer(): boolean {
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === field) return true;
+    return active instanceof Element && active.closest('.doc-compose') !== null;
+  }
+
   /** Write one HTML comment: a draft carrying its captured hybrid anchor. */
   function writeHtmlComment(): void {
     const written = commentText.trim();
     const at = composingHtml;
     const html = composingAnchor;
     if (written === '' || held.path === null || at === null || html === null) return;
+    const hadKeyboard = keyboardInComposer();
     const draft: DocDraft = {
       id: mintPromptId(),
       line: at.ordinal,
@@ -1922,7 +2057,13 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
+    // Only the composer's own settings panel went with the box; an edit box's
+    // panel is still its box's.
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
     composerTrigger = null;
+    if (hadKeyboard) {
+      focusAfterPanel();
+    }
   }
 
   /** **The overlay markers start past the target's right edge**, so a tall
@@ -2035,7 +2176,7 @@
   /** Where focus goes when the panel closes and its opener is gone: the bar's
    *  comment count while comments remain, else the focusable shell. */
   function focusAfterPanel(): void {
-    const control = document.querySelector<HTMLElement>('.doc-shell .hf-bar .hf-btn.sm');
+    const control = document.querySelector<HTMLElement>('.doc-shell .hf-bar button.hf-btn.sm');
     if (control !== null) {
       control.focus();
       return;
@@ -2086,6 +2227,7 @@
     const written = commentText.trim();
     const at = composing;
     if (written === '' || held.path === null || at === null) return;
+    const hadKeyboard = keyboardInComposer();
     const draft: DocDraft = {
       id: mintPromptId(),
       line: at.line,
@@ -2107,6 +2249,12 @@
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
+    // Only the composer's own settings panel went with the box; an edit box's
+    // panel is still its box's.
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+    if (hadKeyboard) {
+      focusAfterPanel();
+    }
   }
 
   /** The page's refusal line for the edit and delete writes. */
@@ -2224,87 +2372,44 @@
     // **A review already filed by a refused answer is still this round's.**
     // The drafts went with the filing, so a retry has nothing to submit; it
     // must answer with the review the first press filed rather than telling
-    // the agent a review exists and handing it no id.
-    if (drafts.length === 0 && filedReview !== null) return filedReview;
-    let reviewId: string | null = null;
-    let number: number | null = null;
-    if (held.path !== null && drafts.length > 0) {
-      const ids = drafts.map((draft) => draft.id);
-      let filed: unknown;
-      const summary = feedbackText.trim();
-      try {
-        filed = await connection.dispatch(
-          submitCommand(pressSlot, turnScope, ids, summary === '' ? null : summary),
-          pressSlot,
-        );
-      } catch (why) {
-        if (askMoved(turn, askId)) return null;
-        finishState = { kind: 'refused', answer, why: reasonOf(why) };
-        return null;
-      }
-      const moved = askMoved(turn, askId);
-      if (typeof filed === 'string') {
-        if (!moved) finishState = { kind: 'refused', answer, why: filed };
-        return null;
-      }
-      if (filed === null || filed === undefined) {
-        if (!moved) {
-          finishState = { kind: 'refused', answer, why: 'the review could not be filed' };
-        }
-        return null;
-      }
-      // **The filing landed and is the store's already.** The drafts went with
-      // the sealed review, so the local effects commit even when the deck
-      // moved on underneath the press: the drafts clear once and the review
-      // is announced, while only this press's continuation is dropped and a
-      // review never attaches to an ask that did not file it.
-      clearDrafts(turnScope, ids);
-      draftsVersion += 1;
-      const held = filed as { id?: unknown; number?: unknown };
-      reviewId = typeof held.id === 'string' ? held.id : null;
-      number = typeof held.number === 'number' ? held.number : null;
-      if (!moved) filedReview = { reviewId, number };
-      // **The nudge the view this client replaced sent on its own drop**, so
-      // the chat shows the review to the reader AND reaches the agent - one
-      // line, not the comments - with the document's scope named. It stands
-      // alone: a reload mounts the viewer with no hand-off to answer, so no
-      // following answer can be promised, and it names no review tool.
-      if (number !== null) {
-        try {
-          // The filed review's nudge is this client's own send, so the id is
-          // remembered before it leaves. The chat column is not drawn on this
-          // page, though: a parked reader's place is left to reopen rather
-          // than carried to the foot, which is the rule stated for the
-          // column's own surfaces in the book's session page.
-          const uuid = mintPromptId();
-          echoes.remember(boxKey(pressSlot), uuid);
-          void connection.dispatch(
-            {
-              prompt_under: {
-                key: pressSlot,
-                text: `Review #${number} ready on the document - scope ${turnScope}. Read it back under that scope.`,
-                attachments: [],
-                uuid,
-                source: 'you',
-              },
-            },
-            pressSlot,
-          );
-        } catch {
-          // The review is filed either way; a nudge that could not leave is
-          // the reader's own line missing, never a lost review.
-        }
-      }
-      if (moved) return null;
+    // the agent a review exists and handing it no id. A remounted viewer reads
+    // the module map the filing recorded it in.
+    const known = filedReview ?? (askId === null ? null : filedReviewFor(askId));
+    if (drafts.length === 0 && known !== null) return known;
+    if (held.path === null || drafts.length === 0) {
+      return { reviewId: known?.reviewId ?? null, number: known?.number ?? null };
     }
-    return { reviewId, number };
+    const summary = feedbackText.trim();
+    return fileDocumentDrafts(
+      connection,
+      pressSlot,
+      turnScope,
+      drafts,
+      summary === '' ? null : summary,
+    ).then((filed) => {
+      if (!filed.ok) {
+        if (!askMoved(turn, askId)) {
+          finishState = { kind: 'refused', answer, why: filed.why };
+        }
+        return null;
+      }
+      draftsVersion += 1;
+      // The filing landed whatever the page did next, so the review is
+      // remembered under the ask even when this press's ask has moved on.
+      if (askId !== null) noteFiledReview(askId, filed.review);
+      if (askMoved(turn, askId)) return null;
+      filedReview = filed.review;
+      return filed.review;
+    });
   }
 
   /**
    * Answer the parked hand-off: **approve** or **send feedback**, each with
-   * the feedback box's words and the review the finish filed. Done is not
-   * one of them - a reader who presses neither leaves the call parked, and
-   * the agent learns nothing it could read as approval.
+   * the feedback box's words and the review the document's filing produced -
+   * the viewer's Approve or send feedback, or the dock card's Approve with
+   * unsent comments. Done is not one of them - a reader who presses neither
+   * leaves the call parked, and the agent learns nothing it could read as
+   * approval.
    *
    * **Send feedback needs words**, and the button says so rather than
    * disabling: a native disabled button leaves the tab order and explains
@@ -2312,7 +2417,7 @@
    * sends nothing.
    */
   async function answer(outcome: 'approve' | 'feedback'): Promise<void> {
-    if (pendingAnswer !== null) return;
+    if (pendingAnswer !== null || feedbackTakeOpen) return;
     if (outcome === 'feedback' && feedbackText.trim() === '') {
       feedbackHint = true;
       feedbackField?.focus();
@@ -2439,6 +2544,7 @@
    * reader is still owed the way back.
    */
   async function done(): Promise<void> {
+    if (finishState.kind === 'sending' || feedbackTakeOpen) return;
     const turn = askGeneration;
     const askId = handoff;
     cancelBeat();
@@ -2543,6 +2649,7 @@
       ondevice={setDevice}
       onclose={() => {
         dictate.panel = false;
+        pressedFeedback = false;
         feedbackField?.focus();
       }}
     />
@@ -2563,8 +2670,14 @@
       edit.draftId = null;
       edit.draft = '';
     }}
-    onpress={() => (pressedEdit = true)}
-    onhold={() => (pressedEdit = true)}
+    onpress={() => {
+      pressedEdit = true;
+      pressedFeedback = false;
+    }}
+    onhold={() => {
+      pressedEdit = true;
+      pressedFeedback = false;
+    }}
     field={(el: HTMLElement | null) => {
       editField = el;
       el?.focus();
@@ -3252,7 +3365,7 @@
       wire={rowWire}
       silent={rowSilent}
       opening={deckOpening}
-      answers={deckPhase === null && !deckOpening}
+      answers={!feedbackTakeOpen}
       line={deckStatusLine}
       hint={handoffHint}
       hintWarn={feedbackHint && feedbackText.trim() === ''}
@@ -3266,6 +3379,10 @@
       onabandon={() => {
         landing.drop();
         dictate.act('cancel');
+        if (takeIn === 'feedback') {
+          takeIn = null;
+          takeAsk = null;
+        }
       }}
       ondismiss={() => {
         deckLine = null;
@@ -3294,18 +3411,57 @@
   {:else if finishState.kind === 'done'}
     <p class="doc-left">{finishLine}</p>
   {:else if held.state !== 'reading' && pendingAnswer !== 'not_now'}
-    <div class="doc-bottom">
+    <div class="doc-bottom" class:doc-deep={held.path !== null && drafts.length > 0}>
       {#if deckLine !== null}
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
         <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
       {/if}
-      <button
-        class="hf-btn p"
-        type="button"
-        disabled={finishState.kind === 'sending'}
-        onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
-      >
+      {#if held.path !== null && drafts.length > 0}
+        <div class="line" class:takeline={takeIn === 'feedback' && rowPhase !== null}>
+          {#if takeIn === 'feedback' && rowPhase !== null}
+            <TakeCard
+              take={composer.take}
+              wire={rowWire}
+              phase={rowPhase}
+              oncancel={() => {
+                landing.drop();
+                dictate.act('cancel');
+                if (takeIn === 'feedback') {
+                  takeIn = null;
+                  takeAsk = null;
+                }
+              }}
+              spread
+              silent={rowSilent}
+            />
+          {:else}
+            <Field
+              editor="nowhere"
+              class="rv-txarea"
+              rows={2}
+              placeholder="feedback on the document..."
+              aria={{ label: 'feedback on the document' }}
+              bind:value={feedbackText}
+              field={(el: HTMLElement | null) => {
+                feedbackField = el;
+              }}
+            />
+          {/if}
+        </div>
+      {/if}
+      <div class="rv-finishacts">
+        <button
+          class="hf-btn p"
+          type="button"
+          disabled={finishState.kind === 'sending' || feedbackTakeOpen}
+          onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
+        >
+        {#if dictation && held.path !== null && drafts.length > 0}
+          <DictateControl {dictate} onpress={onFeedbackMic} onhold={onFeedbackMic} />
+        {/if}
+        {#if feedbackBox}{@render feedbackPanel()}{/if}
+      </div>
     </div>
   {/if}
 </main>

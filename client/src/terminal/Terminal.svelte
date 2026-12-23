@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { Terminal as Xterm } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
   import { Unicode11Addon } from '@xterm/addon-unicode11';
@@ -232,6 +232,44 @@
   // **A surface that goes abandons its own take**: the layer unmounts when
   // the terminal lowers, and a recording take it owned would strand.
   abandonOnDestroy(() => dictate);
+
+  /** Closes the deck's dictation panel and gives the note field its caret
+   *  back, or the take card the keyboard when a take owns the row. */
+  function closeDictationPanel(): void {
+    dictate.panel = false;
+    if (notesField !== null) {
+      notesField.focus();
+      return;
+    }
+    // **A take card has replaced the note field**, so the focused panel
+    // control would fall to the body as the panel unmounts. Once it is gone,
+    // the take's cancel door or the deck root takes the keyboard, as the deck
+    // itself does when the card replaces the focused field.
+    void tick().then(() => {
+      const deck = document.querySelector<HTMLElement>('.tn .hf-ask');
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && active !== deck) return;
+      const cancel =
+        deck?.querySelector<HTMLButtonElement>('[aria-label="abandon the take"]') ?? null;
+      (cancel ?? deck)?.focus({ preventScroll: true });
+    });
+  }
+
+  // **Escape closes the deck's dictation panel before the terminal sees it.**
+  // The capture-phase listener runs ahead of xterm's own textarea, so one
+  // press closes the panel without sending the escape byte to the PTY.
+  $effect(() => {
+    if (typeof window === 'undefined') return;
+    const onDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.repeat) return;
+      if (!dictate.panel || !pressedNotes) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeDictationPanel();
+    };
+    window.addEventListener('keydown', onDown, true);
+    return () => window.removeEventListener('keydown', onDown, true);
+  });
 
   /** Whether the microphone's open has outlasted {@link OPEN_DRAWN_MS}, the
    *  composer's own delay: an open that lands inside it is the press itself,
@@ -573,7 +611,12 @@
   {/if}
 
   {#if touch && phase === 'live'}
-    <div class="tn-keys" role="toolbar" aria-label="terminal keys" aria-disabled={!typing}>
+    <div
+      class="tn-keys"
+      role="toolbar"
+      aria-label="terminal keys"
+      aria-disabled={!typing && !(dictate.panel && pressedNotes)}
+    >
       <button
         type="button"
         aria-pressed={ctrlArmed}
@@ -594,7 +637,16 @@
       >
         Alt
       </button>
-      <button type="button" disabled={!typing} onclick={() => key('\x1b')}> Esc </button>
+      <button
+        type="button"
+        disabled={!typing && !(dictate.panel && pressedNotes)}
+        onclick={() => {
+          if (dictate.panel && pressedNotes) closeDictationPanel();
+          else key('\x1b');
+        }}
+      >
+        Esc
+      </button>
       <button type="button" disabled={!typing} onclick={() => key('\t')}> Tab </button>
       <button type="button" disabled={!typing} onclick={() => key('\x03')}> ^C </button>
       <button type="button" disabled={!typing} onclick={() => key('\x1b[A')}> ↑ </button>
@@ -690,10 +742,7 @@
       {device}
       onaxes={setAxes}
       ondevice={setDevice}
-      onclose={() => {
-        dictate.panel = false;
-        notesField?.focus();
-      }}
+      onclose={closeDictationPanel}
     />
   {/if}
 {/snippet}

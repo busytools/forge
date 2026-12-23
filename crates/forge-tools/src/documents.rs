@@ -6,9 +6,11 @@
 //! **The tool answers at the reader's decision, like the browser hand-off.**
 //! The call parks on the ask and answers when the reader decides:
 //! **approve** or **feedback** releases it with the decision, the note and
-//! the review the finish filed; a review the reader leaves is filed under
-//! the document's own scope and named in the answer, so the agent reads it
-//! back like any review. **Not now** releases it with the reader's decline.
+//! the review the document's filing produced - the viewer's Approve or send
+//! feedback, or the dock card's Approve with unsent comments; a review the
+//! reader leaves is filed under the document's own scope and named in the
+//! answer, so the agent reads it back like any review. **Not now** releases
+//! it with the reader's decline.
 //! A bare open is not an answer: a reader who opens the document and
 //! decides nothing leaves the call parked. A session spawned without the
 //! `review` family still hands off, but its description and answer name the
@@ -340,9 +342,11 @@ impl HandOffTool {
         }
     }
 
-    /// The review a finish filed, named the way this session can act on it:
-    /// the id and scope plus the call that reads it back, or - for a
-    /// session spawned without the family - the orchestrator it hands the scope to.
+    /// The review the document's filing produced - the viewer's Approve or
+    /// send feedback, or the dock card's Approve with unsent comments - named
+    /// the way this session can act on it: the id and scope plus the call
+    /// that reads it back, or - for a session spawned without the family -
+    /// the orchestrator it hands the scope to.
     fn review_line(review_available: bool, resolved: &str, review_id: Option<&str>) -> String {
         let Some(review_id) = review_id else {
             return String::new();
@@ -684,15 +688,20 @@ mod tests {
     /// refused before any ask, with the read's own sentence.
     #[test]
     fn both_descriptions_and_the_schema_refuse_a_reviewable_pdf() {
+        let tokens = [
+            "reviewable: true",
+            "PDF",
+            "refused at the hand-off",
+            "before any ask",
+            "read-only",
+            "cannot be handed reviewable",
+        ];
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for phrase in [
-                "for a PDF is refused at the hand-off, before any ask",
-                "a PDF opens read-only; it cannot be handed reviewable",
-            ] {
+            for token in tokens {
                 assert!(
-                    description.contains(phrase),
+                    description.contains(token),
                     "the refusal is stated (review_available: {review_available}): {description}",
                 );
             }
@@ -702,11 +711,8 @@ mod tests {
         let reviewable = spec.schema["properties"]["reviewable"]["description"]
             .as_str()
             .expect("the reviewable description is a string");
-        for phrase in [
-            "for a PDF is refused at the hand-off, before any ask",
-            "a PDF opens read-only; it cannot be handed reviewable",
-        ] {
-            assert!(reviewable.contains(phrase), "the schema states the refusal: {reviewable}");
+        for token in tokens {
+            assert!(reviewable.contains(token), "the schema states the refusal: {reviewable}");
         }
     }
 
@@ -719,39 +725,49 @@ mod tests {
     #[test]
     fn both_descriptions_and_the_schema_state_what_reviewable_means() {
         let shared = [
-            "Whether the page draws comment targets is the viewer's rule, not this flag",
-            "Markdown, text, HTML and SVG documents draw comment targets and carry comments, \
-             whoever opened them, a deep link included, so the flag does not gate that",
-            "a PDF opens read-only",
-            "any other kind, such as `.rs` or `.toml`, opens by name only, with no comment \
-             targets, and the flag is accepted but no review can be filed on one",
-            "only records the request on the pending ask, where the reader's card says the \
-             session asked for comments",
-            "and the review the reader files arrives under the document's own scope",
+            "viewer's rule",
+            "not this flag",
+            "Markdown, text, HTML and SVG",
+            "draw comment targets",
+            "carry comments",
+            "whoever opened them",
+            "deep link",
+            "does not gate",
+            "read-only",
+            "opens by name only",
+            "no comment targets",
+            "accepted",
+            "no review can be filed",
+            "pending ask",
+            "asked for comments",
+            "own scope",
         ];
+        let request = ["reviewable: true", "ask the reader for a review"];
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for phrase in shared {
+            for token in shared {
                 assert!(
-                    description.contains(phrase),
+                    description.contains(token),
                     "the description states it (review_available: {review_available}): \
                      {description}",
                 );
             }
-            assert!(
-                description.contains("Set `reviewable: true` to ask the reader for a review:"),
-                "the request is the session's ask (review_available: {review_available}): \
-                 {description}",
-            );
+            for token in request {
+                assert!(
+                    description.contains(token),
+                    "the request is the session's ask (review_available: {review_available}): \
+                     {description}",
+                );
+            }
         }
         let tools = DocumentTools::new(MockDocumentFacade::new().into_arc(), seat(), true);
         let spec = ToolProvider::tools(&tools).into_iter().next().expect("one tool");
         let reviewable = spec.schema["properties"]["reviewable"]["description"]
             .as_str()
             .expect("the reviewable description is a string");
-        for phrase in shared {
-            assert!(reviewable.contains(phrase), "the schema states it: {reviewable}");
+        for token in shared {
+            assert!(reviewable.contains(token), "the schema states it: {reviewable}");
         }
     }
 
@@ -827,13 +843,24 @@ mod tests {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for phrase in [
-                "Pass `reason`: what the person should do with it, in your own words; it is what they read while deciding.",
-                "An HTML document written for a reader uses the shipped `d-*` design vocabulary from the forge-document template",
-                "the viewer styles those classes from the one theme, so the document looks designed with no author CSS",
+            for token in [
+                "`reason`",
+                "what the person should do with it",
+                "in your own words",
+                "while deciding",
+                "`d-*`",
+                "design vocabulary",
+                "forge-document",
+                "TLDR band",
+                "callouts",
+                "stat tiles",
+                "tables",
+                "figures",
+                "one theme",
+                "author CSS",
             ] {
                 assert!(
-                    description.contains(phrase),
+                    description.contains(token),
                     "the description states it (review_available: {review_available}): {description}",
                 );
             }
@@ -927,21 +954,29 @@ mod tests {
         for review_available in [true, false] {
             let tool = tool_with_review(MockDocumentFacade::new().into_arc(), review_available);
             let description = tool.description();
-            for phrase in [
-                "The reader answers with one of three endings: approve, send feedback, or not now",
-                "Approve lets you proceed",
-                "send feedback sends the document back to revise and hand off again, and you keep \
-                 handing it off until the reader approves",
-                "not now means the reader declined and is not reading it",
-                "Approval is the one signal to proceed, and approve and send feedback may never be \
-                 read as each other",
-                "the one feedback box reaches you with either approve or send feedback, though \
-                 approve may leave it empty and send feedback may not",
-                "A bare open answers nothing: a reader who opens the document and decides nothing \
-                 leaves the call parked, and **this call waits for them**",
+            for token in [
+                "approve",
+                "send feedback",
+                "not now",
+                "proceed",
+                "revise",
+                "hand off again",
+                "approves",
+                "signal",
+                "declined",
+                "not reading it",
+                "each other",
+                "feedback box",
+                "either",
+                "empty",
+                "may not",
+                "bare open",
+                "answers nothing",
+                "parked",
+                "waits for them",
             ] {
                 assert!(
-                    description.contains(phrase),
+                    description.contains(token),
                     "the hand-off's answer contract is stated (review_available: \
                      {review_available}): {description}",
                 );

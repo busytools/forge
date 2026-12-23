@@ -63,7 +63,7 @@
     font-family: var(--ui); font-size: var(--fs-data); white-space: nowrap; flex: none; }
   .hf-btn.d { border-color: transparent; background: transparent; color: var(--muted); }
   .hf-btn.ghost { background: transparent; border-color: var(--ctl); color: var(--muted); }
-  .hf-btn.p { background: var(--accent); border-color: var(--accent); color: #180c02;
+  .hf-btn.p { background: var(--accent); border-color: var(--accent); color: var(--bg);
     font-weight: 500; }
   .hf-btn.sm { min-height: 24px; padding: 2px 8px; font-size: 12px; }
   .hf-btn:disabled, .hf-btn.off { opacity: .45; }
@@ -83,11 +83,9 @@
     border-radius: 8px; background: var(--s1); color: var(--muted); padding: 7px 10px;
     font: inherit; font-size: 13.5px; }
   .hf-field.typed { color: var(--text); }
-  .hf-mic { width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--ctl);
-    background: var(--s1); display: inline-grid; place-items: center; color: var(--text);
-    flex: none; }
-  .hf-mic svg { width: 15px; height: 15px; stroke: currentColor; fill: none;
-    stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  .mic { flex: none; width: 24px; height: 24px; display: grid; place-items: center;
+    color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; }
+  .mic .ic { width: 15px; height: 15px; display: block; }
   .hf-acts-row { display: flex; gap: 8px; align-items: center; margin-left: auto;
     flex-wrap: wrap; }
   .hf-line { font-size: 12.5px; font-family: var(--mono); color: var(--muted); }
@@ -176,7 +174,10 @@
   .badge .bad { color: var(--bad); font-size: 13px; line-height: 1; flex: none; }
   .bhover { flex-basis: 100%; color: var(--dim); font-size: var(--fs-label); }
 
-  @media (pointer: coarse) { button, input, select, textarea { min-height: 44px; } }
+  @media (pointer: coarse) {
+    button, input, select, textarea { min-height: 44px; }
+    .mic { min-width: 44px; min-height: 44px; }
+  }
   @media (pointer: coarse), (max-width: 560px) {
     .hf-bar { flex-wrap: wrap; row-gap: 6px; padding: 8px 10px; gap: 8px; }
     .hf-title { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
@@ -186,11 +187,14 @@
     .hf-acts-row { margin-left: 0; width: 100%; }
     .hf-btn { min-height: 44px; padding: 6px 12px; flex: 1 1 auto; }
     .hf-bar .hf-btn { flex: none; }
-    .hf-mic { width: 44px; height: 44px; }
   }
 </style>
 </head>
 <body>
+<!-- The mic the composer wears, which the deck's boxes wear too. -->
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <symbol id="i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5" /><path d="M5 11a7 7 0 0 0 14 0" /><path d="M12 18v3" /></symbol>
+</svg>
 <div class="page">
 
   <h1>The browser surface</h1>
@@ -238,7 +242,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn d">Not now</span>
@@ -279,7 +283,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn d">Not now</span>
@@ -322,7 +326,7 @@
             <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
             <div class="hf-row">
               <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-              <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+              <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
               <span class="hf-acts-row">
                 <span class="hf-btn p">Done</span>
                 <span class="hf-btn d">Not now</span>
@@ -373,7 +377,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn d">Not now</span>
@@ -413,7 +417,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn">send feedback</span>
@@ -462,7 +466,7 @@
               <span class="pace">31 KB/s</span>
               <span class="x" aria-label="abandon the take">&#10005;</span>
             </span>
-            <span class="hf-mic" aria-label="stop dictating"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="stop dictating"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
           </div>
         </div>
       </div>
@@ -497,7 +501,7 @@
           <div class="hf-line muted"><span class="hf-ring" aria-hidden="true"></span>opening the microphone...</div>
           <div class="hf-row">
             <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
           </div>
         </div>
       </div>
@@ -518,7 +522,7 @@
           <div class="hf-line muted">sending...</div>
           <div class="hf-row">
             <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p off">Done</span>
               <span class="hf-btn off">send feedback</span>
@@ -553,7 +557,7 @@
           <div class="hf-line bad">Not sent - the connection is down.</div>
           <div class="hf-row">
             <input class="hf-field typed" value="the upload form rejected the file" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn">send feedback</span>
@@ -677,7 +681,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
           </div>
         </div>
       </div>
@@ -710,7 +714,7 @@
           <div class="hf-reason"><span class="tag">ask</span><span>The CV form is showing a CAPTCHA. Solve it, then pick Upload CV again.</span></div>
           <div class="hf-row">
             <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
-            <span class="hf-mic" aria-label="dictate"><svg viewBox="0 0 16 16"><rect x="6" y="2" width="4" height="8" rx="2"/><path d="M4 8a4 4 0 0 0 8 0"/><line x1="8" y1="12" x2="8" y2="14.5"/></svg></span>
+            <span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span>
             <span class="hf-acts-row">
               <span class="hf-btn p">Done</span>
               <span class="hf-btn d">Not now</span>

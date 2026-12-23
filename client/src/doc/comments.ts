@@ -21,6 +21,8 @@ import type { ReviewThreadRecord } from '../session/wire';
 import type { ThreadPayload } from '../review/write';
 import type { HtmlAnchor } from './html-types';
 
+export { filedReviewFor, forgetFiledReview, noteFiledReview } from './filed-reviews';
+
 /** One line of the document, numbered from one. */
 interface DocLine {
   number: number;
@@ -289,4 +291,34 @@ export function docThread(draft: DocDraft, path: string): ThreadPayload {
     updated_at: '',
     commit: null,
   };
+}
+
+/** The resolved scope a hand-off's viewer read landed on: a route may spell a
+ *  relative path while the read answers the absolute one. */
+const handoffScopes = new Map<string, string>();
+
+export function noteHandoffScope(handoff: string, scope: string): void {
+  handoffScopes.set(handoff, scope);
+}
+
+export function scopeForHandoff(handoff: string): string | null {
+  return handoffScopes.get(handoff) ?? null;
+}
+
+/** The scope whose drafts belong to a document path: the exact scope when
+ *  the path is the resolved one, else the one scope whose path ends with the
+ *  route's spelling (`/private` prefix-insensitive, the read's own rule). A
+ *  path matching several scopes resolves nothing rather than filing another
+ *  document's drafts. */
+export function draftScopeFor(path: string): string | null {
+  const exact = docScope(path);
+  if (draftsFor(exact).length > 0) return exact;
+  const bare = (held: string): string =>
+    held.startsWith('/private/') ? held.slice('/private'.length) : held;
+  const matches = [...drafts.keys()].filter((scope) => {
+    if (draftsFor(scope).length === 0) return false;
+    const held = bare(scope.slice('doc:'.length));
+    return held === bare(path) || held.endsWith(`/${path}`);
+  });
+  return matches.length === 1 ? (matches[0] ?? null) : null;
 }

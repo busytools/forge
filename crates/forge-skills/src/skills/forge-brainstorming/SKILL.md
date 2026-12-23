@@ -29,7 +29,7 @@ writes: the open questions and their answers.
 
 ## Step 4
 
-Write the design doc under `brainstorms/` as static HTML via forge-document (diagrams first) and hand it off with documents__hand_off. For a UI change, OFFER to mock it up in HTML first and let the user opt in or out; when they take it, get their pick BEFORE planning the code. A static mockup goes under `mockups/` via forge-document and documents__hand_off with `reviewable: true`; an interactive mockup goes through browser_hand_off.
+Write the design doc under `brainstorms/` as static HTML via forge-document (diagrams first) and hand it off with documents__hand_off using `reason`: what the person should do with it. For a UI change, OFFER to mock it up in HTML first and let the user opt in or out; when they take it, get their pick BEFORE planning the code. A static mockup goes under `mockups/` via forge-document and documents__hand_off with `reviewable: true` and `reason`: what the person should do with it; an interactive mockup goes through browser_hand_off.
 
 writes: the design doc, the mockup and its hand-off.
 

@@ -1004,8 +1004,9 @@ function reviewCard(verb: string, input: unknown, answer: unknown): ForgeCard | 
 
 /**
  * The documents family's card: what was handed, by its own name. The tool
- * answers in prose - what the reader's finish filed - so the body beside
- * the card carries that, and the card is the subject.
+ * answers in prose - the review the document's filing produced (the viewer's
+ * Approve or send feedback, or the dock card's Approve with unsent comments),
+ * so the body beside the card carries that, and the card is the subject.
  */
 function documentsCard(verb: string, input: unknown): ForgeCard | null {
   const held = obj(input);

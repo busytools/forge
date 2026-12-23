@@ -11048,6 +11048,51 @@ describe('the dock', () => {
     ]);
   });
 
+  it('keeps the document card standing with its sentence when the core refuses the answer', () => {
+    const harness = open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+
+    action('Approve').click();
+    flushSync();
+    harness.say({
+      kind: 'error',
+      what: 'respond_document_hand_off',
+      why: 'that document hand-off is no longer waiting: it has been answered, or its asking session went away',
+    });
+    flushSync();
+
+    expect(document.querySelector('.dock'), 'the card is still drawn').not.toBeNull();
+    expect(drawn(), 'the reason is shown on the card').toContain('no longer waiting');
+    expect(
+      document.querySelector('.dock .refusal')?.getAttribute('role'),
+      'the refusal is announced',
+    ).toBe('alert');
+    action('Approve').click();
+    flushSync();
+    expect(
+      commands(harness).filter((command) => 'answer_document_hand_off' in command),
+      'the card answers again after the refusal',
+    ).toHaveLength(2);
+  });
+
+  it('says why a refused document answer did not land when the ask already left', () => {
+    const harness = open({ record: record({ pending_asks: [documentHandOffAsk()] }) });
+
+    action('Approve').click();
+    flushSync();
+    harness.page.record = record({ pending_asks: [] });
+    flushSync();
+    expect(document.querySelector('.dock'), 'the dock stands down').toBeNull();
+
+    harness.say({
+      kind: 'error',
+      what: 'respond_document_hand_off',
+      why: 'that document hand-off is no longer waiting: it has been answered, or its asking session went away',
+    });
+    flushSync();
+
+    expect(drawn(), 'the reason is drawn where the dock stood').toContain('no longer waiting');
+  });
+
   /** **Open answers nothing.** The parked call releases on the viewer's own
    *  done, so opening is the client's route and the session hears only what
    *  the reading produced. */

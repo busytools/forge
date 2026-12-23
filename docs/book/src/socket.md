@@ -209,7 +209,9 @@ changes shape. From v63: the document hand-off ask carries a `reason` - the
 asking session's own words for what the reader should do, on
 `document_hand_off_pending` and each pending-ask read - and
 `documents__hand_off` requires it; `dictate_stream`'s `surface` also accepts
-`terminal`, the seat's terminal page; nothing else changes shape.
+`terminal`, the seat's terminal page (the full set - `composer`, `review`,
+`files`, `doc`, `share`, `board`, `terminal` - is in the `dictate_stream`
+section below); nothing else changes shape.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -1257,9 +1259,14 @@ document hand-off `id` for the seat `key` names. **The answer is the
 reader's decision, never a bare done**: `answer` is
 `{"approve": {"review_id": ..., "note": ...}}` or
 `{"feedback": {"review_id": ..., "note": ...}}`, and `"not_now"` declines
-the ask before anything opens. `review_id` is the review the viewer's
-finish filed under the document's scope, `null` when nothing was
-commented; `note` is the reader's own words, `null` when they wrote none.
+the ask before anything opens. `review_id` is the review the document's
+filing produced under the document's scope - the viewer's Approve or send
+feedback, or the dock card's Approve with unsent comments - including a
+retry after a refused answer even though the first press cleared the drafts;
+it is `null` when no review was filed for this hand-off (no draft was
+waiting, or the dock found no single scope for the comments) and no earlier
+press had already filed one.
+`note` is the reader's own words, `null` when they wrote none.
 Approval is the one signal an agent may proceed on; feedback means the
 document is revised and handed off again. A call stays parked until one
 of the two is chosen, and a client that answers an ask no longer waiting

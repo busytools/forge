@@ -710,7 +710,8 @@ impl Tool for Spawn {
          that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it off \
          itself with `documents__hand_off` `reviewable: true` using the path \
          relative to that directory (the hand-off resolves cwd first, then the \
-         project documents directory); a document under a configured `document_roots` \
+         project documents directory) and `reason`: what the person should do \
+         with it; a document under a configured `document_roots` \
          entry is equally accepted; where a project wants an extra root, add it \
          to the project's `document_roots` through the settings tools; you \
          present a thread's document only when the thread \
@@ -904,7 +905,8 @@ impl Tool for Spawn {
                     under that directory as `<kind>/YYYY-MM-DD-<slug>.html` and hands it \
                     off itself with `documents__hand_off` `reviewable: true` using the path \
                     relative to that directory (the hand-off resolves cwd first, then the \
-                    project documents directory); a document under a configured `document_roots` entry \
+                    project documents directory) and `reason`: what the person should do \
+                    with it; a document under a configured `document_roots` entry \
                     is equally accepted; where a project wants an extra root, add it to the \
                     project's `document_roots` through the settings tools; you present a \
                     thread's document only when the thread genuinely cannot \
@@ -2088,6 +2090,7 @@ mod tests {
             "hands it off itself with `documents__hand_off` `reviewable: true` using the path \
              relative to that directory (the hand-off resolves cwd first, then the project \
              documents directory)",
+            "and `reason`: what the person should do with it",
             "a document under a configured `document_roots` entry is equally accepted",
             "where a project wants an extra root, add it to the project's `document_roots` \
              through the settings tools",

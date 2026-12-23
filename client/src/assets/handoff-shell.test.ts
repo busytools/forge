@@ -1,7 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { repoPath } from '../repo';
 import { rootTokens } from '../theme';
 
 /**
@@ -10,11 +11,15 @@ import { rootTokens } from '../theme';
  * **Read off the sheet, because jsdom performs no layout.** Each pin names a
  * production rule change that would break the thing it guards: the takeover
  * region's stacking layer, the title's truncation, the small bar button's
- * finger floor, the accent button's ink, the reason row's wrap, the comment
- * card actions' height, and the narrow bar's row.
+ * finger floor, the accent button's ink and its copy on every drawing, the
+ * reason row's wrap, the comment card actions' height, and the narrow bar's
+ * row.
  */
 
 const SHEET = readFileSync(new URL('./web.css', import.meta.url), 'utf8');
+
+/** The book's client drawings, each stating its own copy of the sheet. */
+const DRAWINGS = repoPath('docs/book/src/ui/client');
 
 interface Rule {
   /** The selector as written, whitespace collapsed. */
@@ -177,6 +182,32 @@ describe('the shared hand-off shell', () => {
     expect(baseRule('.hf-btn.p').body, 'the primary bar button lost its token ink').toMatch(
       /(?:^|[;{])\s*color:\s*var\(--bg\)\s*;/,
     );
+  });
+
+  it('inks the primary button on every drawing the way the sheet does', () => {
+    const all = readdirSync(DRAWINGS).filter((name) => name.endsWith('.html'));
+    const names = all.filter((name) => /^web-.*\.html$/.test(name)).sort();
+    // A directory that could not be read would pass for ever, and a drawing
+    // whose name the pattern skipped would go uncovered.
+    expect(names, 'the drawings directory holds no web-*.html drawing').not.toHaveLength(0);
+    expect(names, 'every drawing is a web-*.html the sweep covers').toEqual([...all].sort());
+
+    let found = 0;
+    for (const name of names) {
+      const source = readFileSync(`${DRAWINGS}/${name}`, 'utf8');
+      expect(source, `${name} hardcodes the primary button's ink`).not.toContain('#180c02');
+      for (const match of source.matchAll(/\.hf-btn\.p\s*\{([^}]*)\}/g)) {
+        const body = match[1] ?? '';
+        if (!/(?:^|;)\s*background:\s*var\(--accent\)\s*;/.test(body)) continue;
+        found += 1;
+        expect(body, `${name}'s accent primary button uses the background token for ink`).toMatch(
+          /(?:^|;)\s*color:\s*var\(--bg\)\s*;/,
+        );
+      }
+    }
+    // The shared-shell drawings carry the accent primary button; a selector
+    // that stopped matching would make the rule check pass over nothing.
+    expect(found, 'the sweep found no accent primary button in any drawing').toBeGreaterThan(0);
   });
 
   it('lets the ask reason wrap inside its flex row', () => {

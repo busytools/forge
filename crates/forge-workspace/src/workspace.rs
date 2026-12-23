@@ -468,7 +468,8 @@ one issue, one fix - lands whole: one branch, one review, one look, one merge. \
 Never slice it into pieces that land one after another. A feature waits for the \
 user's own look before its merge; a fix merges after the review loop, on the \
 user's press. A plan, spec or design the user must review reaches them through \
-`documents__hand_off` with `reviewable: true`, never as a path in chat. Threads \
+`documents__hand_off` with `reviewable: true` and `reason`: what the person should \
+do with it, never as a path in chat. Threads \
 build the cut, and their builds fan out to file-disjoint implementer-family \
 subagents (forge-rust-implementer, forge-ts-implementer, \
 forge-python-implementer, forge-implementer; forge-frontend-builder for a \
@@ -25835,7 +25836,8 @@ mod thread_respawn_tests {
         assert!(
             preamble.contains(
                 "A plan, spec or design the user must review reaches them through \
-                 `documents__hand_off` with `reviewable: true`, never as a path in chat"
+                 `documents__hand_off` with `reviewable: true` and `reason`: what the \
+                 person should do with it, never as a path in chat"
             ),
             "the document hand-off is how a reviewable plan reaches the user",
         );

@@ -3,12 +3,19 @@ import { describe, expect, it } from 'vitest';
 import { joinOfEvents } from '../chat/join';
 import { joinFrom, outcomesOf } from '../chat/outcomes';
 import { machineInForce } from '../composer/wire';
+import {
+  filedReviewFor,
+  forgetFiledReview,
+  FORGOTTEN_CAP,
+  noteFiledReview,
+} from '../doc/filed-reviews';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { SessionUpdate } from '../protocol';
 import {
   applyTake,
   applyUpdate,
   applyUpdate as seatUpdate,
+  forgetDroppedDocumentHandOffs,
   HANDLERS,
   IGNORED,
   REPLACES,
@@ -1268,6 +1275,90 @@ describe('applyUpdate', () => {
         { id: 'v1', needsUnlock: false },
         { id: 'v2', needsUnlock: true },
       ]);
+    });
+
+    it('forgets the filed document review when the resolved update drops its ask', () => {
+      const parked = applyUpdate(empty(), {
+        document_hand_off_pending: {
+          key: SLOT,
+          id: 'd-filed',
+          path: '/proj/docs/plan.md',
+          reviewable: true,
+        },
+      });
+      noteFiledReview('d-filed', { reviewId: 'r9', number: 4 });
+
+      const wrong = applyUpdate(parked, {
+        document_hand_off_resolved: { key: SLOT, id: 'd-other' },
+      });
+      expect(wrong.pending_asks, 'a resolution naming another ask keeps this one').toHaveLength(1);
+      expect(filedReviewFor('d-filed'), 'and keeps the review filed for it').not.toBeNull();
+
+      const resolved = applyUpdate(parked, {
+        document_hand_off_resolved: { key: SLOT, id: 'd-filed' },
+      });
+
+      expect(resolved.pending_asks, 'the resolved ask leaves the queue').toEqual([]);
+      expect(filedReviewFor('d-filed'), 'the review filed for it is forgotten').toBeNull();
+    });
+
+    it('forgets the filed document review even when the resolved ask is no longer parked', () => {
+      noteFiledReview('d-gone', { reviewId: 'r9', number: 4 });
+
+      const held = applyUpdate(empty(), {
+        document_hand_off_resolved: { key: SLOT, id: 'd-gone' },
+      });
+
+      expect(held.pending_asks, 'the record keeps its empty queue').toEqual([]);
+      expect(
+        filedReviewFor('d-gone'),
+        'the review filed for the dropped ask is forgotten',
+      ).toBeNull();
+    });
+
+    it('ignores a late note filed for a forgotten document review', () => {
+      noteFiledReview('d-late', { reviewId: 'r9', number: 4 });
+      forgetFiledReview('d-late');
+      noteFiledReview('d-late', { reviewId: 'r10', number: 5 });
+
+      expect(
+        filedReviewFor('d-late'),
+        'a late note does not resurrect a forgotten review',
+      ).toBeNull();
+
+      // The late note was dropped, not stored behind the tombstone: evicting
+      // the tombstone past the cap must not resurface it.
+      for (let at = 0; at < FORGOTTEN_CAP + 1; at += 1) {
+        forgetFiledReview(`d-forget-${String(at)}`);
+      }
+      expect(
+        filedReviewFor('d-late'),
+        'a late note resurfaces once its tombstone is evicted',
+      ).toBeNull();
+
+      // The forgotten set is bounded: after the cap, the oldest tombstone is
+      // evicted and a note under that id lands again.
+      noteFiledReview('d-forget-0', { reviewId: 'r11', number: 6 });
+      expect(
+        filedReviewFor('d-forget-0'),
+        'the forgotten set grew past its cap and kept blocking an old id',
+      ).toEqual({ reviewId: 'r11', number: 6 });
+    });
+
+    it('forgets only the document hand-offs a whole record drops', () => {
+      noteFiledReview('d-keep', { reviewId: 'r1', number: 1 });
+      noteFiledReview('d-drop', { reviewId: 'r2', number: 2 });
+      const before = [
+        { kind: 'document_hand_off', request: { id: 'd-keep' } },
+        { kind: 'document_hand_off', request: { id: 'd-drop' } },
+        { kind: 'question', request: { tool_call: { tool_call_id: 'q1' } } },
+      ];
+      const after = [{ kind: 'document_hand_off', request: { id: 'd-keep' } }];
+
+      forgetDroppedDocumentHandOffs(before, after);
+
+      expect(filedReviewFor('d-drop'), 'a dropped document hand-off is forgotten').toBeNull();
+      expect(filedReviewFor('d-keep'), 'one still parked keeps its review').not.toBeNull();
     });
   });
 
