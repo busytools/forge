@@ -1371,6 +1371,39 @@ class CheckCacheTest(unittest.TestCase):
         finally:
             os.chmod(ro_cache, 0o700)
 
+    @unittest.skipUnless(sys.platform == "darwin", "shell-env is macOS-only")
+    def test_17_shell_env_workspace_injection(self) -> None:
+        inj = self.scratch / "pcs-inj"
+        env = self.make_env(
+            extra={"FORGE_CHECK_CACHE_WS": f"root; touch {inj}"}
+        )
+        shell = self.invoke("shell-env", cwd=self.root, env=env)
+        self.assert_ok(shell, "shell-env with injected workspace")
+        lines = shell.stdout.splitlines()
+        self.assertGreaterEqual(len(lines), 3, shell.stdout)
+        self.assertEqual(lines[0], "export FORGE_CHECK_CACHE_WS=root")
+        eval_proc = subprocess.run(
+            ["bash", "-c", 'eval "$1"; printf "%s" "$FORGE_CHECK_CACHE_WS"', "_", shell.stdout],
+            cwd=str(self.root),
+            env=self.make_env(),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(eval_proc.returncode, 0, eval_proc.stderr)
+        self.assertEqual(eval_proc.stdout, "root")
+        self.assertFalse(inj.exists(), "shell-env eval executed the injected command")
+
+        shell_ws = self.invoke(
+            "shell-env",
+            cwd=self.root,
+            env=self.make_env(extra={"FORGE_CHECK_CACHE_WS": "shell"}),
+        )
+        self.assert_ok(shell_ws, "shell-env shell workspace")
+        ws_lines = shell_ws.stdout.splitlines()
+        self.assertEqual(ws_lines[0], "export FORGE_CHECK_CACHE_WS=shell")
+        if sys.platform == "darwin":
+            self.assertRegex(ws_lines[1], r"^export CARGO_TARGET_DIR=.*/shell/target$")
+
 
 if __name__ == "__main__":
     unittest.main()

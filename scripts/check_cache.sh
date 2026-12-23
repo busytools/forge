@@ -44,7 +44,13 @@ sha256_stdin() {
 
 repo_top() { git rev-parse --show-toplevel 2>/dev/null; }
 
-ws_of() { printf '%s\n' "${1:-${FORGE_CHECK_CACHE_WS:-root}}"; }
+ws_of() {
+  local ws="${1:-${FORGE_CHECK_CACHE_WS:-root}}"
+  case "$ws" in
+    root|shell) printf '%s\n' "$ws" ;;
+    *) printf 'root\n' ;;
+  esac
+}
 
 cache_root() {
   if [ -n "${FORGE_CHECK_CACHE:-}" ]; then printf '%s\n' "$FORGE_CHECK_CACHE"; return 0; fi
@@ -796,7 +802,7 @@ shell_env() {
   td=$(target_dir "$ws") || return 0
   [ -n "$td" ] || return 0
   seed "$td" "$ws"
-  printf 'export FORGE_CHECK_CACHE_WS=%s\n' "$ws"
+  printf 'export FORGE_CHECK_CACHE_WS=%q\n' "$ws"
   printf 'export CARGO_TARGET_DIR=%q\n' "$td"
   printf 'export RUSTFLAGS=%q\n' "$RUSTFLAGS"
 }
