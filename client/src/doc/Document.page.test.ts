@@ -7743,6 +7743,9 @@ describe('the HTML and SVG document viewer', () => {
         const field = document.querySelector<HTMLTextAreaElement>(
           '.doc-html-overlay > .doc-html-compose textarea',
         );
+        expect(field?.getAttribute('aria-label'), 'the composer names the moved block').toBe(
+          'comment on Pricing · p',
+        );
         expect(field?.value, 'the landed words are in the composer').toBe(
           'the second line reads well',
         );
@@ -7757,6 +7760,19 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
       'the marker on the moved ordinal is active',
     ).toBe(true);
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'the comment is filed on the moved block').toBe(3);
+    expect(thread?.anchor.html['key'], 'the anchor names the moved block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text, 'with the landed words').toBe('the second line reads well');
   });
 
   it('keeps an open composer on the block a revision moved the take to', async () => {
@@ -7805,6 +7821,9 @@ describe('the HTML and SVG document viewer', () => {
       () => {
         const field = document.querySelector<HTMLTextAreaElement>(
           '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer names the moved block').toBe(
+          'comment on Pricing · p',
         );
         expect(field?.value, 'the landed words are in the open composer').toBe(
           'the second line reads well',
@@ -7940,6 +7959,10 @@ describe('the HTML and SVG document viewer', () => {
           const field = document.querySelector<HTMLTextAreaElement>(
             '.doc-html-panel .doc-html-compose textarea',
           );
+          expect(
+            field?.getAttribute('aria-label'),
+            'the sheet composer names the moved block',
+          ).toBe('comment on Pricing · p');
           expect(field?.value, 'the sheet composer reopens with the words').toBe(
             'the second line reads well',
           );
