@@ -1093,7 +1093,7 @@ impl Workspace {
                     DefaultIfIgnored::Expire => {
                         let reason = "expired: no answer within its deadline, and the default was \
                                       expire - the ask and its record stay on the row";
-                        self.expire_ask(&view.name, &task.id, now, reason);
+                        self.expire_ask_at_version(&view.name, &task.id, now, reason, task.version);
                     }
                     DefaultIfIgnored::Escalate => {
                         let text = format!(
@@ -1120,8 +1120,9 @@ impl Workspace {
                         // tries again rather than dropping the escalation.
                         if deliver.to_seat(&orchestrator, &text).accepted() {
                             delivered += 1;
-                            self.mark_ask_default_ran(&view.name, &task.id, now);
-                            initiated.insert(task.id.clone());
+                            if self.mark_ask_default_ran(&view.name, &task.id, now, task.version) {
+                                initiated.insert(task.id.clone());
+                            }
                         }
                     }
                     DefaultIfIgnored::Reask => {
@@ -1157,8 +1158,14 @@ impl Workspace {
                                         .map_or(REASK_PERIOD_SECS, |period| period.as_secs())
                                 })
                                 .max(60);
-                            self.rearm_ask(&view.name, &task.id, now + Duration::from_secs(period));
-                            initiated.insert(task.id.clone());
+                            if self.rearm_ask(
+                                &view.name,
+                                &task.id,
+                                now + Duration::from_secs(period),
+                                task.version,
+                            ) {
+                                initiated.insert(task.id.clone());
+                            }
                         }
                     }
                 }

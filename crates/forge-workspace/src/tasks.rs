@@ -2047,6 +2047,9 @@ impl Workspace {
     /// and the ask's own record - the wait with `expired_at` and the
     /// request - stays on the row, because the archive keeps the only copy
     /// of what was asked.
+    /// The unversioned expire the tests drive; the drive names the version
+    /// it read.
+    #[cfg(test)]
     pub(crate) fn expire_ask(
         &self,
         project_name: &str,
@@ -2054,10 +2057,52 @@ impl Workspace {
         now: SystemTime,
         reason: &str,
     ) -> Option<Task> {
+        self.expire_ask_guarded(project_name, id, now, reason, None)
+    }
+
+    /// [`Workspace::expire_ask`] for the drive's snapshot: the row is expired
+    /// only when it is still at `expected_version`, still waiting on the
+    /// person, and still carries an unspent due at or before `now`. A
+    /// concurrent answer that cancelled or moved the row, or a retimed due,
+    /// leaves the row as the other writer left it.
+    pub(crate) fn expire_ask_at_version(
+        &self,
+        project_name: &str,
+        id: &TaskId,
+        now: SystemTime,
+        reason: &str,
+        expected_version: u64,
+    ) -> Option<Task> {
+        self.expire_ask_guarded(project_name, id, now, reason, Some(expected_version))
+    }
+
+    fn expire_ask_guarded(
+        &self,
+        project_name: &str,
+        id: &TaskId,
+        now: SystemTime,
+        reason: &str,
+        expected_version: Option<u64>,
+    ) -> Option<Task> {
         let outcome = self.with_tasks_mut(|tasks| {
             let index = tasks
                 .iter()
                 .position(|task| task.project_name == project_name && task.id == *id)?;
+            if let Some(expected) = expected_version {
+                let task = &tasks[index];
+                let still_due = task.version == expected
+                    && task.status == TaskStatus::Waiting
+                    && task.waiting_on.as_ref().is_some_and(|wait| {
+                        wait.kind == Some(WaitingKind::User)
+                            && wait
+                                .due
+                                .as_ref()
+                                .is_some_and(|due| due.ran_at.is_none() && due.at <= now)
+                    });
+                if !still_due {
+                    return None;
+                }
+            }
             let prior = tasks[index].status;
             let blocker = tasks[index].id.clone();
             {
@@ -2122,15 +2167,29 @@ impl Workspace {
         Some(task)
     }
 
-    /// Re-arm an ask's deadline one period out (the `reask` default).
-    pub(crate) fn rearm_ask(&self, project_name: &str, id: &TaskId, next_at: SystemTime) -> bool {
+    /// Re-arm an ask's deadline one period out (the `reask` default). The
+    /// drive names the version it read: a row that moved, was answered or
+    /// was retimed since the snapshot is left untouched.
+    pub(crate) fn rearm_ask(
+        &self,
+        project_name: &str,
+        id: &TaskId,
+        next_at: SystemTime,
+        expected_version: u64,
+    ) -> bool {
         let changed = self.with_tasks_mut(|tasks| {
             let Some(task) =
                 tasks.iter_mut().find(|task| task.project_name == project_name && task.id == *id)
             else {
                 return false;
             };
-            let Some(due) = task.waiting_on.as_mut().and_then(|wait| wait.due.as_mut()) else {
+            if task.version != expected_version || task.status != TaskStatus::Waiting {
+                return false;
+            }
+            let Some(due) = task.waiting_on.as_mut().and_then(|wait| {
+                let due = wait.due.as_mut()?;
+                (wait.kind == Some(WaitingKind::User) && due.ran_at.is_none()).then_some(due)
+            }) else {
                 return false;
             };
             due.at = next_at;
@@ -2147,12 +2206,15 @@ impl Workspace {
     }
 
     /// Record that an ask's deadline default ran (the `escalate` default,
-    /// which keeps the ask waiting).
+    /// which keeps the ask waiting). The drive names the version it read: a
+    /// row that moved, was answered or was retimed since the snapshot is
+    /// left untouched.
     pub(crate) fn mark_ask_default_ran(
         &self,
         project_name: &str,
         id: &TaskId,
         now: SystemTime,
+        expected_version: u64,
     ) -> bool {
         let changed = self.with_tasks_mut(|tasks| {
             let Some(task) =
@@ -2160,7 +2222,13 @@ impl Workspace {
             else {
                 return false;
             };
-            let Some(due) = task.waiting_on.as_mut().and_then(|wait| wait.due.as_mut()) else {
+            if task.version != expected_version || task.status != TaskStatus::Waiting {
+                return false;
+            }
+            let Some(due) = task.waiting_on.as_mut().and_then(|wait| {
+                let due = wait.due.as_mut()?;
+                (wait.kind == Some(WaitingKind::User) && due.ran_at.is_none()).then_some(due)
+            }) else {
                 return false;
             };
             due.ran_at = Some(now);
@@ -11785,6 +11853,129 @@ mod tests {
             ],
             "the second expire records its transition unconditionally",
         );
+    }
+
+    /// **An answer landing after the drive's snapshot survives the expire.**
+    /// The guarded expire refuses a row no longer at the snapshot version,
+    /// so the answered row stays in progress instead of being canceled under
+    /// the person's answer.
+    #[test]
+    fn expire_ask_at_version_leaves_an_answered_row_in_progress() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-expire-answered");
+        install_db(&ws, dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH;
+        let now = at + std::time::Duration::from_secs(1_000);
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: Some(at),
+                raised_at: None,
+                due: Some(forge_primitives::tasks::Deadline {
+                    at,
+                    default: forge_primitives::tasks::DefaultIfIgnored::Escalate,
+                    ran_at: None,
+                    period_secs: None,
+                }),
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        let snapshot = ws.tasks_for_project("proj")[0].version;
+        ws.answer_decision(
+            "proj",
+            &TaskId::from("b-1"),
+            By::User,
+            AnswerValue::Text("the rounded shape".to_owned()),
+            None,
+            None,
+        )
+        .expect("no refusal")
+        .expect("the row is there");
+
+        let expired =
+            ws.expire_ask_at_version("proj", &TaskId::from("b-1"), now, "expired", snapshot);
+        assert!(expired.is_none(), "the stale snapshot refuses the expire");
+        let rows = ws.tasks_for_project("proj");
+        assert_eq!(rows[0].status, TaskStatus::InProgress, "the answer's move stands");
+        assert_eq!(rows[0].waiting_on, None, "and its wait stayed cleared");
+        assert_eq!(rows[0].detail.as_deref(), Some("the rounded shape"));
+    }
+
+    /// **A retimed due is not overwritten by the drive's default.** Mark and
+    /// rearm refuse a row whose version moved since the snapshot, so the
+    /// retimed deadline and its unspent state stay as the caller left them.
+    #[test]
+    fn mark_and_rearm_refuse_a_stale_version_and_keep_the_retimed_due() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-ask-stale-version");
+        install_db(&ws, dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(500);
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: Some(std::time::SystemTime::UNIX_EPOCH),
+                raised_at: None,
+                due: Some(forge_primitives::tasks::Deadline {
+                    at,
+                    default: forge_primitives::tasks::DefaultIfIgnored::Escalate,
+                    ran_at: None,
+                    period_secs: None,
+                }),
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        let snapshot = ws.tasks_for_project("proj")[0].version;
+        let retimed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(900);
+        ws.update_task("proj", &TaskId::from("b-1"), By::System, |task| {
+            task.waiting_on.as_mut().expect("a wait").due.as_mut().expect("a due").at = retimed;
+        })
+        .expect("no refusal");
+
+        let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        assert!(
+            !ws.mark_ask_default_ran("proj", &TaskId::from("b-1"), now, snapshot),
+            "the stale snapshot does not mark the retimed ask",
+        );
+        let next_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(9_000);
+        assert!(
+            !ws.rearm_ask("proj", &TaskId::from("b-1"), next_at, snapshot),
+            "the stale snapshot does not rearm the retimed ask",
+        );
+        let row = ws.tasks_for_project("proj")[0].clone();
+        let due = row.waiting_on.as_ref().and_then(|wait| wait.due).expect("a due");
+        assert_eq!(due.at, retimed, "the retimed deadline is untouched");
+        assert_eq!(due.ran_at, None, "and still unspent");
+
+        let current = row.version;
+        assert!(
+            ws.mark_ask_default_ran("proj", &TaskId::from("b-1"), now, current),
+            "the current version marks the due run",
+        );
+        let marked = ws.tasks_for_project("proj")[0].clone();
+        let due = marked.waiting_on.as_ref().and_then(|wait| wait.due).expect("a due");
+        assert_eq!(due.ran_at, Some(now));
     }
 
     /// A fresh wait that lands right after the tasks lock drops cannot place
