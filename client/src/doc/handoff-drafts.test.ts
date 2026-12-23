@@ -50,7 +50,16 @@ vi.mock('../composer/mic', () => ({
 
 import { currentRoute } from '../routes';
 import { boxed } from '../session/testing/props.svelte';
-import { addDraft, clearDrafts, docScope, draftsFor, scopeForHandoff } from './comments';
+import {
+  addDraft,
+  clearDrafts,
+  docScope,
+  draftScopeFor,
+  draftsFor,
+  scopeForHandoff,
+} from './comments';
+import type { DocDraft } from './comments';
+import { fileDocumentDrafts } from './filing';
 import { fakeDoc, SLOT } from './testing';
 import Document from './Document.svelte';
 import Dock from '../composer/Dock.svelte';
@@ -832,5 +841,97 @@ describe('the dock approve files the viewer drafts', () => {
       id: 'h-r2',
       answer: { approve: { review_id: null, note: null } },
     });
+  });
+});
+
+describe('the document filing path', () => {
+  function draft(id: string): DocDraft {
+    return { id, line: 1, text: 'a note', context: ['line one'] };
+  }
+
+  it.each([null, undefined])('answers a nullish filing reply as refused (%s)', async (reply) => {
+    const scope = docScope('/unit/nullish.md');
+    const drafts = [draft('n1')];
+    addDraft(scope, drafts[0]);
+    const sent: unknown[] = [];
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        return Promise.resolve(reply);
+      },
+    };
+
+    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+
+    expect(filed).toEqual({ ok: false, why: 'the review could not be filed' });
+    expect(draftsFor(scope), 'the drafts are not cleared').toEqual(drafts);
+    expect(JSON.stringify(sent), 'no nudge was sent').not.toContain('prompt_under');
+    expect(sent, 'only the submit was sent').toHaveLength(1);
+    clearDrafts(scope, ['n1']);
+  });
+
+  it('answers a filing reply with no readable review id as filed without a nudge', async () => {
+    const scope = docScope('/unit/bad-shape.md');
+    const drafts = [draft('b1')];
+    addDraft(scope, drafts[0]);
+    const sent: unknown[] = [];
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        return Promise.resolve({ id: 7, number: 'x' });
+      },
+    };
+
+    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+
+    expect(filed).toEqual({ ok: true, review: { reviewId: null, number: null } });
+    expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
+    expect(sent, 'the nudge was not sent').toHaveLength(1);
+    expect(JSON.stringify(sent), 'no prompt_under was dispatched').not.toContain('prompt_under');
+  });
+
+  it('resolves no scope when two document scopes share the suffix', () => {
+    const first = docScope('/unit-a/docs/unique-plan.md');
+    const second = docScope('/unit-b/docs/unique-plan.md');
+    addDraft(first, draft('u-a1'));
+    addDraft(second, draft('u-b1'));
+    try {
+      expect(draftScopeFor('docs/unique-plan.md')).toBeNull();
+    } finally {
+      clearDrafts(first, ['u-a1']);
+      clearDrafts(second, ['u-b1']);
+    }
+  });
+
+  it('resolves a private scope for the path without its prefix', () => {
+    const scope = docScope('/private/unit/proj/docs/unique-priv.md');
+    addDraft(scope, draft('u-p1'));
+    try {
+      expect(draftScopeFor('/unit/proj/docs/unique-priv.md')).toBe(scope);
+    } finally {
+      clearDrafts(scope, ['u-p1']);
+    }
+  });
+
+  it('still reports a filed review when the nudge throws', async () => {
+    const scope = docScope('/unit/nudge.md');
+    const drafts = [draft('u-n1')];
+    addDraft(scope, drafts[0]);
+    const sent: unknown[] = [];
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        if (command !== null && typeof command === 'object' && 'prompt_under' in command) {
+          throw new Error('the socket is not open');
+        }
+        return Promise.resolve({ id: 'r7', number: 3 });
+      },
+    };
+
+    const filed = await fileDocumentDrafts(connection, SLOT, scope, drafts, null);
+
+    expect(filed).toEqual({ ok: true, review: { reviewId: 'r7', number: 3 } });
+    expect(draftsFor(scope), 'the drafts cleared').toEqual([]);
+    expect(JSON.stringify(sent), 'the nudge was attempted').toContain('prompt_under');
   });
 });
