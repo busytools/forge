@@ -115,14 +115,8 @@ describe('the panel rows', () => {
 });
 
 describe('the model rows', () => {
-  /**
-   * **The panel says which model each role holds, off the same read the
-   * models page draws**, and its press is that page's own activation. A
-   * panel that drew nothing while the read was out would read as a session
-   * with no models rather than one still being read.
-   */
-  it('draws each role from the read, and the press activates', async () => {
-    const forge = fakeConnection();
+  /** Mount the panel on a connection a test drives. */
+  function mountWith(forge: ReturnType<typeof fakeConnection>): void {
     app = mount(DictationPanel, {
       target: document.body,
       props: {
@@ -138,6 +132,25 @@ describe('the model rows', () => {
       },
     });
     flushSync();
+  }
+
+  /** The block one role label drew. */
+  function axisFor(label: string): HTMLElement | undefined {
+    return [...document.querySelectorAll<HTMLElement>('.pop .ax')].find((ax) =>
+      ax.querySelector('.lbl')?.textContent?.trim().startsWith(label),
+    );
+  }
+
+  /**
+   * **The panel states each dictation role's model read-only, off the same
+   * read the models page draws.** A panel that drew nothing while the read
+   * was out would read as a session with no models rather than one still
+   * being read; a panel that drew a door would offer a switch the wire no
+   * longer carries.
+   */
+  it('draws each role from the read, with nothing to press', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
     expect(document.body.textContent).toContain('reading the models this session runs');
 
     forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
@@ -146,29 +159,293 @@ describe('the model rows', () => {
         throw new Error('the read has not landed');
       }
     });
-    expect(document.body.textContent).toContain('s1-mini-f16.gguf');
 
-    const dev = [...document.querySelectorAll<HTMLButtonElement>('.pop .dev')].find((button) =>
-      button.textContent?.includes('cohere-transcribe'),
+    const transcribing = axisFor('TRANSCRIBING');
+    expect(transcribing?.textContent).toContain('cohere-transcribe-03-2026-Q4_K_M.gguf');
+    expect(transcribing?.querySelectorAll('button').length, 'the role drew a control').toBe(0);
+    expect(transcribing?.querySelector('svg.arw'), 'the role drew a chooser arrow').toBeNull();
+    expect(transcribing?.textContent, 'an unpinned role says nothing more').not.toContain(
+      'from forge.toml',
     );
-    expect(dev, 'the transcribing row drew no door').not.toBeUndefined();
-    expect(dev?.querySelector('svg.arw'), 'and the row draws the shared arrow').not.toBeNull();
-    dev?.click();
-    flushSync();
+    expect(transcribing?.querySelector('.note'), 'an unpinned role draws no note').toBeNull();
 
-    const choice = [...document.querySelectorAll<HTMLButtonElement>('.pop .list .drow')].find(
-      (button) => button.textContent?.includes('granite-speech-5.0-470m-turboctc-nc'),
+    const cleanup = axisFor('CLEANUP');
+    expect(cleanup?.textContent).toContain('s1-mini-f16.gguf');
+    expect(cleanup?.querySelectorAll('button').length).toBe(0);
+    expect(document.body.textContent).not.toContain('the models page installs more');
+    expect(forge.dispatched, 'the read-only panel dispatched a command').toEqual([]);
+  });
+
+  /** A refused models read is drawn in the server's words rather than as a
+   * reading line that never lands. */
+  it("draws the server's refusal instead of the reading line", async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({ kind: 'error', what: 'subscribe', why: 'no models on this forge' });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('no models on this forge')) {
+        throw new Error('the refusal has not landed');
+      }
+    });
+
+    const models = axisFor('MODELS');
+    expect(models?.textContent).toContain(
+      'This forge would not answer for the models: no models on this forge',
     );
-    expect(choice, 'the opened list drew no choices').not.toBeUndefined();
-    choice?.click();
-    flushSync();
+    expect(models?.querySelector('.note.bad'), 'the refusal is an error note').not.toBeNull();
+    expect(document.body.textContent).not.toContain('reading the models this session runs');
+  });
 
-    expect(forge.dispatched).toContainEqual({
-      dictate_activate: {
-        role: 'transcribing',
-        file: 'granite-speech-5.0-470m-turboctc-nc-Q4_K_M.gguf',
+  /**
+   * **A landed snapshot with no dictation row still draws the MODELS block.**
+   * `[dictate] enabled` unset leaves the page's own empty-state words under
+   * the heading, with nothing to press.
+   */
+  it('draws the [dictate] enabled empty state when no dictation model is loaded', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({
+      kind: 'snapshot',
+      subject: MODELS,
+      ask: 1,
+      data: {
+        ...modelsWire,
+        enabled: false,
+        in_use: [],
+        speaking: { ...modelsWire.speaking, enabled: false },
       },
     });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('[dictate] enabled')) {
+        throw new Error('the empty state has not landed');
+      }
+    });
+
+    const models = axisFor('MODELS');
+    expect(models, 'the landed-empty read drew no MODELS heading').toBeDefined();
+    const text = (models?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(text).toContain(
+      '[dictate] enabled is not set in forge.toml, so no dictation models are loaded and a take has nothing to run through. Add it and restart forge.',
+    );
+    expect(models?.querySelectorAll('button').length, 'the empty state drew a control').toBe(0);
+  });
+
+  /**
+   * **A landed read with dictation on but only speaking rows resolved says
+   * nothing dictation is in use**, rather than dropping the block.
+   */
+  it('draws the nothing-resolved line when dictation roles are absent', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({
+      kind: 'snapshot',
+      subject: MODELS,
+      ask: 1,
+      data: {
+        ...modelsWire,
+        in_use: modelsWire.in_use.filter((model) => model.role === 'speaking'),
+      },
+    });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('no dictation model is reported in use')) {
+        throw new Error('the landed-empty line has not landed');
+      }
+    });
+
+    const models = axisFor('MODELS');
+    expect(models, 'the landed-empty read drew no MODELS heading').toBeDefined();
+    expect(models?.textContent).toContain('no dictation model is reported in use');
+    expect(models?.querySelectorAll('button').length, 'the empty state drew a control').toBe(0);
+  });
+
+  /**
+   * **A speaking-only read with a version gap draws one MODELS heading**: the
+   * stream notices stack above the landed-empty copy instead of opening a
+   * second block of their own.
+   */
+  it('draws one MODELS heading when a gap notice meets the landed-empty copy', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({
+      kind: 'snapshot',
+      subject: MODELS,
+      ask: 1,
+      version: 1,
+      data: {
+        ...modelsWire,
+        in_use: modelsWire.in_use.filter((model) => model.role === 'speaking'),
+      },
+    });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('no dictation model is reported in use')) {
+        throw new Error('the landed-empty line has not landed');
+      }
+    });
+
+    forge.arrive({
+      kind: 'patch',
+      subject: MODELS,
+      version: 3,
+      data: { in_use: modelsWire.in_use },
+    });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('Catching up with the server...')) {
+        throw new Error('the gap notice has not landed');
+      }
+    });
+
+    const headings = [...document.querySelectorAll<HTMLElement>('.pop .lbl')].filter((label) =>
+      label.textContent?.trim().startsWith('MODELS'),
+    );
+    expect(headings.length, 'the notices and the empty copy share one MODELS heading').toBe(1);
+    const models = axisFor('MODELS');
+    expect(models?.textContent).toContain('Catching up with the server...');
+    expect(models?.textContent).toContain(
+      '1 server update for the models could not be read and was kept',
+    );
+    expect(models?.textContent).toContain('no dictation model is reported in use');
+    expect(models?.querySelectorAll('button').length, 'the empty state drew a control').toBe(0);
+  });
+
+  /**
+   * **A version gap shows the catching-up line and keeps the unread patch
+   * named** while the last snapshot stays drawn, as the models page does.
+   */
+  it('draws the catching-up line and held updates after a version gap', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, version: 1, data: modelsWire });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('cohere-transcribe-03-2026-Q4_K_M.gguf')) {
+        throw new Error('the read has not landed');
+      }
+    });
+
+    forge.arrive({
+      kind: 'patch',
+      subject: MODELS,
+      version: 3,
+      data: { in_use: modelsWire.in_use },
+    });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('Catching up with the server...')) {
+        throw new Error('the gap notice has not landed');
+      }
+    });
+
+    expect(document.body.textContent).toContain('Catching up with the server...');
+    expect(document.body.textContent).toContain(
+      '1 server update for the models could not be read and was kept',
+    );
+    expect(
+      document.body.textContent,
+      'the snapshot stays drawn while the gap notice shows',
+    ).toContain('cohere-transcribe-03-2026-Q4_K_M.gguf');
+  });
+
+  /**
+   * A refused read that still carries held patches draws the held line above
+   * the server's refusal rather than losing it with the wire.
+   */
+  it('draws the held updates line above a refused read', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, version: 1, data: modelsWire });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('cohere-transcribe-03-2026-Q4_K_M.gguf')) {
+        throw new Error('the read has not landed');
+      }
+    });
+    forge.arrive({
+      kind: 'patch',
+      subject: MODELS,
+      version: 3,
+      data: { in_use: modelsWire.in_use },
+    });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('Catching up with the server...')) {
+        throw new Error('the gap notice has not landed');
+      }
+    });
+    forge.arrive({ kind: 'error', what: 'subscribe', why: 'no models on this forge' });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('This forge would not answer for the models')) {
+        throw new Error('the refusal has not landed');
+      }
+    });
+
+    expect(document.body.textContent).toContain(
+      '1 server update for the models could not be read and was kept',
+    );
+    expect(document.body.textContent).toContain(
+      'This forge would not answer for the models: no models on this forge',
+    );
+    const models = axisFor('MODELS');
+    expect(models?.querySelector('.note.bad'), 'the refusal is an error note').not.toBeNull();
+    const notes = [...(models?.querySelectorAll('.note') ?? [])];
+    expect(notes.length, 'the held line and the refusal both draw').toBeGreaterThanOrEqual(2);
+    expect(notes[0]?.textContent, 'the held line stands above the refusal').toContain(
+      'could not be read and was kept',
+    );
+    expect(notes.at(-1)?.textContent).toContain('This forge would not answer');
+  });
+
+  /** A panel with no connection draws the axes and the input alone: no models
+   * block waiting on a read it will never send. */
+  it('draws no models block without a connection', () => {
+    app = mount(DictationPanel, {
+      target: document.body,
+      props: {
+        axes: DEFAULT_AXES,
+        defaults: DEFAULT_AXES,
+        bind: 'right_cmd',
+        mode: 'auto',
+        device: null,
+        onaxes: () => undefined,
+        ondevice: () => undefined,
+        onclose: () => undefined,
+      },
+    });
+    flushSync();
+
+    expect(axisFor('MODELS')).toBeUndefined();
+    expect(document.body.textContent).not.toContain('reading the models this session runs');
+    expect(document.body.textContent).toContain('INPUT DEVICE');
+  });
+
+  /** **When `forge.toml` pins a role the panel names the key**, and the
+   * marker sits on that role's own label. */
+  it('names the pin key a role forge.toml sets', async () => {
+    const forge = fakeConnection();
+    mountWith(forge);
+    const pinned = {
+      ...modelsWire,
+      in_use: modelsWire.in_use.map((model) =>
+        model.role === 'transcribing'
+          ? {
+              ...model,
+              from: {
+                from: 'config' as const,
+                key: 'transcribe_model',
+                variant: 'cohere-transcribe-03-2026',
+              },
+            }
+          : model,
+      ),
+    };
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: pinned });
+    await vi.waitFor(() => {
+      if (!document.body.textContent?.includes('cohere-transcribe-03-2026-Q4_K_M.gguf')) {
+        throw new Error('the read has not landed');
+      }
+    });
+
+    const transcribing = axisFor('TRANSCRIBING');
+    expect(transcribing?.textContent).toContain('from forge.toml');
+    expect(transcribing?.textContent).toContain('set by [dictate] transcribe_model');
+    expect(transcribing?.querySelectorAll('button').length).toBe(0);
+    expect(axisFor('CLEANUP')?.textContent).not.toContain('from forge.toml');
+    expect(forge.dispatched).toEqual([]);
   });
 });
 

@@ -51,3 +51,17 @@ export async function loadBoardStates(): Promise<
   const module = await import('./BoardStates.svelte');
   return module.default;
 }
+
+/**
+ * The models page drawn in every state it takes, for the by-width page.
+ *
+ * Deferred exactly as the composer's specimens are: the fixture is mock data,
+ * and only the DEV guard may reach the component that draws it.
+ */
+export async function loadModelsStates(): Promise<
+  (typeof import('./ModelsStates.svelte'))['default'] | null
+> {
+  if (!import.meta.env.DEV) return null;
+  const module = await import('./ModelsStates.svelte');
+  return module.default;
+}

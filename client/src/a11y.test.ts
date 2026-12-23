@@ -72,29 +72,9 @@ vi.mock('./browser/link', async (importOriginal) => {
 
 type ModelsProps = ComponentProps<typeof ModelsBody>;
 
-/** The callback props the models page asks for, inert under axe. */
+/** The props the models page asks for, inert under axe. */
 function modelsProps(wire: DictateModelsWire, extra: Partial<ModelsProps> = {}): ModelsProps {
-  return {
-    wire,
-    oncheck: () => {},
-    oninstall: () => {},
-    onactivate: () => {},
-    ondeactivate: () => {},
-    onbench: () => {},
-    onbenchstop: () => {},
-    onspeakbench: () => {},
-    onspeakbenchstop: () => {},
-    onrecord: () => {},
-    onrecordstop: () => {},
-    onrecorddelete: () => {},
-    onbenchdelete: () => {},
-    onupdate: () => {},
-    onsweep: () => {},
-    onsweepcancel: () => {},
-    onadopt: () => {},
-    onuninstall: () => {},
-    ...extra,
-  };
+  return { wire, mark: null, ...extra };
 }
 
 /** Every violation id, which is what a failure should name. */
@@ -923,125 +903,84 @@ describe('axe over the rendered pages', () => {
 
   it('draws the models page with no violations', async () => {
     const html = render(ModelsBody, { props: modelsProps(modelsWire) }).body;
-    expect(html, 'the feed drew, so axe saw it').toContain('update available');
+    expect(html, 'the rows drew, so axe saw them').toContain(
+      'cohere-transcribe-03-2026-Q4_K_M.gguf',
+    );
+    expect(html, 'and the voices line drew').toContain('voices the model carries');
     expect(await idsOf(html)).toEqual([]);
   });
 
   /**
-   * **The states this page gained, in front of axe**: a sweep's verdicts with
-   * their switches, a bench that failed with its close, and the read-aloud set
-   * being recorded. None of them is on the ordinary render, so without a case
-   * of their own their labels and controls would go unguarded.
+   * **The mid-load and failed chips**, the dictation-only shape and the
+   * empty box are states the ordinary render does not reach, so each gets a
+   * case of its own in front of axe.
    */
-  it('draws a verdict, a failed bench and a recording with no violations', async () => {
-    const html = render(ModelsBody, {
-      props: modelsProps(
-        {
-          ...modelsWire,
-          bench: {
-            state: 'failed',
-            target: { file: 'a-norm-a.gguf', role: 'transcribing', pinned: false },
-            reason: 'No such file or directory (os error 2)',
-          },
-          read_aloud: {
-            recordings: [],
-            recording: true,
-            error: null,
-            passage: 'the passage',
-            terms: ['forge'],
-            unknown: false,
-          },
-        },
-        {
-          verdicts: [
-            {
-              role: 'cleanup',
-              best: {
-                run: {
-                  variant: 'a/norm-a',
-                  role: 'cleanup',
-                  file: 'a-norm-a-Q4_K_M.gguf',
-                  size_bytes: 1,
-                  installed: false,
-                  why: 'candidate',
-                },
-                result: {
-                  target: { file: 'a-norm-a-Q4_K_M.gguf', role: 'cleanup', pinned: false },
-                  tier: 'read_aloud',
-                  metrics: {
-                    clips: 1,
-                    audio_seconds: 12,
-                    wall_seconds: 3,
-                    xrt_wall: 4,
-                    term_accuracy: 0.9,
-                    wer: 0.1,
-                    matched: null,
-                    stages_ms: {
-                      model_load_ms: 1,
-                      encode_ms: 1,
-                      decode_ms: 1,
-                      normalize_ms: 1,
-                    },
-                  },
-                  at: '2026-10-08T00:00:00Z',
-                  corpus: { clips: 1, audio_seconds: 12, sha256: 'aa' },
-                },
-              },
-              baseline: null,
-              onBest: false,
-              scored: 1,
-              beyond: 4,
-              tried: 3,
-              pick: false,
-              tier: 'read_aloud',
-            },
-          ],
-        },
-      ),
-    }).body;
-    expect(html, 'the verdict drew, so axe saw it').toContain('switch to it');
-    expect(html).toContain('the bench did not finish');
-    expect(html).toContain('the read-aloud set is being recorded');
-    expect(await idsOf(html)).toEqual([]);
-  });
-
-  /**
-   * The page with a download running: the progress line, its bar and the
-   * disabled controls a second press would land on.
-   */
-  it('draws a download in flight with no violations', async () => {
+  it('draws the mid-load and failed chips with no violations', async () => {
     const html = render(ModelsBody, {
       props: modelsProps({
         ...modelsWire,
-        install: {
-          state: 'downloading',
-          file: 'granite-speech-5.0-470m-turboctc-Q4_K_M.gguf',
-          got: 106_000_000,
-          total: 279_000_000,
-        },
+        in_use: modelsWire.in_use.map((model, at) =>
+          at === 0
+            ? { ...model, state: 'verifying' as const }
+            : at === 1
+              ? {
+                  ...model,
+                  state: {
+                    downloading: { downloaded: 42, total: 100, resumed_from: null },
+                  } as const,
+                }
+              : { ...model, state: { failed: { other: { message: 'boom' } } } as const },
+        ),
       }),
     }).body;
-    expect(html).toContain('downloading');
+    expect(html).toContain('verifying');
+    expect(html).toContain('fetching 42%');
+    expect(html).toContain('failed');
     expect(await idsOf(html)).toEqual([]);
   });
 
   /**
-   * Dictation off: no pins, no check, and no rows - the catalogue is read
-   * only while the section is on, so the search's own off state draws there.
+   * **Catching up and held updates draw inside the page's one main landmark.**
+   * A second `<main>` above the record reported duplicate-main to axe and
+   * doubled the page root's padding.
    */
-  it('draws the models page with dictation off, with no violations', async () => {
+  it('draws the catching-up and held notices inside a single main, with no violations', async () => {
+    const html = render(ModelsBody, {
+      props: modelsProps(modelsWire, { resyncing: true, held: 2 }),
+    }).body;
+    expect(html).toContain('Catching up with the server...');
+    expect(html).toContain('2 server updates for the models could not be read and were kept');
+    expect([...html.matchAll(/<main\b/g)].length, 'one main landmark').toBe(1);
+    expect(await idsOf(html)).toEqual([]);
+  });
+
+  /** `[tts]` off: two rows and the dictation note, with no speaking row. */
+  it('draws the dictation-only page with no violations', async () => {
+    const html = render(ModelsBody, {
+      props: modelsProps({
+        ...modelsWire,
+        in_use: modelsWire.in_use.filter((model) => model.role !== 'speaking'),
+        speaking: { enabled: false, models_dir: null, voices: [], voice: '' },
+      }),
+    }).body;
+    expect(html).toContain('s1-mini-f16.gguf');
+    expect(html).not.toContain('model_quantized.onnx');
+    expect(html).not.toContain('voices the model carries');
+    expect(await idsOf(html)).toEqual([]);
+  });
+
+  /** Nothing in use: the empty box naming the key. */
+  it('draws the models page with nothing in use, with no violations', async () => {
     const html = render(ModelsBody, {
       props: modelsProps({
         ...modelsWire,
         enabled: false,
         in_use: [],
-        updates: [],
-        check: { state: 'never' },
-        rows: [],
+        speaking: { enabled: false, models_dir: null, voices: [], voice: '' },
       }),
     }).body;
     expect(html).toContain('no model is in use');
-    expect(html).toContain('read only with');
+    expect(html).toContain('[dictate] enabled');
     expect(await idsOf(html)).toEqual([]);
   });
 

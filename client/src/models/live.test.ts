@@ -10,15 +10,7 @@ const SNAPSHOT = {
   enabled: true,
   models_dir: '/tmp/models',
   in_use: [],
-  check: { state: 'never' },
-  updates: [],
-  rows: [],
-  install: { state: 'idle' },
-  activate: { state: 'idle' },
-  installed: [],
-  bench: { state: 'idle' },
-  results: [],
-  read_aloud: { recorded: false, armed: false, passage: '' },
+  speaking: { enabled: false, models_dir: null, voices: [], voice: '' },
 } as unknown as DictateModelsWire;
 
 describe('the models page over a connection', () => {
@@ -43,42 +35,14 @@ describe('the models page over a connection', () => {
     const held = get(view);
     expect(held.wire?.enabled).toBe(true);
     expect(held.wire?.in_use).toEqual([]);
+    expect(held.wire?.speaking).toEqual({
+      enabled: false,
+      models_dir: null,
+      voices: [],
+      voice: '',
+    });
     expect(held.refused).toBeNull();
     stop();
-  });
-
-  /**
-   * **A landed check carries the whole read, so no second encode is asked
-   * for.** The update is the page's one live path to a fresh catalogue, and a
-   * client that answered it with a refresh would ask the server to rebuild
-   * what the update already holds.
-   */
-  /**
-   * **A landed check moves the page through its patch**, with no second
-   * encode asked for: the server re-read its own record and sent what moved.
-   */
-  it('draws the check a landed patch carries, without asking for a read', () => {
-    const forge = fakeConnection();
-    const view = watchModels(forge.connection);
-    view.subscribe(() => {});
-    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, version: 1, data: SNAPSHOT });
-
-    forge.arrive({
-      kind: 'patch',
-      subject: MODELS,
-      version: 2,
-      data: {
-        check: { state: 'fresh', at: '2026-10-06T06:12:00Z', release: 'v0.3.1', skipped: 0 },
-      },
-    });
-
-    expect(get(view).wire?.check).toEqual({
-      state: 'fresh',
-      at: '2026-10-06T06:12:00Z',
-      release: 'v0.3.1',
-      skipped: 0,
-    });
-    expect(forge.refreshed, 'a landed check asked for a whole read').toEqual([]);
   });
 
   /**
@@ -104,7 +68,14 @@ describe('the models page over a connection', () => {
       data: { in_use: [{ role: 'transcribing', state: 'ready' }] },
     });
     expect(get(view).wire?.in_use?.[0]?.state).toBe('ready');
-    expect(forge.refreshed).toEqual([]);
+    forge.arrive({
+      kind: 'patch',
+      subject: MODELS,
+      version: 3,
+      data: { in_use: [{ role: 'normalization', state: 'loading' }] },
+    });
+    expect(get(view).wire?.in_use?.[0]?.state).toBe('loading');
+    expect(forge.refreshed, 'a landed patch asked for a whole read').toEqual([]);
   });
 
   /** A refusal is the server's own words, and the page draws them. */

@@ -21,9 +21,8 @@
    */
   import Chevron from '../components/Chevron.svelte';
   import Icon from '../components/Icon.svelte';
-  import { watchModels } from '../models/live';
-  import { roleModels, roleWord } from '../models/view';
-  import type { DictateModelsWire, ModelRole } from '../wire/models';
+  import { watchModels, type ModelsRead } from '../models/live';
+  import { catchingUpLine, heldUpdatesLine, roleWord } from '../models/view';
   import type { ComposerConnection } from './view';
   import type { DictateAxes } from '../session/wire';
   import type { Bind, Mode } from './dictate-key';
@@ -52,8 +51,8 @@
     ondevice,
     onclose,
   }: {
-    /** The connection the models read and the switch ride on, when there is
-     * one: a panel without it draws the axes and the input alone. */
+    /** The connection the models read rides on, when there is one: a panel
+     * without it draws the axes and the input alone. */
     connection?: ComposerConnection | null;
     /** The axes in force for this seat, which this client holds. */
     axes: DictateAxes;
@@ -85,14 +84,13 @@
   /**
    * The models in use, read from the core like the models page reads them.
    *
-   * The panel draws which model each role runs and lets a press switch it -
-   * the same load the models page dispatches - unless `forge.toml` sets the
-   * role, where the row states the key instead: the core refuses that
-   * dispatch, and a control that is always refused reads as broken.
+   * The panel states which model each dictation role runs - the file it runs
+   * and, when `forge.toml` pins the role, the key that sets it. Nothing here
+   * switches a model: a switch is a config edit and a restart.
    */
-  let snapshot = $state<DictateModelsWire | null>(null);
-  /** Which role's list is open, when one is. */
-  let modelsOpen = $state<ModelRole | null>(null);
+  let read = $state<ModelsRead>({ wire: null, refused: null });
+  /** How many frames the socket could not place, held for the panel to say. */
+  const held = $derived(read.heldPatches?.length ?? 0);
 
   /**
    * The models subscription, held for as long as the connection is.
@@ -106,45 +104,42 @@
    * of its rows on every update (#2524). So the effect notices only a
    * DIFFERENT connection, and the panel's own teardown lets the last one go.
    */
-  let held: { connection: ComposerConnection; stop: () => void } | null = null;
+  let watching: { connection: ComposerConnection; stop: () => void } | null = null;
 
   $effect(() => {
     const open = connection;
     if (open === null) return;
-    if (held !== null && held.connection === open) return;
-    held?.stop();
-    held = {
+    if (watching !== null && watching.connection === open) return;
+    watching?.stop();
+    watching = {
       connection: open,
-      stop: watchModels(open).subscribe((read) => {
-        snapshot = read.wire;
+      stop: watchModels(open).subscribe((value) => {
+        read = value;
       }),
     };
   });
 
   $effect(() => () => {
-    held?.stop();
-    held = null;
+    watching?.stop();
+    watching = null;
   });
 
-  function switchTo(role: ModelRole, file: string): void {
-    const open = connection;
-    modelsOpen = null;
-    if (open === null || snapshot === null) return;
-    try {
-      void open.dispatch({ dictate_activate: { role, file } });
-    } catch {
-      // A closed socket: the read the panel holds stands, and the next open
-      // re-reads it.
-    }
-    open.refresh('dictate_models');
+  /** One dictation role's current model, from the read the panel holds. */
+  function currentOf(role: 'transcribing' | 'normalization') {
+    const wire = read.wire;
+    if (wire === null) return null;
+    const current = wire.in_use.find((model) => model.role === role) ?? null;
+    if (current === null) return null;
+    return {
+      file: current.file,
+      pinKey: current.from.from === 'config' ? current.from.key : null,
+    };
   }
 
-  /** One role's models, from the read the panel holds. */
-  function roleOf(role: ModelRole) {
-    const wire = snapshot;
-    if (wire === null) return null;
-    return roleModels(role, wire.in_use, wire.installed, wire.rows);
-  }
+  /** Whether the landed read resolved a dictation role row to state. */
+  const hasDictationRow = $derived(
+    currentOf('transcribing') !== null || currentOf('normalization') !== null,
+  );
 
   /** Whether this platform delivers Cmd, which is what the hint names. */
   const mac = navigator.platform.toLowerCase().includes('mac');
@@ -402,68 +397,83 @@
     <div class="note">{RULES[mode]}</div>
   </div>
 
-  {#if snapshot !== null}
-    <!-- The models each role runs, in the panel that already says what a
-         take is set to: the same read the models page draws, and the same
-         activation its rows dispatch. A role `forge.toml` sets is STATED -
-         the chip and the key - because the core refuses the load. -->
-    {#each ['transcribing', 'normalization'] as const as role (role)}
-      {@const held = roleOf(role)}
-      {#if held !== null && held.current !== null}
-        <div class="ax">
-          <div class="lbl">
-            {roleWord(role).toUpperCase()}
-            {#if held.pinned}<span class="src">&#183; from forge.toml</span>{/if}
+  {#if connection !== null}
+    {#if read.refused !== null}
+      <!-- The server turned the models read down, in its own words: a panel
+           that kept the reading line would wait for a read that never lands. -->
+      <div class="ax">
+        <div class="lbl">MODELS</div>
+        {#if held > 0}
+          <!-- Rule 25: a frame this client cannot read is kept and said, even
+               when the read carrying it was refused. -->
+          <div class="note">{heldUpdatesLine(held)}</div>
+        {/if}
+        <div class="note bad">This forge would not answer for the models: {read.refused}</div>
+      </div>
+    {:else if read.wire !== null}
+      {#if hasDictationRow}
+        {#if read.resyncing === true || held > 0}
+          <div class="ax">
+            <div class="lbl">MODELS</div>
+            {#if read.resyncing === true}
+              <div class="note">{catchingUpLine}</div>
+            {/if}
+            {#if held > 0}
+              <div class="note">{heldUpdatesLine(held)}</div>
+            {/if}
           </div>
-          {#if held.pinned}
-            <div class="chips">
-              <span class="chip on" aria-current="true">{held.current.file}</span>
+        {/if}
+        <!-- The model each dictation role runs, read-only: the file it runs
+             and, when `forge.toml` pins the role, the key that sets it. Nothing
+             here is a control - a switch is a config edit and a restart. -->
+        {#each ['transcribing', 'normalization'] as const as role (role)}
+          {@const row = currentOf(role)}
+          {#if row !== null}
+            <div class="ax">
+              <div class="lbl">
+                {roleWord(role).toUpperCase()}
+                {#if row.pinKey !== null}<span class="src">&#183; from forge.toml</span>{/if}
+              </div>
+              <div class="chips">
+                <span class="chip on" aria-current="true">{row.file}</span>
+              </div>
+              {#if row.pinKey !== null}
+                <div class="note">
+                  set by <code>[dictate] {row.pinKey}</code>
+                </div>
+              {/if}
             </div>
+          {/if}
+        {/each}
+      {:else}
+        <!-- The read landed with no dictation row: one MODELS block carries
+             any stream notices and then the empty copy, never two headings. -->
+        <div class="ax">
+          <div class="lbl">MODELS</div>
+          {#if read.resyncing === true}
+            <div class="note">{catchingUpLine}</div>
+          {/if}
+          {#if held > 0}
+            <div class="note">{heldUpdatesLine(held)}</div>
+          {/if}
+          {#if read.wire.enabled === false}
             <div class="note">
-              set by <code>[dictate] {held.pinKey}</code> &middot; remove the key to change it here
+              <code>[dictate] enabled</code> is not set in <code>forge.toml</code>, so no dictation
+              models are loaded and a take has nothing to run through. Add it and restart forge.
             </div>
           {:else}
-            <button
-              class="dev"
-              type="button"
-              aria-expanded={modelsOpen === role}
-              onclick={() => (modelsOpen = modelsOpen === role ? null : role)}
-            >
-              <span class="nm">{held.current.file}</span>
-              <Chevron />
-            </button>
-            {#if modelsOpen === role}
-              <div class="list" aria-label="{roleWord(role)} model">
-                {#each held.choices as choice (choice.file)}
-                  <button
-                    class="drow"
-                    class:on={choice.current}
-                    type="button"
-                    aria-pressed={choice.current}
-                    onclick={() => switchTo(role, choice.file)}
-                  >
-                    <span class="nm">{choice.file}</span>
-                  </button>
-                {/each}
-                {#if held.choices.length === 1}
-                  <div class="note">
-                    nothing else on this machine takes this role &middot; the models page installs
-                    more
-                  </div>
-                {/if}
-              </div>
-            {/if}
+            <div class="note">no dictation model is reported in use</div>
           {/if}
         </div>
       {/if}
-    {/each}
-  {:else}
-    <!-- The read has not landed: a panel that drew nothing here would read
-         as a session with no models rather than one still being read. -->
-    <div class="ax">
-      <div class="lbl">MODELS</div>
-      <div class="note">reading the models this session runs...</div>
-    </div>
+    {:else}
+      <!-- The read has not landed: a panel that drew nothing here would read
+           as a session with no models rather than one still being read. -->
+      <div class="ax">
+        <div class="lbl">MODELS</div>
+        <div class="note">reading the models this session runs...</div>
+      </div>
+    {/if}
   {/if}
 
   <div class="ax">

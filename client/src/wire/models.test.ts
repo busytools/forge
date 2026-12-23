@@ -25,7 +25,6 @@ function payload(over: Partial<Record<string, unknown>> = {}): DictateModelsWire
         },
         catalogue: null,
         from: { from: 'pin' },
-        at: null,
       },
       {
         role: 'normalization',
@@ -36,34 +35,13 @@ function payload(over: Partial<Record<string, unknown>> = {}): DictateModelsWire
         facts: { quant: 'F16', params: 596_000_000, license: 'Apache-2.0', runtime: 'llama.cpp' },
         catalogue: null,
         from: { from: 'pin' },
-        at: null,
       },
     ],
-    check: { state: 'fresh', at: '2026-10-06T06:12:00Z', release: 'v0.3.1', skipped: 2 },
-    updates: [],
-    rows: [],
-    install: { state: 'idle' },
-    activate: { state: 'idle' },
-    installed: [],
-    bench: { state: 'idle' },
-    results: [],
-    read_aloud: { recorded: false, recording: false, error: null, passage: '' },
     speaking: {
       enabled: true,
       models_dir: '/tmp/tts-models',
-      speaking_model: 'hexgrad/Kokoro-82M',
-      active: {
-        variant: 'kokoro-82m-int8',
-        file: 'model_quantized.onnx',
-        quant: 'int8',
-        size: 92_361_116,
-        installed: true,
-        active: true,
-      },
-      from: 'pin',
-      variants: [],
       voices: ['af_heart'],
-      voice: null,
+      voice: 'af_heart',
     },
     ...over,
   } as unknown as DictateModelsWire;
@@ -71,124 +49,102 @@ function payload(over: Partial<Record<string, unknown>> = {}): DictateModelsWire
 
 describe("the models page's snapshot, narrowed once where it enters", () => {
   /**
-   * The check state is the page's one union of literals, and `checkLine`
-   * switches over it exhaustively. An unknown tag is a client older than its
-   * server, and it becomes the page's own `unknown` - not `never`, which
-   * would claim nothing has ever fetched on a machine that has.
+   * The trimmed read carries exactly its four fields, and nothing a removed
+   * field might still send crosses into the page.
    */
-  it('narrows a check state outside the shipped set to unknown, carrying nothing', () => {
-    const wire = modelsFrom(payload({ check: { state: 'stalled' } }));
+  it('carries the four trimmed fields and nothing a removed field sends', () => {
+    const wire = modelsFrom(
+      payload({
+        check: { state: 'fresh', at: '2026-10-06T06:12:00Z' },
+        updates: [],
+        installed: [],
+        bench: { state: 'idle' },
+        at: '2026-01-01T00:00:00Z',
+      }),
+    );
 
-    expect(wire.check).toEqual({ state: 'unknown' });
+    expect(Object.keys(wire).sort()).toEqual(['enabled', 'in_use', 'models_dir', 'speaking']);
+    expect(wire.enabled).toBe(true);
+    expect(wire.models_dir).toBe('/tmp/models');
+    expect(wire.speaking).toEqual({
+      enabled: true,
+      models_dir: '/tmp/tts-models',
+      voices: ['af_heart'],
+      voice: 'af_heart',
+    });
+    expect(wire.in_use[0]).toEqual({
+      role: 'transcribing',
+      file: 'cohere-transcribe-03-2026-Q4_K_M.gguf',
+      size: 1_558_162_944,
+      sha256: '0ea56826',
+      state: 'ready',
+      facts: {
+        quant: 'Q4_K_M',
+        params: 2_049_026_832,
+        license: 'Apache-2.0',
+        runtime: 'transcribe.cpp',
+      },
+      catalogue: null,
+      from: { from: 'pin' },
+    });
   });
 
-  /** An older server sends no speaking read: the page draws the role as
-   * unread rather than as an installed model that is not there. */
-  it('defaults a missing speaking read to unknown, with no directory', () => {
+  /**
+   * An older server sends neither directory and no speaking read: the page
+   * draws the role as off rather than as a model that is not there.
+   */
+  it('defaults a missing speaking read to off, with no directory', () => {
     const wire = modelsFrom(payload({ models_dir: undefined, speaking: undefined }));
 
     expect(wire.models_dir).toBeNull();
-    expect(wire.speaking.from).toBe('unknown');
-    expect(wire.speaking.active).toBeNull();
-    expect(wire.speaking.voices).toEqual([]);
+    expect(wire.speaking).toEqual({
+      enabled: false,
+      models_dir: null,
+      voices: [],
+      voice: '',
+    });
+  });
+
+  /** The speaking read narrows its own values: a non-list voices, a non-string
+   * voice and a non-boolean enabled are drawn as absent, not passed through. */
+  it('narrows the speaking read at the boundary', () => {
+    const wire = modelsFrom(
+      payload({
+        speaking: {
+          enabled: 'yes',
+          models_dir: undefined,
+          voices: ['af_heart', 7, null],
+          voice: 42,
+        },
+      }),
+    );
+
+    expect(wire.speaking).toEqual({
+      enabled: false,
+      models_dir: null,
+      voices: ['af_heart'],
+      voice: '',
+    });
+    const withoutVoice = modelsFrom(
+      payload({ speaking: { enabled: true, voices: 'many', voice: null } }),
+    ).speaking;
+    expect(withoutVoice.voices).toEqual([]);
+    expect(withoutVoice.voice).toBe('');
   });
 
   /**
-   * The speaking source is narrowed like every other union, and the wire emits
-   * a bare name: an unknown tag and a tagged `{"from":"installed"}` object both
-   * read as unknown rather than as a source, which is the bug that hid the
-   * whole speaking UI.
+   * A role outside the three the core names is a model all the same, and a
+   * row that dropped it would hide a model. `other` is what the row's role
+   * cell words, so the row is still drawn.
    */
-  it('narrows every speaking source that is not a known tag to unknown', () => {
-    const base = payload({}).speaking;
-    const cases: { name: string; from: unknown; message: string }[] = [
-      {
-        name: 'narrows an unknown speaking source to unknown',
-        from: 'again',
-        message: 'the unknown source string was read as a source',
-      },
-      {
-        name: 'does not read a tagged from object as a source',
-        from: { from: 'installed' },
-        message: 'a tagged from object was read as a source',
-      },
-    ];
-    for (const c of cases) {
-      const wire = modelsFrom(payload({ speaking: { ...base, from: c.from } }));
-
-      expect(wire.speaking.from, `${c.name}: ${c.message}`).toBe('unknown');
-    }
-  });
-
-  /** The speaking bench's state is narrowed at the same boundary: a page
-   * that trusted an unknown tag would draw a run that is not there. */
-  it('narrows a speaking bench state outside the shipped set to unknown', () => {
-    const wire = modelsFrom(payload({ speaking_bench: { state: 'paused' } }));
-
-    expect(wire.speaking_bench).toEqual({ state: 'unknown' });
-  });
-
-  it('keeps a running speaking bench with its tick', () => {
-    const wire = modelsFrom(payload({ speaking_bench: { state: 'running', clip: 3, clips: 12 } }));
-
-    expect(wire.speaking_bench).toEqual({ state: 'running', clip: 3, clips: 12 });
-  });
-
-  it('keeps the four known check states as the server wrote them', () => {
-    // The check is a tagged enum, so even its bare states cross as an object
-    // carrying the tag - `catalogue.rs`'s own test pins those names.
-    expect(modelsFrom(payload({ check: { state: 'never' } })).check).toEqual({ state: 'never' });
-    expect(modelsFrom(payload({ check: { state: 'checking' } })).check).toEqual({
-      state: 'checking',
-    });
-    expect(modelsFrom(payload({ check: { state: 'unreachable', error: '502' } })).check).toEqual({
-      state: 'unreachable',
-      error: '502',
-    });
-    expect(modelsFrom(payload()).check).toEqual({
-      state: 'fresh',
-      at: '2026-10-06T06:12:00Z',
-      release: 'v0.3.1',
-      skipped: 2,
-    });
-  });
-
-  /**
-   * A role outside the two the core names is a model all the same, and a row
-   * that dropped it would hide a pin. `other` is what the row's role cell
-   * words, so the row is still drawn.
-   */
-  it('narrows a role outside the shipped set, in both the pins and the proposals', () => {
+  it('narrows a role outside the shipped set', () => {
     const wire = modelsFrom(
       payload({
         in_use: [{ ...(payload().in_use[0] as InUseModel), role: 'summarizing' }],
-        updates: [
-          {
-            role: 'summarizing',
-            file: 'x.gguf',
-            current: {},
-            candidates: [
-              {
-                row: { kind: 'sideways', url: 7, download_count: 'many', params: null },
-                verdict: 'sideways',
-              },
-            ],
-          },
-        ],
       }),
     );
 
     expect(wire.in_use[0]?.role).toBe('other');
-    expect(wire.updates[0]?.role).toBe('other');
-    expect(wire.updates[0]?.candidates[0]?.verdict).toBe('unknown');
-    // A candidate's row narrows like the feed's own rows do: the fields a
-    // renderer switches on are narrowed where they enter, whichever list
-    // they crossed in.
-    const row = wire.updates[0]?.candidates[0]?.row;
-    expect(row?.kind).toBe('other');
-    expect(row?.url).toBeNull();
-    expect(row?.download_count).toBeNull();
-    expect(row?.params, 'a Hub row counts no parameters, and null crosses as itself').toBeNull();
   });
 
   /**
@@ -218,57 +174,35 @@ describe("the models page's snapshot, narrowed once where it enters", () => {
   });
 
   /**
-   * Everything else crosses as it stands: the pins' declared facts, the
-   * proposal's numbers, and the feed's rows - the page's other three sections
-   * draw them, so a narrowing that dropped one would empty a section.
+   * **A failed row keeps its failure and its own arm.** Narrowing a `failed`
+   * state to `pending` would draw a model as not yet loaded when the server
+   * reported why it failed; each failure arm crosses whole.
    */
-  it('carries the facts and the feed whole', () => {
-    const row = {
-      variant: 'granite-speech-5.0-470m-turboctc',
-      display_name: 'Granite Speech 5.0 470M TurboCTC',
-      family: 'granite',
-      params: 470_000_000,
-      license: 'Apache-2.0',
-      languages: ['en'],
-      streaming: false,
-      download: { quant: 'Q4_K_M', size_bytes: 279_000_000 },
-      speed: { machine: 'm4-max', backend: 'metal', quant: 'Q8_0', xrt_wall: 388.8 },
-      wer: { dataset: 'fleurs', split: 'test', language: 'en', err_pct: 4.61 },
-      kind: 'asr',
-      url: null,
-      download_count: null,
-    };
-    const wire = modelsFrom(
-      payload({
-        rows: [row],
-        updates: [
-          {
-            role: 'transcribing',
-            file: 'cohere-transcribe-03-2026-Q4_K_M.gguf',
-            current: { speed_x: 72.9, fleurs_en_wer: 5.08 },
-            candidates: [{ row, verdict: 'recommended' }],
-          },
-        ],
-      }),
-    );
+  it('narrows a failed model state through the models boundary', () => {
+    const stateOf = (state: unknown) =>
+      modelsFrom(payload({ in_use: [{ ...(payload().in_use[0] as InUseModel), state }] })).in_use[0]
+        ?.state;
 
-    expect(wire.enabled).toBe(true);
-    expect(wire.models_dir).toBe('/tmp/models');
-    expect(wire.in_use[0]?.facts).toEqual({
-      quant: 'Q4_K_M',
-      params: 2_049_026_832,
-      license: 'Apache-2.0',
-      runtime: 'transcribe.cpp',
+    expect(stateOf({ failed: { other: { message: 'boom' } } })).toEqual({
+      failed: { other: { message: 'boom' } },
     });
-    expect(wire.rows).toEqual([row]);
-    expect(wire.updates[0]?.current).toEqual({ speed_x: 72.9, fleurs_en_wer: 5.08 });
-    expect(wire.updates[0]?.candidates[0]?.row.speed?.xrt_wall).toBe(388.8);
+    expect(stateOf({ failed: { cancelled: { kept: 1, total: 2 } } })).toEqual({
+      failed: { cancelled: { kept: 1, total: 2 } },
+    });
+    expect(
+      stateOf({
+        failed: { hash_mismatch: { path: 'a.gguf', expected: 'x', actual: 'y', size: 3 } },
+      }),
+    ).toEqual({
+      failed: { hash_mismatch: { path: 'a.gguf', expected: 'x', actual: 'y', size: 3 } },
+    });
   });
 
   /**
-   * Where a role's model came from is the fourth union this page narrows. An
-   * unreadable source keeps the row - the model is still in use - and says
-   * only that this client cannot place it.
+   * Where a role's model came from narrows to config, pin or unknown. A
+   * source this client is older than keeps the row - the model is still in
+   * use - and says only that this client cannot place it. `installed` left
+   * the server with the runtime pick, so a stray one narrows to `unknown`.
    */
   it('narrows an active-model source outside the shipped set, keeping its own', () => {
     const sourced = (from: unknown) =>
@@ -276,41 +210,106 @@ describe("the models page's snapshot, narrowed once where it enters", () => {
         ?.from;
 
     expect(sourced({ from: 'borrowed' })).toEqual({ from: 'unknown' });
+    expect(sourced({ from: 'installed', variant: 'granite' })).toEqual({ from: 'unknown' });
+    expect(sourced({ from: 'installed' })).toEqual({ from: 'unknown' });
     expect(sourced({ from: 'pin' })).toEqual({ from: 'pin' });
-    expect(sourced({ from: 'installed', variant: 'granite' })).toEqual({
-      from: 'installed',
-      variant: 'granite',
-    });
     expect(sourced({ from: 'config', key: 'transcribe_model', variant: 'granite' })).toEqual({
       from: 'config',
       key: 'transcribe_model',
       variant: 'granite',
     });
+    expect(sourced({ from: 'config' })).toEqual({ from: 'unknown' });
+    expect(sourced({ from: 'config', key: 'transcribe_model' })).toEqual({ from: 'unknown' });
+    expect(sourced({ from: 'config', variant: 'granite' })).toEqual({ from: 'unknown' });
+    expect(sourced({ from: 'config', key: 7, variant: 'granite' })).toEqual({ from: 'unknown' });
+  });
+
+  /** A row that carries no facts at all narrows to null facts, so the
+   * renderer reads the declared shape rather than throwing on undefined. */
+  it('narrows a row without facts to null facts', () => {
+    const row = modelsFrom(
+      payload({ in_use: [{ ...(payload().in_use[0] as InUseModel), facts: undefined }] }),
+    ).in_use[0];
+
+    expect(row?.facts).toEqual({ quant: null, params: null, license: null, runtime: null });
+  });
+
+  /** A row's scalars and feed join narrow at the boundary too: a non-string
+   * file reads empty, a malformed join is absent, and the renderer never
+   * meets a value its declared type does not cover. */
+  it("narrows a row's scalars at the boundary", () => {
+    const row = modelsFrom(
+      payload({
+        in_use: [
+          {
+            ...(payload().in_use[0] as InUseModel),
+            file: 42,
+            size: 'big',
+            sha256: 7,
+            state: 'warming',
+            catalogue: { variant: 'x', languages: ['en', 7], speed: 'fast' },
+          },
+        ],
+      }),
+    ).in_use[0];
+
+    expect(row?.file).toBe('');
+    expect(row?.size).toBe(0);
+    expect(row?.sha256).toBeNull();
+    expect(row?.state).toBe('pending');
+    expect(row?.catalogue).toBeNull();
   });
 
   /**
-   * A download state this client is older than says so rather than reading as
-   * idle: `idle` here would claim nothing is downloading on a forge that is.
+   * A well-formed row's facts and feed join cross whole: a narrowing that
+   * dropped one would empty a row.
    */
-  it('narrows a download state it cannot read rather than drawing idle', () => {
-    expect(modelsFrom(payload({ install: { state: 'paused' } })).install).toEqual({
-      state: 'unknown',
+  it('carries the facts and the catalogue join whole', () => {
+    const wire = modelsFrom(payload());
+
+    expect(wire.in_use[0]?.facts).toEqual({
+      quant: 'Q4_K_M',
+      params: 2_049_026_832,
+      license: 'Apache-2.0',
+      runtime: 'transcribe.cpp',
     });
-    expect(
-      modelsFrom(payload({ install: { state: 'downloading', file: 'x.gguf', got: 1, total: 2 } }))
-        .install,
-    ).toEqual({ state: 'downloading', file: 'x.gguf', got: 1, total: 2 });
+    const joined = modelsFrom(
+      payload({
+        in_use: [
+          {
+            ...(payload().in_use[0] as InUseModel),
+            catalogue: {
+              variant: 'cohere-transcribe-03-2026',
+              display_name: 'Cohere Transcribe',
+              size_bytes: 1_558_162_944,
+              streaming: false,
+              languages: ['en'],
+              speed: { machine: 'm4-max', backend: 'metal', quant: 'Q8_0', xrt_wall: 72.9 },
+            },
+          },
+        ],
+      }),
+    );
+    expect(joined.in_use[0]?.catalogue?.speed?.xrt_wall).toBe(72.9);
+    expect(joined.in_use[0]?.catalogue?.languages).toEqual(['en']);
   });
 
-  /** The activation state carries a role, and it is narrowed the same way. */
-  it('narrows an activation state and the role it names', () => {
-    const activating = modelsFrom(
-      payload({ activate: { state: 'activating', role: 'summarizing', file: 'x.gguf' } }),
+  /** A row whose optional values are absent narrows them to `null` rather than
+   * leaving `undefined` for the renderer to print. */
+  it('narrows absent optional row values to null', () => {
+    const wire = modelsFrom(
+      payload({
+        in_use: [
+          {
+            ...(payload().in_use[0] as InUseModel),
+            sha256: undefined,
+            catalogue: undefined,
+          },
+        ],
+      }),
     );
 
-    expect(activating.activate).toEqual({ state: 'activating', role: 'other', file: 'x.gguf' });
-    expect(modelsFrom(payload({ activate: { state: 'queued' } })).activate).toEqual({
-      state: 'unknown',
-    });
+    expect(wire.in_use[0]?.sha256).toBeNull();
+    expect(wire.in_use[0]?.catalogue).toBeNull();
   });
 });

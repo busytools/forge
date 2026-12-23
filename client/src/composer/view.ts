@@ -110,8 +110,8 @@ export interface ComposerRecord {
  * The socket, as the composer and its panel use it: commands and drafts
  * through `dispatch`, and - since dictation moved to this side - the two a
  * take reads (`status`, `onStatus`), the binary path (`frame`) and the
- * settings the axes reset to. The panel also reads the models and switches
- * one, so a subject and its re-read come with it (`subscribe`, `refresh`).
+ * settings the axes reset to. The panel reads the models subject through
+ * `subscribe` and `unsubscribe`, and switches nothing.
  */
 export type ComposerConnection = Pick<
   Connection,
@@ -124,7 +124,6 @@ export type ComposerConnection = Pick<
   | 'frame'
   | 'subscribe'
   | 'unsubscribe'
-  | 'refresh'
   | 'claimVaultEnrolment'
 >;
 

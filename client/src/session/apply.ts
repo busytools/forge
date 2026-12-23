@@ -473,7 +473,7 @@ export const IGNORED: readonly string[] = [
   'call_output',
   'catalog_loaded',
   'dictate_availability',
-  // The models page reads the catalogue through its own subject; a
+  // The models page reads its own models record through its own subject; a
   // session page has nothing of it to draw.
   'dictate_models_changed',
   // The core echoes the `/dictate` overrides of the view this client

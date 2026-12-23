@@ -1305,22 +1305,22 @@ describe('the connection', () => {
 
   /**
    * **A unit variant is its name alone.** The core's externally-tagged enum
-   * writes `DictateCatalogueCheck` as the string `"dictate_catalogue_check"`,
-   * and a client that wrapped it in a field bag would send a shape the server
-   * decodes as an unknown command - refused rather than run, with nothing on
-   * this side saying so.
+   * writes `VaultLock` as the string `"vault_lock"`, and a client that
+   * wrapped it in a field bag would send a shape the server decodes as an
+   * unknown command - refused rather than run, with nothing on this side
+   * saying so.
    */
   it('sends a unit variant as its own name, with no reply channel', async () => {
     const { server, conn } = await connected();
 
     await expect(
-      conn.dispatch('dictate_catalogue_check'),
+      conn.dispatch('vault_lock'),
       'a unit variant promises the crossing like any other no-reply command',
     ).resolves.toBeNull();
-    await until(() => commands(server.received).length === 1, 'the check command');
+    await until(() => commands(server.received).length === 1, 'the lock command');
 
     const [sent] = commands(server.received);
-    expect(sent?.command).toBe('dictate_catalogue_check');
+    expect(sent?.command).toBe('vault_lock');
     expect(sent?.reply_to).toBeNull();
   });
 
@@ -1361,7 +1361,7 @@ describe('the connection', () => {
     );
     // A dispatch no caller handed a seat for - a command no column sent -
     // notes nothing: there is no column to draw its refusal in.
-    expect(() => conn.dispatch('dictate_catalogue_check')).toThrow('the socket is not open');
+    expect(() => conn.dispatch('vault_lock')).toThrow('the socket is not open');
     // The seat STATED, not the one the command targets: the rail's close
     // names another project's seat, and the reader is looking at their own.
     const other: SessionSlot = { org: 'Busytools', project: 'architect', label: 'orchestrator' };

@@ -33,7 +33,7 @@ export type Route =
       reviewable: boolean;
       handoff?: string;
     }
-  /** The dictation models: the pins, the catalogue and the updates it proposes. */
+  /** The models page: the three models forge runs and their live state. */
   | { name: 'models' }
   /**
    * One project's board: its rows, the waiting-on-you pair, and the
