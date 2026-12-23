@@ -689,10 +689,6 @@ mod tests {
                 "the wait-kind list names every kind, the hand-over wait included",
             ),
             (
-                "the orchestrator puts every ask on the person (manual steps too) on a board row",
-                "the board rows carry every ask",
-            ),
-            (
                 "while it runs re-surface an unparked, unsnoozed ask with `tasks__raise`",
                 "re-surfacing is a tool call on an unparked, unsnoozed ask, not report-line prose",
             ),
@@ -1129,8 +1125,8 @@ mod tests {
 
     /// The answer door is offered to both kinds: the orchestrator records
     /// any ask in its project and the holding thread records its own row's
-    /// answer, while the approve, raise and policy doors stay the
-    /// orchestrator's alone.
+    /// answer, while the policy door stays the orchestrator's alone (the
+    /// orchestrator-only registration test keeps approve and raise).
     #[test]
     fn tasks_answer_registers_for_both_kinds() {
         let orchestrator = registered_names(SessionKind::Orchestrator);
@@ -1141,12 +1137,10 @@ mod tests {
                 "a {kind} misses tasks__answer: {names:?}",
             );
         }
-        for verb in ["tasks__approve", "tasks__raise", "tasks__policy"] {
-            assert!(
-                !thread.contains(&verb.to_owned()),
-                "a thread is offered the orchestrator's {verb}: {thread:?}",
-            );
-        }
+        assert!(
+            !thread.contains(&"tasks__policy".to_owned()),
+            "a thread is offered the orchestrator's tasks__policy: {thread:?}",
+        );
     }
 
     /// The injection gate: without a configured `[systemone]` the decision

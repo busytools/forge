@@ -5874,6 +5874,15 @@ mod tests {
             ws.raise_user_wait("proj", &TaskId::from("t-1"), &orchestrator, raise_now()),
             Err(MoveError::RaiseParkedWait),
         );
+        let said = MoveError::RaiseParkedWait.to_string();
+        assert!(
+            said.contains(
+                "a parked user ask stays exempt only until its `due` passes, never past it, \
+                 and a parked look stays exempt past its due, never runs a default, and is \
+                 never asked directly"
+            ),
+            "the refusal scopes the exemption to a parked user ask and names the parked look: {said}",
+        );
         let row = &ws.tasks_for_project("proj")[0];
         assert_eq!(
             row.waiting_on.as_ref().and_then(|wait| wait.raised_at),

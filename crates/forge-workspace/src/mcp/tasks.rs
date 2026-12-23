@@ -5763,6 +5763,15 @@ mod tests {
             parked.contains("a restate on a row that has ended starts a fresh ask"),
             "and names the terminal case: {parked}",
         );
+        for clause in [
+            "the drive leaves a parked user ask alone until its `due` passes and runs its \
+             default past it, while a parked look stays exempt past its due, never runs a \
+             default, and is never asked directly",
+            "a fresh period is stated with `parked: false` and the new `due`/`default` in the \
+             same write, then the wait is parked again",
+        ] {
+            assert!(parked.contains(clause), "the parked field owes {clause:?}: {parked}");
+        }
     }
 
     /// **A orchestrator's ask with all its fields reaches the store at HEAD.** The
@@ -6389,6 +6398,13 @@ mod tests {
              thread's row included; a thread never waits another seat's row",
             "Only the orchestrator raises a user ask",
             "a thread that believes the call is the person's hands it to its orchestrator",
+            "a thread that believes the call is the person's hands it to its orchestrator, \
+             which mints it on the board row with `tasks__wait` - a thread's own row included; \
+             the holding thread, once the wait is past its waiting period, asks the user \
+             directly and records the answer with `tasks__answer`",
+            "The row must be yours - the orchestrator may put a user ask (`kind: user`) on \
+             any owned row in its project, a thread's row included, and the row stays its \
+             owner's",
         ] {
             assert!(
                 description.contains(clause),

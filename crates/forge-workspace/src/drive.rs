@@ -1645,6 +1645,34 @@ mod tests {
         row
     }
 
+    /// A row owned by `owner` waiting on a user ask, with the wait's deadline,
+    /// acknowledgement and snooze as the direct-ask tests vary them.
+    fn user_ask_wait(
+        id: &str,
+        owner: SessionSlot,
+        due: Option<forge_primitives::tasks::Deadline>,
+        acknowledged_at: Option<SystemTime>,
+        snoozed: Option<Snooze>,
+    ) -> Task {
+        let mut row = task(id, TaskStatus::Waiting, Some(owner));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: Vec::new(),
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due,
+            acknowledged_at,
+            snoozed,
+            expired_at: None,
+            since: Some(epoch(0)),
+            raised_at: None,
+        });
+        row
+    }
+
     #[derive(Default)]
     struct Recording {
         seen: Mutex<Vec<(SessionSlot, String)>>,
@@ -2217,7 +2245,15 @@ mod tests {
 
         assert_eq!(pass(&ws, &deliver, 1_000), 2, "the escalation, and the wait named");
         let seen = deliver.seen.lock();
-        assert_eq!(seen[0].0, orchestrator(), "the escalation reaches the orchestrator");
+        assert!(
+            seen.iter().all(|(slot, _)| *slot == orchestrator()),
+            "both deliveries reach the orchestrator: {seen:?}",
+        );
+        let escalation = seen
+            .iter()
+            .find(|(_, text)| text.contains("default is escalate"))
+            .map(|(_, text)| text)
+            .expect("the escalation reaches the orchestrator");
         for clause in [
             "went unanswered past its waiting period",
             "default is escalate",
@@ -2238,14 +2274,16 @@ mod tests {
             "never a report line alone",
             "Run forge-board-sweep to work the board.",
         ] {
-            assert!(seen[0].1.contains(clause), "missing {clause:?}: {}", seen[0].1);
+            assert!(escalation.contains(clause), "missing {clause:?}: {escalation}");
         }
-        assert_eq!(seen[1].0, orchestrator(), "the drive nudge reaches the orchestrator");
-        assert!(seen[1].1.contains("waiting on the user"), "{}", seen[1].1);
+        let fact = seen
+            .iter()
+            .find(|(_, text)| text.contains("waiting on the user"))
+            .map(|(_, text)| text)
+            .expect("the drive nudge names the waiting set");
         assert!(
-            seen[1].1.contains("\"subject t-1\" (ask, default: escalate)"),
-            "the waiting set names the parked ask: {}",
-            seen[1].1,
+            fact.contains("\"subject t-1\" (ask, default: escalate)"),
+            "the waiting set names the parked ask: {fact}",
         );
         drop(seen);
         let due = ws.tasks_for_project(PROJECT)[0]
@@ -3119,22 +3157,7 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: None,
-            acknowledged_at: Some(epoch(0)),
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        let row = user_ask_wait("t-1", thread.clone(), None, Some(epoch(0)), None);
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
@@ -3161,22 +3184,13 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: None,
-            acknowledged_at: Some(epoch(0)),
-            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(20_000)), since: epoch(0) }),
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        let row = user_ask_wait(
+            "t-1",
+            thread.clone(),
+            None,
+            Some(epoch(0)),
+            Some(Snooze { until: SnoozeUntil::At(epoch(20_000)), since: epoch(0) }),
+        );
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
@@ -3424,6 +3438,16 @@ mod tests {
         assert!(text.contains("\"subject t-1\", \"subject t-2\", \"subject t-3\""), "{text}");
         assert!(text.contains("and 1 more"), "{text}");
         assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
+        assert!(
+            text.contains(
+                "For a user ask past its waiting period with a default that initiates the \
+                 direct ask or whose acknowledgement the drive names as forgotten, put the \
+                 question to the user directly with `AskUserQuestion` now, record the answer \
+                 on the row yourself with `tasks__answer`, and message your orchestrator the \
+                 outcome with `agents__send_message`"
+            ),
+            "the multi-row message carries the direct-ask instruction: {text}",
+        );
         assert!(
             text.contains("Run forge-board-sweep to work the board."),
             "the prompt names the board-sweep skill: {text}",
@@ -3673,25 +3697,9 @@ mod tests {
         let _trx = ws.install_testing_stub(&thread);
         let look_holder = SessionSlot::thread("TestOrg", PROJECT, "w-2");
         let _lrx = ws.install_testing_stub(&look_holder);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
         let mut due = deadline(500, DefaultIfIgnored::Escalate);
         due.ran_at = Some(epoch(0));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: Some(due),
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
-        ws.seed_test_task(row);
+        ws.seed_test_task(user_ask_wait("t-1", thread.clone(), Some(due), None, None));
         let mut look = task("t-2", TaskStatus::Waiting, Some(look_holder.clone()));
         look.verify = Some(forge_primitives::tasks::Verify::User);
         let mut look_due = deadline(500, DefaultIfIgnored::Escalate);
@@ -4898,22 +4906,13 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: Some(deadline(500, DefaultIfIgnored::Reask)),
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        let row = user_ask_wait(
+            "t-1",
+            thread.clone(),
+            Some(deadline(500, DefaultIfIgnored::Reask)),
+            None,
+            None,
+        );
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
@@ -4945,22 +4944,14 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: true,
-            replan: false,
-            question: None,
-            due: Some(deadline(500, DefaultIfIgnored::Reask)),
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        let mut row = user_ask_wait(
+            "t-1",
+            thread.clone(),
+            Some(deadline(500, DefaultIfIgnored::Reask)),
+            None,
+            None,
+        );
+        row.waiting_on.as_mut().expect("a wait").parked = true;
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
@@ -5023,22 +5014,9 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: true,
-            replan: false,
-            question: None,
-            due: Some(deadline(500, DefaultIfIgnored::Expire)),
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        let mut row =
+            user_ask_wait("t-1", thread, Some(deadline(500, DefaultIfIgnored::Expire)), None, None);
+        row.waiting_on.as_mut().expect("a wait").parked = true;
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
@@ -5151,28 +5129,13 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        let mut row = user_ask_wait("t-1", thread, None, Some(epoch(0)), None);
         row.request = Some(forge_primitives::tasks::Request {
             kind: forge_primitives::tasks::AskKind::Teaching,
             question: "how should a flaky check retry?".to_owned(),
             options: Vec::new(),
             class: Some("ci-flake".to_owned()),
             answer: None,
-        });
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: None,
-            acknowledged_at: Some(epoch(0)),
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
         });
         ws.seed_test_task(row);
         ws.settle_policy(PROJECT, "ci-flake", "never retry a flake twice", &TaskId::from("t-1"))
@@ -5200,24 +5163,10 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        let mut row = user_ask_wait("t-1", thread.clone(), None, None, None);
         let mut due = deadline(500, DefaultIfIgnored::Escalate);
         due.ran_at = Some(epoch(0));
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: false,
-            parked: false,
-            replan: false,
-            question: None,
-            due: Some(due),
-            acknowledged_at: None,
-            snoozed: None,
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
+        row.waiting_on.as_mut().expect("a wait").due = Some(due);
         ws.seed_test_task(row);
         let deliver = Recording::default();
 
