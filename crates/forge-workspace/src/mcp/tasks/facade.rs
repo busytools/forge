@@ -4571,9 +4571,10 @@ mod prod_facade_tests {
         );
     }
 
-    /// **A prefix id answers the row it resolved to.** The resolution runs
-    /// once and the move lands on the resolved id rather than re-resolving
-    /// the stated prefix under the lock.
+    /// **A prefix id answers the row it resolves to.** The holder records
+    /// the answer through a strict prefix of the row's id and the move lands
+    /// on that row. What this pins is prefix acceptance, not the
+    /// resolve-before-the-lock ordering: it holds either way.
     #[test]
     fn an_answer_by_prefix_id_lands_on_the_resolved_row() {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -4345,10 +4345,17 @@ mod tests {
             .as_str()
             .expect("the default property carries a description")
             .to_owned();
-        assert!(
-            default.contains("runs when `due` passes on a wait on the person, parked or unparked"),
-            "the default property names where it runs: {default}",
-        );
+        for clause in [
+            "runs when `due` passes on a wait on the person, parked or unparked (a parked look \
+             never runs one)",
+            "the direct ask is owed",
+            "owes the direct ask the same way",
+        ] {
+            assert!(
+                default.contains(clause),
+                "the default property owes {clause:?} where it runs: {default}",
+            );
+        }
         for clause in [
             "A move back into `waiting` revives the wait the row still holds",
             "its words and question stay",
@@ -6544,10 +6551,17 @@ mod tests {
             .as_str()
             .expect("the default property carries a description")
             .to_owned();
-        assert!(
-            default.contains("runs when `due` passes on a wait on the person, parked or unparked"),
-            "the default property names where it runs: {default}",
-        );
+        for clause in [
+            "runs when `due` passes on a wait on the person, parked or unparked (a parked look \
+             never runs one)",
+            "the direct ask is owed",
+            "owes the direct ask the same way",
+        ] {
+            assert!(
+                default.contains(clause),
+                "the default property owes {clause:?} where it runs: {default}",
+            );
+        }
         assert!(
             description.contains("every other wait refuses the pair"),
             "the description separates the kinds the drive times: {description}",

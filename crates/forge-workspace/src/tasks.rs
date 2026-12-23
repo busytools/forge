@@ -11940,6 +11940,56 @@ mod tests {
         assert_eq!(rows[0].detail.as_deref(), Some("the rounded shape"));
     }
 
+    /// **A version-only move also refuses the guarded expire.** The row
+    /// still waits on its ask with a valid wait, but its version moved since
+    /// the drive's snapshot, so the stale expire leaves it waiting.
+    #[test]
+    fn expire_ask_at_version_leaves_a_version_moved_ask_waiting() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project("proj", "/tmp/tp-expire-version-moved");
+        install_db(&ws, dir.path());
+        let at = std::time::SystemTime::UNIX_EPOCH;
+        let now = at + std::time::Duration::from_secs(1_000);
+        ws.push_task(Task {
+            status: TaskStatus::Waiting,
+            waiting_on: Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: Some("which shape".to_owned()),
+                question: None,
+                on: Vec::new(),
+                verification: false,
+                parked: false,
+                replan: false,
+                since: Some(at),
+                raised_at: None,
+                due: Some(forge_primitives::tasks::Deadline {
+                    at,
+                    default: forge_primitives::tasks::DefaultIfIgnored::Escalate,
+                    ran_at: None,
+                    period_secs: None,
+                }),
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+            }),
+            ..sample_task("b-1", "proj")
+        });
+        let snapshot = ws.tasks_for_project("proj")[0].version;
+        ws.update_task("proj", &TaskId::from("b-1"), By::System, |task| {
+            task.subject = "a renamed ask".to_owned();
+        })
+        .expect("no refusal");
+
+        let expired =
+            ws.expire_ask_at_version("proj", &TaskId::from("b-1"), now, "expired", snapshot);
+        assert!(expired.is_none(), "the stale snapshot refuses the expire");
+        let rows = ws.tasks_for_project("proj");
+        assert_eq!(rows[0].status, TaskStatus::Waiting, "the still-waiting ask is not canceled");
+        assert!(rows[0].waiting_on.is_some(), "and it keeps its wait");
+        assert!(rows[0].version > snapshot, "the rename moved the version");
+    }
+
     /// **A retimed due is not overwritten by the drive's default.** Mark and
     /// rearm refuse a row whose version moved since the snapshot, so the
     /// retimed deadline and its unspent state stay as the caller left them.

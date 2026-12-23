@@ -3255,6 +3255,24 @@ mod tests {
                 && text.contains("Put the question to the user directly with `AskUserQuestion`")),
             "the holding thread is nudged directly: {seen:?}",
         );
+        drop(seen);
+        // A newer acknowledgement is a fresh forgotten-acknowledgement claim
+        // once it is forgotten too.
+        ws.with_tasks_mut(|tasks| {
+            if let Some(existing) = tasks.iter_mut().find(|task| task.id.as_str() == "t-1")
+                && let Some(wait) = existing.waiting_on.as_mut()
+            {
+                wait.acknowledged_at = Some(epoch(5_000));
+            }
+        });
+        let later = 5_000 + 4 * 3_600 + 1;
+        assert_eq!(pass(&ws, &deliver, later), 2, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(
+            seen.iter().filter(|(slot, _)| *slot == thread).count(),
+            2,
+            "the later forgotten acknowledgement nudges the thread again: {seen:?}",
+        );
     }
 
     /// **A forgotten acknowledgement is quiet while the snooze holds and
@@ -4855,13 +4873,15 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
-        ws.seed_test_task(ask(
+        let mut row = ask(
             "t-1",
             forge_primitives::tasks::AskKind::Decision,
             Some(deadline(500, DefaultIfIgnored::Escalate)),
             None,
             None,
-        ));
+        );
+        row.version = 3;
+        ws.seed_test_task(row);
         let deliver = Recording::default();
 
         assert_eq!(
@@ -5246,6 +5266,53 @@ mod tests {
             deliver.seen.lock().is_empty(),
             "a settled class is already answered: {:?}",
             deliver.seen.lock(),
+        );
+    }
+
+    /// **A settled class still runs its escalating due on the firing pass.**
+    /// The escalation text lands and, because the firing pass initiated the
+    /// direct ask, the settled skip does not suppress the thread nudge.
+    #[test]
+    fn a_settled_class_ask_runs_its_escalating_due_on_the_firing_pass() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = user_ask_wait(
+            "t-1",
+            thread.clone(),
+            Some(deadline(500, DefaultIfIgnored::Escalate)),
+            None,
+            None,
+        );
+        row.request = Some(forge_primitives::tasks::Request {
+            kind: forge_primitives::tasks::AskKind::Teaching,
+            question: "how should a flaky check retry?".to_owned(),
+            options: Vec::new(),
+            class: Some("ci-flake".to_owned()),
+            answer: None,
+        });
+        ws.seed_test_task(row);
+        ws.settle_policy(PROJECT, "ci-flake", "never retry a flake twice", &TaskId::from("t-1"))
+            .expect("the policy note lands");
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 2, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert!(
+            seen.iter().any(|(slot, text)| *slot == orchestrator()
+                && text.contains("default is escalate")),
+            "the escalation text reaches the orchestrator: {seen:?}",
+        );
+        assert!(
+            seen.iter().any(|(slot, text)| *slot == thread
+                && text.contains("is past its waiting period")
+                && text.contains("Put the question to the user directly with `AskUserQuestion`")
+                && text.contains("record the answer on the row yourself with `tasks__answer`")),
+            "the settled skip does not suppress the firing pass's thread nudge: {seen:?}",
         );
     }
 
