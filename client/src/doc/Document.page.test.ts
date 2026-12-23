@@ -3479,6 +3479,69 @@ describe("the block's own take", () => {
     expect(submit?.summary, 'the landed words ride the summary').toBe('the second line reads well');
   });
 
+  /** **A feedback take owns the deep-link box**, so the done door stands
+   *  down while a take runs: a press mid-take would file the pre-take words
+   *  and abandon the recording. */
+  it('stands the deep-link done down while a feedback take owns the box', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    const done = buttonByText('done (1)');
+    expect(done.disabled, 'done stands down while the take owns the box').toBe(true);
+    const sentBefore = page.sent.length;
+    done.click();
+    flushSync();
+    expect(page.sent.slice(sentBefore), 'the disabled done files nothing').toEqual([]);
+    expect(JSON.stringify(page.sent), 'no review was filed mid-take').not.toContain(
+      'submit_review',
+    );
+    expect(JSON.stringify(page.sent), 'the take was not abandoned by the done press').not.toContain(
+      'dictate_stop',
+    );
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const ready = buttonByText('done (1)');
+    expect(ready.disabled, 'done comes back once the take has ended').toBe(false);
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    ready.click();
+    await vi.waitFor(() => {
+      expect(JSON.stringify(page.sent), 'the done files the review').toContain('submit_review');
+    });
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */

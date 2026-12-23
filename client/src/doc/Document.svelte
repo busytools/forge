@@ -984,6 +984,9 @@
   const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
   const deckOpening = $derived(takeIn === 'feedback' && openingShown);
+  /** Whether a feedback take owns the box: its card is drawn, or the
+   *  microphone open is past its drawn delay. */
+  const feedbackTakeOpen = $derived(deckPhase !== null || deckOpening);
   const rowWire = $derived(takeCounts(dictate, slot));
   /** What the row says when the device is feeding this page's capture nothing. */
   const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
@@ -2389,6 +2392,7 @@
    * reader is still owed the way back.
    */
   async function done(): Promise<void> {
+    if (finishState.kind === 'sending' || feedbackTakeOpen) return;
     const turn = askGeneration;
     const askId = handoff;
     cancelBeat();
@@ -3283,7 +3287,7 @@
         <button
           class="hf-btn p"
           type="button"
-          disabled={finishState.kind === 'sending'}
+          disabled={finishState.kind === 'sending' || feedbackTakeOpen}
           onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
         >
         {#if dictation && held.path !== null && drafts.length > 0}
