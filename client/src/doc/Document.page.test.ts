@@ -10389,6 +10389,309 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **An edit box and its take belong to the document they were opened on.**
+   *  A path change cancels a live edit take, drops its binding and clears the
+   *  edit box, so nothing captures invisibly or lands hidden on the new
+   *  document, and returning to the old one draws no stale editor. */
+  it('cancels a live edit take and clears the edit box on a document change', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    addDraft(docScope(PATH), {
+      id: 'd-edit-move',
+      line: 2,
+      text: 'a note to edit',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live edit take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-editbox'),
+      'no edit box draws on the new document',
+    ).toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'nothing lands hidden on the new document',
+    ).toBe(false);
+
+    props.path = PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the old edit box does not reopen on return',
+    ).toBeNull();
+  });
+
+  /** **An edit box's settings panel goes with the document too.** Reset with
+   *  the edit box, it cannot own the next document's Escape ahead of the
+   *  composer the reader opened there. */
+  it('drops the edit box settings panel on a document change so Escape closes the new composer', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    addDraft(docScope(PATH), {
+      id: 'd-edit-panel-move',
+      line: 2,
+      text: 'a note to edit',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: the edit settings panel is open',
+    ).not.toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the new document composer is open',
+    ).not.toBeNull();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'the composer claims Escape').toBe(true);
+    expect(
+      document.querySelector('.doc-compose'),
+      'the stale edit panel does not keep the composer open',
+    ).toBeNull();
+  });
+
+  /** **A parked feedback take is the deck's, not a document's.** Its binding
+   *  and box outlive the route moving to another document: the capture is not
+   *  cancelled and its words reach the deck note. */
+  it('keeps a parked feedback take across a document address change', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "the deck's take card stays drawn",
+    ).not.toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck note',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
   it('closes the narrow sheet when the route moves to another document', () => {
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{

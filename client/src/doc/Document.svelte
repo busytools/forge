@@ -1430,7 +1430,7 @@
    *  rather than re-homed onto the new document. A feedback or edit take
    *  belongs to the deck or the thread cards and keeps its binding and panel. */
   function resetDocumentState(): void {
-    if (typeof takeIn === 'number') {
+    if (takeIn !== null && takeIn !== 'feedback') {
       const live = dictate.take;
       if (dictate.opening || (live !== null && !live.submitted)) {
         landing.drop();
@@ -1456,6 +1456,11 @@
     cardHoverOrdinal = null;
     cardHoverKey = null;
     hoverOrdinal = null;
+    edit.thread = null;
+    edit.index = null;
+    edit.draftId = null;
+    edit.draft = '';
+    pressedEdit = false;
     // A failed take's line belongs to the document it was spoken on; a kept
     // feedback take's line stays with the deck's box.
     if (takeIn !== 'feedback') dictateLine = null;
