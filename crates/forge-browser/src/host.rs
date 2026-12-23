@@ -2126,6 +2126,20 @@ fn start_tab_encoder(
     })
 }
 
+/// Publish the ring LIVE, answering the request and key marks the pump must
+/// start from. **The marks are read before LIVE is published.** The server
+/// writes a surface request or a key cue only after it sees LIVE, so a mark
+/// taken afterwards would count that write as already applied.
+fn publish_live(ring: &Ring, between: impl FnOnce()) -> (u64, u64) {
+    // SAFETY: the header is mapped for this process's whole life.
+    let last_request = unsafe { (*ring.header()).request_seq.load(Ordering::Acquire) };
+    // SAFETY: as above.
+    let last_key = unsafe { (*ring.header()).key_seq.load(Ordering::Acquire) };
+    between();
+    ring.set_state(STATE_LIVE);
+    (last_request, last_key)
+}
+
 /// The host process's whole life.
 pub fn run(args: &Args) -> ExitCode {
     begin();
@@ -2228,14 +2242,7 @@ pub fn run(args: &Args) -> ExitCode {
             }
         });
     }
-    // **The marks are read before LIVE is published.** The server writes a
-    // surface request or a key cue only after it sees LIVE, so a mark taken
-    // afterwards would count that write as already applied.
-    // SAFETY: the header is mapped for this process's whole life.
-    let mut last_request = unsafe { (*ring.header()).request_seq.load(Ordering::Acquire) };
-    // SAFETY: as above.
-    let mut last_key = unsafe { (*ring.header()).key_seq.load(Ordering::Acquire) };
-    ring.set_state(STATE_LIVE);
+    let (mut last_request, mut last_key) = publish_live(&ring, || {});
     ring.set_visible(true, true);
     // **stderr, which the server redirects into this profile's
     // `cef-host.log`.** The host's own log line goes to the stream the
@@ -3855,5 +3862,45 @@ mod tests {
         assert_eq!(cues.take(1), Some(1), "a cue already in the header is applied");
         assert_eq!(cues.take(1), None, "an unchanged cue is not applied twice");
         assert_eq!(cues.take(2), Some(2), "the next cue is applied");
+    }
+
+    /// **A host's baseline marks are read before LIVE is published.** The
+    /// server writes a request or a cue only after it sees LIVE, so a write
+    /// that lands while the host starts must still read as a change to the
+    /// pump; marks taken after LIVE would count that write as already
+    /// applied and drop it.
+    #[test]
+    fn live_state_is_published_after_the_baseline_marks_are_read() {
+        use super::{STATE_LIVE, publish_live};
+        use crate::osr::Ring;
+        use std::sync::atomic::Ordering;
+
+        let name = format!("/forge-cef-live-{}", std::process::id());
+        let ring = Ring::create(&name, 4, 4).expect("a test ring");
+        let (last_request, last_key) = publish_live(&ring, || {
+            assert_ne!(
+                ring.state(),
+                STATE_LIVE,
+                "LIVE is not published before the baseline marks are read"
+            );
+            ring.request(800, 600, 1.0);
+            ring.key();
+        });
+        // SAFETY: the ring is mapped and holds a header.
+        let header = unsafe { &*ring.header() };
+        let request_now = header.request_seq.load(Ordering::Acquire);
+        let key_now = header.key_seq.load(Ordering::Acquire);
+        assert!(
+            last_request < request_now,
+            "the baseline request mark stays before the write that landed during the start: \
+             {last_request} vs {request_now}",
+        );
+        assert!(
+            last_key < key_now,
+            "the baseline key mark stays before the cue that landed during the start: \
+             {last_key} vs {key_now}",
+        );
+        assert_eq!(ring.state(), STATE_LIVE, "the host is live after the call");
+        Ring::unlink(&name);
     }
 }
