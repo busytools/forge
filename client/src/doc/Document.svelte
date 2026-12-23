@@ -579,6 +579,43 @@
     composingAnchor = captureAnchor(found.target, targets);
   });
 
+  /** **The markdown/text composer's anchored line belongs to the revision it
+   *  was opened on.** A content revision re-resolves its row by the captured
+   *  line text, moves the box and any take binding onto the row that holds
+   *  it, and closes the box - cancelling an unsubmitted take - when no row
+   *  resolves. Every write is guarded so the effect converges. */
+  $effect(() => {
+    if (htmlKind !== null) return;
+    const at = composing;
+    if (at === null) return;
+    void rows;
+    void lines;
+    const row = findTakeRow(at.line, composingLineText);
+    if (row === null) {
+      const live = dictate.take;
+      if (takeIn === at.row && (dictate.opening || (live !== null && !live.submitted))) {
+        landing.drop();
+        dictate.act('cancel');
+      }
+      forgetTake();
+      composing = null;
+      composingLineText = null;
+      commentText = '';
+      dictate.panel = false;
+      return;
+    }
+    const nextText = lines[row.line - 1]?.text ?? null;
+    if (composingLineText !== nextText) composingLineText = nextText;
+    if (at.row !== row.line || at.line !== row.line) {
+      composing = { row: row.line, line: row.line, target: at.target };
+      if (takeIn === at.row) {
+        if (takeLine === at.line && takeLine !== row.line) takeLine = row.line;
+        if (takeIn !== row.line) takeIn = row.line;
+        if (takeLineText !== nextText) takeLineText = nextText;
+      }
+    }
+  });
+
   /** The one marked HTML/SVG target: an attribute, the SVG band rect and an
    *  inline !important band on HTML, which beats every author stylesheet
    *  rule including the author's own important ones. */
@@ -980,6 +1017,9 @@
    * `target` is what decides which lines the comment captures.
    */
   let composing = $state<{ row: number; line: number; target: 'block' | 'line' } | null>(null);
+  /** The source line text the markdown/text composer was opened on, captured
+   *  so a revision re-resolves the row it moved to. */
+  let composingLineText = $state<string | null>(null);
   let commentText = $state('');
   /** The box whose take is running, stamped when the take starts: it is what
    *  says the take goes with that box and lands only there. */
@@ -1368,49 +1408,54 @@
       // the box's binding clears with it.
       return;
     }
-    // The words were submitted: a box closed or moved between the release
-    // and the landing is opened again on the target that began the take,
-    // resolved against this revision's targets rather than the ordinal
-    // stamped at take start, where the reader sees them. A composer still
-    // open on the take's re-resolved target is kept as it stands; a
-    // composer open on another target is replaced by the take's box; a
-    // target the revision removed or left ambiguous drops the take's
-    // binding with forgetTake and returns without appending the words.
-    const still =
-      composing?.row === takeIn && composing.line === takeLine && composing.target === takeTarget;
-    if (!still) {
-      if (htmlKind !== null) {
-        const found =
-          takeAt === null
-            ? ({ kind: 'missing' } as const)
-            : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
-        const onTake = found.kind === 'matched' && composingHtml === found.target;
-        if (!onTake) {
-          if (found.kind !== 'matched') {
-            forgetTake();
-            return;
-          }
-          const line = found.target.ordinal;
-          composing = { row: line, line, target: 'block' };
-          composingHtml = found.target;
-          composingAnchor = captureAnchor(found.target, htmlTargets);
-          selectedOrdinal = line;
-          revealPending = true;
-          focusComposerPending = true;
-          if (!layoutWide) {
-            const opener = document.querySelector<HTMLElement>(
-              `.doc-html-add[data-ordinal="${line}"]`,
-            );
-            openPanel(line, opener, false);
-          }
+    // The words were submitted: the box is settled on the target that began
+    // the take, resolved against this revision rather than the ordinal
+    // stamped at take start, where the reader sees them. HTML/SVG resolves by
+    // the captured anchor (key, then scored quote, through the shared
+    // resolver); markdown/text by the taken line's row and captured text. A
+    // target the revision removed or left ambiguous drops the take's binding
+    // with forgetTake and returns without appending the words. A composer
+    // already on the resolved target is kept as it stands; a composer on
+    // another target is replaced by the take's box.
+    if (htmlKind !== null) {
+      const found =
+        takeAt === null
+          ? ({ kind: 'missing' } as const)
+          : resolveComposingTarget(takeAt, takeAnchor, htmlTargets);
+      if (found.kind !== 'matched') {
+        forgetTake();
+        return;
+      }
+      const onTake = composingHtml === found.target;
+      if (!onTake) {
+        const line = found.target.ordinal;
+        composing = { row: line, line, target: 'block' };
+        composingLineText = null;
+        composingHtml = found.target;
+        composingAnchor = captureAnchor(found.target, htmlTargets);
+        selectedOrdinal = line;
+        revealPending = true;
+        focusComposerPending = true;
+        if (!layoutWide) {
+          const opener = document.querySelector<HTMLElement>(
+            `.doc-html-add[data-ordinal="${line}"]`,
+          );
+          openPanel(line, opener, false);
         }
-      } else {
-        const row = findTakeRow(takeLine ?? takeIn, takeLineText);
-        if (row === null) {
-          forgetTake();
-          return;
-        }
+      }
+    } else {
+      const row = findTakeRow(takeLine ?? takeIn, takeLineText);
+      if (row === null) {
+        forgetTake();
+        return;
+      }
+      const onTake =
+        composing?.row === row.line &&
+        composing.line === row.line &&
+        composing.target === takeTarget;
+      if (!onTake) {
         composing = { row: row.line, line: row.line, target: takeTarget };
+        composingLineText = lines[row.line - 1]?.text ?? null;
       }
     }
     commentText = joined(commentText, words);
@@ -1888,6 +1933,7 @@
     const same =
       composing?.row === row.line && composing.line === line && composing.target === target;
     composing = same ? null : { row: row.line, line, target };
+    composingLineText = same ? null : (lines[line - 1]?.text ?? null);
     composingHtml = null;
     composingAnchor = null;
     composerTrigger = null;
@@ -1901,6 +1947,7 @@
   function closeComposer(): void {
     const at = composingHtml;
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
     focusComposerPending = false;
@@ -2243,6 +2290,7 @@
     selection = null;
     selectedOrdinal = target.ordinal;
     composing = { row: target.ordinal, line: target.ordinal, target: 'block' };
+    composingLineText = null;
     composingHtml = target;
     composingAnchor = captureAnchor(target, htmlTargets);
     commentText = '';
@@ -2296,6 +2344,7 @@
       report('a comment could not be sent', why);
     }
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
@@ -2453,6 +2502,7 @@
     focusComposerPending = false;
     if (composing !== null) {
       composing = null;
+      composingLineText = null;
       composingHtml = null;
       composingAnchor = null;
       commentText = '';
@@ -2521,6 +2571,7 @@
       report('a comment could not be sent', why);
     }
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
     focusComposerPending = false;

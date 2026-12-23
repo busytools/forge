@@ -1868,6 +1868,116 @@ describe('the reviewable document', () => {
     expect(aged).toEqual([]);
   });
 
+  /** **An open markdown composer follows its row across a revision.** Its
+   *  captured line text resolves the row that moved, and submitting there
+   *  anchors at the moved line with that row's context. */
+  it('moves an open markdown composer to the row its line moved to across a revision', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a note on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer followed the row to its new line',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row above does not hold the composer',
+    ).toBe(false);
+    expect(document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value).toBe(
+      'a note on line two',
+    );
+    buttonByText('comment').click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    expect(thread?.['anchor']).toMatchObject({
+      path: PATH,
+      side: 'New',
+      line: 5,
+      context: ['line two'],
+      base_ref: `doc:${PATH}`,
+    });
+  });
+
+  /** **A revision that removes the row closes the composer.** There is no
+   *  target left to resolve to, so the box goes rather than pointing at the
+   *  wrong row. */
+  it('closes an open markdown composer when a revision removes its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box is open').not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row stays marked as the composer target',
+    ).toBe(false);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'restoring the row does not resurrect the closed composer',
+    ).toBeNull();
+  });
+
   /**
    * **The comment words render as the chat does.** A comment is markdown
    * wherever it is read: the review page's turns go through the chat's own
@@ -5515,6 +5625,41 @@ describe("the block's own take", () => {
     buttonByText('comment').click();
     flushSync();
     expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['first line'] });
+  });
+
+  /** **A revision closes the composer and cancels its live take when the row
+   *  is gone**, leaving no binding for a later landing to place words into. */
+  it('closes the composer and cancels its live take when a revision removes the row', async () => {
+    const page = drawTakeDoc('# hi\nline two\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is running',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live take was cancelled with the box').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'a later landing reopens nothing').toBeNull();
   });
 
   /** **When the taken row no longer carries the words, the nearest row
