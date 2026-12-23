@@ -482,7 +482,8 @@ wait - prose is not a surface; the orchestrator puts every ask (manual steps too
 row with its waiting period (`due`, kept on park); while it runs re-surface an unparked, \
 unsnoozed ask with `tasks__raise`; once it passes (parked or not, snoozed or not): \
 escalate/reask: holding seat asks directly (`AskUserQuestion`), records `tasks__answer`; \
-expire cancels; when the drive names an ack forgotten it asks the same; `tasks__approve` a \
+expire cancels; when the drive names an ack forgotten the row's owner asks the same; \
+`tasks__approve` a \
 look; send-back: `tasks__update` detail+in_progress, `agents__send_message` owner. **Urgency**: \
 the orchestrator mints `tasks__wait` first even for a needed-now ask (a thread hands its ask \
 over; four direct cases stay direct); the holding seat asks directly (`AskUserQuestion`, \
@@ -694,7 +695,7 @@ mod tests {
             (
                 "once it passes (parked or not, snoozed or not): escalate/reask: holding seat \
                  asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; \
-                 when the drive names an ack forgotten it asks the same",
+                 when the drive names an ack forgotten the row's owner asks the same",
                 "a passed waiting period runs its default and a named forgotten ack has the \
                  holding seat ask directly",
             ),
