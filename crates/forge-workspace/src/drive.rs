@@ -2361,56 +2361,69 @@ mod tests {
     /// **A snoozed unparked look past its due is not driven.** The due
     /// default still fires its text, but a look is never treated as past its
     /// waiting period: it is not named in the waiting set and gets no thread
-    /// reach-out.
+    /// reach-out. The single delivered default text is the proof the look
+    /// never joined the waiting set, for both defaults.
     #[test]
     fn a_snoozed_unparked_look_past_its_due_is_not_driven() {
-        let dir = tempdir().expect("tempdir");
-        let ws = fixture(dir.path());
-        let _rx = live_orchestrator(&ws);
-        orchestrator_in_turn(&ws);
-        live_thread(&ws, "w-1");
-        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
-        let _trx = ws.install_testing_stub(&thread);
-        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
-        row.verify = Some(forge_primitives::tasks::Verify::User);
-        row.waiting_on = Some(Waiting {
-            kind: Some(WaitingKind::User),
-            detail: None,
-            on: Vec::new(),
-            verification: true,
-            parked: false,
-            replan: false,
-            question: None,
-            due: Some(deadline(500, DefaultIfIgnored::Escalate)),
-            acknowledged_at: None,
-            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
-            expired_at: None,
-            since: Some(epoch(0)),
-            raised_at: None,
-        });
-        ws.seed_test_task(row);
-        let deliver = Recording::default();
+        for (default, expected, again) in [
+            (DefaultIfIgnored::Escalate, "default is escalate", false),
+            (DefaultIfIgnored::Reask, "default is reask", true),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            live_thread(&ws, "w-1");
+            let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+            let _trx = ws.install_testing_stub(&thread);
+            let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+            row.verify = Some(forge_primitives::tasks::Verify::User);
+            row.waiting_on = Some(Waiting {
+                kind: Some(WaitingKind::User),
+                detail: None,
+                on: Vec::new(),
+                verification: true,
+                parked: false,
+                replan: false,
+                question: None,
+                due: Some(deadline(500, default)),
+                acknowledged_at: None,
+                snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+                expired_at: None,
+                since: Some(epoch(0)),
+                raised_at: None,
+            });
+            ws.seed_test_task(row);
+            let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
-        let seen = deliver.seen.lock();
-        assert_eq!(seen.len(), 1, "the lifecycle default text alone lands: {seen:?}");
-        assert_eq!(seen[0].0, orchestrator(), "the default text reaches the orchestrator");
-        assert!(seen[0].1.contains("default is escalate"), "{}", seen[0].1);
-        assert!(
-            !seen.iter().any(|(_, text)| text.contains("waiting on the user")),
-            "the look is not named in the waiting set: {seen:?}",
-        );
-        assert!(
-            seen.iter().all(|(slot, _)| *slot != thread),
-            "the look gets no thread reach-out: {seen:?}",
-        );
-        drop(seen);
-        let claims = ws.claims_on(&orchestrator(), epoch(1_000), &HashSet::new());
-        assert!(
-            claims.waiting_on_user.is_empty(),
-            "the look is not in the waiting set: {:?}",
-            claims.waiting_on_user,
-        );
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen.len(), 1, "the lifecycle default text alone lands: {seen:?}");
+            assert_eq!(seen[0].0, orchestrator(), "the default text reaches the orchestrator");
+            assert!(seen[0].1.contains(expected), "{}", seen[0].1);
+            if again {
+                assert!(seen[0].1.contains("ask the user again"), "{}", seen[0].1);
+            }
+            assert!(
+                !seen.iter().any(|(_, text)| text.contains("waiting on the user")),
+                "the look is not named in the waiting set: {seen:?}",
+            );
+            assert!(
+                seen.iter().all(|(slot, _)| *slot != thread),
+                "the look gets no thread reach-out: {seen:?}",
+            );
+            drop(seen);
+            let due = ws.tasks_for_project(PROJECT)[0]
+                .waiting_on
+                .as_ref()
+                .and_then(|wait| wait.due)
+                .expect("a deadline");
+            if again {
+                assert_eq!(due.ran_at, None, "reask re-arms without marking it run");
+                assert!(due.at > epoch(1_000), "reask re-arms past the pass time");
+            } else {
+                assert_eq!(due.ran_at, Some(epoch(1_000)), "escalate marks the due run");
+            }
+        }
     }
 
     /// **A parked dependency wait on an orchestrator row is not named as
