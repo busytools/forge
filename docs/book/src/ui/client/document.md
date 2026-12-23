@@ -490,12 +490,15 @@ line's content score, then by block position.** The server places each
 markdown or text doc thread against the document it is read with, and a
 `placed` landing in range crosses on the read as the thread's `resolution`
 and draws first. When the server has no in-range placement, the viewer
-re-anchors the thread against the rendered rows itself: it scores each row
-on the thread's anchored identity line only - the first captured line, the
-line the reader pressed and the line the server hashes - normalized
-(trimmed, whitespace collapsed, lowercased): `exact` is `1` when that line
-equals one of the row's source lines, and `dice` is the Dice score over the
-word tokens of that line against the row's source lines, taken raw. The
+re-anchors the thread against the rendered rows itself. A row is one rendered
+block (a paragraph, heading, list item or quote paragraph) or one line of a
+plain-text document, with its source-line span (`row.line` to `row.end`).
+Each row is scored on the thread's anchored identity line only - the first
+captured line, the line the reader pressed and the line the server hashes -
+normalized (trimmed, whitespace collapsed, lowercased): `exact` is `1` when
+that line equals one of the row's source lines, and `dice` is the Dice score
+over the word tokens of that line against the row's source lines, taken raw.
+The
 captured lines after the first are the outdated quote and display context
 and are never scored against a row. A row qualifies at `exact >= 1` or
 `dice >= 0.5`, and the thread places at the row's first line when one row is
@@ -670,8 +673,9 @@ drafts stay where they were, and the `done (n)` row stays to press again.
   placed by key then scored quote.
 - **An edited markdown or text thread**: a thread on a block the agent
   revised re-anchors onto that block by its anchored line's content score, or
-  onto the row containing its recorded line, and draws there with its reply
-  and no `outdated` tag; the viewer writes no `Outdated` status for it.
+  onto the row whose source span contains its recorded line (at the row's
+  first line), and draws with its reply and no `outdated` tag; the viewer
+  writes no `Outdated` status for it.
 - **An outdated thread**: for markdown and text, only a thread whose
   anchored-line content score ties in range, drawn at its captured line
   marked `outdated` with its captured lines kept; one whose recorded line is
