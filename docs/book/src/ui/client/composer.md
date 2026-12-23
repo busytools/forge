@@ -173,7 +173,14 @@ chat's draft and the card names them instead once a take has landed in that
 field - any words typed in the same field go with them - since the composer is
 behind it, while words typed with no landed take stay in the field and the
 card names none. Each card's answer verb - **Done** on browser and terminal,
-**Approve** on the document - answers from the dock without opening. Once
+**Approve** on the document - answers from the dock without opening;
+**Approve** on the document files any unsent comments on the document as one
+round first, showing `filing your comments...` in place of the card's
+description and actions while it files, and answers with the review the
+filing returned; when no comments wait, or no single comment scope on the
+document matches them (see [the document page](./document.md)), it answers
+with no review id unless an earlier press filed one for this hand-off, which
+the retry names. Once
 the browser takeover is up, the composer's
 `TakeoverBar` draws the shared hand-off shell for it: `HandoffBar` at the top
 (back to chat, the kind mark, the title, the page label as its subtitle, and

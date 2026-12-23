@@ -336,8 +336,10 @@ pub enum Command {
     },
     /// Answer a parked document hand-off: `NotNow` declines it, `Approve`
     /// and `Feedback` release it with the reader's decision, note and the
-    /// review the finish filed. The blocked `hand_off_document` call is
-    /// awaiting this; `key` names the owner the answer is checked against.
+    /// review the document's filing produced (the viewer's Approve or send
+    /// feedback, or the dock card's Approve with unsent comments). The
+    /// blocked `hand_off_document` call is awaiting this; `key` names the
+    /// owner the answer is checked against.
     AnswerDocumentHandOff {
         key: SessionSlot,
         id: uuid::Uuid,
@@ -792,10 +794,11 @@ pub enum Command {
         key: SessionSlot,
         options: crate::dictate::DictateAxes,
         /// The surface whose own capture began this take - `composer`,
-        /// `review`, `files`, `doc`, `share` - carried so the landed words
-        /// reach the surface that began them and no other. Absent from a
-        /// client older than the field, which is the one case every surface
-        /// reads as "the old rules decide", as it did before.
+        /// `review`, `files`, `doc`, `share`, `board`, `terminal` - carried
+        /// so the landed words reach the surface that began them and no
+        /// other. Absent from a client older than the field, which is the
+        /// one case every surface reads as "the old rules decide", as it did
+        /// before.
         ///
         /// **Read as an opaque name, never validated.** The vocabulary is the
         /// client's own, and under forge's trust model a client that misnames
@@ -2257,17 +2260,18 @@ pub enum SessionUpdate {
         models: crate::catalogue::DictateModelsSnapshot,
     },
     /// A session handed the reader a document: the ask a client draws -
-    /// **open** or **not now** - with the resolved path it opens at.
+    /// **Open document**, **Approve** or **Not now** - with the resolved
+    /// path it opens at.
     ///
     /// **The call parks on this**, like the browser hand-off: `id` names the
     /// parked call, and the reader's answer releases it - `NotNow` here, or
-    /// `Approve` / `Feedback` when the viewer's finish files the reading.
-    /// `path` is the
-    /// resolved absolute path, the viewer's stable address; `reviewable` is
-    /// what the hand-off asked for - the ask's own fact rather than the
-    /// document's, because a readable document offers its review either way;
-    /// `reason` is what the asking session needs done, in its own words,
-    /// drawn verbatim while the reader decides.
+    /// `Approve` / `Feedback` (the viewer's Approve or send feedback, or the
+    /// dock card's Approve with unsent comments, files the reading). `path`
+    /// is the resolved absolute path, the viewer's stable address;
+    /// `reviewable` is what the hand-off asked for - the ask's own fact
+    /// rather than the document's, because a readable document offers its
+    /// review either way; `reason` is what the asking session needs done, in
+    /// its own words, drawn verbatim while the reader decides.
     DocumentHandOffPending {
         key: SessionSlot,
         id: Uuid,

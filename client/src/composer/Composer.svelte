@@ -1435,6 +1435,20 @@
         box.ended = { tone: 'warn', text: message.why };
         return;
       }
+      if (message.what === 'respond_document_hand_off') {
+        // **The card is still standing**, so the reason lands on it: a refused
+        // answer brings the card back live with the sentence, and the shown
+        // ask's mark comes off with it. With the ask gone there is no card to
+        // raise, and the reason is drawn where it stood.
+        if (box.answered !== null) {
+          box.answeredTake = null;
+          box.refusal = message.why;
+          return;
+        }
+        box.answeredTake = null;
+        box.ended = { tone: 'warn', text: message.why };
+        return;
+      }
       if (message.what === 'respond_settings_write') {
         // The answer was not taken, so nothing it carried left: a prompt that
         // leaves later is not this answer's send.

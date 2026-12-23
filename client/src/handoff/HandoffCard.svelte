@@ -41,15 +41,18 @@
       What you said at the bar is in the chat's draft: {note}
     </p>{/if}
   {#if live !== null}
-    <p class="hc-live">{live}</p>
+    <p class="hc-live" role="status">{live}</p>
   {:else}
     <p class="hc-desc">{description}</p>
     <div class="hc-acts">
-      {#if open !== null}<button class="btn p" onclick={open.onpress}>{open.label}</button>{/if}
-      {#if primary !== null}<button class="btn" onclick={primary.onpress}>{primary.label}</button
-        >{/if}
+      {#if open !== null}
+        <button class="btn p" data-act="open" onclick={open.onpress}>{open.label}</button>
+      {/if}
+      {#if primary !== null}
+        <button class="btn" data-act="primary" onclick={primary.onpress}>{primary.label}</button>
+      {/if}
       {#if notNow !== null}
-        <button class="btn d" onclick={notNow.onpress}>Not now</button>
+        <button class="btn d" data-act="notnow" onclick={notNow.onpress}>Not now</button>
       {/if}
     </div>
   {/if}

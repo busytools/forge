@@ -277,6 +277,39 @@ class RequireMain(unittest.TestCase):
             r"remove it once no other git runs, then retry",
         )
 
+    def test_a_failed_fetch_names_the_agent_socket_when_set(self) -> None:
+        # `just sync-main` defaults SSH_AUTH_SOCK to ~/.ssh/agent.sock; a
+        # failed fetch must name the socket so a stale agent is diagnosable
+        # from the failure line alone. The unset case keeps the old wording.
+        run(
+            self.work,
+            "remote",
+            "set-url",
+            "origin",
+            "http://127.0.0.1:1/repo.git",
+        )
+        path = os.environ.get("PATH", "/usr/bin:/bin")
+        failed = self.guard(
+            env=self.env_clean(path, SSH_AUTH_SOCK="/tmp/forge-agent.sock"),
+            timeout=20,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(
+            "[ERROR] fetching origin/main failed - git's line above says why",
+            failed.stderr,
+        )
+        self.assertIn(
+            "the agent socket (/tmp/forge-agent.sock)", failed.stderr
+        )
+        unset = self.guard(env=self.env_clean(path), timeout=20)
+        self.assertNotEqual(unset.returncode, 0)
+        self.assertIn(
+            "[ERROR] fetching origin/main failed - git's line above says why; "
+            "check the network, a credential, or the host key, then retry",
+            unset.stderr,
+        )
+        self.assertNotIn("agent socket", unset.stderr)
+
     def test_a_tagged_commit_ahead_of_origin_is_allowed(self) -> None:
         # `just release` tags the version commit, then builds it, then pushes.
         (self.work / "release.txt").write_text("version bump\n")

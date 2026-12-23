@@ -4,8 +4,9 @@
 //! Mirrors [`crate::browser`]'s relay shape rather than inventing a second
 //! parked one: [`Workspace::hand_off_document`] registers the call and
 //! awaits its ending; a client answers **not now** to decline, and the
-//! viewer's **approve** or **feedback** - after the reader's comments were
-//! filed - releases it with the decision and the note the reader gave.
+//! viewer's **approve** or **feedback**, or the dock card's **Approve**
+//! without opening, releases it - filing any draft comments first - with the
+//! decision and the note the reader gave.
 //! **The ask parks whether or not a client is attached**: a client that
 //! attaches later reads it from the seat's `pending_asks`, and the call
 //! waits for its answer.
@@ -204,12 +205,12 @@ impl Workspace {
     /// seat's captured epoch under the registry lock.
     ///
     /// **The answer is a decision, not the open.** The reader accepts,
-    /// reads and comments; the viewer's approve or feedback releases the
-    /// call with the decision, note and filed review, `NotNow` releases it
-    /// with their decline, and the waiter's own drop with
-    /// [`DocumentHandOffEnding::Abandoned`]. A refused read raises nothing
-    /// and parks on nothing. `reason` is what the session needs done, in its
-    /// own words, carried on the ask.
+    /// reads and comments; the viewer's approve or feedback, or the dock
+    /// card's Approve without opening, releases the call with the decision,
+    /// note and filed review, `NotNow` releases it with their decline, and
+    /// the waiter's own drop with [`DocumentHandOffEnding::Abandoned`]. A
+    /// refused read raises nothing and parks on nothing. `reason` is what
+    /// the session needs done, in its own words, carried on the ask.
     pub async fn hand_off_document(
         self: &Arc<Self>,
         seat: &SessionSlot,

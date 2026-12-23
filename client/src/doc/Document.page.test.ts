@@ -116,11 +116,23 @@ import { currentRoute } from '../routes';
 import { Microphone } from '../composer/mic';
 import { anchorHash } from '../review/write';
 import { boxed } from '../session/testing/props.svelte';
-import { addDraft, clearDrafts, docScope, draftsFor } from './comments';
+import {
+  addDraft,
+  clearDrafts,
+  docScope,
+  draftsFor,
+  filedReviewFor,
+  forgetFiledReview,
+  noteFiledReview,
+} from './comments';
+import { resetFiledReviews } from './filed-reviews';
 import { TRUNCATED } from '../composer/view';
 import { fakeDoc, SLOT, type DocAnswer } from './testing';
 import Document from './Document.svelte';
 import { shadowAwareHtml, violationsOf } from '../testing/axe';
+
+/** What the mocked `Microphone.open` resolves to. */
+type OpenedMic = Awaited<ReturnType<typeof Microphone.open>>;
 
 /**
  * The viewer's states, every one drawn: the read pending, the server's
@@ -149,6 +161,10 @@ afterEach(async () => {
   document.body.innerHTML = '';
   pendingAsks = [];
   vi.restoreAllMocks();
+  // The filed-review map and its tombstones are page-wide by design and ask
+  // ids are unique in production; tests reuse these ids, so each case starts
+  // from none.
+  resetFiledReviews();
   // The draft map is module-wide by design (drafts outlive the viewer);
   // each test starts from an empty scope.
   for (const scopePath of [PATH, HTML_PATH, SVG_PATH]) {
@@ -1167,6 +1183,10 @@ describe('the reviewable document', () => {
     expect(nudge?.text, 'and promises no hand-off answer that never comes').not.toContain(
       'hand-off answer',
     );
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'an empty box sends no summary').toBeNull();
     const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
       (command) => 'answer_document_hand_off' in command,
     );
@@ -1303,9 +1323,10 @@ describe('the reviewable document', () => {
     );
   });
 
-  /** **A deep link has no deck and no feedback box.** Its only door is the
-   *  one done row, which names the drafts it would file. */
-  it('draws no deck or feedback box on a deep link and keeps done (n)', () => {
+  /** **The feedback box draws only when it has a job.** A parked call always
+   *  carries it as the answer note; a deep link has no call, so the box is
+   *  the review's description and appears only once a draft needs one. */
+  it('draws the feedback box on a deep link only when there is a review to describe', () => {
     const fake = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -1320,7 +1341,7 @@ describe('the reviewable document', () => {
     expect(document.querySelector('.hf-ask'), 'a bare deep link has no deck').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'and no feedback box',
+      'a bare deep link has no box',
     ).toBeNull();
     expect(buttonByText('done'), 'the done row is drawn').toBeDefined();
     expect(
@@ -1340,12 +1361,86 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
-    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
     expect(
       document.querySelector('textarea[placeholder^="feedback on the document"]'),
-      'and no feedback box after a draft',
+      'a draft gives the description a box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-hint'),
+      'no hint line in the deep-link bottom slot',
     ).toBeNull();
+    expect(document.querySelector('.doc-bottom .doc-hint'), 'nor the old hint class').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-bottom button')].some((button) => {
+        const label = button.textContent?.trim();
+        return label === 'send feedback' || label === 'Approve';
+      }),
+      'no send-feedback or Approve buttons on a deep link',
+    ).toBe(false);
     expect(buttonByText('done (1)'), 'the done row names the draft').toBeDefined();
+    expect(document.querySelector('.hf-ask'), 'still no deck after a draft').toBeNull();
+  });
+
+  /** **The box's words are the round's description.** A deep link has no
+   *  parked call to note, so what the reader writes in the box rides the
+   *  filed review's summary, and nothing answers a call that does not exist. */
+  it("files the deep-link round with the feedback box's words as its summary", async () => {
+    const fake = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: { slot: SLOT, path: PATH, reviewable: false, connection: fake.connection },
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const box = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder^="feedback on the document"]',
+    );
+    if (box === null) throw new Error('no feedback box');
+    box.value = 'the second paragraph is stale';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    fake.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
+    });
+
+    const submit = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as
+      { summary?: unknown; branch?: unknown; thread_ids?: unknown[] } | undefined;
+    expect(submit?.summary, "the box's words ride the summary").toBe(
+      'the second paragraph is stale',
+    );
+    expect(submit?.branch, 'filed under the document scope').toBe(`doc:${PATH}`);
+    expect(submit?.thread_ids, 'one draft threads the review').toHaveLength(1);
+    const nudge = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'prompt_under' in command,
+    )?.['prompt_under'] as { text?: unknown } | undefined;
+    expect(nudge?.text, 'the nudge names the review and the scope').toContain(
+      'Review #4 ready on the document',
+    );
+    expect(nudge?.text).toContain(`doc:${PATH}`);
+    const answered = (fake.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'answer_document_hand_off' in command,
+    );
+    expect(answered, 'a deep link answers nothing').toBeUndefined();
   });
 
   /** Nothing to release (a deep link): the one door is still the way back,
@@ -1424,6 +1519,15 @@ describe('the reviewable document', () => {
     buttonByText('comment').click();
     flushSync();
 
+    const feedbackWords = 'the second paragraph is stale';
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    if (feedback === null) throw new Error('the deep-link feedback box did not draw');
+    feedback.value = feedbackWords;
+    feedback.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
     page.submitAnswer = { reject: 'the store is not open' };
     buttonByText('done (1)').click();
     await vi.waitFor(() => {
@@ -1434,6 +1538,24 @@ describe('the reviewable document', () => {
     expect(document.querySelector('.doc-draft'), 'nothing was cleared').not.toBeNull();
     expect(buttonByText('done (1)'), 'the done row still names the draft').toBeDefined();
     expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="feedback on the document..."]',
+      )?.value,
+      'the box keeps the words that did not file',
+    ).toBe(feedbackWords);
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(JSON.stringify(page.sent), 'the retry filed the review').toContain('submit_review');
+    });
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'the box words ride the filed review as its summary').toBe(
+      feedbackWords,
+    );
   });
 
   /** **The deep-link done draws its finish line before it leaves.** The
@@ -1995,6 +2117,251 @@ describe('the hand-off answers', () => {
           ).answer.approve.review_id,
       );
     expect(answers, 'both presses name the review the first one filed').toEqual(['r9', 'r9']);
+  });
+
+  /** **A refused seat read is not the ask leaving.** The wire goes null on
+   *  the refusal; the parked ask's filed review must survive it so the fresh
+   *  read re-delivers the ask with its review still on record and the Approve
+   *  retry answers with that review rather than a null id. */
+  it('keeps the filed review across a refused seat read', async () => {
+    const id = 'h-refused-read';
+    const page = drawReviewable(undefined, id);
+    try {
+      noteFiledReview(id, { reviewId: 'r9', number: 4 });
+      expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+      expect(filedReviewFor(id), 'the refused read forgot the still-parked ask').not.toBeNull();
+
+      pushAsk(id);
+      flushSync();
+      expect(filedReviewFor(id), 'the fresh ask lost its filed review').not.toBeNull();
+
+      page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (page.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the deck answered',
+        ).toBe(true);
+      });
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the retry names the review filed before the refusal').toEqual({
+        key: SLOT,
+        id,
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+    } finally {
+      forgetFiledReview(id);
+    }
+  });
+
+  /** **A route hand-off change during a refused seat read does not forget the
+   *  still-parked ask's review.** The refusal publishes a null wire, so the
+   *  pending list is unreadable; the ask is unknown rather than gone, and the
+   *  fresh record re-delivers it with the review still on record so the deck's
+   *  Approve retry names it. */
+  it('keeps the filed review when the route handoff changes during a refused seat read', async () => {
+    const id = 'h-refuse-route';
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: id,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk(id);
+    noteFiledReview(id, { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor(id), 'precondition: the review is on record').not.toBeNull();
+    try {
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+      props.handoff = null;
+      flushSync();
+      expect(
+        filedReviewFor(id),
+        'a route change during a refused read forgot the still-parked ask',
+      ).not.toBeNull();
+
+      props.handoff = id;
+      pushAsk(id);
+      flushSync();
+      page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (page.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the deck answered',
+        ).toBe(true);
+      });
+      const answered = (page.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the retry names the review filed before the refusal').toEqual({
+        key: SLOT,
+        id,
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+    } finally {
+      forgetFiledReview(id);
+    }
+  });
+
+  /** **A remounted viewer names the review its first mount filed.** The map
+   *  is the only memory of a filing whose answer was refused, so a fresh
+   *  mount with no drafts answers with that review rather than a null id. */
+  it('remembers the filed review across a viewer remount for the same parked ask', async () => {
+    const first = drawReviewable(undefined, 'h-viewer-remount');
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    first.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    first.answerReject = 'the call is gone';
+    try {
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(document.querySelector('.hf-ask .hf-line')?.textContent).toContain(
+          'the call is gone',
+        );
+      });
+      expect(draftsFor(docScope(PATH)), 'the filing cleared the drafts').toEqual([]);
+      expect(filedReviewFor('h-viewer-remount')?.reviewId, 'the filing recorded its review').toBe(
+        'r9',
+      );
+
+      if (app !== null) await unmount(app);
+      app = null;
+      document.body.innerHTML = '';
+
+      const second = drawReviewable(undefined, 'h-viewer-remount');
+      buttonByText('Approve').click();
+      await vi.waitFor(() => {
+        expect(
+          (second.sent as Record<string, Record<string, unknown>>[]).some(
+            (command) => 'answer_document_hand_off' in command,
+          ),
+          'the remounted deck answers',
+        ).toBe(true);
+      });
+      const answered = (second.sent as Record<string, Record<string, unknown>>[]).find(
+        (command) => 'answer_document_hand_off' in command,
+      )?.['answer_document_hand_off'];
+      expect(answered, 'the remounted answer names the map review').toEqual({
+        key: SLOT,
+        id: 'h-viewer-remount',
+        answer: { approve: { review_id: 'r9', note: null } },
+      });
+      expect(
+        (second.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'submit_review' in command,
+        ),
+        'the remounted deck files nothing again',
+      ).toBe(false);
+    } finally {
+      forgetFiledReview('h-viewer-remount');
+    }
+  });
+
+  /** **A filing that lands after the ask moved still records its review.** The
+   *  press aimed at the hand-off the route named before its ask parked; the
+   *  deck reset bumped the ask's generation, yet the review it filed is
+   *  remembered under that id for the deck's answer. */
+  it('records the filed review when the filing lands after the ask moves', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-moved-review',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+
+    try {
+      buttonByText('done (1)').click();
+      flushSync();
+
+      // The ask the route was opened for parks while the filing is in flight:
+      // the deck reset bumps the ask's generation.
+      pendingAsks = [documentAsk('h-moved-review')];
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+      flushSync();
+
+      release();
+      await heldDone;
+      await vi.waitFor(() => {
+        expect(
+          filedReviewFor('h-moved-review')?.reviewId,
+          'the filing recorded its review under the captured ask',
+        ).toBe('r9');
+      });
+    } finally {
+      forgetFiledReview('h-moved-review');
+    }
   });
 
   /** **A new parked ask starts with no answer state.** A refused answer
@@ -3252,8 +3619,9 @@ describe('the hand-off answers', () => {
  * strikes, over this page's one box.
  */
 describe("the block's own take", () => {
-  /** The viewer with the dictation offer on, which every mic is gated by. */
-  function drawWithDictation(): ReturnType<typeof fakeDoc> {
+  /** The viewer with the dictation offer on, which every mic is gated by. A
+   *  null hand-off is a deep link: no parked call, only the route's own read. */
+  function drawWithDictation(handoff: string | null = 'h-1'): ReturnType<typeof fakeDoc> {
     const page = fakeDoc({
       kind: 'landed',
       document_kind: 'markdown',
@@ -3263,17 +3631,26 @@ describe("the block's own take", () => {
     });
     app = mount(Document, {
       target: document.body,
-      props: {
-        slot: SLOT,
-        path: PATH,
-        reviewable: true,
-        handoff: 'h-1',
-        connection: page.connection,
-        dictation: true,
-      },
+      props:
+        handoff === null
+          ? {
+              slot: SLOT,
+              path: PATH,
+              reviewable: false,
+              connection: page.connection,
+              dictation: true,
+            }
+          : {
+              slot: SLOT,
+              path: PATH,
+              reviewable: true,
+              handoff,
+              connection: page.connection,
+              dictation: true,
+            },
     });
     flushSync();
-    pushAsk('h-1');
+    if (handoff !== null) pushAsk(handoff);
     return page;
   }
 
@@ -3380,6 +3757,921 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A deep link's feedback box takes dictation too.** The box draws its
+   *  mic once drafts wait on the document, and the landed words ride the
+   *  review's summary with no parked call to answer. */
+  it('lands the words in the deep-link feedback box and carries them as the summary', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback?.value, 'the words land in the deep-link feedback box').toBe(
+      'the second line reads well',
+    );
+
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain('review left (R4)');
+    });
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown } | undefined;
+    expect(submit?.summary, 'the landed words ride the summary').toBe('the second line reads well');
+  });
+
+  /** **A feedback take owns the deep-link box**, so the done door stands
+   *  down while a take runs: a press mid-take would file the pre-take words
+   *  and abandon the recording. */
+  it('stands the deep-link done down while a feedback take owns the box', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'hello';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    const done = buttonByText('done (1)');
+    expect(done.disabled, 'done stands down while the take owns the box').toBe(true);
+    const sentBefore = page.sent.length;
+    done.click();
+    flushSync();
+    expect(page.sent.slice(sentBefore), 'the disabled done files nothing').toEqual([]);
+    expect(JSON.stringify(page.sent), 'no review was filed mid-take').not.toContain(
+      'submit_review',
+    );
+    expect(JSON.stringify(page.sent), 'the take was not abandoned by the done press').not.toContain(
+      'dictate_stop',
+    );
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const ready = buttonByText('done (1)');
+    expect(ready.disabled, 'done comes back once the take has ended').toBe(false);
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    ready.click();
+    await vi.waitFor(() => {
+      expect(JSON.stringify(page.sent), 'the done files the review').toContain('submit_review');
+    });
+  });
+
+  /** **The opening window is a take too.** The card is not drawn yet and the
+   *  open has not outlasted the drawn delay, but the microphone is opening:
+   *  a press on done there would file the pre-take words and leave the open
+   *  capture behind. */
+  it('holds the deep-link done down while the feedback mic is opening', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+      mic.click();
+      flushSync();
+      const done = buttonByText('done (1)');
+      expect(done.disabled, 'done stands down while the microphone opens').toBe(true);
+      done.click();
+      flushSync();
+
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(buttonByText('done (1)').disabled, 'and stays down past the drawn delay').toBe(true);
+      buttonByText('done (1)').click();
+      flushSync();
+
+      expect(JSON.stringify(page.sent), 'no review was filed mid-open').not.toContain(
+        'submit_review',
+      );
+      expect(JSON.stringify(page.sent), 'the opening take was not abandoned').not.toContain(
+        'dictate_stop',
+      );
+    } finally {
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+    }
+  });
+
+  /** Write one draft through the page's own comment box. */
+  function draftOneComment(): void {
+    blockTarget('line two').click();
+    flushSync();
+    const composer = document.querySelector('textarea');
+    if (!(composer instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    composer.value = 'a note to file';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+  }
+
+  /** Delete the only draft through the draft card's own confirm flow. */
+  function deleteTheDraft(): void {
+    const del = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (del === undefined) throw new Error('the draft drew no delete act');
+    del.click();
+    flushSync();
+    const go = [...document.querySelectorAll<HTMLButtonElement>('.rv-delask .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (go === undefined) throw new Error('the delete did not ask');
+    go.click();
+    flushSync();
+  }
+
+  it('cancels a feedback take and drops the panel when the last draft is deleted', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    deleteTheDraft();
+
+    expect(page.sent, 'the unsubmitted take was cancelled when its box left').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-bottom .mic'), 'the box is gone').toBeNull();
+    expect(document.querySelector('.doc-bottom .pop'), 'no feedback panel remains').toBeNull();
+    expect(document.querySelector('.doc-bottom .tc'), "the take's card is gone").toBeNull();
+  });
+
+  it('drops the deck panel and feedback state when the parked ask leaves', async () => {
+    const page = drawWithDictation('h-deck-leave');
+    push(dictateSeat(DICTATE_IDLE));
+    noteFiledReview('h-deck-leave', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-deck-leave'), 'precondition: the review is on record').not.toBeNull();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+    page.sent.length = 0;
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask'), 'the deck left').toBeNull();
+    expect(page.sent, 'the unsubmitted take was cancelled with the ask').toEqual([
+      { dictate_stop: { key: SLOT, submit: false } },
+    ]);
+    expect(document.querySelector('.doc-bottom .pop'), 'no panel in the deep-link slot').toBeNull();
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card survives').toBeNull();
+    expect(filedReviewFor('h-deck-leave'), 'the old ask filed-review entry is gone').toBeNull();
+
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'a push-to-talk hold starts no take after the ask left',
+    ).toBe(false);
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card appears').toBeNull();
+
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+  });
+
+  /** **A hand-off route that leaves forgets the review filed for it**, even
+   *  when no ask was parked, so the module record does not outlive the route. */
+  it('forgets the filed review when the route hand-off leaves with no parked ask', () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-route-leave',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    noteFiledReview('h-route-leave', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-route-leave'), 'precondition: the review is on record').not.toBeNull();
+
+    props.handoff = null;
+    flushSync();
+
+    expect(
+      filedReviewFor('h-route-leave'),
+      'the filed review for the left hand-off is forgotten',
+    ).toBeNull();
+  });
+
+  /** **A route hand-off change does not forget a still-parked ask.** A
+   *  popstate to another doc URL reuses the component; the previous id's
+   *  review must stay while its ask is still in the seat's pending asks, so
+   *  the dock retry or a reopened viewer still names it. */
+  it('keeps the filed review when the route hand-off changes while its ask is still parked', () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-route-stays',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pendingAsks = [documentAsk('h-route-stays')];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+    noteFiledReview('h-route-stays', { reviewId: 'r9', number: 4 });
+    expect(filedReviewFor('h-route-stays'), 'precondition: the review is on record').not.toBeNull();
+    try {
+      props.handoff = null;
+      flushSync();
+
+      expect(
+        filedReviewFor('h-route-stays'),
+        'the still-parked ask lost its filed review on a route change',
+      ).not.toBeNull();
+    } finally {
+      forgetFiledReview('h-route-stays');
+    }
+  });
+
+  /** **A seat read after a route hand-off change does not cancel an answer in
+   *  flight.** The route effect reads the previous ask's pending state
+   *  untracked, so a fresh record does not re-run it, bump the ask generation
+   *  and drop the press; the Approve still dispatches and draws its finish
+   *  line. */
+  it('answers an in-flight press when a seat read lands after a route handoff change', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-probe',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pendingAsks = [documentAsk('h-probe'), documentAsk('h-other')];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector('textarea');
+    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    // Hand the route to the other parked ask: the route effect reads the
+    // previous ask's pending state here and must hold no dependency on the
+    // seat record that a later read would re-run it on.
+    props.handoff = 'h-other';
+    flushSync();
+
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let heldDone: Promise<unknown> = Promise.resolve();
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+        heldDone = held.then(() => send(command, seat));
+        return heldDone;
+      }
+      return send(command, seat);
+    };
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+
+    buttonByText('Approve').click();
+    flushSync();
+
+    // A seat read lands while the review is still filing.
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: pendingAsks }, refused: null });
+    flushSync();
+
+    release();
+    await heldDone;
+    await vi.waitFor(() => {
+      expect(
+        (page.sent as Record<string, Record<string, unknown>>[]).some(
+          (command) => 'answer_document_hand_off' in command,
+        ),
+        'the deck answered',
+      ).toBe(true);
+      expect(document.querySelector('.doc-left')?.textContent, 'the finish line draws').toContain(
+        'approved - review left (R4) - the agent has it.',
+      );
+    });
+  });
+
+  /** **A panel belongs to the box that opened it.** A feedback mic pressed
+   *  once and its panel closed must leave no flag behind that closes an edit
+   *  box's settings panel when the parked ask later resets. */
+  it('keeps an edit box panel open when the ask resets after a closed feedback panel', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const feedbackMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (feedbackMic === null) throw new Error('the deck drew no mic');
+    feedbackMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: feedback panel open',
+    ).not.toBeNull();
+    const close = document.querySelector<HTMLButtonElement>(
+      '.hf-ask .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the feedback panel drew no close button');
+    close.click();
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'the feedback panel closed').toBeNull();
+
+    draftOneComment();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "the edit box's panel stays open when the parked ask leaves",
+    ).not.toBeNull();
+  });
+
+  /** **Submitting a comment closes the box's settings panel for good.** A
+   *  panel flag left standing after the box went would swallow the next
+   *  Escape on its own stale branch. */
+  it('closes the composer panel state when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    const mic = composeMic();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-compose .pop'), 'precondition: panel open').not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    // Focus the button so the keyboard-in-composer check runs on the box's
+    // own control rather than the field it opened on.
+    const comment = buttonByText('comment');
+    comment.focus();
+    comment.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+  });
+
+  /** **A block submit closes the composer's own panel, not an edit box's.**
+   *  Only the composer that owns the panel may close it; the edit box's
+   *  settings panel stays open with its box. */
+  it('keeps the edit box panel open when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    blockTarget('line two').click();
+    flushSync();
+
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a second note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "submitting the block comment closed the edit box's panel",
+    ).not.toBeNull();
+  });
+
+  /** **A block submit keeps the deck's open feedback panel.** The deck's
+   *  settings panel is anchored to the deck, so a block comment submit closes
+   *  only the composer's own panel; the feedback press keeps the deck's. */
+  it('keeps the deck feedback panel open when a block comment is submitted', () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer');
+    box.value = 'a note to file';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    buttonByText('comment').click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'the composer closed').toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "submitting the block comment closed the deck's panel",
+    ).not.toBeNull();
+  });
+
+  it('keeps focus off the page body when the panel loses its deep-link box', () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    deleteTheDraft();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+  });
+
+  it('starts a feedback take on a deep link when the push-to-talk key is held', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const start = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => command['dictate_stream'] !== undefined,
+    );
+    expect(start?.['dictate_stream'], 'the take names this page').toMatchObject({
+      surface: 'doc',
+    });
+
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback?.value, 'the words land in the deep-link box').toBe(
+      'the second line reads well',
+    );
+  });
+
+  /** **A landed take leaves no binding behind once its box is gone.** Hold
+   *  push-to-talk after the last draft is deleted and nothing hidden starts. */
+  it('starts no hidden take from the push-to-talk key after a feedback take landed and its box left', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          (page.sent as Record<string, unknown>[]).some((command) => {
+            const stop = command['dictate_stop'] as { submit?: boolean } | undefined;
+            return stop?.submit === true;
+          }),
+          'the take was submitted',
+        ).toBe(true);
+      },
+      { timeout: 2000 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), 'the card goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    deleteTheDraft();
+    expect(
+      document.querySelector('.doc-bottom .mic'),
+      'the box left with the last draft',
+    ).toBeNull();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'no hidden take was started from the push-to-talk key',
+    ).toBe(false);
+    expect(document.querySelector('.doc-bottom .tc'), 'no take card appears').toBeNull();
+    expect(document.querySelector('.doc-bottom .pop'), 'no panel appears').toBeNull();
+  });
+
+  it('opens and closes the deep-link dictation panel on a held mic', () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      mic.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+      vi.advanceTimersByTime(451);
+      flushSync();
+      mic.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, button: 0 }));
+      flushSync();
+      expect(
+        document.querySelector('.doc-bottom .pop'),
+        'the panel opens on a hold',
+      ).not.toBeNull();
+
+      const close = document.querySelector<HTMLButtonElement>(
+        '.doc-bottom .pop button[aria-label="close dictation settings"]',
+      );
+      if (close === null) throw new Error('the panel drew no close button');
+      close.click();
+      flushSync();
+
+      expect(document.querySelector('.doc-bottom .pop'), 'the panel closes').toBeNull();
+      const feedback = document.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="feedback on the document..."]',
+      );
+      expect(document.activeElement, 'focus returns to the feedback box').toBe(feedback);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A live take owns the first Escape, the panel the second.** The panel
+   *  may be open while a take records: one Escape cancels the take and leaves
+   *  the panel drawn, the next closes the panel and returns the caret to the
+   *  feedback box the take was spoken into. */
+  it('cancels a live take before closing the dictation panel on Escape', async () => {
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const feedbackMic = (): HTMLButtonElement => {
+      const found = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (found === null) throw new Error('the deep-link feedback box drew no mic');
+      return found;
+    };
+    feedbackMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    const mic = feedbackMic();
+    mic.focus();
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-bottom .pop'), 'precondition: panel open').not.toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>(
+      '.doc-bottom .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the panel drew no close button');
+    close.focus();
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    close.dispatchEvent(first);
+    flushSync();
+
+    expect(page.sent, 'the first Escape cancels the unsubmitted take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-bottom .tc'), "the take's card is gone").toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the take owns the first Escape, so the panel stays open',
+    ).not.toBeNull();
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    close.dispatchEvent(second);
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the second Escape closes the panel',
+    ).toBeNull();
+    const feedback = document.querySelector<HTMLTextAreaElement>(
+      'textarea[placeholder="feedback on the document..."]',
+    );
+    expect(feedback, 'the feedback box remounts once the take is cancelled').not.toBeNull();
+    expect(document.activeElement, 'focus returns to the feedback box').toBe(feedback);
+  });
+
   /** **The deck's feedback take says its own line.** A refused answer must
    *  not hold the deck's line through the next take: the opening line and
    *  the failed open's line both belong to the take the reader just began. */
@@ -3479,6 +4771,64 @@ describe("the block's own take", () => {
     ).toBe(false);
   });
 
+  /** **The deck's answers wait for its microphone open too.** Before the
+   *  drawn delay the opening line is not shown and the take's card is not
+   *  drawn, but the microphone is opening: a press there would answer with
+   *  the pre-take words and leave the capture behind. */
+  it('withdraws the deck answers while its microphone opens', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+      if (mic === null) throw new Error('the deck drew no mic');
+      mic.click();
+      flushSync();
+
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'the deck answers stand down the moment the microphone opens',
+      ).toBeNull();
+      expect(
+        [...document.querySelectorAll('button')].some(
+          (button) => button.textContent?.trim() === 'Approve',
+        ),
+        'and Approve is not drawn while the microphone opens',
+      ).toBe(false);
+      expect(JSON.stringify(page.sent), 'no answer was dispatched mid-open').not.toContain(
+        'answer_document_hand_off',
+      );
+
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-acts-row'),
+        'the answers stay down past the drawn delay',
+      ).toBeNull();
+      expect(JSON.stringify(page.sent), 'and no answer was dispatched after it').not.toContain(
+        'answer_document_hand_off',
+      );
+    } finally {
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      vi.useRealTimers();
+    }
+  });
+
   /** **The deck's opening line is its own take's.** A block composer opening
    *  its microphone past the delay must not make the parked deck say the
    *  microphone is opening or drop its answers. */
@@ -3527,6 +4877,50 @@ describe("the block's own take", () => {
       ).toContain('the mic is gone');
     });
     expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not repeat it').toBeNull();
+  });
+
+  /** **A truncated feedback landing keeps its warning.** The landing ends the
+   *  box's binding and fills its note, but the deck's line still says what the
+   *  take lost until another box takes the floor or the ask resets. */
+  it('keeps the truncated feedback warning after the take lands', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the second line reads well',
+          truncated: true,
+          generation: 1,
+        },
+      }),
+    );
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      'the landed words fill the deck note',
+    ).toBe('the second line reads well');
+    const warn = document.querySelector('.hf-ask .hf-line.warn');
+    expect(warn?.textContent, 'the truncated take still warns in the deck').toContain(TRUNCATED);
   });
 
   /**
@@ -3849,6 +5243,7 @@ describe("the block's own take", () => {
     flushSync();
     pushAsk('h-1');
     push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
 
     const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
     if (mic === null) throw new Error('the deck drew no mic');
@@ -3865,11 +5260,47 @@ describe("the block's own take", () => {
 
     props.handoff = 'h-2';
     pushAsk('h-2', 'a second look at the plan');
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: pendingAsks }, refused: null });
     flushSync();
 
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "the old ask's lingering take draws no card under the new ask's deck",
+    ).toBeNull();
     expect(page.sent, 'a take outlived the ask it was spoken into').toEqual([
       { dictate_stop: { key: SLOT, submit: false } },
     ]);
+  });
+
+  /** **The ask leaving clears the deck's take binding even with a deep-link
+   *  box drawn.** A draft keeps the bottom feedback box on the page, and the
+   *  record's lingering take must not draw a card there after the ask left. */
+  it('draws no take card for the deck take once the ask leaves with drafts on the page', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      'the old take draws no card in the deep-link box',
+    ).toBeNull();
   });
 
   /** **A feedback take goes with the deck.** The ask leaving unmounts the
@@ -3897,6 +5328,150 @@ describe("the block's own take", () => {
     expect(page.sent, 'a take outlived the deck it was spoken into').toEqual([
       { dictate_stop: { key: SLOT, submit: false } },
     ]);
+  });
+
+  /** **The ask leaving is the deck's reset, not a block take's.** The block
+   *  composer keeps its take and its landing when the parked hand-off leaves;
+   *  clearing the page's take binding would consume the words and drop them. */
+  it('keeps a block-comment take when the parked ask leaves, so its words land', async () => {
+    drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), 'the bar goes').toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+      'the words still land in the block box that began the take',
+    ).toBe('the second line reads well');
+  });
+
+  /** **A submitted feedback take is left to land when the ask leaves.** Its
+   *  words are already on their way back to the box; the deck reset keeps the
+   *  binding so they reach it. */
+  it('lets a submitted feedback take land in its box when the ask leaves', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    // Finish the take so it is submitted and still draining when the ask goes.
+    mic.click();
+    flushSync();
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_TAKE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with the ask').toBeNull();
+    expect(page.sent, 'a submitted take is not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            'textarea[placeholder="feedback on the document..."]',
+          )?.value,
+          'the submitted words land in the box once the deck is gone',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A submitted feedback take belongs to the ask it was spoken into.**
+   *  When the route and deck move to the next ask while A's take is still
+   *  transcribing, neither its card nor its landed words reach B's box. */
+  it('drops a submitted feedback take when the route moves to another ask', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    // Finish the take so it is submitted and still transcribing when B parks.
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "ask A's transcribing card is not drawn under B's deck",
+    ).toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      "ask A's landed words do not fill B's feedback box",
+    ).toBe('');
   });
 });
 
@@ -4780,6 +6355,137 @@ describe('the HTML and SVG document viewer', () => {
     expect(
       document.querySelector('.doc-html-add[aria-label="comment on Pricing · p"]'),
       'the margin marker remains for the target',
+    ).not.toBeNull();
+  });
+
+  it('keeps the narrow sheet open for the list after an HTML comment submit, and the next Escape closes it', () => {
+    mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target, 'the anchored paragraph rendered').toBeDefined();
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the HTML composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose .pop'),
+      'precondition: panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'per workspace?';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
+    if (comment === null) throw new Error('the HTML composer drew no comment button');
+    comment.focus();
+    comment.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the sheet stays open for the list',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel')?.textContent,
+      'the list carries the submitted comment',
+    ).toContain('per workspace?');
+    expect(document.activeElement, 'focus lands on the sheet').not.toBe(document.body);
+
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(press);
+    flushSync();
+    expect(press.defaultPrevented, 'the sheet takes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
+    expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'no stale panel state takes a further Escape').toBe(false);
+  });
+
+  /** **An HTML comment submit closes the composer's own panel, not an edit
+   *  box's.** Only the composer that owns the panel may close it; an edit
+   *  box's settings panel stays open with its box. */
+  it('keeps the edit box panel open when the HTML composer submits a comment', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-html-keep-panel',
+      line: 2,
+      text: 'an existing note',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const target = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(target, 'the anchored paragraph rendered').toBeDefined();
+    target?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const editMic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (editMic === null) throw new Error('the edit box drew no mic');
+    editMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      'precondition: edit panel open',
+    ).not.toBeNull();
+
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    if (box === null) throw new Error('no HTML composer');
+    box.value = 'per workspace?';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
+    if (comment === null) throw new Error('the HTML composer drew no comment button');
+    comment.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-html-compose'), 'the HTML composer closed').toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .pop'),
+      "submitting the HTML comment closed the edit box's panel",
     ).not.toBeNull();
   });
 
@@ -6674,6 +8380,43 @@ describe('the HTML and SVG document viewer', () => {
     document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
     flushSync();
     expect(document.activeElement, 'focus falls back to the comments control').toBe(control);
+  });
+
+  it('returns focus to the sheet when only unplaceable comments remain', () => {
+    const placedAnchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const gone = anchorFor('gone-key', 'Not in document.', 'Document · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-1', placedAnchor, { line: 2 }), htmlThread('t-gone', gone)],
+    });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    expect(control.tagName, 'the placed card draws a button control').toBe('BUTTON');
+    control.click();
+    flushSync();
+    expect(
+      document.querySelectorAll('.doc-html-panel .doc-html-card'),
+      'panel lists the placed card',
+    ).toHaveLength(1);
+    // Re-read: the placed thread's anchor vanished, the unplaced one remains.
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa('<article><p data-anchor="other">Other words.</p></article>'),
+      reviewable: true,
+      content_hash: '99',
+      threads: [htmlThread('t-gone', gone)],
+      reviews: [],
+    });
+    flushSync();
+    const ctl = document.querySelector<HTMLElement>('.doc-shell .hf-bar .hf-btn.sm');
+    expect(ctl?.tagName, 'only the unplaceable comment remains: control is a span').toBe('SPAN');
+    expect(ctl?.textContent?.trim()).toBe('1 comment');
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'panel closed').toBeNull();
+    expect(document.activeElement).toBe(document.querySelector('.doc-page'));
   });
 
   it('drops the narrow panel history entry when the viewer unmounts while it is open', async () => {

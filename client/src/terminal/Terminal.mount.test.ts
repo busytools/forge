@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { flushSync, mount, unmount } from 'svelte';
+import { flushSync, mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -236,6 +236,35 @@ function takeStarted(shared: Wire, generation = 1): void {
   shared.say({
     kind: 'update',
     update: { dictate_started: { key: SLOT, floor_db: -50, generation } },
+  });
+}
+
+/** A coarse pointer, which is what draws the touch key bar. */
+function coarsePointer(): void {
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('coarse'),
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+}
+
+/** The byte values an input call's second argument carries, or null when it is not a view. */
+function sentInputBytes(call: unknown[]): number[] | null {
+  const bytes: unknown = call[1];
+  if (!ArrayBuffer.isView(bytes)) return null;
+  return [...new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)];
+}
+
+/** Whether the terminal link received the bare Escape byte. */
+function sentEscape(): boolean {
+  return link.input.mock.calls.some((call: unknown[]) => {
+    const bytes = sentInputBytes(call);
+    return bytes !== null && bytes.length === 1 && bytes[0] === 0x1b;
   });
 }
 
@@ -762,6 +791,203 @@ describe('the raised terminal bar and deck', () => {
 
     expect(document.querySelector('.tn .hf-ask .hf-line'), 'the line cleared').toBeNull();
     expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+  });
+
+  /**
+   * **Escape closes the deck's dictation panel before the terminal sees it.**
+   * One press closes the panel, returns focus to the note field and never
+   * sends the escape byte to the PTY.
+   */
+  it('closes the deck dictation panel on Escape and returns focus to the note field', () => {
+    openParked(true);
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
+    link.input.mockClear();
+    vi.useFakeTimers();
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    vi.advanceTimersByTime(450);
+    flushSync();
+    expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+
+    const screen = document.querySelector<HTMLTextAreaElement>('.tn-screen textarea');
+    expect(screen, 'xterm drew its helper textarea').not.toBeNull();
+    screen?.focus();
+    expect(document.activeElement, 'precondition: the xterm textarea holds focus').toBe(screen);
+    // **xterm reads the legacy keyCode**, and jsdom does not derive it from
+    // `key`, so the press carries the 27 a real Escape does.
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      keyCode: 27,
+      bubbles: true,
+      cancelable: true,
+    });
+    screen?.dispatchEvent(escape);
+    flushSync();
+
+    expect(escape.defaultPrevented, 'the panel listener claims the Escape press').toBe(true);
+    expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+    const field = document.querySelector('.tn .hf-ask textarea');
+    expect(field, 'the deck drew its note field').not.toBeNull();
+    expect(document.activeElement, 'focus returns to the note field').toBe(field);
+    expect(sentEscape(), 'the Escape byte did not reach the PTY').toBe(false);
+  });
+
+  /**
+   * **The touch Esc key closes the panel too**, and stays enabled for a
+   * viewer while the panel is open even though the viewer cannot type.
+   */
+  it('closes the deck dictation panel from the touch key bar Esc while open', () => {
+    coarsePointer();
+    openParked(true);
+    link.input.mockClear();
+    vi.useFakeTimers();
+    const bar = document.querySelector<HTMLElement>('.tn .tn-keys[role="toolbar"]');
+    expect(bar, 'the touch key bar drew its toolbar').not.toBeNull();
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'precondition: the key bar reads disabled to a viewer',
+    ).toBe('true');
+    const mic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(mic, 'the deck drew its mic').not.toBeNull();
+    mic?.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+    vi.advanceTimersByTime(450);
+    flushSync();
+    expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'the key bar is not disabled while Esc can close the panel',
+    ).toBe('false');
+
+    const esc = buttonNamed('Esc');
+    expect(esc, 'the touch key bar drew its Esc key').not.toBeNull();
+    expect(esc?.disabled, 'the key is enabled while the panel is open').toBe(false);
+    const ctrl = buttonNamed('Ctrl');
+    expect(ctrl, 'the touch key bar drew its Ctrl key').not.toBeNull();
+    expect(ctrl?.disabled, 'precondition: a viewer cannot type through the other keys').toBe(true);
+    esc?.click();
+    flushSync();
+
+    expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+    expect(sentEscape(), 'the Esc press did not reach the PTY').toBe(false);
+    expect(
+      bar?.getAttribute('aria-disabled'),
+      'the key bar reads disabled again once the panel closed',
+    ).toBe('true');
+  });
+
+  /**
+   * **Closing the panel during a take does not drop the keyboard to the
+   * page.** The take card has replaced the note field, so there is no field
+   * to return to; the take's cancel door or the deck root keeps focus.
+   */
+  it('keeps focus in the deck when Escape closes the dictation panel during a take', async () => {
+    const mic = testMic();
+    setPlatform(fakePlatform({ openMic: () => Promise.resolve(mic.source) }));
+    openParked(true);
+    const deckMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(deckMic, 'the deck drew its mic').not.toBeNull();
+    deckMic?.click();
+    await opened();
+    expect(
+      document.querySelector('.tn .hf-ask .tc'),
+      'precondition: the take card replaced the field',
+    ).not.toBeNull();
+
+    const takeMic = document.querySelector<HTMLElement>('.tn .mic');
+    expect(takeMic, 'the mic is the stop while the take runs').not.toBeNull();
+    takeMic?.focus();
+    takeMic?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.tn .pop'), 'precondition: the panel is open').not.toBeNull();
+
+    const close = document.querySelector<HTMLButtonElement>(
+      '.tn .pop [aria-label="close dictation settings"]',
+    );
+    expect(close, 'the panel drew its close control').not.toBeNull();
+    close?.focus();
+    expect(document.activeElement, 'precondition: a panel control holds focus').toBe(close);
+    close?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await tick();
+
+    expect(document.querySelector('.tn .pop'), 'the panel closed').toBeNull();
+    const active = document.activeElement;
+    expect(active, 'focus does not fall to the body').not.toBe(document.body);
+    const deck = document.querySelector<HTMLElement>('.tn .hf-ask');
+    const cancel = document.querySelector<HTMLButtonElement>(
+      '.tn .hf-ask [aria-label="abandon the take"]',
+    );
+    expect(cancel, 'the take card drew its cancel door').not.toBeNull();
+    expect(
+      active === cancel || active === deck,
+      'the take card keeps the keyboard in the deck',
+    ).toBe(true);
+  });
+
+  /**
+   * **A closed panel leaves Esc to the shell.** The same touch key sends the
+   * escape byte to the PTY when there is no panel to close.
+   */
+  it('sends Escape to the PTY when the dictation panel is closed', () => {
+    coarsePointer();
+    openParked(true);
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
+    link.input.mockClear();
+
+    const esc = buttonNamed('Esc');
+    expect(esc, 'the touch key bar drew its Esc key').not.toBeNull();
+    expect(esc?.disabled, 'the key is enabled while this client may type').toBe(false);
+    esc?.click();
+    flushSync();
+
+    expect(link.input.mock.calls.length, 'one press sends one write').toBe(1);
+    const call: unknown[] = link.input.mock.calls[0] ?? [];
+    expect(call[0], 'the Esc byte targets the terminal').toBe(1);
+    expect(sentInputBytes(call), 'the Esc key sends the Escape byte').toEqual([0x1b]);
+  });
+
+  /**
+   * **A closed panel leaves a hardware Escape to the shell too.** The key
+   * arrives at xterm's own textarea and reaches the PTY through its onData
+   * path, unclaimed by the panel listener.
+   */
+  it('sends Escape to the PTY from the xterm textarea when the panel is closed', () => {
+    openParked(true);
+    surface.viewer = 5;
+    surface.controller = 5;
+    flushSync();
+    link.input.mockClear();
+
+    const screen = document.querySelector<HTMLTextAreaElement>('.tn-screen textarea');
+    expect(screen, 'xterm drew its helper textarea').not.toBeNull();
+    screen?.focus();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      keyCode: 27,
+      bubbles: true,
+      cancelable: true,
+    });
+    screen?.dispatchEvent(escape);
+    flushSync();
+
+    expect(link.input.mock.calls.length, 'one press sends one write').toBe(1);
+    const call: unknown[] = link.input.mock.calls[0] ?? [];
+    expect(call[0], 'the Escape byte targets the terminal').toBe(1);
+    expect(sentInputBytes(call), 'the Escape byte crossed through xterm onData').toEqual([0x1b]);
   });
 
   /**
