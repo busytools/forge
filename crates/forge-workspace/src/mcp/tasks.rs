@@ -600,8 +600,9 @@ impl Tool for Update {
          that a row whose claim is the project orchestrator's verification (`orchestrator_verified`) completes \
          only from the orchestrator's seat, or by the user's own approve, and only the orchestrator may \
          restate that evidence block; a row waiting on a user ask keeps its owner: only the \
-         project orchestrator may change it, to take over a gone holder's row or an unowned \
-         row, and an update naming another owner on such a row is refused; a thread asks its \
+         project orchestrator may change it - it takes over a gone holder's row or an unowned \
+         row with `owner: \"orchestrator\"` - and an update from any other seat naming \
+         another owner on such a row is refused; a thread asks its \
          orchestrator to complete the row, or to restate the claim with the artifact. A row \
          waiting on the user's own look cannot be completed here: the board's approve completes \
          it, and a cancel of a row waiting on the user is the withdraw door once the ask has \
@@ -695,9 +696,10 @@ impl Tool for Update {
                     "type": "string",
                     "description": "The label of the session now holding the task. A row \
                                     waiting on a user ask keeps its owner: only the project \
-                                    orchestrator may change it, to take over a gone holder's \
-                                    row or an unowned row, and an update naming another owner \
-                                    on such a row is refused.",
+                                    orchestrator may change it - it takes over a gone holder's \
+                                    row or an unowned row with `owner: \"orchestrator\"` - and \
+                                    an update from any other seat naming another owner on such \
+                                    a row is refused.",
                 },
                 "parent": {
                     "type": "string",
@@ -4321,9 +4323,9 @@ mod tests {
             "the verify property keeps the gate with the orchestrator: {verify}",
         );
         let owner_rule = "row waiting on a user ask keeps its owner: only the project \
-                          orchestrator may change it, to take over a gone holder's row or an \
-                          unowned row, and an update naming another owner on such a row is \
-                          refused";
+                          orchestrator may change it - it takes over a gone holder's row or \
+                          an unowned row with `owner: \"orchestrator\"` - and an update from \
+                          any other seat naming another owner on such a row is refused";
         assert!(
             description.contains(owner_rule),
             "the update description states the user-ask owner rule: {description}",
