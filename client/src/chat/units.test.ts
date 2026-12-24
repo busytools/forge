@@ -6511,7 +6511,7 @@ describe('a page facts object kept across publishes', () => {
   });
 
   it('re-folds a turn when the vault pending fact flips, swapping waiting for running', () => {
-    const turn = {
+    const vaultTurn = (): { messages: unknown[] } => ({
       messages: [
         said([
           use('c-vault', 'mcp__forge__vault__batch', {
@@ -6519,7 +6519,7 @@ describe('a page facts object kept across publishes', () => {
           }),
         ]),
       ],
-    };
+    });
     const facts = (vaultAskPending: boolean): PageFacts => ({
       settled: new Map(),
       drawn: new Set(),
@@ -6531,11 +6531,21 @@ describe('a page facts object kept across publishes', () => {
       units.flatMap((unit) =>
         callsOf(unit).flatMap((call) => (call.leaf.forge?.chips ?? []).map((chip) => chip.text)),
       );
+    const turn = vaultTurn();
     const waiting = turnFold(turn, null, true, false, facts(true));
     expect(chips(waiting), 'while the ask is pending the call waits').toEqual([
       'waiting for your approval',
     ]);
-    const running = turnFold(turn, null, true, false, facts(false));
+    // The memo side of the vault-call guard: the memo that folded the waiting
+    // turn still names the call when the new facts no longer list it.
+    const memoOnly = turnFold(turn, null, true, false, {
+      ...facts(false),
+      vaultCalls: new Set(),
+    });
+    expect(chips(memoOnly), 'the memo-side vault call check re-folds the turn').toEqual([
+      'running',
+    ]);
+    const running = turnFold(vaultTurn(), null, true, false, facts(false));
     expect(chips(running), 'the same turn re-folds once the ask resolves').toEqual(['running']);
 
     const plain = {
