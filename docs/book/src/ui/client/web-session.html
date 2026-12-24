@@ -2773,11 +2773,24 @@ docs: The sprite a row draws, by the class it belongs to.</div>
               <div class="fam-meta"><span class="lb">password</span>/tmp/forge-vault-1/password</div>
             </div>
           </details>
-          <!-- A vault call parked on the dock draws its wait: the title
-               names the item it would write, and the chip says it has not
-               run. The input's secret values never reach the card. -->
+          <!-- A vault call still out draws its wait: the title names the
+               item it would write, and the chip says it has not run. The
+               input's secret values never reach the card. The chip is the
+               seat's: it stays `waiting for your approval` while any `vault`
+               or `vault_batch` ask is parked in the seat's pending asks -
+               the ask carries no call id, so every in-flight vault call row
+               wears it - and swaps to `running` (info) while none is parked,
+               until the tool result lands: a declined or sent-back ask
+               clears the parked ask before its error result, and a cached
+               read that parks no ask draws `running` at once. -->
           <details class="leaf">
             <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">creating login 'bank'</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+          <!-- An approved vault batch still out draws its running chip under
+               its action-count title, for every vault call with no result
+               yet and no vault ask parked. -->
+          <details class="leaf">
+            <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">batching 4 vault actions</span><span class="fam-chip info">running</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
           <!-- A vault batch that partly failed keeps its results card on the
                failed row: the title counts applied of the total, the chips

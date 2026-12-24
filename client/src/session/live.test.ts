@@ -954,6 +954,71 @@ describe('the session page over a socket', () => {
   });
 
   /**
+   * The session page's pending-vault wiring, end to end: the seat record's
+   * `pending_asks` is what the chat's call row reads, and a resolution that
+   * clears the list turns the same row from waiting into running.
+   */
+  it('draws an in-flight vault call waiting while the record holds the ask, and running once it clears', async () => {
+    const vaultCall = {
+      type: 'assistant',
+      uuid: 'a-vault',
+      message: {
+        id: 'm-vault',
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_vault_batch',
+            name: 'mcp__forge__vault__batch',
+            input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
+          },
+        ],
+      },
+    };
+    server = await stubServer({
+      ...sessionFixture,
+      pending_asks: [{ kind: 'vault_batch', request: { id: 'vb1' } }],
+    });
+    connection = dial(server.url);
+    app = mount(Router, {
+      target: document.body,
+      props: { ...routerProps(), route: { name: 'session', slot: ORCHESTRATOR } },
+    });
+    await settle();
+    const callRow = (): string =>
+      [...document.querySelectorAll('[data-k^="call-"]')]
+        .map((row) => row.textContent ?? '')
+        .join(' ');
+    server.push(
+      updateOf({
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: {
+            type: 'user',
+            uuid: 'u-vault',
+            message: {
+              role: 'user',
+              content: [{ type: 'text', text: 'update the bank password' }],
+            },
+          },
+        },
+      }),
+    );
+    server.push(updateOf({ chat_appended: { key: ORCHESTRATOR, msg: vaultCall } }));
+    await until(
+      () => callRow().includes('waiting for your approval'),
+      'the pending vault ask to draw the call as waiting',
+    );
+
+    server.push(patchOf(ORCHESTRATOR, { pending_asks: [] }));
+    await until(
+      () => callRow().includes('running') && !callRow().includes('waiting for your approval'),
+      'the cleared ask to draw the same call as running',
+    );
+  });
+
+  /**
    * **A cold switch subscribes the seat once**, and the second subscription
    * was a whole record sent twice: the page's record and the conversation
    * both read the seat's frames, and each opened a subscription of its own -

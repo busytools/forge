@@ -458,13 +458,14 @@ export function forgeCardOf(
   name: string,
   input: unknown,
   result: { content?: unknown; is_error?: unknown } | undefined,
+  vaultAskPending = true,
 ): ForgeCard | null {
   const family = forgeFamilyOf(name);
   if (family === null) return null;
   // A call still out draws from its own input, for the verbs whose input
   // names the thing it is working on - and for the two the dock can hold for
   // approval, where the wait is itself what the row must say.
-  if (result === undefined) return pendingCard(family, verbOf(name), input);
+  if (result === undefined) return pendingCard(family, verbOf(name), input, vaultAskPending);
   if (result.is_error === true) {
     // A batch that partly failed answers as an error whose body is still the
     // per-item results: the card draws every item applied or failed. A declined
@@ -667,6 +668,7 @@ export function forgeRowTitle(
   name: string,
   input: unknown,
   outcome: 'pending' | 'settled' | 'failed',
+  vaultAskPending = true,
 ): string | null {
   const family = forgeFamilyOf(name);
   if (family === null) return null;
@@ -683,7 +685,7 @@ export function forgeRowTitle(
     const vault = family === 'vault' ? vaultSubject(verb, held, true) : null;
     if (vault !== null) return vault;
   } else if (outcome === 'pending') {
-    const pending = pendingCard(family, verb, input);
+    const pending = pendingCard(family, verb, input, vaultAskPending);
     if (pending !== null) return pending.title;
   }
   // A terminal call's subject is in its input, so a row still out and a row
@@ -721,18 +723,26 @@ export function forgeRowTitle(
  * up, and a fetch is in flight without being held. Every other verb has
  * nothing to draw until it answers and falls back to its raw text.
  */
-function pendingCard(family: ForgeFamily, verb: string, input: unknown): ForgeCard | null {
+function pendingCard(
+  family: ForgeFamily,
+  verb: string,
+  input: unknown,
+  vaultAskPending = true,
+): ForgeCard | null {
   const held = obj(input);
   // **A vault call is held on the dock, and that wait is the row's point**:
   // the title names the item it would touch, and the chip says the call has
   // not run yet. The input's secret values are never drawn - only the
-  // subject the reader is being asked about.
+  // subject the reader is being asked about. Once the ask resolves and no
+  // vault ask is pending, the call still out is running.
   if (family === 'vault') {
     const title = vaultSubject(verb, held, false);
     if (title === null) return null;
     return {
       title,
-      chips: [{ text: 'waiting for your approval', tone: 'warn' }],
+      chips: vaultAskPending
+        ? [{ text: 'waiting for your approval', tone: 'warn' }]
+        : [{ text: 'running', tone: 'info' }],
       figure: null,
       pieces: [],
     };

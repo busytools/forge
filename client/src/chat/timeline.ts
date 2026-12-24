@@ -193,8 +193,9 @@ export function dispatchTimeline(
   turns: readonly { messages: readonly unknown[] }[],
   dispatchId: string,
   live = false,
+  vaultAskPending = true,
 ): DispatchFrames {
-  return dispatchFrames(dispatchHistory(turns, dispatchId), dispatchId, live);
+  return dispatchFrames(dispatchHistory(turns, dispatchId), dispatchId, live, vaultAskPending);
 }
 
 /**
@@ -208,6 +209,7 @@ export function dispatchFrames(
   messages: Iterable<unknown>,
   dispatchId: string,
   live = false,
+  vaultAskPending = true,
 ): DispatchFrames {
   const lines: (
     | CallDraft
@@ -479,6 +481,7 @@ export function dispatchFrames(
         refused.has(line.id),
         null,
         refused.get(line.id) ?? null,
+        vaultAskPending,
       );
       // The provider state the assistant message before this call carried,
       // anchored to the row the instance made.

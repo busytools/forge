@@ -4547,6 +4547,8 @@ describe('one turn folded into the units a view draws', () => {
       settled: new Map(holds.settled),
       drawn: new Set(holds.drawn),
       dispatches: new Set(holds.dispatches),
+      vaultAskPending: false,
+      vaultCalls: new Set<string>(),
     };
     const [again] = [turnFold(carried, null, false, false, sameContent)];
     expect(again, 'a value-equal stop page keeps the carry').toBe(after);
@@ -6442,6 +6444,8 @@ describe('a page facts object kept across publishes', () => {
       settled: new Map(),
       drawn: new Set(),
       dispatches: new Set(),
+      vaultAskPending: false,
+      vaultCalls: new Set(),
       ...patch,
     });
     const none = factsOf();
@@ -6504,5 +6508,53 @@ describe('a page facts object kept across publishes', () => {
       turnFold(stop, null, false, true, factsOf({ drawn: new Set(['c-stop']) })),
       'a drawn stop fact invalidates the stop that reads it',
     ).not.toBe(firstStop);
+  });
+
+  it('re-folds a turn when the vault pending fact flips, swapping waiting for running', () => {
+    const vaultTurn = (): { messages: unknown[] } => ({
+      messages: [
+        said([
+          use('c-vault', 'mcp__forge__vault__batch', {
+            actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }],
+          }),
+        ]),
+      ],
+    });
+    const facts = (vaultAskPending: boolean): PageFacts => ({
+      settled: new Map(),
+      drawn: new Set(),
+      dispatches: new Set(),
+      vaultAskPending,
+      vaultCalls: new Set(['c-vault']),
+    });
+    const chips = (units: Unit[]): string[] =>
+      units.flatMap((unit) =>
+        callsOf(unit).flatMap((call) => (call.leaf.forge?.chips ?? []).map((chip) => chip.text)),
+      );
+    const turn = vaultTurn();
+    const waiting = turnFold(turn, null, true, false, facts(true));
+    expect(chips(waiting), 'while the ask is pending the call waits').toEqual([
+      'waiting for your approval',
+    ]);
+    // The memo side of the vault-call guard: the memo that folded the waiting
+    // turn still names the call when the new facts no longer list it.
+    const memoOnly = turnFold(turn, null, true, false, {
+      ...facts(false),
+      vaultCalls: new Set(),
+    });
+    expect(chips(memoOnly), 'the memo-side vault call check re-folds the turn').toEqual([
+      'running',
+    ]);
+    const running = turnFold(vaultTurn(), null, true, false, facts(false));
+    expect(chips(running), 'the same turn re-folds once the ask resolves').toEqual(['running']);
+
+    const plain = {
+      messages: [said([use('c-bash', 'Bash', { command: 'ls' })])],
+    };
+    const plainFold = turnFold(plain, null, true, false, facts(true));
+    expect(
+      turnFold(plain, null, true, false, facts(false)),
+      'a turn with no vault call keeps its memo across a flag flip',
+    ).toBe(plainFold);
   });
 });

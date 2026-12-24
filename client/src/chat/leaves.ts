@@ -757,6 +757,9 @@ function titleOf(name: string, input: unknown, record: unknown): string {
  * `stop` is the task a successful `TaskStop` ended on this call: the tool path
  * sends no task frame, so the call that would otherwise settle at its launch
  * result settles as the kill the tool reported.
+ *
+ * `vaultAskPending` is the seat's pending vault ask: a held vault call draws
+ * its waiting chip while one is pending and the running chip once none is.
  */
 export function leafOf(
   id: string,
@@ -768,6 +771,7 @@ export function leafOf(
   abandoned = false,
   stop: string | null = null,
   denied: Denial | null = null,
+  vaultAskPending = true,
 ): ToolLeaf {
   const body = mutationBody(name, input, record);
   // A backgrounded call is held open by its TASK fact and nothing else: the
@@ -789,7 +793,7 @@ export function leafOf(
   const forge =
     result === undefined && settled !== 'pending' && settled !== 'in_progress'
       ? null
-      : forgeCardOf(name, input, result);
+      : forgeCardOf(name, input, result, vaultAskPending);
   // **What the RESULT said**, which is not the same as a body with lines in
   // it: a mutation's body is its diff, drawn from the call's own input, so a
   // refused Edit opens onto a diff whether or not the CLI said a word.
@@ -833,6 +837,7 @@ export function leafOf(
           : settled === 'pending' || settled === 'in_progress'
             ? 'pending'
             : 'settled',
+        vaultAskPending,
       ) ??
       titleOf(name, input, record),
     command: field(input, 'command')?.trim() || null,

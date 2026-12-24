@@ -77,6 +77,12 @@ export interface PageFacts {
    * ending naming one of these draws on that dispatch's row rather than as a
    * notice of its own. */
   dispatches: ReadonlySet<string>;
+  /** Whether the seat holds a vault ask, which decides an in-flight vault
+   * call's waiting-versus-running chip. */
+  vaultAskPending: boolean;
+  /** The vault-family calls the page holds, by call id: a pending-ask flip
+   * only changes these calls' chips, so only their turns re-fold. */
+  vaultCalls: ReadonlySet<string>;
 }
 
 /** What a page with no facts gets: one shared value, so its turns memoize as they did before. */
@@ -84,6 +90,8 @@ export const NO_FACTS: PageFacts = {
   settled: new Map(),
   drawn: new Set(),
   dispatches: new Set(),
+  vaultAskPending: false,
+  vaultCalls: new Set(),
 };
 
 /**
@@ -141,8 +149,14 @@ export function pageFactsOf(turns: readonly { messages: readonly unknown[] }[]):
   for (const [call, name] of merged.names) {
     if (merged.held.has(call) && (name === 'Task' || name === 'Agent')) dispatches.add(call);
   }
-  if (settled.size === 0 && dispatches.size === 0) return NO_FACTS;
-  return { settled, drawn, dispatches };
+  // The vault-family calls, whose chips read the pending-ask fact: a flip
+  // re-folds the turns naming one of these and no others.
+  const vaultCalls = new Set<string>();
+  for (const [call, name] of merged.names) {
+    if (name.startsWith('mcp__forge__vault__')) vaultCalls.add(call);
+  }
+  if (settled.size === 0 && dispatches.size === 0 && vaultCalls.size === 0) return NO_FACTS;
+  return { settled, drawn, dispatches, vaultAskPending: false, vaultCalls };
 }
 
 /** One question the assistant asked, with what was answered. */
@@ -4410,6 +4424,7 @@ export function fold(
           abandoned || refused,
           page.settled.get(id) ?? null,
           refusals.get(id) ?? null,
+          page.vaultAskPending,
         );
         // The continuation block that arrived right before this call anchors
         // here, where its state belongs: the row wears it as a chip and keeps
@@ -4599,10 +4614,12 @@ const memos = new WeakMap<object, TurnMemo>();
  */
 export function sameFacts(a: PageFacts, b: PageFacts): boolean {
   if (a === b) return true;
+  if (a.vaultAskPending !== b.vaultAskPending) return false;
   if (
     a.settled.size !== b.settled.size ||
     a.drawn.size !== b.drawn.size ||
-    a.dispatches.size !== b.dispatches.size
+    a.dispatches.size !== b.dispatches.size ||
+    a.vaultCalls.size !== b.vaultCalls.size
   ) {
     return false;
   }
@@ -4614,6 +4631,9 @@ export function sameFacts(a: PageFacts, b: PageFacts): boolean {
   }
   for (const call of a.dispatches) {
     if (!b.dispatches.has(call)) return false;
+  }
+  for (const call of a.vaultCalls) {
+    if (!b.vaultCalls.has(call)) return false;
   }
   return true;
 }
@@ -4701,6 +4721,18 @@ function sameTurnFacts(
 ): boolean {
   if (memo.facts === facts) return true;
   const ids = carriedValue(turn, 'fact-ids', () => new Set<string>(), addFactIds);
+  if (memo.facts.vaultAskPending !== facts.vaultAskPending) {
+    // Only a turn naming a vault call reads the pending-ask fact, so a flip
+    // leaves every other turn's fold in place.
+    let vault = false;
+    for (const id of ids) {
+      if (facts.vaultCalls.has(id) || memo.facts.vaultCalls.has(id)) {
+        vault = true;
+        break;
+      }
+    }
+    if (vault) return false;
+  }
   for (const id of ids) {
     if (memo.facts.settled.get(id) !== facts.settled.get(id)) return false;
     if (memo.facts.drawn.has(id) !== facts.drawn.has(id)) return false;

@@ -85,6 +85,7 @@
     connection,
     waking = false,
     spawning = false,
+    vaultAskPending = false,
     queue = undefined,
     onloaded = () => {},
   }: {
@@ -94,6 +95,9 @@
     waking?: boolean;
     /** Whether the core is bringing the seat up, the waking line's other half. */
     spawning?: boolean;
+    /** Whether the seat is holding a vault ask, which decides an in-flight
+     *  vault call's waiting-versus-running chip. */
+    vaultAskPending?: boolean;
     /** The waiting prompts, drawn above the pinned row: the page owns the
      *  queue's data, and its place is the column's foot. */
     queue?: Snippet | undefined;
@@ -417,7 +421,9 @@
    */
   let keptFacts: PageFacts = NO_FACTS;
   const facts = $derived.by((): PageFacts => {
-    keptFacts = heldFacts(keptFacts, pageFactsOf(held.turns));
+    const base = pageFactsOf(held.turns);
+    const next = base.vaultAskPending === vaultAskPending ? base : { ...base, vaultAskPending };
+    keptFacts = heldFacts(keptFacts, next);
     return keptFacts;
   });
   /** The newest turn's key: the row the carried beat and the reader's echo ride. */

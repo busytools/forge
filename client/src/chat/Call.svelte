@@ -43,6 +43,7 @@
     open = false,
     k,
     turns = null,
+    vaultAskPending = true,
     onreadoutput = null,
     onwatchoutput = null,
   }: {
@@ -60,6 +61,11 @@
      * one flattened array, so reading them costs no copy of the whole page.
      */
     turns?: readonly { messages: readonly unknown[] }[] | null;
+    /**
+     * Whether the seat holds a vault ask, which decides an in-flight vault
+     * call's waiting-versus-running chip, dispatching calls included.
+     */
+    vaultAskPending?: boolean;
     /**
      * The way the row asks for a backgrounded call's own output when it
      * settles, handed down by the column - which holds the connection the
@@ -564,7 +570,9 @@
    * the page's (#2354).
    */
   const sub = $derived(
-    card !== undefined && opened ? dispatchTimeline(turns ?? [], call.id, running) : null,
+    card !== undefined && opened
+      ? dispatchTimeline(turns ?? [], call.id, running, vaultAskPending)
+      : null,
   );
 
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
@@ -699,6 +707,7 @@
                 call={line.leaf}
                 k={line.leaf.id}
                 open={opensByDefault(line.leaf.name, line.leaf.body, line.leaf.decision)}
+                {vaultAskPending}
               />
               {#if line.leaf.status !== 'completed' && line.leaf.status !== 'failed' && line.leaf.status !== 'killed' && sub.beats.has(line.leaf.id)}
                 <div class="sg-hb"><span class="ring"></span>heartbeat</div>

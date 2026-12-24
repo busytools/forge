@@ -104,14 +104,22 @@ of its own.
   reason. A vault call is the vault family's: it
   wears the key mark, titles itself by the item it touched where the call
   names one (`created login 'bank'`, `moved item ... to the trash`,
-  `searched the vault for 'bank'`), chips a parked call `waiting for your
-  approval` and a find by its count,
+  `searched the vault for 'bank'`), chips a pending call `waiting for your
+  approval` while any `vault` or `vault_batch` ask is parked in the seat's
+  pending asks (the composer's approval card) and `running` while none is
+  parked, until the tool result lands - the ask carries no call id, so any
+  parked vault ask puts that chip on every in-flight vault call row; a
+  declined or sent-back ask clears the parked ask before its error result
+  lands, and a cached read that parks no ask draws `running` at once - and a
+  find by its count,
   draws a search's rows and a folder list's names, and for a reveal draws the
   paths a read answered - one row per field, the field's name and the private
   temp file it landed in - because a read answers a path and never a value:
   the value never reaches the client at all. A `vault__batch` call draws by
   its action count: while held it titles itself `batching N vault actions`
-  (`batching 1 vault action` for one) and chips `waiting for your approval`;
+  (`batching 1 vault action` for one), chipping `waiting for your approval`
+  while any vault ask is parked and `running` while none is parked, until
+  the result lands;
   once declined, refused or sent back it reads `batch of N vault actions`
   (`batch of 1 vault action` for one) and keeps its failure tail. A batch
   whose result carries per-item results (all applied, partly applied, all
