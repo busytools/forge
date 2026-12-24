@@ -595,6 +595,29 @@ pub enum ClientMessage {
         call_id: String,
         watch: bool,
     },
+    /// One dispatch's own transcript, read on demand for an open agent row.
+    ///
+    /// `dispatch` is the dispatch id (the `Task`/`Agent` call's tool-use id),
+    /// `before` is the `u:<uuid>` cursor a page answered with or `None` for
+    /// the newest page, and `turns` is the row-count multiplier the main walk
+    /// uses. Answered by a `dispatch_page`.
+    Dispatch {
+        conversation: SessionSlot,
+        dispatch: String,
+        before: Option<String>,
+        turns: u32,
+    },
+    /// Start or stop tailing one dispatch's new frames on this connection.
+    ///
+    /// **A state assertion, not a request**: set semantics per
+    /// `(connection, seat, dispatch)`, at most 32 watches; a duplicate `true`,
+    /// an invalid seat or dispatch id, or an insert past the cap is ignored.
+    /// Nothing answers it; new frames arrive as `dispatch_frame`.
+    WatchDispatch {
+        conversation: SessionSlot,
+        dispatch: String,
+        watch: bool,
+    },
 }
 
 /// One chosen file on the wire: its name and its bytes, base64.
@@ -962,6 +985,36 @@ pub enum ServerMessage {
         threads: Vec<ReviewedThreadWire>,
         reviews: Vec<forge_primitives::ReviewSet>,
     },
+    /// A page of one dispatch's transcript, in answer to a `dispatch`.
+    ///
+    /// `messages` are the dispatch's own frames, oldest first within the
+    /// page; `cursor` is the `u:<uuid>` ask for the page above when older
+    /// frames exist, else `None`; `state` says what the read found.
+    DispatchPage {
+        conversation: SessionSlot,
+        dispatch: String,
+        messages: Vec<serde_json::Value>,
+        cursor: Option<String>,
+        state: DispatchPageState,
+    },
+    /// One new frame of an open, watched dispatch, pushed while its row is
+    /// open. `msg` is one of the CLI's frames, the same shape a turn's
+    /// `messages` hold.
+    DispatchFrame {
+        conversation: SessionSlot,
+        dispatch: String,
+        msg: Box<forge_primitives::Message>,
+    },
+}
+
+/// What a `dispatch_page` read found: the frames it carries, no frames at
+/// all, or a dispatch that could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchPageState {
+    Frames,
+    Empty,
+    Unavailable,
 }
 
 /// One repaired frame: the number the seat minted for it, and the update

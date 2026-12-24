@@ -44,7 +44,7 @@ use crate::file_index::FileIndex;
 use crate::surface::{AgentRow, PendingAsk, ViewSurface};
 use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
-use crate::transport::conversation::{Conversation, Conversations, Held, apply_frame_to};
+use crate::transport::conversation::{Conversation, Conversations, Held};
 use crate::transport::envelope::Subject;
 use crate::work::{WorkCache, WorkState, git_work_view, work_from_scan};
 
@@ -4275,7 +4275,7 @@ fn fill_seat(
                 // in**, even when the fold thread has not applied one of them
                 // yet: the cache epoch moves with it under `replace`.
                 conversations.note_frame_epoch(slot, frame.epoch);
-                apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+                conversations.fold_rebuilt_frame(slot, &mut conversation, frame);
             }
         }));
         if let Err(payload) = replayed {
@@ -7373,6 +7373,13 @@ mod tests {
     /// A wire frame as a page carries it.
     fn a_frame(text: &str) -> Message {
         serde_json::from_str(text).expect("a wire frame decodes")
+    }
+
+    /// A parented user frame under `dispatch`, carrying a uuid of its own.
+    fn a_parented_frame(dispatch: &str, uuid: &str) -> Message {
+        a_frame(&format!(
+            r#"{{"type":"user","uuid":"{uuid}","session_id":"s","parent_tool_use_id":"{dispatch}","message":{{"role":"user","content":"child {uuid}"}}}}"#
+        ))
     }
 
     /// A prompt, which is what opens a turn.
@@ -13093,6 +13100,30 @@ mode = \"toggle\"
     }
 
     /// A transport over `fleet` whose conversation budget is `budget`.
+    /// Write one sidecar's meta and body under the seat's session
+    /// `subagents/` directory, the way the CLI leaves them on disk.
+    fn seed_sidecar(
+        dir: &std::path::Path,
+        fleet: &crate::testing::Fleet,
+        seat: &SessionSlot,
+        agent: &str,
+        dispatch: &str,
+        body: &[&str],
+    ) {
+        let cwd = fleet.workspace().cwd_for_session(seat).expect("the seat's cwd");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+        let session = fleet.workspace().running_session_id_for(seat).expect("the seeded session");
+        let subagents = dir.join("projects").join(key).join(&session).join("subagents");
+        std::fs::create_dir_all(&subagents).expect("subagents dir");
+        std::fs::write(
+            subagents.join(format!("agent-{agent}.meta.json")),
+            format!(r#"{{"agentType":"Explore","toolUseId":"{dispatch}"}}"#),
+        )
+        .expect("meta");
+        std::fs::write(subagents.join(format!("agent-{agent}.jsonl")), body.join("\n"))
+            .expect("body");
+    }
+
     fn a_budgeted_transport(
         fleet: &crate::testing::Fleet,
         budget: usize,
@@ -13341,6 +13372,115 @@ mode = \"toggle\"
             want,
             "and a later fill does not apply the same rows again",
         );
+    }
+
+    /// **A cold chat seed carries main-thread rows only.** The transcript
+    /// read no longer folds a dispatch's sidecar in: an expanded agent row
+    /// reads that on demand, and a parented frame in the copy would spend the
+    /// chat window's budget on a row no page draws.
+    #[tokio::test]
+    async fn seed_from_transcript_carries_no_parented_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let rows = [
+            r#"{"type":"user","uuid":"u1","session_id":"s","message":{"role":"user","content":"main question"}}"#,
+            r#"{"type":"assistant","uuid":"a1","session_id":"s","message":{"id":"m1","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"main answer"}]}}"#,
+        ];
+        fleet.seed_transcript("TestOrg", "proj", "orchestrator", &rows).expect("the transcript");
+        seed_sidecar(
+            dir.path(),
+            &fleet,
+            &seat,
+            "abc",
+            "toolu_dispatch",
+            &[
+                r#"{"type":"assistant","isSidechain":true,"message":{"id":"m2","type":"message","role":"assistant","model":"claude-opus-5","content":[{"type":"text","text":"child"}]},"uuid":"c1"}"#,
+            ],
+        );
+        let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
+        let held = super::seed_from_transcript(
+            &state,
+            &seat,
+            &mut crate::transport::wire::OpenTimings::default(),
+            0,
+        )
+        .await
+        .expect("the cold seat seeds from its transcript");
+        let messages = held.lock().messages().to_vec();
+        assert_eq!(messages.len(), 2, "the transcript's own rows only");
+        assert!(
+            messages
+                .iter()
+                .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+            "no frame names a dispatch, so the copy is main-thread only",
+        );
+        let text = serde_json::to_string(&messages).expect("the seed encodes");
+        assert!(!text.contains("child"), "no sidecar frame crossed into the seed: {text}");
+    }
+
+    /// **A copy rebuilt from the ring routes a parented frame to the dispatch
+    /// store, leaves it out of the copy, and covers its number.**
+    #[tokio::test]
+    async fn a_rebuilt_copy_stores_a_parented_ring_frame_and_covers_its_seq() {
+        use crate::transport::{Heartbeat, TransportState, WorkCache};
+
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        let weight = Conversation::new(vec![opens_turn_at(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+
+        // The ring holds one parented frame, minted on the fan-out and never
+        // folded into a copy.
+        fleet.emit(a_chat(&seat, a_parented_frame("toolu_dispatch", "d-1")));
+        assert_eq!(state_seq(&fleet, &seat), 2, "precondition: one numbered frame was minted");
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(Conversations::with_budget(weight, None)),
+            live: std::sync::Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state.conversations.insert(&other, Conversation::new(vec![opens_turn_at(2)], 0, 0));
+        assert!(
+            state.conversations.get(&seat).is_none(),
+            "precondition: the budget evicted the seat",
+        );
+        super::catch_up(&state, &seat, 1, None)
+            .await
+            .expect("the fill rebuilds the copy from the ring");
+        let rebuilt = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        {
+            let copy = rebuilt.lock();
+            assert!(
+                copy.messages()
+                    .iter()
+                    .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+                "the rebuilt copy holds no parented frame",
+            );
+            assert!(copy.messages().is_empty(), "only the parented frame was replayed");
+            assert_eq!(copy.watermark(), 1, "and covers the replayed frame's seq");
+        }
+        let stored = state
+            .conversations
+            .dispatch_snapshot(&seat, "toolu_dispatch")
+            .expect("the replayed parented frame landed in the dispatch store");
+        assert_eq!(stored.messages.len(), 1);
+        assert_eq!(
+            forge_primitives::messages::dispatch_parent(&stored.messages[0]),
+            Some("toolu_dispatch"),
+        );
+        assert_eq!(serde_json::to_value(&stored.messages[0]).expect("encodes")["uuid"], "d-1",);
     }
 
     /// **A stale consumed watermark with no held copy does not pass the
@@ -13604,7 +13744,7 @@ mode = \"toggle\"
     }
 
     /// **A rebuilt copy records the turn-end spans it replays.** The fill's
-    /// rebuild path folds ring frames through `apply_frame_to`, so a turn end
+    /// rebuild path folds ring frames through `fold_rebuilt_frame`, so a turn end
     /// in the replayed window must record its span and move the next span's
     /// start exactly as the fold's apply does.
     #[tokio::test]

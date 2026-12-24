@@ -39,6 +39,39 @@ pub fn ran_under_a_dispatch(message: &Message) -> bool {
     }
 }
 
+/// The dispatch a frame ran under: the typed `parent_tool_use_id` on every
+/// variant carrying one, else the top-level `parent_tool_use_id` the task
+/// tracker stamps into a system frame's unmodelled fields. A whitespace-empty
+/// value names no dispatch, the same rule [`names_a_dispatch`] keeps.
+///
+/// **One predicate for every reader.** Server routing, elision and watcher
+/// matching all ask this, so a frame is classified by the same top-level wire
+/// field the client's `isDispatched` reads.
+pub fn dispatch_parent(message: &Message) -> Option<&str> {
+    let parent = match message {
+        Message::Assistant { parent_tool_use_id, .. }
+        | Message::User { parent_tool_use_id, .. }
+        | Message::ToolProgress { parent_tool_use_id, .. }
+        | Message::TurnDuration { parent_tool_use_id, .. }
+        | Message::StopHookSummary { parent_tool_use_id, .. }
+        | Message::StreamEvent { parent_tool_use_id, .. } => parent_tool_use_id.as_deref(),
+        // The system frames forge's task tracker stamps its dispatch id into
+        // `extras` because the CLI gives them no typed parent.
+        Message::PermissionDenied { extras, .. }
+        | Message::TaskStarted { extras, .. }
+        | Message::TaskProgress { extras, .. }
+        | Message::TaskUpdated { extras, .. }
+        | Message::TaskNotification { extras, .. } => {
+            extras.get("parent_tool_use_id").and_then(Value::as_str)
+        }
+        // A generic system frame carries the field in its raw payload; any
+        // other variant carries no parent at all.
+        Message::System { data, .. } => data.get("parent_tool_use_id").and_then(Value::as_str),
+        _ => None,
+    };
+    parent.filter(|id| !id.trim().is_empty())
+}
+
 /// One stream-json message.
 ///
 /// Wire-level dispatch on `type` and, for `type="system"`, on `subtype` is
@@ -4321,5 +4354,168 @@ mod tests_message_extras {
                 .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
             check(&msg, &raw);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_dispatch_parent {
+    use super::*;
+    use serde_json::json;
+
+    fn decoded(raw: serde_json::Value) -> Message {
+        serde_json::from_value(raw).expect("a wire frame decodes")
+    }
+
+    /// Every variant carrying a typed `parent_tool_use_id` answers it, and a
+    /// frame with none answers nothing.
+    #[test]
+    fn typed_parents_name_the_dispatch() {
+        let cases = [
+            json!({
+                "type": "assistant",
+                "message": {"id": "m", "role": "assistant", "model": "claude-opus-5",
+                    "content": [{"type": "text", "text": "hi"}]},
+                "session_id": "s",
+                "parent_tool_use_id": "toolu_parent",
+            }),
+            json!({
+                "type": "user",
+                "message": {"role": "user", "content": "hi"},
+                "session_id": "s",
+                "parent_tool_use_id": "toolu_parent",
+            }),
+            json!({
+                "type": "system",
+                "subtype": "stop_hook_summary",
+                "hookCount": 0,
+                "hookInfos": [],
+                "hookErrors": [],
+                "hasOutput": false,
+                "level": "suggestion",
+                "preventedContinuation": false,
+                "parent_tool_use_id": "toolu_parent",
+                "session_id": "s",
+                "uuid": "h1",
+            }),
+            json!({
+                "type": "tool_progress",
+                "tool_use_id": "call-1-heartbeat-0",
+                "tool_name": "Bash",
+                "elapsed_time_seconds": 30.0,
+                "heartbeat": true,
+                "parent_tool_use_id": "toolu_parent",
+                "session_id": "s",
+                "uuid": "p1",
+            }),
+            json!({
+                "type": "system",
+                "subtype": "turn_duration",
+                "durationMs": 42,
+                "parent_tool_use_id": "toolu_parent",
+                "session_id": "s",
+                "uuid": "t1",
+            }),
+            json!({
+                "type": "stream_event",
+                "uuid": "e1",
+                "session_id": "s",
+                "event": {"type": "message_start"},
+                "parent_tool_use_id": "toolu_parent",
+            }),
+        ];
+        for raw in cases {
+            let msg = decoded(raw);
+            assert_eq!(
+                dispatch_parent(&msg),
+                Some("toolu_parent"),
+                "a typed parent must name its dispatch: {msg:?}",
+            );
+        }
+
+        let unparented = decoded(json!({
+            "type": "assistant",
+            "message": {"id": "m", "role": "assistant", "model": "claude-opus-5",
+                "content": [{"type": "text", "text": "hi"}]},
+            "session_id": "s",
+            "parent_tool_use_id": null,
+        }));
+        assert_eq!(dispatch_parent(&unparented), None, "null names no dispatch");
+    }
+
+    /// A whitespace-only parent names no dispatch, typed or stamped.
+    #[test]
+    fn a_whitespace_parent_names_no_dispatch() {
+        let assistant = decoded(json!({
+            "type": "assistant",
+            "message": {"id": "m", "role": "assistant", "model": "claude-opus-5",
+                "content": [{"type": "text", "text": "hi"}]},
+            "session_id": "s",
+            "parent_tool_use_id": "  \t ",
+        }));
+        assert_eq!(dispatch_parent(&assistant), None, "a blank typed parent is none");
+
+        let stamped = decoded(json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t1",
+            "status": "completed",
+            "output_file": "",
+            "summary": "done",
+            "uuid": "n-1",
+            "session_id": "s",
+            "parent_tool_use_id": "   ",
+        }));
+        assert_eq!(dispatch_parent(&stamped), None, "a blank stamped parent is none");
+    }
+
+    /// The task tracker stamps `parent_tool_use_id` into the unmodelled
+    /// fields of the system frames the CLI gives no typed parent, and
+    /// `dispatch_parent` reads it back for both carriers.
+    #[test]
+    fn stamped_system_frames_report_their_extras_parent() {
+        let notification = decoded(json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t1",
+            "status": "completed",
+            "output_file": "",
+            "summary": "done",
+            "uuid": "n-1",
+            "session_id": "s",
+            "tool_use_id": "call-inner",
+            "parent_tool_use_id": "call-dispatch",
+        }));
+        assert_eq!(
+            dispatch_parent(&notification),
+            Some("call-dispatch"),
+            "a stamped task_notification names its dispatch",
+        );
+
+        let denied = decoded(json!({
+            "type": "system",
+            "subtype": "permission_denied",
+            "tool_name": "Bash",
+            "tool_use_id": "tu2",
+            "message": "denied",
+            "uuid": "d-1",
+            "session_id": "s",
+            "parent_tool_use_id": "call-dispatch",
+        }));
+        assert_eq!(
+            dispatch_parent(&denied),
+            Some("call-dispatch"),
+            "a stamped permission_denied names its dispatch",
+        );
+
+        let unparented = decoded(json!({
+            "type": "system",
+            "subtype": "permission_denied",
+            "tool_name": "Bash",
+            "tool_use_id": "tu2",
+            "message": "denied",
+            "uuid": "d-2",
+            "session_id": "s",
+        }));
+        assert_eq!(dispatch_parent(&unparented), None, "an unstamped refusal names none");
     }
 }

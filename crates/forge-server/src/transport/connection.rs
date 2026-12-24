@@ -30,8 +30,8 @@ use super::conversation::{
     Conversations, SettledDeltaClaim, SettledDeltaKey, SettledDeltaLookup, SettledFrames,
 };
 use super::envelope::{
-    ClientMessage, ClientSettings, SeatFrameWire, ServerMessage, SnapshotPush, Subject, is_dictate,
-    is_seal,
+    ClientMessage, ClientSettings, DispatchPageState, SeatFrameWire, ServerMessage, SnapshotPush,
+    Subject, is_dictate, is_seal,
 };
 use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
@@ -269,6 +269,11 @@ struct Watching {
     pending: Vec<Pending>,
     /// Whole-record pushes owed per watched seat.
     pushes: HashMap<SessionSlot, PendingPush>,
+    /// The `(seat, dispatch id)` pairs this connection watches live while
+    /// their agent rows are open. Set semantics, capped at
+    /// `MAX_DISPATCH_WATCHES`; cleared for a seat on its last subscription
+    /// release and with the connection on close.
+    dispatch_watches: HashSet<(SessionSlot, String)>,
     /// The highest numbered-seal stream epoch this connection has handled per
     /// seat. **A seal minted in an older epoch is superseded**: the newer seal
     /// already reset the seat's numbering and its push was written or is owed
@@ -552,13 +557,18 @@ fn release_admitted(watching: &mut Watching, holds: &mut Holds<'_>, subject: &Su
 }
 
 /// Stop a released seat's call-output watches once no subscription or pending
-/// watch keeps the seat held.
-fn release_seat_watches(watching: &Watching, watches: &mut CallOutputWatches, slot: &SessionSlot) {
+/// watch keeps the seat held, and clear its dispatch watches with them.
+fn release_seat_watches(
+    watching: &mut Watching,
+    watches: &mut CallOutputWatches,
+    slot: &SessionSlot,
+) {
     let still_held =
         watching.subjects.iter().any(|what| matches!(what, Subject::Session(held) if held == slot))
             || watching.pending.iter().any(|pending| pending.slot == *slot);
     if !still_held {
         watches.drop_seat(slot);
+        watching.dispatch_watches.retain(|(seat, _)| seat != slot);
     }
 }
 
@@ -3839,6 +3849,26 @@ where
                 let Some(frame) = heard else { break };
                 let frame_epoch = frame.epoch;
                 let update = frame.update;
+                // **A watched dispatch's new frame reaches the watching
+                // connection alone.** Checked on the incoming update before
+                // any client forwarding: the seat stream carries the numbered
+                // `dispatch_elided` placeholder, while the watcher gets the
+                // real frame as a `dispatch_frame` for its open agent row.
+                if let SessionUpdate::ChatAppended { key, msg, .. } = &*update
+                    && let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg)
+                    && watching.dispatch_watches.contains(&(key.clone(), dispatch.to_owned()))
+                {
+                    let mut framed = msg.clone();
+                    cap_message_record(&mut framed, state.surface.tool_record_cap_bytes(), key);
+                    send(
+                        socket,
+                        ServerMessage::DispatchFrame {
+                            conversation: key.clone(),
+                            dispatch: dispatch.to_owned(),
+                            msg: Box::new(framed),
+                        },
+                    )?;
+                }
                 // **A landing is written where its mark is taken.** The
                 // composer is otherwise folded by `fold_the_stream` on its
                 // own task, and a take frame is never numbered on the seat's
@@ -6543,6 +6573,24 @@ where
             );
             Ok(())
         }
+        ClientMessage::Dispatch { conversation, dispatch, before, turns } => {
+            // **Off the loop**: the store read copies out frames and the cold
+            // fallback opens sidecar files, so it answers through the lane
+            // like every other core read.
+            let seq = reads.next_ask();
+            let state = Arc::clone(state);
+            let seat = conversation.clone();
+            let refused_seat = conversation.clone();
+            let refused_dispatch = dispatch.clone();
+            reads.serve(
+                seq,
+                Some(seat),
+                "dispatch",
+                move |why| dispatch_unanswered(why, &refused_seat, &refused_dispatch),
+                async move { dispatch_page(&state, conversation, dispatch, before, turns).await },
+            );
+            Ok(())
+        }
         // One stretch of a seat's own stream, for a client that read a gap in
         // the numbers.
         ClientMessage::SeatRange { slot, epoch, from, to, ask } => {
@@ -7347,6 +7395,42 @@ where
             }
             Ok(())
         }
+        // **A dispatch watch is a state assertion; nothing answers it.** An
+        // invalid seat or dispatch id, or an insert past the cap, is ignored:
+        // the set stays as it was and no frame is sent.
+        ClientMessage::WatchDispatch { conversation, dispatch, watch } => {
+            if !watch {
+                watching.dispatch_watches.remove(&(conversation, dispatch));
+                return Ok(());
+            }
+            if !valid_dispatch_id(&dispatch)
+                || state.surface.roster().cwd_for(&conversation).is_none()
+            {
+                tracing::debug!(
+                    event_name = "dispatch_watch_ignored",
+                    slot = %conversation.display(),
+                    dispatch = %dispatch,
+                    "a dispatch watch named an invalid seat or dispatch id and was ignored",
+                );
+                return Ok(());
+            }
+            let key = (conversation, dispatch);
+            if watching.dispatch_watches.contains(&key) {
+                return Ok(());
+            }
+            if watching.dispatch_watches.len() >= MAX_DISPATCH_WATCHES {
+                tracing::debug!(
+                    event_name = "dispatch_watch_capped",
+                    slot = %key.0.display(),
+                    dispatch = %key.1,
+                    cap = MAX_DISPATCH_WATCHES,
+                    "a dispatch watch arrived at the connection's watch cap and was ignored",
+                );
+                return Ok(());
+            }
+            watching.dispatch_watches.insert(key);
+            Ok(())
+        }
         // **The peer's own liveness probe, answered here rather than by the
         // core.** Any inbound frame is proof the peer is reading, so this
         // costs the workspace nothing; the reply is what lets a client with
@@ -7704,6 +7788,21 @@ fn rotation_reaches(state: &TransportState, watching: &Watching) -> bool {
 /// does not depend on the conversation's size is the only one that holds
 /// whatever the seat weighs.
 fn for_a_client(mut update: SessionUpdate, cap: usize) -> SessionUpdate {
+    // **A parented chat frame crosses as a numbered placeholder.** Its real
+    // content feeds the seat's dispatch store and an expanded agent row reads
+    // it on demand; the seat stream keeps the frame's number and span with no
+    // subagent bytes, so numbering stays contiguous (rule 25).
+    let elided = match &update {
+        SessionUpdate::ChatAppended { msg, key, .. }
+            if forge_primitives::messages::dispatch_parent(msg).is_some() =>
+        {
+            Some(key.clone())
+        }
+        _ => None,
+    };
+    if let Some(key) = elided {
+        return SessionUpdate::DispatchElided { key };
+    }
     match &mut update {
         SessionUpdate::Connected { history, .. }
         | SessionUpdate::SessionReplaced { history, .. } => history.clear(),
@@ -10969,6 +11068,391 @@ async fn more_page(
         }
     };
     ServerMessage::Page { conversation, turns: page.turns, cursor: page.cursor }
+}
+
+/// How many frames a dispatch page's call/result step-back reaches past the
+/// budget's stop, so a page never opens on a tool result whose call sits on
+/// the page above.
+const DISPATCH_CALL_STEP: usize = 8;
+
+/// The most dispatch watches one connection may hold at once.
+const MAX_DISPATCH_WATCHES: usize = 32;
+
+/// Whether `dispatch` is a well-formed dispatch id: 1 to 128 ASCII
+/// alphanumerics, underscores or hyphens. **A lookup key only** - it is
+/// matched against sidecar meta `toolUseId` values and never reaches a path.
+fn valid_dispatch_id(dispatch: &str) -> bool {
+    !dispatch.is_empty()
+        && dispatch.len() <= 128
+        && dispatch.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The bare uuid a dispatch cursor names, when the cursor is one this server
+/// minted: `u:` followed by 1 to 64 ASCII alphanumerics or hyphens.
+fn dispatch_cursor_uuid(cursor: &str) -> Option<&str> {
+    let uuid = cursor.strip_prefix("u:")?;
+    (!uuid.is_empty()
+        && uuid.len() <= 64
+        && uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    .then_some(uuid)
+}
+
+/// The top-level `uuid` a served dispatch frame carries, when it carries a
+/// non-empty one. The client joins fetched and live frames by this identity,
+/// and a dispatch cursor names it.
+fn served_frame_uuid(frame: &serde_json::Value) -> Option<&str> {
+    frame.get("uuid").and_then(serde_json::Value::as_str).filter(|uuid| !uuid.is_empty())
+}
+
+/// The uuid a stored frame carries on the wire, when it carries a non-empty
+/// one. Matches [`served_frame_uuid`] for the frame's serialised shape; the
+/// store keeps [`forge_primitives::Message`]s, so a cursor's frame is found
+/// through this.
+fn stored_frame_uuid(message: &forge_primitives::Message) -> Option<&str> {
+    use forge_primitives::Message as Frame;
+    let uuid = match message {
+        Frame::Assistant { uuid, .. }
+        | Frame::User { uuid, .. }
+        | Frame::ToolProgress { uuid, .. }
+        | Frame::Result { uuid, .. } => uuid.as_deref(),
+        Frame::TaskStarted { uuid, .. }
+        | Frame::TaskUpdated { uuid, .. }
+        | Frame::TaskProgress { uuid, .. }
+        | Frame::TaskNotification { uuid, .. }
+        | Frame::ThinkingTokens { uuid, .. }
+        | Frame::TurnDuration { uuid, .. }
+        | Frame::StopHookSummary { uuid, .. }
+        | Frame::BackgroundTasksChanged { uuid, .. }
+        | Frame::CommandsChanged { uuid, .. }
+        | Frame::HookStarted { uuid, .. }
+        | Frame::HookResponse { uuid, .. }
+        | Frame::HookProgress { uuid, .. }
+        | Frame::Notification { uuid, .. }
+        | Frame::PermissionDenied { uuid, .. }
+        | Frame::CompactBoundary { uuid, .. }
+        | Frame::VcsStateChanged { uuid, .. }
+        | Frame::CodeChangePublished { uuid, .. }
+        | Frame::RateLimitEvent { uuid, .. }
+        | Frame::CommandLifecycle { uuid, .. }
+        | Frame::StreamEvent { uuid, .. } => Some(uuid.as_str()),
+        Frame::System { data, .. } => data.get("uuid").and_then(serde_json::Value::as_str),
+        Frame::Unknown { raw, .. } => raw.get("uuid").and_then(serde_json::Value::as_str),
+        Frame::Error { .. } => None,
+    };
+    uuid.filter(|id| !id.is_empty())
+}
+
+/// The tool call a user frame answers, when the frame is a tool result.
+fn tool_result_call(message: &forge_primitives::Message) -> Option<&str> {
+    let forge_primitives::Message::User { message, .. } = message else {
+        return None;
+    };
+    message.content.iter().find_map(|block| match block {
+        forge_primitives::ContentBlock::ToolResult { tool_use_id, .. }
+        | forge_primitives::ContentBlock::ServerToolResult { tool_use_id, .. } => {
+            Some(tool_use_id.as_str())
+        }
+        _ => None,
+    })
+}
+
+/// Whether an assistant frame carries the given tool call.
+fn carries_tool_call(message: &forge_primitives::Message, call: &str) -> bool {
+    let forge_primitives::Message::Assistant { message, .. } = message else {
+        return false;
+    };
+    message.content.iter().any(|block| match block {
+        forge_primitives::ContentBlock::ToolUse { id, .. }
+        | forge_primitives::ContentBlock::ServerToolUse { id, .. } => id == call,
+        _ => false,
+    })
+}
+
+/// One dispatch page cut out of a run of frames.
+struct DispatchCut {
+    /// The served frames, oldest first, capped like every client frame.
+    messages: Vec<serde_json::Value>,
+    /// The index in the input of the oldest served frame.
+    start: usize,
+}
+
+/// Cut one dispatch page out of the frames before `max_index`, newest first
+/// backward under `budget`, each capped with [`cap_message_record`] before it
+/// is measured. **At least one frame is served**, so a budget under one frame
+/// still answers that frame.
+///
+/// **A call and its result stay on one page.** Before stopping at the oldest
+/// served frame `s`, when that frame is a tool result whose call is not among
+/// `s..max_index`, the page extends back to the frame carrying that call
+/// within [`DISPATCH_CALL_STEP`] frames - over the budget, mirroring the
+/// one-frame minimum. A call not found inside the bound leaves the result
+/// served alone rather than walking further back.
+fn page_dispatch_frames(
+    frames: &[forge_primitives::Message],
+    max_index: usize,
+    budget: usize,
+    cap: usize,
+    seat: &SessionSlot,
+) -> DispatchCut {
+    let end = max_index.min(frames.len());
+    if end == 0 {
+        return DispatchCut { messages: Vec::new(), start: 0 };
+    }
+    // Newest first while they are measured, reversed at the end.
+    let mut newest_first: Vec<serde_json::Value> = Vec::new();
+    let mut total = 0usize;
+    let mut s = end;
+    while s > 0 {
+        let candidate = s - 1;
+        let mut message = frames[candidate].clone();
+        cap_message_record(&mut message, cap, seat);
+        let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+        let bytes = json_wire_bytes(&value);
+        if !newest_first.is_empty() && total.saturating_add(bytes) > budget {
+            break;
+        }
+        total = total.saturating_add(bytes);
+        newest_first.push(value);
+        s = candidate;
+    }
+    // The call/result step-back: a result at the oldest served frame keeps
+    // its call on the same page, over the budget, within the bound.
+    if s > 0
+        && s < end
+        && let Some(call) = tool_result_call(&frames[s])
+        && !frames[s..end].iter().any(|message| carries_tool_call(message, call))
+    {
+        let lowest = s.saturating_sub(DISPATCH_CALL_STEP);
+        if let Some(call_at) = (lowest..s).rev().find(|&at| carries_tool_call(&frames[at], call)) {
+            for at in (call_at..s).rev() {
+                let mut message = frames[at].clone();
+                cap_message_record(&mut message, cap, seat);
+                newest_first
+                    .push(serde_json::to_value(&message).unwrap_or(serde_json::Value::Null));
+            }
+            s = call_at;
+        }
+    }
+    newest_first.reverse();
+    DispatchCut { messages: newest_first, start: s }
+}
+
+/// What the dispatch store answered a read with.
+enum DispatchStoreRead {
+    /// The store served a page: the frames and the cursor above it.
+    Frames { messages: Vec<serde_json::Value>, cursor: Option<String> },
+    /// The dispatch has no older frames in the store: the read is the end.
+    Empty,
+    /// The store cannot answer; the read falls to the sidecar.
+    FallThrough,
+}
+
+/// The store's answer to one dispatch read, run on the blocking pool.
+fn dispatch_store_page(
+    conversations: &Conversations,
+    seat: &SessionSlot,
+    dispatch: &str,
+    before_uuid: Option<&str>,
+    budget: usize,
+    cap: usize,
+) -> DispatchStoreRead {
+    let Some(snapshot) = conversations.dispatch_snapshot(seat, dispatch) else {
+        return DispatchStoreRead::FallThrough;
+    };
+    let messages = snapshot.messages;
+    let max_index = match before_uuid {
+        None => messages.len(),
+        Some(uuid) => {
+            let Some(at) =
+                messages.iter().rposition(|message| stored_frame_uuid(message) == Some(uuid))
+            else {
+                return DispatchStoreRead::FallThrough;
+            };
+            if at == 0 {
+                return if snapshot.trimmed_older {
+                    DispatchStoreRead::FallThrough
+                } else {
+                    DispatchStoreRead::Empty
+                };
+            }
+            at
+        }
+    };
+    let cut = page_dispatch_frames(&messages, max_index, budget, cap, seat);
+    if cut.messages.is_empty() {
+        return DispatchStoreRead::Empty;
+    }
+    let older_exists = cut.start > 0 || snapshot.trimmed_older;
+    let cursor = if older_exists {
+        cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
+    } else {
+        None
+    };
+    DispatchStoreRead::Frames { messages: cut.messages, cursor }
+}
+
+/// A dispatch read's answer when the read could not start or finish.
+///
+/// The family's own unavailable page rather than an `error`: a busy
+/// connection or a read past its bound leaves the client's loading entry for
+/// this dispatch unanswered for now, without failing every loading entry for
+/// the seat.
+fn dispatch_unanswered(_why: ReadUnanswered, seat: &SessionSlot, dispatch: &str) -> ServerMessage {
+    ServerMessage::DispatchPage {
+        conversation: seat.clone(),
+        dispatch: dispatch.to_owned(),
+        messages: Vec::new(),
+        cursor: None,
+        state: DispatchPageState::Unavailable,
+    }
+}
+
+/// One dispatch's own transcript, read off the connection loop: the retained
+/// store first, then the sidecar on demand for a cold seat or a page past
+/// what the store kept.
+async fn dispatch_page(
+    state: &Arc<TransportState>,
+    conversation: SessionSlot,
+    dispatch: String,
+    before: Option<String>,
+    turns: u32,
+) -> ServerMessage {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
+    let roster = state.surface.roster();
+    // A seat forge holds no session for is an answer rather than a page: the
+    // client drains its loading entries for the seat it cannot place.
+    let Some(cwd) = roster.cwd_for(&conversation) else {
+        return ServerMessage::Error {
+            what: "dispatch".to_owned(),
+            why: format!("forge holds no session for {}", conversation.display()),
+            seat: Some(conversation),
+            dispatch_id: None,
+            ask: None,
+            epoch: None,
+        };
+    };
+    // **Malformed inputs answer the unavailable state rather than an error**:
+    // the dispatch id is a lookup key only and the cursor is server-minted,
+    // so a bad one names a dispatch that cannot be read.
+    let unavailable = |conversation: SessionSlot, dispatch: String| ServerMessage::DispatchPage {
+        conversation,
+        dispatch,
+        messages: Vec::new(),
+        cursor: None,
+        state: DispatchPageState::Unavailable,
+    };
+    if !valid_dispatch_id(&dispatch) {
+        return unavailable(conversation, dispatch);
+    }
+    let before_uuid = match before.as_deref() {
+        None => None,
+        Some(cursor) => match dispatch_cursor_uuid(cursor) {
+            Some(uuid) => Some(uuid.to_owned()),
+            None => return unavailable(conversation, dispatch),
+        },
+    };
+    let cap = state.surface.tool_record_cap_bytes();
+    let budget = state.surface.more_page_cap_bytes();
+    // **The retained store answers first.** A live seat holds the dispatch's
+    // frames; a cold seat, a trimmed store and a cursor the store no longer
+    // carries fall through to the sidecar.
+    let store_read = {
+        let conversations = Arc::clone(&state.conversations);
+        let seat = conversation.clone();
+        let wanted = dispatch.clone();
+        let before_uuid = before_uuid.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch_store_page(&conversations, &seat, &wanted, before_uuid.as_deref(), budget, cap)
+        })
+        .await
+    };
+    match store_read {
+        Ok(DispatchStoreRead::Frames { messages, cursor }) => {
+            return ServerMessage::DispatchPage {
+                conversation,
+                dispatch,
+                messages,
+                cursor,
+                state: DispatchPageState::Frames,
+            };
+        }
+        Ok(DispatchStoreRead::Empty) => {
+            return ServerMessage::DispatchPage {
+                conversation,
+                dispatch,
+                messages: Vec::new(),
+                cursor: None,
+                state: DispatchPageState::Empty,
+            };
+        }
+        Ok(DispatchStoreRead::FallThrough) => {}
+        Err(error) => {
+            tracing::warn!(
+                event_name = "dispatch_store_read_failed",
+                slot = %conversation.display(),
+                dispatch = %dispatch,
+                error = %error,
+                "the dispatch store read did not finish; the read is answered unavailable"
+            );
+            return unavailable(conversation, dispatch);
+        }
+    }
+    let rows_wanted = (turns.max(1) as usize)
+        .saturating_mul(forge_workspace::userdata::catalog::scan::SPAN_ROWS_PER_TURN);
+    let surface = Arc::clone(&state.surface);
+    let seat = conversation.clone();
+    let wanted = dispatch.clone();
+    let before_for_read = before_uuid;
+    let cwd_for_read = cwd;
+    let rows = tokio::task::spawn_blocking(move || {
+        surface.dispatch_rows(
+            &seat,
+            &cwd_for_read,
+            &wanted,
+            before_for_read.as_deref(),
+            rows_wanted,
+        )
+    })
+    .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(
+                event_name = "dispatch_sidecar_read_failed",
+                slot = %conversation.display(),
+                dispatch = %dispatch,
+                error = %error,
+                "the dispatch sidecar read did not finish; the read is answered unavailable"
+            );
+            return unavailable(conversation, dispatch);
+        }
+    };
+    let Some(rows) = rows else {
+        return unavailable(conversation, dispatch);
+    };
+    if rows.messages.is_empty() {
+        return ServerMessage::DispatchPage {
+            conversation,
+            dispatch,
+            messages: Vec::new(),
+            cursor: None,
+            state: DispatchPageState::Empty,
+        };
+    }
+    let cut = page_dispatch_frames(&rows.messages, rows.messages.len(), budget, cap, &conversation);
+    let cursor = if cut.start > 0 {
+        cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
+    } else {
+        rows.cursor
+    };
+    ServerMessage::DispatchPage {
+        conversation,
+        dispatch,
+        messages: cut.messages,
+        cursor,
+        state: DispatchPageState::Frames,
+    }
 }
 
 /// The most tail watches one connection may hold at once.
@@ -14692,6 +15176,15 @@ mod tests {
                 "file_content",
             ),
             (ClientMessage::More { conversation: orchestrator(), before: None, turns: 20 }, "more"),
+            (
+                ClientMessage::Dispatch {
+                    conversation: orchestrator(),
+                    dispatch: "toolu_dispatch".to_owned(),
+                    before: None,
+                    turns: 20,
+                },
+                "dispatch",
+            ),
         ];
         for (message, what) in cases {
             a_ping_crosses_while_this_read_waits(message, what).await;
@@ -34680,5 +35173,1172 @@ mod tests {
         drop(to_server);
         let _ = driven.await;
         drop(fold);
+    }
+
+    /// A parented user frame under `dispatch`, carrying a uuid of its own.
+    fn a_parented_frame(dispatch: &str, uuid: &str, text: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "session_id": "s1",
+            "parent_tool_use_id": dispatch,
+            "message": {"role": "user", "content": text},
+        }))
+        .expect("a parented user frame")
+    }
+
+    /// A parented assistant call frame for `call`, under `dispatch`.
+    fn a_parented_call(dispatch: &str, uuid: &str, call: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "uuid": uuid,
+            "session_id": "s1",
+            "parent_tool_use_id": dispatch,
+            "message": {
+                "id": format!("m-{uuid}"),
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": call,
+                    "name": "Bash",
+                    "input": {"command": "ls"},
+                }],
+            },
+        }))
+        .expect("a parented call frame")
+    }
+
+    /// A parented user result frame answering `call`, under `dispatch`.
+    fn a_parented_result(
+        dispatch: &str,
+        uuid: &str,
+        call: &str,
+        text: &str,
+    ) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "session_id": "s1",
+            "parent_tool_use_id": dispatch,
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": call, "content": text}],
+            },
+        }))
+        .expect("a parented result frame")
+    }
+
+    /// A parented user row carrying a big `tool_use_result` record.
+    fn a_parented_tool_record_row(
+        dispatch: &str,
+        uuid: &str,
+        payload: usize,
+    ) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "session_id": "s1",
+            "parent_tool_use_id": dispatch,
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "call-1", "content": "ok"}],
+            },
+            "tool_use_result": {"payload": "x".repeat(payload)},
+        }))
+        .expect("a parented tool-result row")
+    }
+
+    /// One sidecar row as the CLI writes it, with a uuid of its own.
+    fn a_sidecar_row(uuid: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","isSidechain":true,"message":{{"id":"m-{uuid}","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{{"type":"text","text":"{text}"}}]}},"uuid":"{uuid}"}}"#
+        )
+    }
+
+    /// Write one sidecar's meta and body under the seat's session
+    /// `subagents/` directory.
+    fn seed_dispatch_sidecar(
+        dir: &Path,
+        fleet: &crate::testing::Fleet,
+        seat: &SessionSlot,
+        agent: &str,
+        dispatch: &str,
+        body: &[String],
+    ) {
+        let cwd = fleet.workspace().cwd_for_session(seat).expect("the seat's cwd");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(&cwd));
+        let session = fleet.workspace().running_session_id_for(seat).expect("the seeded session");
+        let subagents = dir.join("projects").join(key).join(&session).join("subagents");
+        std::fs::create_dir_all(&subagents).expect("subagents dir");
+        std::fs::write(
+            subagents.join(format!("agent-{agent}.meta.json")),
+            format!(r#"{{"agentType":"Explore","toolUseId":"{dispatch}"}}"#),
+        )
+        .expect("meta");
+        std::fs::write(subagents.join(format!("agent-{agent}.jsonl")), body.join("\n"))
+            .expect("body");
+    }
+
+    /// A cold seat's fleet: a transcript on disk and one dispatch sidecar.
+    fn a_cold_dispatch_fleet(
+        dir: &Path,
+        server: &str,
+        dispatch: &str,
+        sidecar: &[String],
+    ) -> (crate::testing::Fleet, Arc<TransportState>) {
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir, &[("TestOrg", &["proj"])], server)
+                .expect("a fleet");
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        let seat = orchestrator();
+        seed_dispatch_sidecar(dir, &fleet, &seat, "root", dispatch, sidecar);
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        (fleet, state)
+    }
+
+    /// Send a ping and wait for its pong, so every inbound frame ahead of it
+    /// has been handled before the caller asserts an absence.
+    async fn fence(
+        to_server: &mpsc::UnboundedSender<Message>,
+        written: &Arc<Mutex<Vec<ServerMessage>>>,
+    ) {
+        let before = pongs_in(written);
+        send_ping(to_server);
+        until(|| pongs_in(written) > before, "the fence pong crossed").await;
+    }
+
+    /// **A parented chat frame is elided for the client and a main frame is
+    /// still record-capped.**
+    #[test]
+    fn for_a_client_elides_a_parented_chat_and_caps_a_main_one() {
+        let seat = orchestrator();
+        let parented = SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: a_parented_tool_record_row("toolu_dispatch", "d-1", 20_000),
+            source: None,
+        };
+        match for_a_client(parented, 1024) {
+            SessionUpdate::DispatchElided { key } => {
+                assert_eq!(key, seat, "the placeholder keeps the seat it routes by");
+            }
+            other => panic!("a parented chat became {other:?}"),
+        }
+
+        let main = SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: a_tool_record_row("m-1", 20_000),
+            source: None,
+        };
+        let capped = for_a_client(main, 1024);
+        let SessionUpdate::ChatAppended { msg, key, .. } = capped else {
+            panic!("a main chat stayed a chat: {capped:?}");
+        };
+        assert_eq!(key, seat);
+        let value = serde_json::to_value(&msg).expect("the capped frame encodes");
+        assert_eq!(
+            value["tool_use_result"]["omitted"],
+            serde_json::json!(true),
+            "the main frame's record is capped on its way to the client: {value}",
+        );
+    }
+
+    /// **Dispatch ids and cursors are bounded ASCII**: a lookup key and a
+    /// server-minted cursor, never a path.
+    #[test]
+    fn dispatch_ids_and_cursors_are_bounded_ascii() {
+        assert!(valid_dispatch_id("toolu_01ABC-x_Y"), "letters, digits, _ and - are fine");
+        assert!(!valid_dispatch_id(""), "an empty id names nothing");
+        assert!(!valid_dispatch_id("has space"), "a space is not in the set");
+        assert!(!valid_dispatch_id(&"a".repeat(129)), "128 is the ceiling");
+        assert!(valid_dispatch_id(&"a".repeat(128)), "128 fits");
+        assert_eq!(dispatch_cursor_uuid("u:abc-123"), Some("abc-123"));
+        assert_eq!(dispatch_cursor_uuid("u:"), None, "an empty uuid names no frame");
+        assert_eq!(dispatch_cursor_uuid("abc"), None, "a bare uuid is not the cursor form");
+        assert_eq!(dispatch_cursor_uuid("v:abc"), None, "the prefix is u:");
+        assert_eq!(dispatch_cursor_uuid("u:has/slash"), None, "a slash is refused");
+        assert_eq!(
+            dispatch_cursor_uuid(&format!("u:{}", "a".repeat(65))),
+            None,
+            "64 is the ceiling"
+        );
+    }
+
+    /// **The dispatch page step-back keeps a result with its call, and a
+    /// call past `DISPATCH_CALL_STEP` frames leaves the result an orphan.**
+    #[test]
+    fn a_dispatch_page_step_back_keeps_a_result_with_its_call_and_accepts_an_orphan() {
+        let seat = orchestrator();
+        let pad = |at: usize| a_parented_frame("toolu_dispatch", &format!("p{at}"), "padding");
+        let budget_for_last = |frames: &[forge_primitives::Message]| {
+            let last = serde_json::to_value(frames.last().expect("a frame")).expect("encodes");
+            json_wire_bytes(&last)
+        };
+
+        // The call is 8 frames before the result: within the bound, so the
+        // page extends back to it over the budget.
+        let mut within = vec![pad(0), a_parented_call("toolu_dispatch", "c1", "tu-1")];
+        within.extend((1..8).map(pad));
+        within.push(a_parented_result("toolu_dispatch", "r1", "tu-1", "ok"));
+        let cutoff = budget_for_last(&within);
+        let cut = page_dispatch_frames(&within, within.len(), cutoff, usize::MAX, &seat);
+        assert_eq!(cut.start, 1, "the step-back reached the call 8 frames back");
+        let uuids: Vec<&str> =
+            cut.messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids.first(), Some(&"c1"), "the call opens the page");
+        assert_eq!(uuids.last(), Some(&"r1"), "and the result closes it");
+        let bytes: usize = cut.messages.iter().map(json_wire_bytes).sum();
+        assert!(bytes > cutoff, "the step-back wins over the budget: {bytes} > {cutoff}");
+
+        // The call is 9 frames before the result: past the bound, so the
+        // result is served alone.
+        let mut orphan = vec![a_parented_call("toolu_dispatch", "c2", "tu-2")];
+        orphan.extend((0..8).map(pad));
+        orphan.push(a_parented_result("toolu_dispatch", "r2", "tu-2", "ok"));
+        let cutoff = budget_for_last(&orphan);
+        let cut = page_dispatch_frames(&orphan, orphan.len(), cutoff, usize::MAX, &seat);
+        let uuids: Vec<&str> =
+            cut.messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["r2"], "a call past the bound leaves the result served alone");
+        assert_eq!(cut.start, orphan.len() - 1, "the page opens on the result frame");
+    }
+
+    /// **A dispatch read pages the store newest first and walks older by its
+    /// cursor** under the configured page budget.
+    #[tokio::test]
+    async fn a_dispatch_read_pages_the_store_newest_first_and_walks_older() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        for at in 0..12 {
+            let frame =
+                a_parented_frame("toolu_dispatch", &format!("u{at}"), &format!("frame {at}"));
+            state.conversations.dispatch_append(&seat, "toolu_dispatch", &frame);
+        }
+        let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
+        let mut before: Option<String> = None;
+        for _ in 0..16 {
+            let answer =
+                dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), before.take(), 1)
+                    .await;
+            let ServerMessage::DispatchPage {
+                messages,
+                cursor,
+                state: state_word,
+                conversation,
+                dispatch,
+            } = answer
+            else {
+                panic!("a dispatch read answers a dispatch_page: {answer:?}");
+            };
+            assert_eq!(conversation, seat);
+            assert_eq!(dispatch, "toolu_dispatch");
+            assert_eq!(state_word, DispatchPageState::Frames, "every walked page carries frames");
+            let uuids: Vec<String> = messages
+                .iter()
+                .filter_map(|frame| frame["uuid"].as_str().map(str::to_owned))
+                .collect();
+            assert!(!uuids.is_empty(), "a page is never empty");
+            let bytes: usize = messages
+                .iter()
+                .map(|frame| serde_json::to_vec(frame).expect("a frame encodes").len())
+                .sum();
+            assert!(bytes <= 1024, "the page stays within the configured budget: {bytes}");
+            if let Some(cursor) = &cursor {
+                assert_eq!(
+                    cursor,
+                    &format!("u:{}", uuids[0]),
+                    "the cursor names the oldest served frame",
+                );
+            }
+            pages.push((uuids, cursor.clone()));
+            match cursor {
+                Some(cursor) => before = Some(cursor),
+                None => break,
+            }
+        }
+        assert!(pages.len() >= 2, "a tight budget pages the dispatch, got {} page(s)", pages.len());
+        assert!(pages.last().expect("a page").1.is_none(), "the oldest page carries no cursor");
+        let walked: Vec<String> = pages.iter().rev().flat_map(|(uuids, _)| uuids.clone()).collect();
+        let expected: Vec<String> = (0..12).map(|at| format!("u{at}")).collect();
+        assert_eq!(
+            walked, expected,
+            "the pages cover the dispatch once, oldest first, with no page skipped",
+        );
+    }
+
+    /// **A result whose call sits just past the page budget drags its call
+    /// over the budget with it** through the read handler.
+    #[tokio::test]
+    async fn a_dispatch_read_step_back_keeps_a_call_with_its_result() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        let call = a_parented_call("toolu_dispatch", "c1", "tu-1");
+        let result = a_parented_result("toolu_dispatch", "r1", "tu-1", &"ok ".repeat(350));
+        state.conversations.dispatch_append(&seat, "toolu_dispatch", &call);
+        state.conversations.dispatch_append(&seat, "toolu_dispatch", &result);
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["c1", "r1"], "the call stays on the page with its result");
+        let bytes: usize =
+            messages.iter().map(|frame| serde_json::to_vec(frame).expect("encodes").len()).sum();
+        assert!(bytes > 1024, "the step-back wins over the budget: {bytes}");
+        assert_eq!(cursor, None, "the store's first frame leaves nothing older");
+    }
+
+    /// **A cold seat reads the dispatch's sidecar in budget-cut pages**, the
+    /// first page taking its cursor from the cut and the last from the scan.
+    #[tokio::test]
+    async fn a_dispatch_read_serves_the_sidecar_for_a_cold_seat_and_budget_cuts_it() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar: Vec<String> =
+            (0..12).map(|at| a_sidecar_row(&format!("s{at}"), &format!("child {at}"))).collect();
+        let (_fleet, state) = a_cold_dispatch_fleet(
+            dir.path(),
+            "[server]\nmore_page_cap_kb = 1\n",
+            "toolu_dispatch",
+            &sidecar,
+        );
+        let seat = orchestrator();
+        let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
+        let mut before: Option<String> = None;
+        for _ in 0..8 {
+            let answer =
+                dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), before.take(), 1)
+                    .await;
+            let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer
+            else {
+                panic!("a cold dispatch read answers a dispatch_page: {answer:?}");
+            };
+            assert_eq!(state_word, DispatchPageState::Frames);
+            assert!(!messages.is_empty(), "a sidecar page is never empty");
+            let bytes: usize = messages
+                .iter()
+                .map(|frame| serde_json::to_vec(frame).expect("a frame encodes").len())
+                .sum();
+            assert!(bytes <= 1024, "the served page stays inside the budget: {bytes}");
+            let uuids: Vec<String> = messages
+                .iter()
+                .filter_map(|frame| frame["uuid"].as_str().map(str::to_owned))
+                .collect();
+            if let Some(cursor) = &cursor {
+                assert_eq!(
+                    cursor,
+                    &format!("u:{}", uuids[0]),
+                    "the cursor names the oldest served frame",
+                );
+            }
+            pages.push((uuids, cursor.clone()));
+            match cursor {
+                Some(cursor) => before = Some(cursor),
+                None => break,
+            }
+        }
+        assert!(pages.len() >= 2, "the sidecar pages under a tight budget: {}", pages.len());
+        assert!(
+            pages[0].1.is_some(),
+            "the budget-cut first page's cursor comes from the cut, not the scan",
+        );
+        assert!(pages.last().expect("a page").1.is_none(), "the last page carries no cursor");
+        let walked: Vec<String> = pages.iter().rev().flat_map(|(uuids, _)| uuids.clone()).collect();
+        let expected: Vec<String> = (0..12).map(|at| format!("s{at}")).collect();
+        assert_eq!(walked, expected, "the pages cover the sidecar's rows once, oldest first");
+    }
+
+    /// **A cursor the store does not carry falls through to the sidecar.**
+    #[tokio::test]
+    async fn a_cursor_absent_from_the_store_falls_to_the_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("r0", "child 0"),
+            a_sidecar_row("r1", "child 1"),
+            a_sidecar_row("r2", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        let live = a_parented_frame("toolu_dispatch", "m0", "live 0");
+        state.conversations.dispatch_append(&seat, "toolu_dispatch", &live);
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "m1", "live 1"),
+        );
+
+        let newest =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
+            panic!("a dispatch read answers a dispatch_page: {newest:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["m0", "m1"], "the store answered the newest page");
+        assert_eq!(cursor, None, "an untrimmed store at its first frame has nothing older");
+
+        let older = dispatch_page(
+            &state,
+            seat.clone(),
+            "toolu_dispatch".to_owned(),
+            Some("u:r1".to_owned()),
+            1,
+        )
+        .await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
+            panic!("a dispatch read answers a dispatch_page: {older:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["r0"], "the sidecar answered the cursor the store did not hold");
+        assert_eq!(cursor, None, "the sidecar's first row ends the walk");
+    }
+
+    /// **Asking above a trimmed store's oldest frame falls through to the
+    /// sidecar** rather than ending the walk.
+    #[tokio::test]
+    async fn a_trimmed_store_falls_to_the_sidecar_past_its_oldest_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("s0", "child 0"),
+            a_sidecar_row("s1", "child 1"),
+            a_sidecar_row("s2", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        for uuid in ["s0", "s1", "s2"] {
+            let frame = a_parented_frame("toolu_dispatch", uuid, "live");
+            state.conversations.dispatch_append_with(
+                &seat,
+                "toolu_dispatch",
+                &frame,
+                2,
+                usize::MAX,
+                usize::MAX,
+            );
+        }
+
+        let newest =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
+            panic!("a dispatch read answers a dispatch_page: {newest:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s1", "s2"], "the store served its retained frames");
+        assert_eq!(
+            cursor,
+            Some("u:s1".to_owned()),
+            "a trimmed store names its oldest as the cursor"
+        );
+
+        let older =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
+            panic!("a dispatch read answers a dispatch_page: {older:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s0"], "the sidecar answered the trimmed stretch");
+        assert_eq!(cursor, None, "and the sidecar's first row ends the walk");
+    }
+
+    /// **A malformed dispatch id or cursor answers the unavailable state**
+    /// rather than an error, echoing the dispatch as sent.
+    #[tokio::test]
+    async fn a_malformed_dispatch_read_answers_unavailable() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        let cases: Vec<(String, Option<String>)> = vec![
+            (String::new(), None),
+            ("bad dispatch".to_owned(), None),
+            ("a".repeat(129), None),
+            ("toolu_dispatch".to_owned(), Some("not-a-cursor".to_owned())),
+            ("toolu_dispatch".to_owned(), Some("u:".to_owned())),
+            ("toolu_dispatch".to_owned(), Some("u:bad/slash".to_owned())),
+            ("toolu_dispatch".to_owned(), Some("v:abc".to_owned())),
+            ("toolu_dispatch".to_owned(), Some(format!("u:{}", "a".repeat(65)))),
+        ];
+        for (dispatch, before) in cases {
+            let answer = dispatch_page(&state, seat.clone(), dispatch.clone(), before, 1).await;
+            match answer {
+                ServerMessage::DispatchPage {
+                    conversation,
+                    dispatch: got,
+                    messages,
+                    cursor,
+                    state: state_word,
+                } => {
+                    assert_eq!(conversation, seat, "the seat is echoed");
+                    assert_eq!(got, dispatch, "the dispatch is echoed as sent");
+                    assert!(messages.is_empty(), "no frames for malformed input: {dispatch:?}");
+                    assert_eq!(cursor, None);
+                    assert_eq!(
+                        state_word,
+                        DispatchPageState::Unavailable,
+                        "malformed input is answered unavailable",
+                    );
+                }
+                other => panic!("malformed dispatch {dispatch:?} answered {other:?}"),
+            }
+        }
+    }
+
+    /// **A seat forge cannot place answers an `error` naming `dispatch`.**
+    #[tokio::test]
+    async fn a_dispatch_read_for_an_unplaceable_seat_answers_an_error() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "not-a-project");
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        match answer {
+            ServerMessage::Error { what, why, seat: named, dispatch_id, ask, epoch } => {
+                assert_eq!(what, "dispatch");
+                assert_eq!(named, Some(seat));
+                assert!(why.contains("holds no session"), "the refusal names the seat: {why}");
+                assert_eq!(dispatch_id, None);
+                assert_eq!(ask, None);
+                assert_eq!(epoch, None);
+            }
+            other => panic!("an unplaceable seat answered {other:?}"),
+        }
+    }
+
+    /// **An unknown dispatch answers unavailable; a dispatch whose sidecar is
+    /// empty answers empty.**
+    #[tokio::test]
+    async fn an_unknown_dispatch_answers_unavailable_and_an_empty_sidecar_empty() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![a_sidecar_row("s0", "child 0")];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        let unknown = dispatch_page(&state, seat.clone(), "toolu_other".to_owned(), None, 1).await;
+        match unknown {
+            ServerMessage::DispatchPage {
+                dispatch, messages, cursor, state: state_word, ..
+            } => {
+                assert_eq!(dispatch, "toolu_other");
+                assert!(messages.is_empty());
+                assert_eq!(cursor, None);
+                assert_eq!(
+                    state_word,
+                    DispatchPageState::Unavailable,
+                    "no meta names this dispatch",
+                );
+            }
+            other => panic!("an unknown dispatch answered {other:?}"),
+        }
+
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let (_fleet, empty_state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_empty", &[]);
+        let empty =
+            dispatch_page(&empty_state, seat.clone(), "toolu_empty".to_owned(), None, 1).await;
+        match empty {
+            ServerMessage::DispatchPage {
+                dispatch, messages, cursor, state: state_word, ..
+            } => {
+                assert_eq!(dispatch, "toolu_empty");
+                assert!(messages.is_empty(), "the dispatch has no frames");
+                assert_eq!(cursor, None);
+                assert_eq!(state_word, DispatchPageState::Empty, "an empty sidecar answers empty");
+            }
+            other => panic!("an empty sidecar answered {other:?}"),
+        }
+    }
+
+    /// **A parented live frame reaches a seat subscriber as a numbered
+    /// `dispatch_elided` placeholder**, with the frame's seq and span, no
+    /// subagent bytes, no parented `chat_appended` and no `dispatch_frame`
+    /// without a watch.
+    #[tokio::test]
+    async fn a_parented_chat_reaches_a_seat_subscriber_as_dispatch_elided() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        let seq = state.surface.seat_next_seq(&seat);
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "child words")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::DispatchElided { .. })
+                    )
+                })
+            },
+            "the numbered dispatch_elided placeholder crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let (update_seq, span) = frames
+                .iter()
+                .find_map(|frame| match frame {
+                    ServerMessage::Update { update, seq, span }
+                        if matches!(&**update, SessionUpdate::DispatchElided { .. }) =>
+                    {
+                        Some((*seq, *span))
+                    }
+                    _ => None,
+                })
+                .expect("the placeholder's update frame");
+            assert_eq!(update_seq, Some(seq), "the placeholder carries the parented frame's seq");
+            assert_eq!(span, 1, "and its span");
+            assert!(
+                !frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(
+                            &**update,
+                            SessionUpdate::ChatAppended { msg, .. }
+                                if forge_primitives::messages::dispatch_parent(msg).is_some()
+                        )
+                )),
+                "no parented frame rides a chat_appended to the subscriber",
+            );
+            assert!(
+                !frames.iter().any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+                "no dispatch_frame crosses without a watch",
+            );
+            let text = serde_json::to_string(&*frames).expect("the frame log encodes");
+            assert!(!text.contains("child words"), "no subagent bytes cross: {text}");
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A `seat_range` across parented ring frames answers numbered
+    /// `dispatch_elided` frames**, no subagent bytes and no parented chat
+    /// frame.
+    #[tokio::test]
+    async fn a_seat_range_over_parented_ring_frames_answers_dispatch_elided() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = orchestrator();
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "child words")));
+        fleet.emit(a_chat_update(&seat, a_said_row("m-1", "main words")));
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let answer = seat_range(&state, seat.clone(), None, 1, 2, 7).await;
+        let ServerMessage::SeatFrames { frames, ask, .. } = &answer else {
+            panic!("a range answer is seat_frames: {answer:?}");
+        };
+        assert_eq!(*ask, 7, "the ask is echoed");
+        assert_eq!(frames.len(), 2, "both ring frames answer");
+        assert_eq!(frames[0].seq, 1);
+        assert!(
+            matches!(&frames[0].update, SessionUpdate::DispatchElided { key } if key == &seat),
+            "the parented frame is numbered as a placeholder: {:?}",
+            frames[0].update,
+        );
+        assert_eq!(frames[1].seq, 2);
+        assert!(matches!(&frames[1].update, SessionUpdate::ChatAppended { .. }));
+        let text = serde_json::to_string(&answer).expect("the answer encodes");
+        assert!(!text.contains("child words"), "no subagent bytes ride the repaired frame: {text}");
+    }
+
+    /// **Settled-turn deltas carry no parented frame**: the copy they are
+    /// built from is main-thread only.
+    #[tokio::test]
+    async fn settled_deltas_carry_no_parented_frame() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+
+        fleet.emit(a_chat_update(&seat, turn_row(1)));
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "child words")));
+        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+        fleet.emit(a_chat_update(&seat, result_frame(1)));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        until(|| settled_turns_in(&written) == 1, "the settled delta crossed").await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let delta = frames
+                .iter()
+                .find(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                .expect("the settled delta frame");
+            let ServerMessage::SettledTurns { turns, .. } = delta else {
+                panic!("expected a settled_turns frame, got {delta:?}");
+            };
+            let text = serde_json::to_string(turns).expect("the delta encodes");
+            assert!(!text.contains("child words"), "no parented frame rides the delta: {text}");
+            for turn in turns {
+                for frame in &turn.messages {
+                    let parent = frame.get("parent_tool_use_id");
+                    assert!(
+                        parent.is_none_or(serde_json::Value::is_null),
+                        "a delta row names no dispatch parent: {frame}",
+                    );
+                }
+            }
+        }
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
+    }
+
+    /// **An open dispatch watch delivers new parented frames to the watcher
+    /// alone**, capped like any client frame, while the seat stream carries
+    /// only the numbered placeholder.
+    #[tokio::test]
+    async fn a_dispatch_watch_delivers_frames_to_the_watcher_only() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\ntool_record_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (watcher_to, watcher_written, watcher_driven) =
+            subscribe_session_seat(&state, &seat).await;
+        let (other_to, other_written, other_driven) = subscribe_session_seat(&state, &seat).await;
+        send_client(
+            &watcher_to,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&watcher_to, &watcher_written).await;
+
+        fleet.emit(a_chat_update(
+            &seat,
+            a_parented_tool_record_row("toolu_dispatch", "d-1", 20_000),
+        ));
+        fleet.emit(a_chat_update(&seat, a_said_row("m-1", "main")));
+        until(
+            || {
+                watcher_written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::DispatchFrame { dispatch, .. } if dispatch == "toolu_dispatch"
+                    )
+                })
+            },
+            "the watcher received the dispatch frame",
+        )
+        .await;
+        until(
+            || {
+                chat_update_at(&other_written.lock().expect("the frame log"), &seat, "m-1")
+                    .is_some()
+            },
+            "the other connection heard the main row",
+        )
+        .await;
+
+        {
+            let frames = watcher_written.lock().expect("the frame log");
+            let pushed = frames
+                .iter()
+                .find_map(|frame| match frame {
+                    ServerMessage::DispatchFrame { conversation, dispatch, msg } => {
+                        Some((conversation.clone(), dispatch.clone(), msg.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("the watcher's dispatch frame");
+            assert_eq!(pushed.0, seat, "the watched seat is echoed");
+            assert_eq!(pushed.1, "toolu_dispatch", "the watched dispatch is echoed");
+            let value = serde_json::to_value(&*pushed.2).expect("the pushed frame encodes");
+            assert_eq!(value["uuid"], "d-1");
+            assert_eq!(
+                value["tool_use_result"]["omitted"],
+                serde_json::json!(true),
+                "the pushed frame's record is capped like any client frame: {value}",
+            );
+            assert!(
+                frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::DispatchElided { .. })
+                )),
+                "the seat stream carried the numbered placeholder beside it",
+            );
+        }
+        {
+            let frames = other_written.lock().expect("the frame log");
+            assert!(
+                !frames.iter().any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+                "the non-watcher receives no dispatch frame",
+            );
+        }
+        drop(watcher_to);
+        drop(other_to);
+        let _ = watcher_driven.await;
+        let _ = other_driven.await;
+    }
+
+    /// **`watch: false` stops the dispatch frames.**
+    #[tokio::test]
+    async fn watching_off_stops_dispatch_frames() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&to_server, &written).await;
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "first")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::DispatchFrame { dispatch, msg, .. }
+                            if dispatch == "toolu_dispatch"
+                                && serde_json::to_value(&**msg)
+                                    .is_ok_and(|value| value["uuid"] == "d-1")
+                    )
+                })
+            },
+            "the first dispatch frame reached the watcher",
+        )
+        .await;
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: false,
+            },
+        );
+        fence(&to_server, &written).await;
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-2", "second")));
+        fleet.emit(a_chat_update(&seat, a_said_row("m-2", "fence")));
+        until(
+            || chat_update_at(&written.lock().expect("the frame log"), &seat, "m-2").is_some(),
+            "the fence row crossed after the second parented frame",
+        )
+        .await;
+        let pushed: Vec<String> = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DispatchFrame { msg, .. } => serde_json::to_value(&**msg)
+                    .ok()
+                    .and_then(|value| value["uuid"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pushed, vec!["d-1".to_owned()], "watch false stops the dispatch frames");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **The 33rd dispatch watch is ignored, and a duplicate watch adds
+    /// nothing.** Set semantics keep the cap counting distinct pairs.
+    #[tokio::test]
+    async fn a_watch_past_the_cap_is_ignored() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        // dispatch-0 twice, then dispatch-1..dispatch-31: 32 distinct pairs
+        // across 33 watch messages.
+        for at in std::iter::once(0).chain(0..MAX_DISPATCH_WATCHES) {
+            send_client(
+                &to_server,
+                &ClientMessage::WatchDispatch {
+                    conversation: seat.clone(),
+                    dispatch: format!("dispatch-{at}"),
+                    watch: true,
+                },
+            );
+        }
+        fence(&to_server, &written).await;
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "dispatch-32".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&to_server, &written).await;
+
+        fleet.emit(a_chat_update(&seat, a_parented_frame("dispatch-32", "d-32", "over cap")));
+        fleet.emit(a_chat_update(&seat, a_parented_frame("dispatch-31", "d-31", "under cap")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::DispatchFrame { dispatch, .. } if dispatch == "dispatch-31"
+                    )
+                })
+            },
+            "a watch inside the cap delivered its frame",
+        )
+        .await;
+        let seen: Vec<String> = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DispatchFrame { dispatch, .. } => Some(dispatch.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec!["dispatch-31".to_owned()],
+            "the duplicate added nothing and the 33rd watch was ignored",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An invalid seat or dispatch id in a watch is ignored.**
+    #[tokio::test]
+    async fn an_invalid_dispatch_watch_is_ignored() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        let invalid_seat = SessionSlot::orchestrator("TestOrg", "not-a-project");
+        let too_long = "a".repeat(129);
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "bad dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: String::new(),
+                watch: true,
+            },
+        );
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: invalid_seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: too_long.clone(),
+                watch: true,
+            },
+        );
+        fence(&to_server, &written).await;
+
+        fleet.emit(a_chat_update(&seat, a_parented_frame("bad dispatch", "b-1", "invalid id")));
+        fleet.emit(a_chat_update(&seat, a_parented_frame(&too_long, "b-2", "too long")));
+        fleet.emit(a_chat_update(
+            &invalid_seat,
+            a_parented_frame("toolu_dispatch", "b-3", "invalid seat"),
+        ));
+        fleet.emit(a_chat_update(&seat, a_said_row("m-1", "fence")));
+        until(
+            || chat_update_at(&written.lock().expect("the frame log"), &seat, "m-1").is_some(),
+            "the fence row crossed after the invalid watches' frames",
+        )
+        .await;
+        let seen: Vec<String> = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DispatchFrame { dispatch, .. } => Some(dispatch.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(seen.is_empty(), "invalid watches are ignored, got frames for {seen:?}");
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seat's last subscription release and a connection closing both
+    /// clear its dispatch watches.**
+    #[tokio::test]
+    async fn releasing_a_seat_and_closing_clear_dispatch_watches() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        send_client(
+            &to_server,
+            &ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: false,
+                review: false,
+                ask: 1,
+            },
+        );
+        until(|| home_snapshots(&written) == 1, "the home snapshot crossed").await;
+        subscribed(&to_server, &seat);
+        until(|| seat_read(&written), "the seat's snapshot crossed").await;
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        fence(&to_server, &written).await;
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "first")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::DispatchFrame { dispatch, .. } if dispatch == "toolu_dispatch"
+                ))
+            },
+            "the watch delivered before the release",
+        )
+        .await;
+
+        // The seat's last subscription released clears its dispatch watches.
+        send_client(
+            &to_server,
+            &ClientMessage::Unsubscribe { what: Subject::Session(seat.clone()) },
+        );
+        fence(&to_server, &written).await;
+        fleet
+            .emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-2", "after release")));
+        fleet.emit(SessionUpdate::CatalogLoaded);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::CatalogLoaded)
+                    )
+                })
+            },
+            "the home fence update crossed after the released watch's frame",
+        )
+        .await;
+        let dispatched: Vec<String> = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter_map(|frame| match frame {
+                ServerMessage::DispatchFrame { msg, .. } => serde_json::to_value(&**msg)
+                    .ok()
+                    .and_then(|value| value["uuid"].as_str().map(str::to_owned)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            dispatched,
+            vec!["d-1".to_owned()],
+            "the release cleared the seat's dispatch watches",
+        );
+
+        // A closed connection leaves no watch behind for the next one.
+        drop(to_server);
+        let _ = driven.await;
+        let Driven { to_server: next_to, written: next_written, driven: next_driven, .. } =
+            connection(&state);
+        send_client(
+            &next_to,
+            &ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: false,
+                review: false,
+                ask: 1,
+            },
+        );
+        until(|| home_snapshots(&next_written) == 1, "the next home snapshot crossed").await;
+        fleet.emit(a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-3", "after close")));
+        fleet.emit(SessionUpdate::CatalogLoaded);
+        until(
+            || {
+                next_written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::CatalogLoaded)
+                    )
+                })
+            },
+            "the home fence update crossed on the next connection",
+        )
+        .await;
+        assert!(
+            !next_written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+            "a closed connection's watches do not carry to the next connection",
+        );
+        drop(next_to);
+        let _ = next_driven.await;
     }
 }

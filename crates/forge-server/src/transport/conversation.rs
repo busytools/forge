@@ -44,7 +44,7 @@ use forge_primitives::{Message, SessionSlot};
 // caps, because a ring exists to fill a copy that is behind; the ceilings' why,
 // and what the drop costs, are stated there.
 use forge_workspace::conversation_turns::{TurnScan, opens_for_debt};
-use forge_workspace::conversation_window::Window;
+use forge_workspace::conversation_window::{CONVERSATION_CAP, CONVERSATION_CAP_BYTES, Window};
 // The delivered liveness rule, folded off the frames this copy sees - the same
 // one the client's `inFlightOf` keeps and the core folds into a seat's own
 // turn state.
@@ -1164,6 +1164,56 @@ struct SettledDeltaCache {
     flights: HashMap<SettledDeltaKey, Arc<SettledFlight>>,
 }
 
+/// One seat's retained dispatch frames, keyed by the dispatch id a parented
+/// frame names.
+///
+/// **The chat copy holds main frames only.** A parented frame feeds this
+/// store instead, and an expanded agent row reads it on demand. The store is
+/// charged in the same denomination as the copy, counted in the transport's
+/// total, and cleared and evicted with the seat's copy.
+#[derive(Default)]
+pub(crate) struct DispatchStore {
+    by_dispatch: HashMap<String, DispatchEntry>,
+    /// Charged bytes across every dispatch of this seat.
+    charged: usize,
+}
+
+/// One dispatch's retained frames, newest kept.
+pub(crate) struct DispatchEntry {
+    /// The newest frames, oldest first, within the per-dispatch caps.
+    messages: Vec<Message>,
+    /// Charged bytes of `messages`.
+    charged: usize,
+    /// Whether any older frame was dropped by a cap, so a read past the
+    /// store's oldest frame falls to the sidecar instead of ending.
+    trimmed_older: bool,
+}
+
+/// The retained frames of one dispatch, copied out from under the store's
+/// lock for the read handler's page cut.
+pub(crate) struct DispatchSnapshot {
+    pub(crate) messages: Vec<Message>,
+    pub(crate) trimmed_older: bool,
+}
+
+/// What one retained dispatch frame is charged: its wire bytes plus the
+/// fixed per-message overhead the conversation copy charges.
+fn dispatch_frame_charge(message: &Message) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    let wire = serde_json::to_writer(&mut counter, message).map_or(counter.0, |()| counter.0);
+    wire.saturating_add(forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES)
+}
+
 /// The conversations the transport is holding, one per seat it has heard of.
 ///
 /// **Every live seat, not only the watched ones, and a seat is let go only
@@ -1180,10 +1230,15 @@ struct SettledDeltaCache {
 /// and kept, which is what makes the read land before any spawn. What one
 /// seat costs is the window the ceilings keep rather than its transcript,
 /// and the window is the per-seat bound. The total budget is the cross-seat
-/// bound.
+/// bound, and each seat's dispatch store is charged in the same total and
+/// evicted with its copy and ring.
 #[derive(Default)]
 pub struct Conversations {
     held: Mutex<HashMap<SessionSlot, Arc<Held>>>,
+    /// Per-seat dispatch stores, beside the held copies: a parented frame
+    /// lives here instead of in the copy, charged in the same total and
+    /// dropped with the copy and ring.
+    dispatches: Mutex<HashMap<SessionSlot, DispatchStore>>,
     /// How many bytes of conversation the held copies may total, or `0` for
     /// no total budget.
     ///
@@ -1194,7 +1249,8 @@ pub struct Conversations {
     /// evicted. [`forge_primitives::ServerConfig::conversation_memory_budget_bytes`]
     /// carries the why.
     budget_bytes: usize,
-    /// The running total of what the held copies weigh.
+    /// The running total of what the held copies and their dispatch stores
+    /// weigh.
     total_bytes: std::sync::atomic::AtomicUsize,
     /// A monotonic touch counter, so two seats touched in one instant still
     /// order for the LRU.
@@ -1442,23 +1498,6 @@ fn forged_row(update: &SessionUpdate, slot: &SessionSlot) -> Option<Message> {
     }
 }
 
-/// Fold one frame that does not open an epoch into `conversation`, marking
-/// the number it was minted under when it carries one.
-///
-/// **A copy rebuilt from a window is built here before it is installed**, so
-/// a reader never sees an empty or partial replacement. Ring frames are never
-/// epoch frames: `Connected` and `SessionReplaced` are kept out of the ring
-/// and stay in [`Conversations::apply`].
-pub(crate) fn apply_frame_to(
-    conversation: &mut Conversation,
-    update: &SessionUpdate,
-    seq: Option<u64>,
-    slot: &SessionSlot,
-) {
-    let forged = forged_row(update, slot);
-    apply_frame_with(conversation, update, seq, slot, forged);
-}
-
 /// Fold one frame into `conversation` with the delivery row `forged` computed
 /// by the caller, marking the number it was minted under.
 fn apply_frame_with(
@@ -1496,14 +1535,21 @@ fn apply_frame_with(
             }
         }
         SessionUpdate::ChatAppended { msg, .. } => {
-            // **A compaction boundary is a frame like any other.** It
-            // once dropped the seat so the next ask would reseed it, and
-            // that is the door this change closed everywhere else:
-            // replacing a copy the task did not produce is how a frame it
-            // never sees gets lost. The boundary is appended, the task
-            // counts it, and a reader keeps the history a compaction did
-            // not take away.
-            conversation.append(msg.clone());
+            // **A copy never holds a parented frame.** The fold seam routes a
+            // dispatched frame to the seat's dispatch store before it reaches
+            // here; this is the defensive half for any other caller, which
+            // keeps the copy main-thread only while still covering the
+            // frame's number.
+            if forge_primitives::messages::dispatch_parent(msg).is_none() {
+                // **A compaction boundary is a frame like any other.** It
+                // once dropped the seat so the next ask would reseed it, and
+                // that is the door this change closed everywhere else:
+                // replacing a copy the task did not produce is how a frame it
+                // never sees gets lost. The boundary is appended, the task
+                // counts it, and a reader keeps the history a compaction did
+                // not take away.
+                conversation.append(msg.clone());
+            }
             if let Some(seq) = seq {
                 conversation.set_watermark(seq);
             }
@@ -1565,12 +1611,13 @@ impl Conversations {
         Self { budget_bytes, ring_evictor: evictor, ..Self::default() }
     }
 
-    /// What the held copies weigh in total.
+    /// What the held copies and their dispatch stores weigh in total.
     pub fn total_bytes(&self) -> usize {
         self.total_bytes.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// What the held copies and the rings weigh together.
+    /// What the held copies, their dispatch stores and the rings weigh
+    /// together.
     ///
     /// **The budget's actual subject.** The eviction checks this, and a test
     /// reads it to see the sum the budget bounds.
@@ -1580,9 +1627,168 @@ impl Conversations {
         held.saturating_add(rings)
     }
 
-    /// The budget the held copies are held to, or `0` for none.
+    /// The budget the held copies and their dispatch stores are held to, or
+    /// `0` for none.
     pub fn budget_bytes(&self) -> usize {
         self.budget_bytes
+    }
+
+    /// One frame's fold seam: a parented `ChatAppended` feeds the seat's
+    /// dispatch store and moves the copy's watermark; every other frame folds
+    /// through [`apply_frame_with`].
+    ///
+    /// **The copy never holds a parented frame**, so the chat pages,
+    /// snapshots and settled deltas built from it stay main-thread only while
+    /// the frame's sequence number remains covered.
+    fn fold_frame(
+        &self,
+        slot: &SessionSlot,
+        conversation: &mut Conversation,
+        update: &SessionUpdate,
+        seq: Option<u64>,
+        forged: Option<Message>,
+    ) {
+        if let SessionUpdate::ChatAppended { msg, .. } = update
+            && let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg)
+        {
+            self.dispatch_append(slot, dispatch, msg);
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+            return;
+        }
+        apply_frame_with(conversation, update, seq, slot, forged);
+    }
+
+    /// Fold one ring frame into a copy being rebuilt from the seat's window
+    /// (`wire.rs`), through the same seam the live fold takes.
+    ///
+    /// **The caller computes the frame's forged row, as the live fold does**,
+    /// so a rebuilt copy and a live-applied one agree on every row a page
+    /// serves; a parented frame lands in the dispatch store either way.
+    pub(crate) fn fold_rebuilt_frame(
+        &self,
+        slot: &SessionSlot,
+        conversation: &mut Conversation,
+        frame: &forge_workspace::SeatUpdate,
+    ) {
+        let forged = forged_row(&frame.update, slot);
+        self.fold_frame(slot, conversation, &frame.update, frame.seq, forged);
+    }
+
+    /// Charge `slot`'s dispatch store for one frame of `dispatch`.
+    ///
+    /// **The store's own accounting.** Charges are wire bytes plus
+    /// [`forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES`], the
+    /// copy's own denomination, and the delta lands in `total_bytes` through
+    /// [`Self::adjust_total`] so the over-budget eviction sees the store
+    /// beside the copies and rings. The per-dispatch ceilings keep the newest
+    /// frames; over the per-seat ceiling the oldest frames go from the
+    /// dispatch holding the most charged bytes.
+    pub(crate) fn dispatch_append(&self, slot: &SessionSlot, dispatch: &str, message: &Message) {
+        self.dispatch_append_with(
+            slot,
+            dispatch,
+            message,
+            CONVERSATION_CAP,
+            CONVERSATION_CAP_BYTES,
+            CONVERSATION_CAP_BYTES,
+        );
+    }
+
+    /// [`Self::dispatch_append`] at ceilings a test can drive, the way the
+    /// conversation window's cut takes a budget a test can reach.
+    pub(crate) fn dispatch_append_with(
+        &self,
+        slot: &SessionSlot,
+        dispatch: &str,
+        message: &Message,
+        cap_count: usize,
+        dispatch_cap_bytes: usize,
+        seat_cap_bytes: usize,
+    ) {
+        let size = dispatch_frame_charge(message);
+        let mut delta = size.cast_signed();
+        {
+            let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+            let store = dispatches.entry(slot.clone()).or_default();
+            let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| {
+                DispatchEntry { messages: Vec::new(), charged: 0, trimmed_older: false }
+            });
+            entry.messages.push(message.clone());
+            entry.charged = entry.charged.saturating_add(size);
+            store.charged = store.charged.saturating_add(size);
+            // The per-dispatch ceilings: drop the oldest frames until the
+            // dispatch fits both its count and its byte cap.
+            while entry.messages.len() > cap_count || entry.charged > dispatch_cap_bytes {
+                let Some(oldest) = entry.messages.first() else {
+                    break;
+                };
+                let removed = dispatch_frame_charge(oldest).min(entry.charged);
+                entry.messages.remove(0);
+                entry.charged = entry.charged.saturating_sub(removed);
+                entry.trimmed_older = true;
+                store.charged = store.charged.saturating_sub(removed);
+                delta -= removed.cast_signed();
+            }
+            // The per-seat ceiling: drop oldest frames from the dispatch
+            // holding the most charged bytes until the seat is under it.
+            while store.charged > seat_cap_bytes {
+                let Some(heaviest) = store
+                    .by_dispatch
+                    .iter()
+                    .filter(|(_, entry)| !entry.messages.is_empty())
+                    .max_by(|(id_a, entry_a), (id_b, entry_b)| {
+                        entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
+                    })
+                    .map(|(id, _)| id.clone())
+                else {
+                    break;
+                };
+                let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
+                    break;
+                };
+                let oldest = entry.messages.remove(0);
+                let removed = dispatch_frame_charge(&oldest).min(entry.charged);
+                entry.charged = entry.charged.saturating_sub(removed);
+                entry.trimmed_older = true;
+                store.charged = store.charged.saturating_sub(removed);
+                delta -= removed.cast_signed();
+            }
+        }
+        self.adjust_total(delta);
+    }
+
+    /// Drop one seat's dispatch store, taking its charged bytes off the
+    /// running total. Called when the seat's copy is reseeded, discarded or
+    /// evicted, so the store never outlives the copy it belongs to.
+    pub(crate) fn dispatch_clear(&self, slot: &SessionSlot) {
+        let removed = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner).remove(slot);
+        if let Some(store) = removed
+            && store.charged > 0
+        {
+            self.subtract_total(store.charged);
+        }
+    }
+
+    /// One dispatch's retained frames, copied out from under the store's lock
+    /// for a read's page cut. `None` when the seat holds no store, the
+    /// dispatch has no entry, or the entry was trimmed to nothing - the cases
+    /// a read treats as absent and answers from the sidecar instead.
+    pub(crate) fn dispatch_snapshot(
+        &self,
+        slot: &SessionSlot,
+        dispatch: &str,
+    ) -> Option<DispatchSnapshot> {
+        let dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = dispatches.get(slot)?.by_dispatch.get(dispatch)?;
+        if entry.messages.is_empty() {
+            return None;
+        }
+        Some(DispatchSnapshot {
+            messages: entry.messages.clone(),
+            trimmed_older: entry.trimmed_older,
+        })
     }
 
     /// Move the running total by `delta`, saturating at zero.
@@ -1765,6 +1971,10 @@ impl Conversations {
         // the `evicted` field: a dropped seat may rebuild from its window's
         // front, a seat nothing ever folded may not.
         self.evicted.lock().unwrap_or_else(PoisonError::into_inner).insert(slot.clone());
+        // **The dispatch store goes with the copy and ring.** The three are
+        // one seat's retained memory; a store left standing would answer
+        // reads for a seat whose copy the budget already dropped.
+        self.dispatch_clear(slot);
         // **The consumed watermark belongs to the copy that was dropped.** It
         // goes with the copy so no stale mark can outlive what it described;
         // catch_up also refuses a stale mark beside a missing copy.
@@ -2524,6 +2734,10 @@ impl Conversations {
         if shed_ring && let Some(evictor) = &self.ring_evictor {
             evictor.evict_ring(slot);
         }
+        // **The dispatch store goes with the copy.** A rebuilt copy takes its
+        // frames from the ring again; leaving the store standing would append
+        // those same frames twice.
+        self.dispatch_clear(slot);
         self.evicted.lock().unwrap_or_else(PoisonError::into_inner).insert(slot.clone());
         self.consumed(slot, 0);
         // **A discarded copy is a new generation.** An in-flight settled-turn
@@ -2609,7 +2823,7 @@ impl Conversations {
                 let forged = forged_row(update, slot);
                 let mut conversation = held.lock();
                 held.move_stream_epoch(&mut conversation, epoch);
-                apply_frame_with(&mut conversation, update, seq, slot, forged);
+                self.fold_frame(slot, &mut conversation, update, seq, forged);
                 delta = held.reweigh(&conversation);
             }
         }
@@ -2634,6 +2848,10 @@ impl Conversations {
         carried: usize,
         occupant: Option<&forge_primitives::SessionId>,
     ) {
+        // **A new epoch drops the seat's dispatch store with the old copy.**
+        // The store belongs to the copy it was fed beside; latest words start
+        // from the frames that follow the seal.
+        self.dispatch_clear(slot);
         if let Some(held) = self.get(slot) {
             let delta = {
                 let mut conversation = held.lock();
@@ -3257,10 +3475,10 @@ pub(crate) fn read_conversation(
     session_id: &str,
     cwd: &str,
 ) -> forge_primitives::ConversationHistory {
-    // **A dispatch row's expansion is drawn from these frames.** The page
-    // carries the sub-agent's own rows so the chat can render the timeline
-    // under the call; the row list skips them client-side (#1763).
-    let read = forge_workspace::session_history(workspace.config_dir(), session_id, cwd);
+    // **The chat copy carries main frames only.** An expanded agent row reads
+    // its dispatch's sidecar on demand, so the seed stops folding sidecars in.
+    let read =
+        forge_workspace::session_history_main_thread(workspace.config_dir(), session_id, cwd);
     // **The page carries the delivery id, not the CLI's** (#3073). A prompt
     // pressed into a running turn comes back from the transcript under an id
     // the CLI minted; this process's own record of what it drew puts its id
@@ -6243,5 +6461,275 @@ mod tests {
             CONVERSATION_READ_CACHE_BYTES,
             "the cache's field starts at the shipped bound",
         );
+    }
+
+    /// A parented user frame under `dispatch`, carrying a uuid of its own.
+    fn a_parented_frame(dispatch: &str, uuid: &str, text: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "message": {"role": "user", "content": text},
+            "session_id": "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            "uuid": uuid,
+            "parent_tool_use_id": dispatch,
+        }))
+        .expect("a parented user frame")
+    }
+
+    /// A `ChatAppended` carrying a parented frame for `dispatch`.
+    fn a_parented_chat(
+        slot: &SessionSlot,
+        dispatch: &str,
+        uuid: &str,
+        text: &str,
+    ) -> SessionUpdate {
+        SessionUpdate::ChatAppended {
+            key: slot.clone(),
+            msg: a_parented_frame(dispatch, uuid, text),
+            source: None,
+        }
+    }
+
+    /// **Parented frames feed their own dispatch store and never the copy.**
+    #[test]
+    fn parented_frames_feed_their_own_dispatch_and_never_the_copy() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        held.apply(&a_parented_chat(&seat, "dispatch-a", "a-1", "first a"), Some(2));
+        held.apply(&a_parented_chat(&seat, "dispatch-b", "b-1", "first b"), Some(3));
+        held.apply(&a_parented_chat(&seat, "dispatch-a", "a-2", "second a"), Some(4));
+
+        {
+            let held_copy = held.get(&seat).expect("held");
+            let copy = held_copy.lock();
+            let texts: Vec<String> = copy.messages().iter().map(said).collect();
+            assert_eq!(texts, vec!["asked".to_owned()], "the copy holds the main frame only");
+            assert_eq!(copy.watermark(), 4, "and covers the newest parented frame's number");
+        }
+        let a = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch a stored");
+        let a_uuids: Vec<Option<&str>> = a.messages.iter().map(frame_id).collect();
+        assert_eq!(
+            a_uuids,
+            vec![Some("a-1"), Some("a-2")],
+            "only dispatch a's frames, oldest first"
+        );
+        assert!(!a.trimmed_older, "and nothing was dropped");
+        let b = held.dispatch_snapshot(&seat, "dispatch-b").expect("dispatch b stored");
+        let b_uuids: Vec<Option<&str>> = b.messages.iter().map(frame_id).collect();
+        assert_eq!(b_uuids, vec![Some("b-1")], "dispatch b keeps its own");
+        assert!(
+            held.dispatch_snapshot(&seat, "dispatch-c").is_none(),
+            "an absent dispatch is none"
+        );
+    }
+
+    /// **A parented frame is charged into the conversation total**, and a
+    /// reseed drops the store's charge with the store.
+    #[test]
+    fn a_parented_frame_charges_the_total_budget() {
+        let held = Conversations::with_budget(usize::MAX, None);
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let base = held.total_bytes();
+        let frame = a_parented_frame("dispatch-a", "a-1", "child said");
+        let charge = serde_json::to_vec(&frame).expect("the frame encodes").len()
+            + forge_workspace::conversation_window::MESSAGE_OVERHEAD_BYTES;
+        held.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg: frame, source: None },
+            Some(2),
+        );
+        assert_eq!(
+            held.total_bytes(),
+            base + charge,
+            "the store's frame is charged into the total"
+        );
+        assert_eq!(
+            held.total_retained_bytes(),
+            base + charge,
+            "and the retained total sees it through the same counter",
+        );
+        assert_eq!(
+            held.get(&seat).expect("held").lock().messages().len(),
+            1,
+            "the copy did not grow",
+        );
+
+        held.apply(&a_connect_for(&seat, vec![a_frame("fresh")]), None);
+        assert!(
+            held.dispatch_snapshot(&seat, "dispatch-a").is_none(),
+            "the reseed cleared the store"
+        );
+        assert_eq!(
+            held.total_bytes(),
+            held.get(&seat).expect("held").bytes(),
+            "and its charge left the total with it",
+        );
+    }
+
+    /// **Both dispatch ceilings drop the oldest frames and mark the trim**,
+    /// and a dispatch trimmed to nothing behaves as absent.
+    #[test]
+    fn dispatch_caps_keep_the_newest_and_mark_trimmed_older() {
+        let seat = a_seat();
+        let frame = |uuid: &str| a_parented_frame("dispatch-a", uuid, "payload");
+        let charge = dispatch_frame_charge(&frame("x"));
+
+        // Per-dispatch count: three kept, the oldest dropped and marked.
+        let counted = Conversations::new();
+        for at in 0..4 {
+            let uuid = at.to_string();
+            counted.dispatch_append_with(
+                &seat,
+                "dispatch-a",
+                &frame(&uuid),
+                3,
+                usize::MAX,
+                usize::MAX,
+            );
+        }
+        let snapshot = counted.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
+        let uuids: Vec<Option<&str>> = snapshot.messages.iter().map(frame_id).collect();
+        assert_eq!(uuids, vec![Some("1"), Some("2"), Some("3")], "the newest three kept");
+        assert!(snapshot.trimmed_older, "and the count cap marked the trim");
+
+        // Per-dispatch bytes: two frames fit, the third pushes the oldest out.
+        let by_bytes = Conversations::new();
+        for at in 0..3 {
+            let uuid = at.to_string();
+            by_bytes.dispatch_append_with(
+                &seat,
+                "dispatch-a",
+                &frame(&uuid),
+                10,
+                charge * 2,
+                usize::MAX,
+            );
+        }
+        let snapshot = by_bytes.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
+        let uuids: Vec<Option<&str>> = snapshot.messages.iter().map(frame_id).collect();
+        assert_eq!(uuids, vec![Some("1"), Some("2")], "the byte ceiling keeps the newest two");
+        assert!(snapshot.trimmed_older, "and marks the trim");
+
+        // One frame over the whole byte ceiling is dropped entirely.
+        let emptied = Conversations::new();
+        emptied.dispatch_append_with(&seat, "dispatch-a", &frame("x"), 10, charge - 1, usize::MAX);
+        assert!(
+            emptied.dispatch_snapshot(&seat, "dispatch-a").is_none(),
+            "an emptied dispatch behaves as absent",
+        );
+        assert_eq!(emptied.total_bytes(), 0, "and charges nothing");
+
+        // Per-seat: both dispatches fit their own ceilings, together over the
+        // seat's - the oldest frame goes from the dispatch holding the most
+        // charged bytes until the seat is under.
+        let packed = Conversations::new();
+        let packed_charge = dispatch_frame_charge(&frame("a0"));
+        for at in 0..2 {
+            let a = format!("a{at}");
+            let b = format!("b{at}");
+            packed.dispatch_append_with(
+                &seat,
+                "dispatch-a",
+                &frame(&a),
+                10,
+                packed_charge * 4,
+                packed_charge * 3,
+            );
+            packed.dispatch_append_with(
+                &seat,
+                "dispatch-b",
+                &frame(&b),
+                10,
+                packed_charge * 4,
+                packed_charge * 3,
+            );
+        }
+        let a = packed.dispatch_snapshot(&seat, "dispatch-a").expect("a stored");
+        let b = packed.dispatch_snapshot(&seat, "dispatch-b").expect("b stored");
+        assert_eq!(
+            a.messages.len() + b.messages.len(),
+            3,
+            "four frames became three under the seat's ceiling",
+        );
+        assert_eq!(
+            packed.total_bytes(),
+            3 * packed_charge,
+            "and the seat's charge is the three frames kept",
+        );
+        assert_eq!(frame_id(a.messages.last().expect("a keeps one")), Some("a1"));
+        assert_eq!(frame_id(b.messages.last().expect("b keeps one")), Some("b1"));
+        assert_eq!(
+            usize::from(a.trimmed_older) + usize::from(b.trimmed_older),
+            1,
+            "exactly one dispatch lost its oldest frame and is marked",
+        );
+        assert_eq!(a.messages.len(), 2, "the dispatch with nothing dropped keeps both");
+        assert_eq!(frame_id(&a.messages[0]), Some("a0"), "and its oldest is intact");
+    }
+
+    /// **An over-budget eviction drops the seat's copy and its dispatch
+    /// store together**, and the store's charge leaves the total with them.
+    #[test]
+    fn evicting_a_seat_drops_its_copy_and_dispatch_store_together() {
+        let history =
+            || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
+        let weight = Conversation::new(history(), 0, 0).bytes();
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
+        let conversations = Conversations::with_budget(weight * 2, None);
+        conversations.apply(&a_connect_for(&seat_a, history()), None);
+        let store_frame = a_parented_frame("dispatch-a", "a-1", "child");
+        conversations.apply(
+            &SessionUpdate::ChatAppended { key: seat_a.clone(), msg: store_frame, source: None },
+            Some(99),
+        );
+        assert!(
+            conversations.dispatch_snapshot(&seat_a, "dispatch-a").is_some(),
+            "precondition: the first seat holds a dispatch store",
+        );
+        // The second seat's arrival pushes the total over; the serving seat
+        // stays and the older seat - copy, store and all - is evicted.
+        conversations.apply(&a_connect_for(&seat_b, history()), None);
+        assert!(conversations.get(&seat_a).is_none(), "the older seat's copy is evicted");
+        assert!(
+            conversations.dispatch_snapshot(&seat_a, "dispatch-a").is_none(),
+            "and its dispatch store goes with the copy",
+        );
+        assert_eq!(
+            conversations.total_bytes(),
+            weight,
+            "the evicted copy's and its store's charges both left the total",
+        );
+        assert!(conversations.total_retained_bytes() <= conversations.budget_bytes());
+    }
+
+    /// **The fold seam a rebuilt copy replays through routes a parented frame
+    /// to the dispatch store and still covers its seq.**
+    #[test]
+    fn a_rebuilt_copy_replays_through_the_seam_and_stores_a_parented_frame() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        let mut conversation = Conversation::tail();
+        let frames = [
+            forge_workspace::SeatUpdate {
+                seq: Some(4),
+                epoch: 2,
+                update: Arc::new(a_chat_for(&seat, "main row")),
+            },
+            forge_workspace::SeatUpdate {
+                seq: Some(5),
+                epoch: 2,
+                update: Arc::new(a_parented_chat(&seat, "dispatch-a", "d-1", "child")),
+            },
+        ];
+        for frame in &frames {
+            held.fold_rebuilt_frame(&seat, &mut conversation, frame);
+        }
+        let texts: Vec<String> = conversation.messages().iter().map(said).collect();
+        assert_eq!(texts, vec!["main row".to_owned()], "the rebuilt copy holds no parented frame");
+        assert_eq!(conversation.watermark(), 5, "and covers the newest frame's seq");
+        let snapshot = held.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
+        assert_eq!(snapshot.messages.len(), 1);
+        assert_eq!(frame_id(&snapshot.messages[0]), Some("d-1"));
     }
 }

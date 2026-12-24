@@ -1069,8 +1069,9 @@ fn emit_connected(
         current_model.supports_auto_mode == Some(true),
     ));
 
-    let resumed = resume_id
-        .map(|prev_session_id| load_history_messages(config_dir, prev_session_id, cwd, session_id));
+    let resumed = resume_id.map(|prev_session_id| {
+        load_history_messages_main_thread(config_dir, prev_session_id, cwd, session_id)
+    });
     let compaction_count = resumed.as_ref().map_or(0, |r| r.compaction_count);
     let history_updates = resumed.map(|r| r.messages).filter(|messages| !messages.is_empty());
 
@@ -1109,8 +1110,9 @@ pub(crate) fn load_history_messages(
 
 /// [`load_history_messages`] over the session's own rows only: sub-agent
 /// sidecars are neither opened nor folded. A handoff brief wants the
-/// conversation as chat rows and must not pay for frames it never draws. A
-/// page read does not: a dispatch row draws its sidecar frames (#1763).
+/// conversation as chat rows and must not pay for frames it never draws; a
+/// resume and a chat page read want the same main-only conversation, because
+/// an expanded agent row reads its dispatch on demand.
 pub(crate) fn load_history_messages_main_thread(
     config_dir: &Path,
     prev_session_id: &str,

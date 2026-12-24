@@ -239,28 +239,38 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
     match update {
         // A prompt frame is a user turn: neither arm below draws anything of
         // it, so the origin does not change what the fleet folds.
-        SessionUpdate::ChatAppended { key, msg, .. } => match msg {
-            Message::Result { is_error, subtype, .. } => {
-                if is_success_result(*is_error, subtype) {
-                    FleetNews::Completed(key)
-                } else {
-                    // A failed turn can arm the row's failure mark, so the
-                    // rows are re-read; a cancelled turn only redraws the
-                    // rows it left.
-                    FleetNews::Redraw
-                }
+        SessionUpdate::ChatAppended { key, msg, .. } => {
+            // **A dispatched frame belongs to its agent card, not a row.**
+            // No fleet row shows it, so it is never news here; the transport
+            // delivers it as an elided placeholder or a watched
+            // `dispatch_frame` instead.
+            if forge_primitives::messages::dispatch_parent(msg).is_some() {
+                return FleetNews::Nothing;
             }
-            Message::System { subtype, data, .. } if subtype == "session_state_changed" => {
-                if parse_runtime_session_state(data.get("state")) == Some(RuntimeSessionState::Running)
-                {
-                    FleetNews::Running(key)
-                } else {
-                    FleetNews::Redraw
+            match msg {
+                Message::Result { is_error, subtype, .. } => {
+                    if is_success_result(*is_error, subtype) {
+                        FleetNews::Completed(key)
+                    } else {
+                        // A failed turn can arm the row's failure mark, so the
+                        // rows are re-read; a cancelled turn only redraws the
+                        // rows it left.
+                        FleetNews::Redraw
+                    }
                 }
+                Message::System { subtype, data, .. } if subtype == "session_state_changed" => {
+                    if parse_runtime_session_state(data.get("state"))
+                        == Some(RuntimeSessionState::Running)
+                    {
+                        FleetNews::Running(key)
+                    } else {
+                        FleetNews::Redraw
+                    }
+                }
+                Message::BackgroundTasksChanged { .. } => FleetNews::Redraw,
+                _ => FleetNews::Nothing,
             }
-            Message::BackgroundTasksChanged { .. } => FleetNews::Redraw,
-            _ => FleetNews::Nothing,
-        },
+        }
         // The row set, and what each row is.
         SessionUpdate::Spawning { key, .. }
         | SessionUpdate::Connected { key, .. }
@@ -343,7 +353,9 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
         | SessionUpdate::TasksChanged { .. }
         | SessionUpdate::CronSchedulesChanged { .. }
         | SessionUpdate::ConnectorSubscriptionsChanged { .. } => FleetNews::Redraw,
-        // Everything else is the conversation, which no row shows.
+        // Everything else is the conversation, which no row shows. The
+        // numbered `dispatch_elided` placeholder standing in for a parented
+        // frame is no row's news either, like the parented frame itself.
         _ => FleetNews::Nothing,
     }
 }
@@ -776,6 +788,33 @@ mod tests {
             .any(),
             "a chat message is not something the home draws",
         );
+    }
+
+    /// **A dispatched frame is not fleet news, and neither is the numbered
+    /// placeholder that stands in for it.** No home or board row draws
+    /// either, so a home subscriber never re-reads for a sub-agent's frame.
+    #[test]
+    fn a_parented_frame_and_its_placeholder_are_not_the_fleets_news() {
+        let slot = SessionSlot::orchestrator("Org", "forge");
+        let parented = SessionUpdate::ChatAppended {
+            key: slot.clone(),
+            source: None,
+            msg: serde_json::from_value(serde_json::json!({
+                "type": "assistant",
+                "message": {
+                    "id": "m1",
+                    "role": "assistant",
+                    "model": "claude-opus-5",
+                    "content": [{"type": "text", "text": "child"}],
+                },
+                "session_id": "s",
+                "parent_tool_use_id": "toolu_dispatch",
+            }))
+            .expect("a parented assistant frame"),
+        };
+        assert!(!fleet_news(&parented).any(), "a parented chat frame says nothing to the fleet");
+        let elided = SessionUpdate::DispatchElided { key: slot };
+        assert!(!fleet_news(&elided).any(), "and the numbered placeholder says nothing either");
     }
 
     /// A take's readings are the composer's news, not the fleet's. The

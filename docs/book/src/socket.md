@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 64,
+  "version": 65,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v64. v59
+`version` is the protocol the server speaks; this revision is v65. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -226,7 +226,21 @@ model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 `dictate_bench`, `dictate_bench_stop`, `dictate_bench_delete`,
 `voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
 `dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
-changes shape.
+changes shape. From v65: chat pages, the subscribe snapshot, settled-turn
+deltas and the seat update stream carry main-thread frames only - a parented
+`chat_appended` crosses a seat subscriber as the numbered `dispatch_elided`
+placeholder (same seq and span, no content) while the real frame feeds a
+per-seat, per-dispatch store charged in the conversation budget and evicted
+with the seat copy. An expanded agent row reads that dispatch on demand with
+the new `dispatch {conversation, dispatch, before, turns}` message, answered
+by `dispatch_page {conversation, dispatch, messages, cursor, state}` (state
+`frames`, `empty` or `unavailable`, cursor `u:<uuid>`), falls back to the
+dispatch's sidecar on a cold seat, and watches a dispatch with
+`watch_dispatch {conversation, dispatch, watch}` (at most 32 per connection,
+set semantics), receiving its new frames as
+`dispatch_frame {conversation, dispatch, msg}`. A `chat_appended` in a page
+or update no longer carries a dispatched frame, and the resume history a
+`connected` carries stops folding sidecars in as well.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -237,7 +251,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v64. A server that predates either message would answer it as a
+around this v65. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -785,7 +799,7 @@ variants, 54 of them struct variants; the one unit variant,
 `vault_lock`, crosses as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 72 of `SessionUpdate`'s 74 variants are struct variants too. The other
+and 73 of `SessionUpdate`'s 75 variants are struct variants too. The other
 two are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"` and `"dictate_availability"`.
 
@@ -1649,6 +1663,23 @@ with `seq: null` and `span: 1`. The watch is connection-scoped - a new
 connection starts with none - and `read_call_output` stays for a row opened
 on an already-settled call. Nothing is parsed out of prose on either side.
 
+**`dispatch {conversation, dispatch, before, turns}`** - one dispatch's own
+transcript, read on demand for an open agent row. `dispatch` is the agent
+`Task`/`Agent` call's tool-use id; `before` is the `u:<uuid>` cursor a
+`dispatch_page` answered with, or null for the newest page; `turns` is the
+row-count multiplier the main walk uses (the page is sized to that many
+turns' worth of rows under `[server] more_page_cap_kb`). The answer is a
+`dispatch_page`: the retained store first, then the dispatch's sidecar off
+disk on a cold seat or past the store's oldest frame; a call and its tool
+result stay on the same page. A malformed dispatch id or cursor answers the
+unavailable state; a seat forge holds no session for answers an `error`
+naming `dispatch`. **`watch_dispatch {conversation, dispatch, watch}`** starts
+or stops tailing that dispatch's new frames on this connection, with no
+reply: set semantics per `(connection, seat, dispatch)`, at most 32 watches,
+an invalid or over-cap watch ignored, and a seat's last subscription release
+or the connection closing clears its entries. A watched dispatch's new frames
+arrive as `dispatch_frame`.
+
 ## What a client receives
 
 - **`pong`** - the answer to a `ping`, with no fields. It is the client's
@@ -1812,9 +1843,26 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   rather than emitting into the stream: the `read_call_output` answer
   (`call_output`) carries its seat, `seq: null` and `span: 1`, because it
   stands nowhere in the sequence.
+
+  **A parented `chat_appended` is elided for every client path.** The chat
+  copy, pages, snapshot and settled deltas hold main-thread frames only; a
+  parented frame crosses a seat subscriber as the numbered
+  `dispatch_elided {key}` placeholder (the same `seq` and `span`, no content,
+  no chat row), and a connection watching that dispatch receives the real
+  frame as a `dispatch_frame` instead. It draws no home or board row either.
 - **`page {conversation, turns, cursor}`** - in answer to `more`. A fired
   prompt's row in `turns` carries its own `cron` block, as the session
   snapshot's rows do.
+- **`dispatch_page {conversation, dispatch, messages, cursor, state}`** - in
+  answer to a `dispatch`: the dispatch's frames oldest first within the page,
+  the `u:<uuid>` cursor for the page above when older frames exist, and the
+  state the read found - `frames` when messages are carried, `empty` when the
+  dispatch has none at all, and `unavailable` when it could not be read (a
+  malformed id or cursor, no sidecar, or a read that did not finish).
+- **`dispatch_frame {conversation, dispatch, msg}`** - one new frame of an
+  open, watched dispatch, pushed to the connection that watches it and no
+  other; `msg` is one of the CLI's frames, capped like any live frame's
+  record.
 - **`settled_turns {slot, turns, seq, reread}`** - the turns a turn end
   settled, pushed right after the `update` tagged `turn_complete` or
   `turn_cancelled` for the same seat, to a connection subscribed to that
