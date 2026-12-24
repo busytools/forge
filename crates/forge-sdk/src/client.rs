@@ -526,7 +526,7 @@ impl Client {
     /// `content` is forwarded verbatim as the message body's
     /// `content` field - callers must build CLI-compatible block
     /// objects (e.g. `{"type":"text","text":"..."}`,
-    /// `{"type":"image","source":{"type":"base64","media_type":"image/png","data":"..."}}`).
+    /// `{"type":"image","source":{"type":"base64","data":"...","media_type":"image/png"}}`).
     ///
     /// Mints and returns the prompt's id, as [`Self::send_user_message`] does.
     ///
