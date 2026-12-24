@@ -4564,21 +4564,32 @@ fn did_not_run(error: VaultToolError) -> VaultToolError {
 }
 
 /// A PUT reply is only trusted for the fields it actually carries: the
-/// snapshot copy starts from the cipher this call sent and overlays the
-/// reply's own object fields, so a partial reply cannot shrink it.
+/// snapshot copy starts from the cipher this call sent and recursively
+/// overlays the reply's own object fields, so a partial reply cannot shrink
+/// it.
 fn merge_put_reply(mut body: Value, reply: &Value) -> Value {
-    let Some(target) = body.as_object_mut() else {
-        return body;
-    };
-    let Some(overlay) = reply.as_object() else {
-        return body;
+    merge_object_overlay(&mut body, reply);
+    body
+}
+
+/// Overlay one object's values onto another, recursing when both sides hold an
+/// object: only keys the base already carries are adopted, arrays and scalars
+/// replace the base value, and a nested object keeps the fields the reply
+/// omitted.
+fn merge_object_overlay(target: &mut Value, overlay: &Value) {
+    let (Some(target), Some(overlay)) = (target.as_object_mut(), overlay.as_object()) else {
+        return;
     };
     for (key, value) in overlay {
-        if target.contains_key(key) {
-            target.insert(key.clone(), value.clone());
+        let Some(slot) = target.get_mut(key) else {
+            continue;
+        };
+        if slot.is_object() && value.is_object() {
+            merge_object_overlay(slot, value);
+        } else {
+            *slot = value.clone();
         }
     }
-    body
 }
 
 /// Classify a write's failure by what it can prove. **A reply the client
@@ -14709,6 +14720,155 @@ mod tests {
             "bank-mutated",
             "the PUT built on the re-read mutated cipher",
         );
+    }
+
+    /// A PUT reply carrying a partial nested object keeps the nested fields the
+    /// client sent; the following same-item Update still PUTs them.
+    #[tokio::test]
+    async fn a_partial_nested_put_reply_keeps_the_omitted_nested_fields() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn reply(socket: &mut tokio::net::TcpStream, body: &str) {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        let user_key = make_symmetric_key();
+        let original = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {
+                "username": encrypt_str("bob", &user_key).expect("the username"),
+                "password": encrypt_str("hunter2", &user_key).expect("the password"),
+                "uri": encrypt_str("https://example.com", &user_key).expect("the uri"),
+            },
+        });
+        // The reply names only one field of the nested login object.
+        let put_reply = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("renamed", &user_key).expect("the renamed name"),
+            "login": {
+                "username": encrypt_str("bob", &user_key).expect("the username"),
+            },
+        })
+        .to_string();
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [original.clone()],
+        })
+        .to_string();
+        let original = original.to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut put_bodies = Vec::new();
+            let mut put_count = 0usize;
+            for (method, path) in [
+                ("GET", "/api/ciphers/item-1"),
+                ("GET", "/api/ciphers/item-1"),
+                ("GET", "/api/sync"),
+                ("PUT", "/api/ciphers/item-1"),
+                ("PUT", "/api/ciphers/item-1"),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                let body = match method {
+                    "PUT" => {
+                        put_bodies.push(
+                            request
+                                .split_once("\r\n\r\n")
+                                .map(|(_, body)| body.to_owned())
+                                .unwrap_or_default(),
+                        );
+                        put_count += 1;
+                        if put_count == 1 { put_reply.clone() } else { "{}".to_owned() }
+                    }
+                    _ if path == "/api/sync" => sync.clone(),
+                    _ => original.clone(),
+                };
+                reply(&mut socket, &body).await;
+            }
+            put_bodies
+        });
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    notes: Some("a note".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        for (index, entry) in outcome.results.iter().enumerate() {
+            assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
+        }
+        let put_bodies = server.await.expect("the server finishes");
+        assert_eq!(put_bodies.len(), 2);
+        let second = serde_json::from_str::<Value>(&put_bodies[1]).expect("the second PUT body");
+        let name = second.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(decrypt_str(name, &user_key).expect("the name decrypts"), "renamed");
+        let username =
+            second.pointer("/login/username").and_then(Value::as_str).expect("the username");
+        assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "bob");
+        let password =
+            second.pointer("/login/password").and_then(Value::as_str).expect("the password");
+        assert_eq!(
+            decrypt_str(password, &user_key).expect("the password decrypts"),
+            "hunter2",
+            "the omitted nested password survived the partial reply",
+        );
+        let uri = second.pointer("/login/uri").and_then(Value::as_str).expect("the uri");
+        assert_eq!(
+            decrypt_str(uri, &user_key).expect("the uri decrypts"),
+            "https://example.com",
+            "the omitted nested uri survived the partial reply",
+        );
+        let notes = second.get("notes").and_then(Value::as_str).expect("the notes field");
+        assert_eq!(decrypt_str(notes, &user_key).expect("the notes decrypts"), "a note");
     }
 
     /// Trash and Restore mark the item stale, so the next Update re-reads the
