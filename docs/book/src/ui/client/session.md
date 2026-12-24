@@ -105,7 +105,7 @@ of its own.
   wears the key mark, titles itself by the item it touched where the call
   names one (`created login 'bank'`, `moved item ... to the trash`,
   `searched the vault for 'bank'`), chips a pending call `waiting for your
-  approval` while any `vault` or `vault__batch` ask is parked in the seat's
+  approval` while any `vault` or `vault_batch` ask is parked in the seat's
   pending asks (the composer's approval card) and `running` while none is
   parked, until the tool result lands - the ask carries no call id, so any
   parked vault ask puts that chip on every in-flight vault call row; a
