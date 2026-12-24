@@ -13805,6 +13805,13 @@ mod tests {
             "name": encrypt_str("bank", &user_key).expect("the name"),
             "login": {},
         });
+        let put_reply = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("renamed", &user_key).expect("the renamed name"),
+            "login": {},
+        })
+        .to_string();
         let sync = serde_json::json!({
             "profile": { "key": "unlocked-key", "id": "user-1" },
             "ciphers": [cipher.clone()],
@@ -13816,6 +13823,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut seen = Vec::new();
             let mut put_bodies = Vec::new();
+            let mut put_count = 0usize;
             for (method, path) in [
                 ("GET", "/api/ciphers/item-1"),
                 ("GET", "/api/ciphers/item-1"),
@@ -13842,7 +13850,8 @@ mod tests {
                                 .map(|(_, body)| body.to_owned())
                                 .unwrap_or_default(),
                         );
-                        "{}".to_owned()
+                        put_count += 1;
+                        if put_count == 1 { put_reply.clone() } else { "{}".to_owned() }
                     }
                     _ if path == "/api/sync" => sync.clone(),
                     _ => cipher.clone(),
