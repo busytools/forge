@@ -211,7 +211,7 @@ so a docs-only pull request does not wait for the Rust or client jobs. The
 macOS clippy job serves the same paths as the Linux one, because it lints
 the same source on the second platform. The client's CEF job serves every
 crate in `forge-server`'s dependency graph -
-`forge-browser`, `forge-server`, `forge-workspace`, `forge-agent`,
+`forge-browser`, `forge-server`, `forge-workspace`, `forge-store`, `forge-agent`,
 `forge-env`, `forge-userdata`, `forge-gateway`, `forge-tools`, `forge-mcp`,
 `forge-dictate`, `forge-tts`, `forge-terminal`, `forge-capture`,
 `forge-skills`, `forge-system-one`, `forge-supervise`, `forge-sdk`,

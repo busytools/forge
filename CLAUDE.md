@@ -1,7 +1,7 @@
 # forge - project guide
 
 A Rust workspace around Anthropic's `claude` CLI: a server that runs
-multi-session orchestration, and the clients that draw it. Twenty-one crates,
+multi-session orchestration, and the clients that draw it. Twenty-two crates,
 layered acyclically:
 
 ```
@@ -21,7 +21,8 @@ forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
-forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser
+forge-store      ───→ primitives + paths + agent + env + userdata + dictate
+forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser + store
 forge-browser    ───→ primitives + paths + supervise + mcp
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
@@ -182,6 +183,12 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `Agent`/`AgentHandle`. Owns cloud, translate and tooling; the
   environment and on-disk user-data halves live in `forge-env` and
   `forge-userdata`.
+- **`forge-store`** - the durable redb store: one database per config dir
+  at `<app-support>/stores/<stable-key>.redb`, with one module per table
+  tenant (sessions, tasks, reviews, handoffs, cron, Slack, Gotify,
+  biometric enrolments, token usage, pricing, installed models) and the
+  retirement migrations. Depends on primitives, paths, agent, env,
+  userdata and dictate; `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
   `DomainSession` + per-session `SessionTask` actors, and the peer
   envelope parser a view reads delivery prose through. Single core-facing
@@ -421,6 +428,10 @@ Work top-down; first match wins.
     monthly `model-portfolio-review` skill runs. Nothing in the runtime path
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
+19. **A durable redb table, its row shape, or a store migration?**
+    -> `forge-store`. One database per config dir; a table's module (and
+    the row types only it reads) lives beside the store root, and
+    `forge-workspace` re-exports the crate as `store`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
