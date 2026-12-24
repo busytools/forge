@@ -1187,6 +1187,11 @@ pub(crate) struct DispatchEntry {
     /// Whether any older frame was dropped by a cap, so a read past the
     /// store's oldest frame falls to the sidecar instead of ending.
     trimmed_older: bool,
+    /// Whether the dispatch's own Task/Agent call frame was seen in the fold
+    /// seam. **What makes the store complete**: a store born mid-stream, or
+    /// rebuilt from a ring tail that starts after that call, never saw it and
+    /// cannot claim no older frames exist outside.
+    witnessed_start: bool,
 }
 
 /// The retained frames of one dispatch, copied out from under the store's
@@ -1194,6 +1199,30 @@ pub(crate) struct DispatchEntry {
 pub(crate) struct DispatchSnapshot {
     pub(crate) messages: Vec<Message>,
     pub(crate) trimmed_older: bool,
+    pub(crate) witnessed_start: bool,
+}
+
+/// The dispatch ids a main-thread frame opens: the `Task`/`Agent` tool_use
+/// blocks an unparented assistant frame carries. A parented frame carries no
+/// dispatch of its own - it ran under one instead.
+fn dispatch_calls(message: &Message) -> impl Iterator<Item = &str> {
+    let content: &[forge_primitives::ContentBlock] = match message {
+        Message::Assistant { message: envelope, .. }
+            if forge_primitives::messages::dispatch_parent(message).is_none() =>
+        {
+            &envelope.content
+        }
+        _ => &[],
+    };
+    content.iter().filter_map(|block| match block {
+        forge_primitives::ContentBlock::ToolUse { id, name, .. }
+        | forge_primitives::ContentBlock::ServerToolUse { id, name, .. }
+            if name == "Task" || name == "Agent" =>
+        {
+            Some(id.as_str())
+        }
+        _ => None,
+    })
 }
 
 /// What one retained dispatch frame is charged: its wire bytes plus the
@@ -1635,7 +1664,8 @@ impl Conversations {
 
     /// One frame's fold seam: a parented `ChatAppended` feeds the seat's
     /// dispatch store and moves the copy's watermark; every other frame folds
-    /// through [`apply_frame_with`].
+    /// through [`apply_frame_with`], after a main-thread dispatch call frame
+    /// has witnessed its own dispatch's start.
     ///
     /// **The copy never holds a parented frame**, so the chat pages,
     /// snapshots and settled deltas built from it stay main-thread only while
@@ -1648,16 +1678,33 @@ impl Conversations {
         seq: Option<u64>,
         forged: Option<Message>,
     ) {
-        if let SessionUpdate::ChatAppended { msg, .. } = update
-            && let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg)
-        {
-            self.dispatch_append(slot, dispatch, msg);
-            if let Some(seq) = seq {
-                conversation.set_watermark(seq);
+        if let SessionUpdate::ChatAppended { msg, .. } = update {
+            if let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg) {
+                self.dispatch_append(slot, dispatch, msg);
+                if let Some(seq) = seq {
+                    conversation.set_watermark(seq);
+                }
+                return;
             }
-            return;
+            for dispatch in dispatch_calls(msg) {
+                self.dispatch_witness_start(slot, dispatch);
+            }
         }
         apply_frame_with(conversation, update, seq, slot, forged);
+    }
+
+    /// Mark that `dispatch`'s own Task/Agent call frame crossed the fold
+    /// seam, so the store's coverage can be told from a mid-stream birth.
+    pub(crate) fn dispatch_witness_start(&self, slot: &SessionSlot, dispatch: &str) {
+        let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = dispatches.entry(slot.clone()).or_default();
+        let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
+            messages: Vec::new(),
+            charged: 0,
+            trimmed_older: false,
+            witnessed_start: false,
+        });
+        entry.witnessed_start = true;
     }
 
     /// Fold one ring frame into a copy being rebuilt from the seat's window
@@ -1712,9 +1759,13 @@ impl Conversations {
         {
             let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
             let store = dispatches.entry(slot.clone()).or_default();
-            let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| {
-                DispatchEntry { messages: Vec::new(), charged: 0, trimmed_older: false }
-            });
+            let entry =
+                store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
+                    messages: Vec::new(),
+                    charged: 0,
+                    trimmed_older: false,
+                    witnessed_start: false,
+                });
             entry.messages.push(message.clone());
             entry.charged = entry.charged.saturating_add(size);
             store.charged = store.charged.saturating_add(size);
@@ -1773,8 +1824,9 @@ impl Conversations {
 
     /// One dispatch's retained frames, copied out from under the store's lock
     /// for a read's page cut. `None` when the seat holds no store, the
-    /// dispatch has no entry, or the entry was trimmed to nothing - the cases
-    /// a read treats as absent and answers from the sidecar instead.
+    /// dispatch has no entry, or the entry was trimmed to nothing without ever
+    /// witnessing its start - the cases a read treats as absent and answers
+    /// from the sidecar instead.
     pub(crate) fn dispatch_snapshot(
         &self,
         slot: &SessionSlot,
@@ -1782,12 +1834,13 @@ impl Conversations {
     ) -> Option<DispatchSnapshot> {
         let dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = dispatches.get(slot)?.by_dispatch.get(dispatch)?;
-        if entry.messages.is_empty() {
+        if entry.messages.is_empty() && !entry.witnessed_start {
             return None;
         }
         Some(DispatchSnapshot {
             messages: entry.messages.clone(),
             trimmed_older: entry.trimmed_older,
+            witnessed_start: entry.witnessed_start,
         })
     }
 
@@ -2666,23 +2719,32 @@ impl Conversations {
     ///
     /// **What a copy built from a ring stretch needs**: `insert` keeps what is
     /// there, and the stretch replaces it so the frames after it apply to the
-    /// copy the read is served from.
+    /// copy the read is served from. **A replacement for a different occupant
+    /// clears the seat's dispatch store**: the store was fed beside the
+    /// previous run's copy and must not answer for the new occupant.
     pub fn replace(&self, slot: &SessionSlot, mut conversation: Conversation) -> Arc<Held> {
+        let next_occupant = conversation.occupant().cloned();
         let (epoch, generation) = self.fresh_copy_state(slot);
         conversation.set_copy_state(epoch, generation);
-        let (held, delta) = {
+        let (held, delta, previous_occupant) = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             let fresh = Arc::new(Held::new(conversation));
             let fresh_bytes = fresh.bytes();
             let old = held.insert(slot.clone(), Arc::clone(&fresh));
             let old_bytes = old.as_ref().map_or(0, |held| held.bytes());
+            let previous_occupant = old.as_ref().and_then(|held| {
+                held.occupant.read().unwrap_or_else(PoisonError::into_inner).clone()
+            });
             // **A seat just replaced is the LRU's youngest**, the same as a
             // seat just inserted: the replacement is being served now.
             let seq = self.touch_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             fresh.touch(seq);
             self.evicted.lock().unwrap_or_else(PoisonError::into_inner).remove(slot);
-            (fresh, fresh_bytes.cast_signed() - old_bytes.cast_signed())
+            (fresh, fresh_bytes.cast_signed() - old_bytes.cast_signed(), previous_occupant)
         };
+        if previous_occupant.is_some() && previous_occupant != next_occupant {
+            self.dispatch_clear(slot);
+        }
         self.adjust_total(delta);
         self.seeded.notify_waiters();
         self.evict_over_budget(slot);
@@ -6731,5 +6793,83 @@ mod tests {
         let snapshot = held.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
         assert_eq!(snapshot.messages.len(), 1);
         assert_eq!(frame_id(&snapshot.messages[0]), Some("d-1"));
+    }
+
+    /// A main-thread assistant frame whose `Agent` call is `dispatch`.
+    fn a_dispatch_start(dispatch: &str, uuid: &str) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": format!("m-{uuid}"),
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": dispatch,
+                    "name": "Agent",
+                    "input": {"prompt": "explore"},
+                }],
+            },
+            "session_id": "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            "uuid": uuid,
+        }))
+        .expect("a dispatch-start assistant frame")
+    }
+
+    /// **A dispatch's own call frame witnesses its start**, so a store that
+    /// saw it is covered; a store born mid-dispatch never witnessed one.
+    #[test]
+    fn a_dispatch_call_frame_witnesses_its_stores_start() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let start = SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: a_dispatch_start("dispatch-a", "call-a"),
+            source: None,
+        };
+        held.apply(&start, Some(2));
+        held.apply(&a_parented_chat(&seat, "dispatch-a", "a-1", "first a"), Some(3));
+        held.apply(&a_parented_chat(&seat, "dispatch-b", "b-1", "child b"), Some(4));
+
+        let witnessed = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch a stored");
+        assert!(witnessed.witnessed_start, "the call frame witnesses dispatch a's start");
+        let unwitnessed = held.dispatch_snapshot(&seat, "dispatch-b").expect("dispatch b stored");
+        assert!(!unwitnessed.witnessed_start, "dispatch b was born mid-stream");
+    }
+
+    /// **Replacing a seat's copy for a different occupant clears its dispatch
+    /// store**, while a same-occupant replacement leaves the store standing.
+    #[test]
+    fn replace_for_a_different_occupant_clears_the_dispatch_store() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        let old = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let new = SessionId::from("6c2d3e4f-5061-4b72-8839-ad1e2f3a4b56");
+        let mut first = Conversation::new(vec![a_frame("old copy")], 0, 0);
+        first.set_occupant(Some(old.clone()));
+        held.insert(&seat, first);
+        held.dispatch_append(&seat, "dispatch-a", &a_parented_frame("dispatch-a", "a-1", "child"));
+
+        let mut same = Conversation::new(vec![a_frame("rebuilt copy")], 0, 0);
+        same.set_occupant(Some(old));
+        held.replace(&seat, same);
+        assert!(
+            held.dispatch_snapshot(&seat, "dispatch-a").is_some(),
+            "a same-occupant replacement keeps the store",
+        );
+
+        let mut next = Conversation::new(vec![a_frame("new occupant")], 0, 0);
+        next.set_occupant(Some(new));
+        held.replace(&seat, next);
+        assert!(
+            held.dispatch_snapshot(&seat, "dispatch-a").is_none(),
+            "a different occupant's copy leaves no store from the previous run",
+        );
+        assert_eq!(
+            held.total_bytes(),
+            held.get(&seat).expect("held").lock().bytes(),
+            "and the cleared store's charge leaves the total",
+        );
     }
 }

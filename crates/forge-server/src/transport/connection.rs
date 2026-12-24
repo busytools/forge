@@ -11248,6 +11248,12 @@ enum DispatchStoreRead {
 }
 
 /// The store's answer to one dispatch read, run on the blocking pool.
+///
+/// **A store is only complete when it witnessed the dispatch's own call frame
+/// and never trimmed an older one.** A store born mid-dispatch - after a
+/// reseed, an eviction rebuild or a ring tail that starts past the call -
+/// cannot claim no frames exist above its oldest, so any read that reaches
+/// that oldest frame falls through to the sidecar instead of ending the walk.
 fn dispatch_store_page(
     conversations: &Conversations,
     seat: &SessionSlot,
@@ -11260,6 +11266,7 @@ fn dispatch_store_page(
         return DispatchStoreRead::FallThrough;
     };
     let messages = snapshot.messages;
+    let covered = snapshot.witnessed_start && !snapshot.trimmed_older;
     let max_index = match before_uuid {
         None => messages.len(),
         Some(uuid) => {
@@ -11269,10 +11276,10 @@ fn dispatch_store_page(
                 return DispatchStoreRead::FallThrough;
             };
             if at == 0 {
-                return if snapshot.trimmed_older {
-                    DispatchStoreRead::FallThrough
-                } else {
+                return if covered {
                     DispatchStoreRead::Empty
+                } else {
+                    DispatchStoreRead::FallThrough
                 };
             }
             at
@@ -11280,14 +11287,17 @@ fn dispatch_store_page(
     };
     let cut = page_dispatch_frames(&messages, max_index, budget, cap, seat);
     if cut.messages.is_empty() {
-        return DispatchStoreRead::Empty;
+        return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
-    let older_exists = cut.start > 0 || snapshot.trimmed_older;
+    let older_exists = cut.start > 0 || !covered;
     let cursor = if older_exists {
         cut.messages.iter().find_map(served_frame_uuid).map(|uuid| format!("u:{uuid}"))
     } else {
         None
     };
+    if older_exists && cursor.is_none() {
+        return DispatchStoreRead::FallThrough;
+    }
     DispatchStoreRead::Frames { messages: cut.messages, cursor }
 }
 
@@ -35423,6 +35433,8 @@ mod tests {
         .expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        // The dispatch's own call frame opened a complete store.
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         for at in 0..12 {
             let frame =
                 a_parented_frame("toolu_dispatch", &format!("u{at}"), &format!("frame {at}"));
@@ -35493,6 +35505,7 @@ mod tests {
         .expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let call = a_parented_call("toolu_dispatch", "c1", "tu-1");
         let result = a_parented_result("toolu_dispatch", "r1", "tu-1", &"ok ".repeat(350));
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &call);
@@ -35582,6 +35595,7 @@ mod tests {
         ];
         let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
         let live = a_parented_frame("toolu_dispatch", "m0", "live 0");
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &live);
         state.conversations.dispatch_append(
@@ -36340,5 +36354,117 @@ mod tests {
         );
         drop(next_to);
         let _ = next_driven.await;
+    }
+
+    /// The main-thread assistant frame whose `Agent` call is `dispatch`.
+    fn a_dispatch_start(dispatch: &str, uuid: &str) -> forge_primitives::Message {
+        serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "uuid": uuid,
+            "session_id": "s1",
+            "message": {
+                "id": format!("m-{uuid}"),
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": dispatch,
+                    "name": "Agent",
+                    "input": {"prompt": "explore"},
+                }],
+            },
+        }))
+        .expect("a dispatch-start assistant frame")
+    }
+
+    /// **A store born mid-dispatch never claims completeness.** Its own call
+    /// frame was never seen, so the newest page names its oldest retained
+    /// frame as a cursor and the read above that frame falls through to the
+    /// sidecar rather than ending the walk.
+    #[tokio::test]
+    async fn a_store_born_mid_dispatch_falls_through_at_its_oldest_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("s0", "child 0"),
+            a_sidecar_row("s1", "child 1"),
+            a_sidecar_row("s2", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        let first = a_parented_frame("toolu_dispatch", "s1", "live 1");
+        let second = a_parented_frame("toolu_dispatch", "s2", "live 2");
+        state.conversations.dispatch_append(&seat, "toolu_dispatch", &first);
+        state.conversations.dispatch_append(&seat, "toolu_dispatch", &second);
+
+        let newest =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
+            panic!("a dispatch read answers a dispatch_page: {newest:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s1", "s2"], "the store answered the frames it retains");
+        assert_eq!(
+            cursor.as_deref(),
+            Some("u:s1"),
+            "an unwitnessed store hands a cursor to the sidecar rather than claiming the end",
+        );
+
+        let older =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
+            panic!("a dispatch read answers a dispatch_page: {older:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["s0"], "the sidecar answered the stretch above the store");
+        assert_eq!(cursor, None, "the sidecar's first row ends the walk");
+    }
+
+    /// **A store that witnessed the dispatch's own call frame ends at its
+    /// oldest frame.** The call frame precedes its sub-agent's frames, so a
+    /// store that saw it saw every frame after it and may answer Empty at its
+    /// front instead of falling through.
+    #[tokio::test]
+    async fn a_store_that_witnessed_its_start_ends_at_its_oldest_frame() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![a_sidecar_row("s0", "child 0")];
+        let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start")), Some(1));
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d1", "child")),
+            Some(2),
+        );
+
+        let newest =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
+            panic!("a dispatch read answers a dispatch_page: {newest:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["d1"], "the stored frame is served");
+        assert_eq!(cursor, None, "a witnessed store at its oldest frame has nothing older");
+
+        let older = dispatch_page(
+            &state,
+            seat.clone(),
+            "toolu_dispatch".to_owned(),
+            Some("u:d1".to_owned()),
+            1,
+        )
+        .await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
+            panic!("a dispatch read answers a dispatch_page: {older:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Empty, "the witnessed store reached its start");
+        assert!(messages.is_empty());
+        assert_eq!(cursor, None);
     }
 }

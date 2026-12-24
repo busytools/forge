@@ -4249,6 +4249,14 @@ fn fill_seat(
         return Err(NotReady::AwaitsSeal);
     }
     if existing.is_none() || rebuild {
+        // **A rebuilt copy's dispatch store is rebuilt with it.** The store
+        // belongs to the copy the replay replaces: leaving it standing would
+        // mix pre-gap frames with the replayed tail and let a dispatch whose
+        // own call frame was trimmed out claim a complete store. The replayed
+        // frames refill it, and an entry whose call frame is not among them
+        // stays unwitnessed - unknown coverage - so a read past its oldest
+        // frame falls through to the sidecar.
+        conversations.dispatch_clear(slot);
         // **A front past the seat's first frame is claimed as a cut.** The
         // ring starts above it, so the rebuilt copy is a tail whose pages must
         // carry a cursor that crosses into the transcript rather than the
@@ -13456,6 +13464,17 @@ mode = \"toggle\"
             state.conversations.get(&seat).is_none(),
             "precondition: the budget evicted the seat",
         );
+        // A store entry from before the rebuild, and the replayed tail's own
+        // dispatch: both must come out of the replay alone.
+        state.conversations.dispatch_append(
+            &seat,
+            "dispatch-before-the-gap",
+            &a_parented_frame("dispatch-before-the-gap", "pre-1"),
+        );
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "dispatch-before-the-gap").is_some(),
+            "precondition: a pre-gap dispatch was stored",
+        );
         super::catch_up(&state, &seat, 1, None)
             .await
             .expect("the fill rebuilds the copy from the ring");
@@ -13471,6 +13490,10 @@ mode = \"toggle\"
             assert!(copy.messages().is_empty(), "only the parented frame was replayed");
             assert_eq!(copy.watermark(), 1, "and covers the replayed frame's seq");
         }
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "dispatch-before-the-gap").is_none(),
+            "the rebuild dropped the store the old copy was fed beside",
+        );
         let stored = state
             .conversations
             .dispatch_snapshot(&seat, "toolu_dispatch")
@@ -13481,6 +13504,10 @@ mode = \"toggle\"
             Some("toolu_dispatch"),
         );
         assert_eq!(serde_json::to_value(&stored.messages[0]).expect("encodes")["uuid"], "d-1",);
+        assert!(
+            !stored.witnessed_start,
+            "a tail replay that starts past the dispatch's own call frame leaves coverage unknown",
+        );
     }
 
     /// **A stale consumed watermark with no held copy does not pass the
