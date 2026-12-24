@@ -184,11 +184,15 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   environment and on-disk user-data halves live in `forge-env` and
   `forge-userdata`.
 - **`forge-store`** - the durable redb store: one database per config dir
-  at `<app-support>/stores/<stable-key>.redb`, with one module per table
-  tenant (sessions, tasks, reviews, handoffs, cron, Slack, Gotify,
-  biometric enrolments, token usage, pricing, installed models) and the
-  retirement migrations. Depends on primitives, paths, agent, env,
-  userdata and dictate; `forge-workspace` re-exports the crate as `store`.
+  at `<app-support>/stores/<hash-of-config-dir>.redb`, with one module per
+  table tenant (including sessions, tasks, reviews, handoffs, cron and
+  cron-name pairing, Slack, Gotify, biometric enrolments, account-usage
+  cache, token usage, pricing, policy notes, board-seen stamps, session-tag
+  scans, task history, chases and archive, and the installed dictation and
+  speaking models) and the store migrations (retired-table and
+  reserved-label passes). Depends on primitives, paths, agent, env,
+  userdata and dictate (table rows carry the upstream types);
+  `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
   `DomainSession` + per-session `SessionTask` actors, and the peer
   envelope parser a view reads delivery prose through. Single core-facing
