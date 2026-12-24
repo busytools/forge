@@ -23,6 +23,7 @@ import { subagents } from './subagents.svelte';
 import { PRE_RESUME, RESUME, RESUME_END, RESUME_KEY } from './testing/resume-2503';
 import SeatSwitch from './testing/seat-switch.svelte';
 import SeatRotation from './testing/seat-rotation.svelte';
+import VaultSwitch from './testing/vault-switch.svelte';
 import { installResizeObserver, resized } from './testing/viewport';
 import {
   clear,
@@ -2664,9 +2665,14 @@ describe('the chat column as it draws', () => {
     expect(pinnedRow.of(PIN), 'the landing did not bring the bar back').toBeNull();
   });
 
-  it('switches a waiting vault call to running when the ask resolves on a remount', async () => {
+  it('switches a waiting vault call to running when the ask resolves on a live mount', async () => {
     const server = stub();
-    draw({ vaultAskPending: true }, server);
+    const column = mount(VaultSwitch, {
+      target: document.body,
+      props: { connection: server.connection, slot: ORCHESTRATOR },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
     server.answer([]);
     server.send(appended(prompting('go')));
     server.send(appended(toolCall('toolu_vault_batch', 'mcp__forge__vault__batch')));
@@ -2675,10 +2681,8 @@ describe('the chat column as it draws', () => {
       'waiting for your approval',
     );
 
-    if (app !== null) await unmount(app);
-    app = null;
-    document.body.innerHTML = '';
-    draw({ vaultAskPending: false }, server);
+    column.flip();
+    await painted();
     expect(drawn(), 'once no vault ask is pending the held call is running').toContain('running');
     expect(drawn()).not.toContain('waiting for your approval');
   });
