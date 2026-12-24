@@ -35,6 +35,25 @@ scripts were adapted for forge, with the licence each work carries.
   per-skill LICENSE.txt files removed (the licence text is kept here); punctuation
   normalized to ASCII; pdf REFERENCE.md split into REFERENCE.md and REFERENCE-JS.md.
 
+## Anthropic claude CLI bundled skills
+
+- Source: the bundled skill text shipped in the reference `claude` CLI, version 2.1.280,
+  extracted through the certified port's skill-asset probe.
+- Retrieved: 2026-12-24
+- Licence: no licence file accompanies those bundled assets in the 2.1.280 CLI
+  distribution; this entry records provenance only and asserts no licence.
+- Skills adapted under forge-* names (5): forge-dataviz (method, references and palette
+  validator scripts, with the palette rewritten to forge's `[client] theme` tokens),
+  forge-code-refinement (the four-angle taxonomy from the `simplify` built-in, made
+  advisory), forge-harden and the forge-security-reviewer agent (criteria from the
+  `security-review` built-in), forge-loop (the `loop` built-in, rewritten to forge's cron
+  and backgrounded-task tools), forge-init (the `init` built-in).
+- Changes made for forge: renamed to forge-* directories and frontmatter; descriptions
+  and bodies adapted with forge neighbour and trigger lines; scheduling and completion
+  tools rewritten to forge's `mcp__forge__cron__*` tools and backgrounded Bash
+  notifications; the 7-day cron expiry claim removed; palette and surface values rewritten
+  to forge's `[client] theme` tokens; punctuation normalized to ASCII.
+
 The MIT and Apache-2.0 licence texts follow verbatim.
 
 ## MIT License

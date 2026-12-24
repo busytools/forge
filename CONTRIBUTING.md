@@ -243,7 +243,8 @@ has the placement guide; the short version is that audio and speech
 recognition go in `forge-dictate`, text-to-speech goes in `forge-tts`,
 microphone capture - the device, its plan, the
 resampler and the frames - goes in `forge-capture`,
-a shipped asset or the table that names one goes in `forge-skills`,
+a shipped asset, the table that names one, or the skill runtime machinery
+goes in `forge-skills`,
 decision-model I/O goes in `forge-system-one`,
 a terminal's PTY, screen model and command marks go in `forge-terminal`,
 cross-crate types go in `forge-primitives`, machine-local path helpers go in

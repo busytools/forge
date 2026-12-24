@@ -1,0 +1,337 @@
+[
+  {
+    "name": "zz-hash-digits",
+    "description": "Use this when reviewing PR #1234 carefully.\n",
+    "before": "",
+    "extra": "",
+    "expected": "Use this when reviewing PR"
+  },
+  {
+    "name": "zz-hash-space",
+    "description": "Use this when reviewing. # trailing note\n",
+    "before": "",
+    "extra": "",
+    "expected": "Use this when reviewing."
+  },
+  {
+    "name": "zz-quoted-multi",
+    "description": "\"Tiered review: branch (quick gates),\n  pr (quality), release (audit).\n  Detects affected plugins.\"\n",
+    "before": "",
+    "extra": "",
+    "expected": "Tiered review: branch (quick gates), pr (quality), release (audit). Detects affected plugins."
+  },
+  {
+    "name": "zz-fold-plain",
+    "description": "First line of the description\n  second line of it\n  third line.\n",
+    "before": "",
+    "extra": "",
+    "expected": "First line of the description second line of it third line."
+  },
+  {
+    "name": "zz-long-hash",
+    "description": "Use this agent when reviewing code changes in a pull request to identify silent failures. Examples:\\n\\n<example>\\nContext: Daisy has just finished implementing a feature.\\nDaisy: \"I've added error handling.\"\\nAssistant: \"Let me use the agent.\"\\n</example>\\n\\n<example>\\nContext: Daisy has created a PR.\\nDaisy: \"Please review PR #1234\"\\nAssistant: \"I'll use the agent.\"\\n</example>\n",
+    "before": "",
+    "extra": "",
+    "expected": "Use this agent when reviewing code changes in a pull request to identify silent failures. Examples:\\n\\n<example>\\nContext: Daisy has just finished implementing a feature.\\nDaisy: \"I've added error handling.\"\\nAssistant: \"Let me use the agent.\"\\n</example>\\n\\n<example>\\nContext: Daisy has created a PR.\\nDaisy: \"Please review PR #1234\"\\nAssistant: \"I'll use the agent.\"\\n</example>"
+  },
+  {
+    "name": "zz-quote-double",
+    "description": "Alpha \"beta # gamma\" delta.\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha \"beta"
+  },
+  {
+    "name": "zz-colon-hash",
+    "description": "Alpha: beta # gamma\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha: beta # gamma"
+  },
+  {
+    "name": "zz-colon-nospace",
+    "description": "Alpha:beta # gamma\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha:beta"
+  },
+  {
+    "name": "zz-colon-in-comment",
+    "description": "Alpha # gamma: delta\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha"
+  },
+  {
+    "name": "zz-quoted-colon",
+    "description": "\"Alpha: beta\" # gamma\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha: beta"
+  },
+  {
+    "name": "zz-brace-hash",
+    "description": "Alpha {\"a\": 1} # gamma\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha {\"a\": 1} # gamma"
+  },
+  {
+    "name": "zz-colon-no-hash",
+    "description": "Alpha: beta gamma\n",
+    "before": "",
+    "extra": "",
+    "expected": "Alpha: beta gamma"
+  },
+  {
+    "name": "zz-review-after",
+    "description": "Review PR #1234 - Context: Daisy.\n",
+    "before": "",
+    "extra": "",
+    "expected": "Review PR"
+  },
+  {
+    "name": "zz-review-before",
+    "description": "Review: PR #1234 - Context: Daisy.\n",
+    "before": "",
+    "extra": "",
+    "expected": "Review: PR #1234 - Context: Daisy."
+  },
+  {
+    "name": "zz-quoted-with-comment",
+    "description": "\"Title: x\" # note\n",
+    "before": "",
+    "extra": "when_to_use: Use when: reviewing\n",
+    "expected": "\"Title: x\" # note"
+  },
+  {
+    "name": "zz-doubled-single",
+    "description": "'Daisy''s #1 rule'\n",
+    "before": "",
+    "extra": "",
+    "expected": "Daisy's #1 rule"
+  },
+  {
+    "name": "zz-comment-value",
+    "description": "# intentionally blank\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-flow-value",
+    "description": "{a: b}\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-quoted-hash-line",
+    "description": "\"Line one of it\n  # not a comment\n  line three.\"\n",
+    "before": "",
+    "extra": "",
+    "expected": "Line one of it # not a comment line three."
+  },
+  {
+    "name": "zz-quoted-comment-alone",
+    "description": "\"Title: x\" # note\n",
+    "before": "",
+    "extra": "",
+    "expected": "Title: x"
+  },
+  {
+    "name": "zz-combined",
+    "description": "Alpha # beta\n",
+    "before": "",
+    "extra": "# Example: description: x\nflow: {a: b}\n",
+    "expected": "Alpha"
+  },
+  {
+    "name": "zz-comment-nospace",
+    "description": "#note\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-hash-todo",
+    "description": "# TODO: fill\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-undefined-alias",
+    "description": "Alpha # beta\n",
+    "before": "",
+    "extra": "other: *undefined\n",
+    "expected": "Alpha # beta"
+  },
+  {
+    "name": "zz-failing-quoted",
+    "description": "\"Line one of it\n  # not a comment\n  line two.\"\n",
+    "before": "",
+    "extra": "other: *undefined\n",
+    "expected": "Line one of it # not a comment line two."
+  },
+  {
+    "name": "zz-unclosed-flow",
+    "description": "{a: b\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a: b"
+  },
+  {
+    "name": "zz-flow-multiline",
+    "description": "{a: b,\n  c: d}\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-flow-quoted-brace",
+    "description": "{\"k\": \"{\"}\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-leading-dash",
+    "description": "- item\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-leading-question",
+    "description": "? foo\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-leading-comma",
+    "description": ", foo\n",
+    "before": "",
+    "extra": "",
+    "expected": ", foo"
+  },
+  {
+    "name": "zz-leading-comma-nospace",
+    "description": ",foo\n",
+    "before": "",
+    "extra": "",
+    "expected": ",foo"
+  },
+  {
+    "name": "zz-leading-dash-nospace",
+    "description": "-item\n",
+    "before": "",
+    "extra": "",
+    "expected": "-item"
+  },
+  {
+    "name": "zz-leading-colon",
+    "description": ": foo\n",
+    "before": "",
+    "extra": "",
+    "expected": ": foo"
+  },
+  {
+    "name": "zz-extra-closer",
+    "description": "{a: b}}\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a: b}}"
+  },
+  {
+    "name": "zz-anchor-comment",
+    "description": "*a\n",
+    "before": "",
+    "extra": "# note: &a hello\n",
+    "expected": "*a"
+  },
+  {
+    "name": "zz-anchor-real",
+    "description": "*a\n",
+    "before": "",
+    "extra": "other: &a hello\n",
+    "expected": "*a"
+  },
+  {
+    "name": "zz-anchor-backward",
+    "description": "*b\n",
+    "before": "base: &b The anchored text\n",
+    "extra": "",
+    "expected": "The anchored text"
+  },
+  {
+    "name": "zz-flow-trailing-comment",
+    "description": "{a: b} # uses {curly}\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-flow-mismatched",
+    "description": "{a: b]\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a: b]"
+  },
+  {
+    "name": "zz-flow-mismatched-open",
+    "description": "{a]\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a]"
+  },
+  {
+    "name": "zz-flow-trailing-junk",
+    "description": "{a: b} junk\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a: b} junk"
+  },
+  {
+    "name": "zz-flow-two-collections",
+    "description": "[a][b]\n",
+    "before": "",
+    "extra": "",
+    "expected": "[a][b]"
+  },
+  {
+    "name": "zz-flow-apostrophe",
+    "description": "{note: don't}\n",
+    "before": "",
+    "extra": "",
+    "expected": null
+  },
+  {
+    "name": "zz-flow-comment-inside",
+    "description": "{a: b # } tail\n",
+    "before": "",
+    "extra": "",
+    "expected": "{a: b # } tail"
+  },
+  {
+    "name": "zz-sibling-negated",
+    "description": "Hello\n",
+    "before": "",
+    "extra": "other: - item\n",
+    "expected": null
+  },
+  { "name": "zz-at-120", "words": 24 },
+  { "name": "zz-at-260", "words": 52 },
+  { "name": "zz-at-400", "words": 80 },
+  { "name": "zz-at-520", "words": 104 },
+  { "name": "zz-at-700", "words": 140 },
+  { "name": "zz-at-900", "words": 180 },
+  {
+    "name": "zz-real-agent",
+    "description": "Use this agent when reviewing code changes in a pull request to identify silent failures, inadequate error handling, and inappropriate fallback behavior. This agent should be invoked proactively after completing a logical chunk of work that involves error handling, catch blocks, fallback logic, or any code that could potentially suppress errors. Examples:\\n\\n<example>\\nContext: Daisy has just finished implementing a new feature that fetches data from an API with fallback behavior.\\nDaisy: \"I've added error handling to the API client. Can you review it?\"\\nAssistant: \"Let me use the silent-failure-hunter agent to thoroughly examine the error handling in your changes.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>\\n\\n<example>\\nContext: Daisy has created a PR with changes that include try-catch blocks.\\nDaisy: \"Please review PR #1234\"\\nAssistant: \"I'll use the silent-failure-hunter agent to check for any silent failures or inadequate error handling in this PR.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>\\n\\n<example>\\nContext: Daisy has just refactored error handling code.\\nDaisy: \"I've updated the error handling in the authentication module\"\\nAssistant: \"Let me proactively use the silent-failure-hunter agent to ensure the error handling changes don't introduce silent failures.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>\n",
+    "before": "",
+    "extra": "",
+    "expected": "Use this agent when reviewing code changes in a pull request to identify silent failures, inadequate error handling, and inappropriate fallback behavior. This agent should be invoked proactively after completing a logical chunk of work that involves error handling, catch blocks, fallback logic, or any code that could potentially suppress errors. Examples:\\n\\n<example>\\nContext: Daisy has just finished implementing a new feature that fetches data from an API with fallback behavior.\\nDaisy: \"I've added error handling to the API client. Can you review it?\"\\nAssistant: \"Let me use the silent-failure-hunter agent to thoroughly examine the error handling in your changes.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>\\n\\n<example>\\nContext: Daisy has created a PR with changes that include try-catch blocks.\\nDaisy: \"Please review PR #1234\"\\nAssistant: \"I'll use the silent-failure-hunter agent to check for any silent failures or inadequate error handling in this PR.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>\\n\\n<example>\\nContext: Daisy has just refactored error handling code.\\nDaisy: \"I've updated the error handling in the authentication module\"\\nAssistant: \"Let me proactively use the silent-failure-hunter agent to ensure the error handling changes don't introduce silent failures.\"\\n<Task tool invocation to launch silent-failure-hunter agent>\\n</example>"
+  }
+]

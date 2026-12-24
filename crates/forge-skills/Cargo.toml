@@ -6,13 +6,19 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The shipped assets: every skill, agent definition, wizard template and the orchestrator charter, plus the tables that name them."
+description = "The shipped assets: every skill, agent definition, wizard template and the orchestrator charter, the tables that name them, and the skill runtime machinery."
 publish = false
 
 [lints]
 workspace = true
 
+[dependencies]
+# The runtime's `skillOverrides` view and frontmatter documents are JSON
+# values the caller passes in.
+serde_json = { workspace = true }
+
 [dev-dependencies]
-# The wizard tests drive the shipped bash library in a scratch directory.
-# Test-only: the crate itself has no dependencies.
+# The wizard tests drive the shipped bash library in a scratch directory, and
+# the runtime tests materialise into a scratch base.
+# Test-only: besides serde_json the crate itself has no dependencies.
 tempfile = { workspace = true }
