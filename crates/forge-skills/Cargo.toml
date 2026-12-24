@@ -12,6 +12,11 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+# The runtime's `skillOverrides` view and frontmatter documents are JSON
+# values the caller passes in.
+serde_json = { workspace = true }
+
 [dev-dependencies]
 # The wizard tests drive the shipped bash library in a scratch directory.
 # Test-only: the crate itself has no dependencies.

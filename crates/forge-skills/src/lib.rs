@@ -13,6 +13,11 @@ mod agents;
 mod charter;
 mod skills;
 
+/// The skill machinery: catalogue, prompt derivation, materialisation, the
+/// listing renderer, the slash-command rows, `skillOverrides` and suggestions.
+/// Self-contained: callers pass their own settings view and shell runner.
+pub mod runtime;
+
 pub use agents::{ShippedAgent, shipped_agents};
 pub use charter::DEFAULT_ORCHESTRATOR_CHARTER;
 pub use skills::{HANDOFF_SKILL, ShippedSkill, retired_skills, shipped_skills};
