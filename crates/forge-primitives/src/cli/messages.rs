@@ -330,8 +330,8 @@ pub enum Message {
         /// Whether any hook prevented turn continuation. Wire field
         /// is `preventedContinuation`.
         prevented_continuation: bool,
-        /// Stop reason string from the CLI; usually empty.
-        stop_reason: String,
+        /// Stop reason string from the CLI, when the frame carries one.
+        stop_reason: Option<String>,
         /// `tool_use_id` the hook batch was bound to. Wire field is
         /// `toolUseID`; absent when no tool call bound the batch.
         tool_use_id: Option<String>,
@@ -502,8 +502,9 @@ pub enum Message {
         trigger: String,
         /// Context tokens in use immediately before the compaction.
         pre_tokens: u64,
-        /// Context tokens the session carried after the cut.
-        post_tokens: u64,
+        /// Context tokens the session carried after the cut, when the
+        /// frame reports it.
+        post_tokens: Option<u64>,
         /// Unique identifier for this event.
         uuid: String,
         /// Session id the event applies to.
@@ -1599,8 +1600,8 @@ enum TypedSystemRepr {
         level: String,
         #[serde(rename = "preventedContinuation")]
         prevented_continuation: bool,
-        #[serde(rename = "stopReason")]
-        stop_reason: String,
+        #[serde(default, rename = "stopReason", skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
         #[serde(default, rename = "toolUseID", skip_serializing_if = "Option::is_none")]
         tool_use_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1722,7 +1723,8 @@ enum TypedSystemRepr {
 struct CompactMetadataRepr {
     trigger: String,
     pre_tokens: u64,
-    post_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post_tokens: Option<u64>,
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     extras: Extras,
 }
@@ -3248,7 +3250,11 @@ mod tests_message_extras {
         };
         assert_eq!(trigger, "manual", "trigger drives the pending-compact clear");
         assert_eq!(pre_tokens, 68031, "pre_tokens is the number the usage panel shows");
-        assert_eq!(post_tokens, 9149, "post_tokens is what the row says was carried after the cut");
+        assert_eq!(
+            post_tokens,
+            Some(9149),
+            "post_tokens is what the row says was carried after the cut"
+        );
         assert_eq!(uuid, "cb-uuid");
         assert_eq!(session_id, "sess-cb");
         assert_eq!(
@@ -3268,7 +3274,7 @@ mod tests_message_extras {
         let encoded = serde_json::to_value(&Message::CompactBoundary {
             trigger: "manual".to_owned(),
             pre_tokens: 68031,
-            post_tokens: 9149,
+            post_tokens: Some(9149),
             uuid: "cb-uuid".to_owned(),
             session_id: "sess-cb".to_owned(),
             metadata_extras,
@@ -3295,6 +3301,33 @@ mod tests_message_extras {
             }),
             "encode re-nests the metadata siblings and keeps the frame's own at the top",
         );
+    }
+
+    /// A compact boundary that omits the reference-optional
+    /// `post_tokens` still decodes to the typed variant, and its
+    /// absence survives a re-encode.
+    #[test]
+    fn a_compact_boundary_without_post_tokens_decodes_typed() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "compact_boundary",
+            "session_id": "sess-cb",
+            "uuid": "cb-uuid",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 68031},
+        });
+        let msg: Message = serde_json::from_value(raw).expect("decode");
+        let Message::CompactBoundary { pre_tokens, post_tokens, .. } = &msg else {
+            panic!("compact_boundary without post_tokens must decode typed; got {msg:?}");
+        };
+        assert_eq!(*pre_tokens, 68031);
+        assert_eq!(*post_tokens, None, "an omitted post_tokens stays absent");
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert!(
+            encoded["compact_metadata"].get("post_tokens").is_none(),
+            "an omitted post_tokens is not invented on re-encode: {encoded}"
+        );
+        let decoded: Message = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(decoded, msg);
     }
 
     /// The guard typing this subtype buys: a rename of any modelled
@@ -3601,6 +3634,38 @@ mod tests_message_extras {
                 .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
             check(&msg);
         }
+    }
+
+    /// A stop-hook summary that omits the reference-optional
+    /// `stopReason` still decodes to the typed variant, and its
+    /// absence survives a re-encode.
+    #[test]
+    fn a_stop_hook_summary_without_stop_reason_decodes_typed() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "hasOutput": true,
+            "hookCount": 1,
+            "hookErrors": [],
+            "hookInfos": [{"command": "bash hook.sh", "durationMs": 10}],
+            "level": "suggestion",
+            "preventedContinuation": false,
+            "session_id": "session_0",
+            "uuid": "uuid_3",
+        });
+        let msg: Message = serde_json::from_value(raw).expect("decode");
+        let Message::StopHookSummary { actions, stop_reason, .. } = &msg else {
+            panic!("stop_hook_summary without stopReason must decode typed; got {msg:?}");
+        };
+        assert_eq!(*actions, 1);
+        assert_eq!(*stop_reason, None, "an omitted stopReason stays absent");
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert!(
+            encoded.get("stopReason").is_none(),
+            "an omitted stopReason is not invented on re-encode: {encoded}"
+        );
+        let decoded: Message = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(decoded, msg);
     }
 
     #[test]

@@ -43,6 +43,10 @@ pub struct AskQuestionInput {
     /// idle.
     #[serde(default, rename = "afkTimeoutMs", skip_serializing_if = "Option::is_none")]
     pub afk_timeout_ms: Option<u64>,
+    /// Fields of the input object the CLI strips, kept verbatim so a
+    /// decode round-trips.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extras: Extras,
 }
 
 /// One question in an [`AskQuestionInput`].
@@ -95,7 +99,7 @@ pub type AskAnswers = BTreeMap<String, AskAnswer>;
 
 /// One question's annotation: the preview the user saw and any free-text
 /// notes they added.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AskQuestionAnnotation {
     /// The preview content of the selected option, when the question used
     /// previews.
@@ -104,17 +108,25 @@ pub struct AskQuestionAnnotation {
     /// Free-text notes the user added to their selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Fields of the annotation object the CLI strips, kept verbatim so a
+    /// decode round-trips.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extras: Extras,
 }
 
 /// The annotation map, keyed by the question text.
 pub type AskAnnotations = BTreeMap<String, AskQuestionAnnotation>;
 
 /// Optional metadata carried with the ask.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AskQuestionMetadata {
     /// Identifier for the source of the question, when one is recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Fields of the metadata object the CLI strips, kept verbatim so a
+    /// decode round-trips.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extras: Extras,
 }
 
 #[cfg(test)]
@@ -140,6 +152,7 @@ mod tests {
             response: None,
             follow_up: None,
             afk_timeout_ms: None,
+            extras: Extras::new(),
         }
     }
 
@@ -296,6 +309,7 @@ mod tests {
             Some(&AskQuestionAnnotation {
                 preview: Some("shown".to_owned()),
                 notes: Some("I will decide later.".to_owned()),
+                extras: Extras::new(),
             })
         );
         let value = serde_json::to_value(&input).expect("serialize");
@@ -350,15 +364,45 @@ mod tests {
     }
 
     #[test]
+    fn unknown_top_level_annotation_and_metadata_fields_round_trip() {
+        let input: AskQuestionInput = serde_json::from_value(json!({
+            "questions": [{
+                "question": "Pick one?",
+                "header": "Pick",
+                "options": [
+                    {"label": "A", "description": "first"},
+                    {"label": "B", "description": "second"}
+                ],
+                "multiSelect": false
+            }],
+            "answers": {"Pick one?": "A"},
+            "annotations": {"Pick one?": {"notes": "kept", "extra_annotation": true}},
+            "metadata": {"source": "remember", "extra_metadata": {"trace": 1}},
+            "extra_top_level": ["kept"]
+        }))
+        .expect("deserialize");
+        let value = serde_json::to_value(&input).expect("serialize");
+        assert_eq!(value["extra_top_level"], json!(["kept"]));
+        assert_eq!(value["annotations"]["Pick one?"]["extra_annotation"], json!(true));
+        assert_eq!(value["metadata"]["extra_metadata"], json!({"trace": 1}));
+        let decoded: AskQuestionInput = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(decoded, input);
+    }
+
+    #[test]
     fn the_answer_fields_round_trip_under_their_wire_names() {
         let input = AskQuestionInput {
             questions: Vec::new(),
             answers: None,
             annotations: None,
-            metadata: Some(AskQuestionMetadata { source: Some("remember".to_owned()) }),
+            metadata: Some(AskQuestionMetadata {
+                source: Some("remember".to_owned()),
+                extras: Extras::new(),
+            }),
             response: Some("use X".to_owned()),
             follow_up: Some(true),
             afk_timeout_ms: Some(5000),
+            extras: Extras::new(),
         };
         let value = serde_json::to_value(&input).expect("serialize");
         assert_eq!(

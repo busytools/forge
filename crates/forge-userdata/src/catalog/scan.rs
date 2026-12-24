@@ -3089,7 +3089,7 @@ mod tests {
             forge_primitives::Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 1_002_459,
-                post_tokens: 31_253,
+                post_tokens: Some(31_253),
                 uuid: "cb1".to_owned(),
                 session_id: "s1".to_owned(),
                 metadata_extras: forge_primitives::messages::Extras::new(),

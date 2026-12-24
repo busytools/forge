@@ -3440,7 +3440,7 @@ mod tests {
         };
         assert_eq!(trigger, "auto", "the trigger survives the disk spelling");
         assert_eq!(*pre_tokens, 1_002_459, "and the count before the cut");
-        assert_eq!(*post_tokens, 31_253, "and the one carried after it");
+        assert_eq!(*post_tokens, Some(31_253), "and the one carried after it");
         assert_eq!(
             stamped, session_id,
             "stamped with the session the reader is in, as every frame this reassembles is",
