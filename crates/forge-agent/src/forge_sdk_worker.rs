@@ -3489,11 +3489,10 @@ mod tests {
             .to_string(),
         );
         jsonl.push('\n');
-        // And one that kept two facts and lost the third, which nothing in the
-        // corpus does: an older transcript, or a rename inside the metadata.
-        // The frame the scan writes carries a null the required field rejects,
-        // so the row arrives untyped - drawn with the facts it kept rather than
-        // dropped.
+        // And one that kept two facts and lost the optional third, which nothing
+        // in the corpus does: an older transcript that predates the reference's
+        // optional post-count. The frame is still typed, carrying the two facts
+        // it has with the after-count left absent.
         jsonl.push_str(
             &serde_json::json!({
                 "parentUuid": null,
@@ -3504,6 +3503,25 @@ mod tests {
                 "level": "info",
                 "compactMetadata": {"trigger": "manual", "preTokens": 68_031},
                 "uuid": "cb-lost-the-post-count",
+            })
+            .to_string(),
+        );
+        jsonl.push('\n');
+        // And one that lost a fact the decoder still requires (`preTokens`,
+        // absent here), which nothing in the corpus does: a rename inside the
+        // metadata or an older transcript. The frame the scan writes carries a
+        // null the required field rejects, so the row arrives untyped - drawn
+        // with the facts it kept rather than dropped.
+        jsonl.push_str(
+            &serde_json::json!({
+                "parentUuid": null,
+                "isSidechain": false,
+                "type": "system",
+                "subtype": "compact_boundary",
+                "content": "Conversation compacted",
+                "level": "info",
+                "compactMetadata": {"trigger": "manual", "postTokens": 9_149},
+                "uuid": "cb-lost-the-pre-count",
             })
             .to_string(),
         );
@@ -3538,23 +3556,60 @@ mod tests {
             "a boundary read back from disk reaches the client as the wire shape",
         );
 
+        let without_post_count = resumed
+            .messages
+            .iter()
+            .find(|message| {
+                matches!(
+                    message,
+                    forge_primitives::Message::CompactBoundary { uuid, .. }
+                        if uuid == "cb-lost-the-post-count"
+                )
+            })
+            .expect("a boundary without post_tokens still rides the history, typed");
+        let forge_primitives::Message::CompactBoundary {
+            trigger,
+            pre_tokens,
+            post_tokens,
+            uuid,
+            session_id: stamped,
+            ..
+        } = without_post_count
+        else {
+            unreachable!("filtered to the typed boundary");
+        };
+        assert_eq!(trigger, "manual", "the trigger survives an omitted post-count");
+        assert_eq!(*pre_tokens, 68_031, "as does the count before the cut");
+        assert_eq!(*post_tokens, None, "while the optional after-count stays absent");
+        assert_eq!(uuid, "cb-lost-the-post-count");
+        assert_eq!(
+            stamped, session_id,
+            "and carries the session the reader is in, as every frame this reassembles does",
+        );
+
         let lost = resumed
             .messages
             .iter()
             .find(|message| {
                 matches!(
                     message,
-                    forge_primitives::Message::System { subtype, .. }
+                    forge_primitives::Message::System { subtype, data, .. }
                         if subtype == "compact_boundary"
+                            && data["uuid"] == "cb-lost-the-pre-count"
                 )
             })
-            .expect("a boundary that lost the third fact still rides the history");
+            .expect("a boundary that lost a required fact still rides the history untyped");
         let forge_primitives::Message::System { data, .. } = lost else {
             unreachable!("filtered to the generic bucket");
         };
         assert_eq!(
             data["compact_metadata"]["trigger"], "manual",
             "and keeps the facts it has, which is what the client draws the row with",
+        );
+        assert_eq!(
+            data["compact_metadata"]["post_tokens"],
+            serde_json::json!(9_149),
+            "including the count after the cut that the row did carry",
         );
     }
 
