@@ -6,7 +6,9 @@ import Call from './Call.svelte';
 import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
+import { subagents } from './subagents.svelte';
 import Refold from './testing/call-refold.svelte';
+import type { SubagentCard } from '../session/wire';
 
 /** A backgrounded call that has ended, as the fold hands it to the row. */
 const backgrounded: ToolLeaf = {
@@ -31,6 +33,7 @@ const backgrounded: ToolLeaf = {
 describe('the call row, mounted', () => {
   afterEach(() => {
     outputs.clear('seat');
+    subagents.sync(null);
     document.body.innerHTML = '';
   });
 
@@ -661,5 +664,106 @@ describe('the call row, mounted', () => {
     } finally {
       void unmount(app);
     }
+  });
+
+  /**
+   * A dispatch's expansion draws its calls as the same row the session does,
+   * so a nested in-flight vault call takes the seat's vault-ask state through
+   * the dispatch: it waits while the ask is pending and runs once it is not.
+   * The dispatch row builds its sub-timeline with that state - dropping the
+   * flag there leaves the nested row waiting on an ask nobody holds.
+   */
+  it('chips a nested vault call waiting while the vault ask is pending and running once it resolves', () => {
+    const card: SubagentCard = {
+      name: 'review the fold',
+      dispatch_id: 'toolu_task',
+      agent_type: 'code-reviewer',
+      running: true,
+      failed: false,
+      backgrounded: false,
+      ended_at: null,
+      calls: 1,
+      tail: [],
+      usage: null,
+    };
+    subagents.sync([card]);
+    const dispatchLeaf: ToolLeaf = {
+      ...backgrounded,
+      id: 'toolu_task',
+      row: { kind: 'family', family: 'tool' },
+      name: 'Task',
+      title: 'review the fold',
+      command: null,
+      backgrounded: false,
+      body: [{ kind: 'text', text: 'Report: **closed**.' }],
+    };
+    const turns = [
+      {
+        messages: [
+          {
+            type: 'assistant',
+            parent_tool_use_id: null,
+            message: {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'toolu_task',
+                  name: 'Task',
+                  input: {
+                    description: 'review the fold',
+                    prompt: 'do the thing',
+                    subagent_type: 'code-reviewer',
+                  },
+                },
+              ],
+            },
+          },
+          {
+            type: 'assistant',
+            parent_tool_use_id: 'toolu_task',
+            message: {
+              role: 'assistant',
+              content: [
+                {
+                  type: 'tool_use',
+                  id: 'c-vault',
+                  name: 'mcp__forge__vault__batch',
+                  input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ];
+    const chipsOf = (vaultAskPending: boolean | undefined): string[] => {
+      const app = mount(Call, {
+        target: document.body,
+        props: {
+          k: 'dispatch',
+          call: dispatchLeaf,
+          open: true,
+          turns,
+          ...(vaultAskPending === undefined ? {} : { vaultAskPending }),
+        },
+      });
+      try {
+        flushSync();
+        const nested = document.querySelector('.sg-tl details.leaf');
+        return Array.from(nested?.querySelectorAll('summary .fam-chip') ?? []).map(
+          (chip) => `${chip.textContent} ${chip.className.replace('fam-chip', '').trim()}`,
+        );
+      } finally {
+        void unmount(app);
+        document.body.innerHTML = '';
+      }
+    };
+    expect(chipsOf(undefined), 'default: while the ask is pending the held call waits').toEqual([
+      'waiting for your approval warn',
+    ]);
+    expect(chipsOf(false), 'once no vault ask is pending the held call runs').toEqual([
+      'running info',
+    ]);
   });
 });
