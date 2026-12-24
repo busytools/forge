@@ -52,7 +52,7 @@ pub struct ViewFacts {
     /// The instances the session task's fold has folded. Seeded by hand
     /// because the list a record reads is the one the session task pushes,
     /// and a fixture has no task to push it.
-    pub cards: Vec<forge_primitives::runtime::SubagentCard>,
+    pub cards: Vec<forge_primitives::runtime_view::SubagentCard>,
 }
 
 /// A view surface over a stub workspace, plus the seeding a test needs to

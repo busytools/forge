@@ -1622,7 +1622,7 @@ pub enum SessionUpdate {
     /// and its composer stands down for exactly that span.
     MachineTurn {
         key: SessionSlot,
-        machine: Option<forge_primitives::runtime::MachineTurn>,
+        machine: Option<forge_primitives::runtime_view::MachineTurn>,
     },
     ConnectionFailed {
         key: SessionSlot,
@@ -1916,7 +1916,7 @@ pub enum SessionUpdate {
     /// else - and a page attaching later reads the same list off the record.
     SubagentCardsChanged {
         key: SessionSlot,
-        cards: Vec<forge_primitives::runtime::SubagentCard>,
+        cards: Vec<forge_primitives::runtime_view::SubagentCard>,
     },
     /// The tree's file index moved, as the whole index the core holds.
     ///

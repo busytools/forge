@@ -4049,7 +4049,7 @@ fix the parser, then the client row.";
     /// The machine-turn frames a run emitted, in order.
     fn machine_turns(
         rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::update_fanout::SeatUpdate>,
-    ) -> Vec<Option<forge_primitives::runtime::MachineTurn>> {
+    ) -> Vec<Option<forge_primitives::runtime_view::MachineTurn>> {
         let mut out = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             if let SessionUpdate::MachineTurn { machine, .. } =

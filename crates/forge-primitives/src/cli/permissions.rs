@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::options::PermissionMode;
+use crate::cli::options::PermissionMode;
 
 #[derive(Debug, Clone)]
 pub struct ToolPermissionContext {

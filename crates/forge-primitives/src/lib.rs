@@ -12,26 +12,37 @@
 //!
 //! Module map:
 //!
+//! - [`cli`] - the CLI wire vocabulary: every shape the `claude` CLI
+//!   defines and forge mirrors. A `cli::*` module imports only `std`,
+//!   `serde`, `serde_json`, other `cli::*` modules and the recorded
+//!   `tracing` exception.
+//!   - [`cli::messages`] - top-level stream-json shapes (`Message`,
+//!     `AssistantEnvelope`, `Usage`, `RateLimit*`, `StopReason`,
+//!     task-lifecycle variants).
+//!   - [`cli::content`] - wire-side `ContentBlock` (Text, Thinking, ToolUse,
+//!     ToolResult, server-tool, Image).
+//!   - [`cli::public_types`] - public wire types: `McpServer*`,
+//!     `McpStatusResponse`, `ContextUsage*`, `SDKSessionInfo`,
+//!     `SessionMessage*`, `Sandbox*`, `StreamEvent`.
+//!   - [`cli::hooks`] - hook event data (`HookKind`, `HookContext`, all 12
+//!     `*Input` structs, the two `*HookSpecificOutput` wrappers).
+//!   - [`cli::permissions`] - permission decision data (`PermissionDecision`,
+//!     `ToolPermissionContext`, `PermissionUpdate*`, `Permission*`).
+//!   - [`cli::options`] - option-config enums shared between the SDK's
+//!     `Options` builder and consumers (`PermissionMode`,
+//!     `SystemPromptKind`).
+//!   - [`cli::runtime`] - live runtime state: mode/model state, available
+//!     commands/agents/models, retry classification, terminal reasons.
+//!   - [`cli::image`] - `ImageAttachment` and the block the CLI receives.
+//! - [`transcript_rows`] - forge's own transcript rows: the delivery record
+//!   and the display/stamp helpers a view reads off a row.
+//! - [`transcript`] - `SessionHistory`, `ConversationHistory`,
+//!   `TranscriptSpan`, `TranscriptAnchor`.
+//! - [`attachments`] - clipboard validation and display helpers.
+//! - [`runtime_view`] - subagent cards, monitor records, session lifecycle,
+//!   machine turns.
 //! - [`command`] - `Command` enum (UI → agent channel envelope) + IDs.
 //! - [`ids`] - `SessionId`, `ToolUseId`.
-//! - [`image`] - `ImageAttachment` + clipboard validation helpers.
-//! - [`messages`] - top-level stream-json shapes (`Message`,
-//!   `AssistantEnvelope`, `Usage`, `RateLimit*`, `StopReason`,
-//!   task-lifecycle variants).
-//! - [`content`] - wire-side `ContentBlock` (Text, Thinking, ToolUse,
-//!   ToolResult, server-tool, Image).
-//! - [`public_types`] - public wire types: `McpServer*`,
-//!   `McpStatusResponse`, `ContextUsage*`, `SDKSessionInfo`,
-//!   `SessionMessage*`, `Sandbox*`, `StreamEvent`.
-//! - [`hooks`] - hook event data (`HookKind`, `HookContext`, all 12
-//!   `*Input` structs, the two `*HookSpecificOutput` wrappers).
-//! - [`permissions`] - permission decision data (`PermissionDecision`,
-//!   `ToolPermissionContext`, `PermissionUpdate*`, `Permission*`).
-//! - [`options`] - option-config enums shared between the SDK's
-//!   `Options` builder and consumers (`PermissionMode`,
-//!   `SystemPromptKind`).
-//! - [`runtime`] - live runtime state: mode/model state, available
-//!   commands/agents/models, retry classification, terminal reasons.
 //! - [`session_update`] - wire-side support types for streaming session events
 //!   (tool-call envelopes and the diffs they carry).
 //! - [`permission_interaction`] - the shapes one permission interaction
@@ -47,8 +58,8 @@
 //!   brief a successor is given, and the numbers kept for tuning the trigger.
 //! - [`settings`] - the effective-config document a server pushes: the
 //!   areas, every key's value, and when an edit to it takes effect.
-//! - [`wire`] - the socket's binary frame tags shared by the server and the
-//!   shell.
+//! - [`socket_frames`] - the socket's binary frame tags shared by the server
+//!   and the shell.
 //! - [`biometric`] - one device's enrolment as a view draws it, its purposes,
 //!   and the opaque blob a release hands back.
 //!
@@ -57,14 +68,15 @@
 
 pub mod account;
 pub mod asks;
+pub mod attachments;
 pub mod background;
 pub mod biometric;
 pub mod browser;
 pub mod call_output;
+pub mod cli;
 pub mod client;
 pub mod cloud;
 pub mod command;
-pub mod content;
 pub mod cron;
 pub mod document;
 pub mod error;
@@ -72,36 +84,42 @@ pub mod git;
 pub mod git_diff;
 pub mod gotify;
 pub mod handoff;
-pub mod hooks;
 pub mod ids;
-pub mod image;
 pub mod mcp_ui_sync;
-pub mod messages;
-pub mod options;
-pub mod permission;
 pub mod permission_interaction;
-pub mod permissions;
 pub mod project_key;
-pub mod public_types;
 pub mod question;
 pub mod review;
-pub mod runtime;
+pub mod runtime_view;
 pub mod server;
 pub mod session_meta;
 pub mod session_slot;
 pub mod session_update;
 pub mod settings;
 pub mod slack;
+pub mod socket_frames;
 pub mod tasks;
 pub mod terminal;
 pub mod threads;
 pub mod token_usage;
+pub mod transcript;
+pub mod transcript_rows;
 pub mod turn_error;
 pub mod usage;
 pub mod vault;
-pub mod wire;
 
+// The CLI subtree is also reachable at the crate root under its own module
+// names, so existing `forge_primitives::messages::...` paths keep working.
+pub use cli::{
+    content, hooks, image, messages, options, permission, permissions, public_types, runtime,
+};
+
+pub use account::ForgeAccountIdentity;
 pub use asks::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind};
+pub use attachments::{
+    SUPPORTED_IMAGE_MIME_TYPES, display_blocks, is_supported_image_type, is_valid_base64,
+    payload_bytes, validate_image,
+};
 pub use call_output::CallOutput;
 pub use client::ClientConfig;
 pub use command::AgentCommand;
@@ -120,10 +138,7 @@ pub use hooks::{
     UserPromptSubmitHookSpecificOutput, UserPromptSubmitInput,
 };
 pub use ids::{SessionId, ToolUseId};
-pub use image::{
-    ImageAttachment, SUPPORTED_IMAGE_MIME_TYPES, display_blocks, is_supported_image_type,
-    is_valid_base64, payload_bytes, validate_image,
-};
+pub use image::ImageAttachment;
 pub use mcp_ui_sync::McpOperationError;
 pub use messages::StopHookInfo;
 pub use messages::WorkflowProgressEvent;
@@ -143,10 +158,9 @@ pub use permissions::{
 };
 pub use project_key::ProjectKey;
 pub use public_types::{
-    ContextUsageResponse, ConversationHistory, ForgeAccountIdentity, McpServerConfig,
-    McpServerConnectionStatus, McpServerInfo, McpServerStatus, McpSetServersResponse,
-    McpStatusResponse, McpToolAnnotations, McpToolInfo, SDKSessionInfo, SessionHistory,
-    SessionMessage, SessionMessageKind, StreamEvent, TranscriptAnchor, TranscriptSpan,
+    ContextUsageResponse, McpServerConfig, McpServerConnectionStatus, McpServerInfo,
+    McpServerStatus, McpSetServersResponse, McpStatusResponse, McpToolAnnotations, McpToolInfo,
+    SDKSessionInfo, SessionMessage, SessionMessageKind, StreamEvent,
 };
 pub use question::{
     QuestionAnnotation, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
@@ -156,9 +170,9 @@ pub use review::{
 };
 pub use runtime::{
     ApiRetryError, ApiRetryUpdate, AvailableAgent, AvailableCommand, AvailableModel, CurrentModel,
-    EffortLevel, ModeInfo, ModeState, MonitorRecord, MonitorStatus, RuntimeSessionState,
-    SessionLifecycleState, TerminalReason,
+    EffortLevel, ModeInfo, ModeState, RuntimeSessionState, TerminalReason,
 };
+pub use runtime_view::{MonitorRecord, MonitorStatus, SessionLifecycleState};
 pub use server::{DEFAULT_SERVER_PORT, ServerConfig};
 pub use session_meta::PromptChunk;
 pub use session_slot::SessionSlot;
@@ -171,4 +185,5 @@ pub use tasks::{Task, TaskId, TaskStatus};
 pub use threads::{
     FORGE_THREAD_TAG_PREFIX, ORCHESTRATOR_LABEL, ThreadLiveness, ThreadStatus, thread_tag,
 };
+pub use transcript::{ConversationHistory, SessionHistory, TranscriptAnchor, TranscriptSpan};
 pub use turn_error::TurnErrorClass;

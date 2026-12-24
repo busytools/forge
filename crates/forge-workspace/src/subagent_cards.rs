@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use forge_primitives::runtime::{SubagentCall, SubagentCallStatus, SubagentCard};
+use forge_primitives::runtime_view::{SubagentCall, SubagentCallStatus, SubagentCard};
 use forge_primitives::{ContentBlock, Message, TaskNotificationStatus};
 
 /// How many of an instance's calls its card draws.
@@ -442,7 +442,7 @@ fn child_of(id: &str, name: &str, input: &serde_json::Value) -> ChildCall {
 
 #[cfg(test)]
 mod tests {
-    use forge_primitives::runtime::SubagentCard;
+    use forge_primitives::runtime_view::SubagentCard;
     use forge_primitives::{
         AssistantEnvelope, ContentBlock, Message, TaskNotificationStatus, UserEnvelope,
     };
@@ -996,7 +996,7 @@ mod tests {
             .map(|child| child.status);
         assert_eq!(
             settled,
-            Some(forge_primitives::runtime::SubagentCallStatus::Completed),
+            Some(forge_primitives::runtime_view::SubagentCallStatus::Completed),
             "the third-level call settles on its own result",
         );
         // A frame can arrive before the call it names was registered as a
@@ -1074,7 +1074,7 @@ mod tests {
 
         assert_eq!(
             cards[0].tail[0].status,
-            forge_primitives::runtime::SubagentCallStatus::Completed,
+            forge_primitives::runtime_view::SubagentCallStatus::Completed,
             "the child's result settles its row",
         );
     }

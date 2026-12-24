@@ -136,7 +136,7 @@ mod tests_hooks_specific_output {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::{PreToolUseHookSpecificOutput, UserPromptSubmitHookSpecificOutput};
+    use crate::cli::hooks::{PreToolUseHookSpecificOutput, UserPromptSubmitHookSpecificOutput};
     use serde_json::json;
 
     #[test]

@@ -2749,7 +2749,7 @@ struct CachedConversationRead {
     /// sample**: the ring drops its oldest when it passes its cap, so a push
     /// and a pop inside one millisecond leave a length-and-newest-time key
     /// unchanged while the rows the re-key pairs have moved.
-    delivered: forge_primitives::messages::DeliveredStamp,
+    delivered: forge_primitives::transcript_rows::DeliveredStamp,
     at: std::time::Instant,
     /// An upper bound on the wire bytes the read may parse (see
     /// `TranscriptRevision::parsed_bytes`) plus its per-message overhead,
@@ -2983,7 +2983,7 @@ impl ConversationReadCache {
         cwd: &str,
     ) -> (
         Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        forge_primitives::messages::DeliveredStamp,
+        forge_primitives::transcript_rows::DeliveredStamp,
     ) {
         (
             forge_workspace::userdata::catalog::scan::transcript_revision(
@@ -3018,7 +3018,7 @@ impl ConversationReadCache {
         session_id: &str,
         cwd: &str,
         revision: Option<&forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        delivered: &forge_primitives::messages::DeliveredStamp,
+        delivered: &forge_primitives::transcript_rows::DeliveredStamp,
     ) -> Result<Arc<forge_primitives::ConversationHistory>, ReadMiss> {
         let Some(revision) = revision else {
             // **A vanished transcript still drops its held entry**, so the
@@ -3064,7 +3064,7 @@ impl ConversationReadCache {
         session_id: &str,
         cwd: &str,
         revision: Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        delivered: forge_primitives::messages::DeliveredStamp,
+        delivered: forge_primitives::transcript_rows::DeliveredStamp,
         history: &Arc<forge_primitives::ConversationHistory>,
         miss: ReadMiss,
     ) {

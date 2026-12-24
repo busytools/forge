@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::SessionLifecycleState;
+use crate::runtime_view::SessionLifecycleState;
 
 /// Prefix shared by every thread session's tag. The full tag is
 /// formatted as `forge:thread:<label>` via [`thread_tag`].

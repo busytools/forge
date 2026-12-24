@@ -2,6 +2,25 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Forge's own view of the active account.
+///
+/// This struct is forge-internal: it names the active account from
+/// `forge.toml`. Surfaced when forge-workspace picks an account;
+/// absent when `Agent::spawn` is called directly with
+/// `display_name = None` (tests, smoke).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeAccountIdentity {
+    pub display_name: String,
+}
+
+impl ForgeAccountIdentity {
+    /// Convenience constructor.
+    pub fn new(display_name: String) -> Self {
+        Self { display_name }
+    }
+}
+
 /// Which backend an account talks to, declared per `[[accounts]]` in
 /// `forge.toml`. This is the single source of truth for how the account
 /// is probed and how its usage renders; nothing infers the backend from

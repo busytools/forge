@@ -15,8 +15,8 @@ use super::ViewSurface;
 pub fn machine_turn(
     handoff: bool,
     compacting: bool,
-) -> Option<forge_primitives::runtime::MachineTurn> {
-    use forge_primitives::runtime::MachineTurn;
+) -> Option<forge_primitives::runtime_view::MachineTurn> {
+    use forge_primitives::runtime_view::MachineTurn;
     if handoff {
         Some(MachineTurn::Handoff)
     } else if compacting {
@@ -108,7 +108,7 @@ mod tests {
     use forge_primitives::{SessionSlot, ThreadLiveness};
     use forge_workspace::{ThreadEntry, Workspace};
 
-    use forge_primitives::runtime::MachineTurn;
+    use forge_primitives::runtime_view::MachineTurn;
 
     use super::machine_turn;
     use crate::surface::ViewSurface;

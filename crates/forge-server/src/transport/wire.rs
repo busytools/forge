@@ -19,7 +19,8 @@ use std::time::SystemTime;
 use anyhow::Result;
 use forge_primitives::git_diff::LayerState;
 use forge_primitives::review::{ReviewAnchor, ReviewSet, ReviewSide, ReviewThread};
-use forge_primitives::runtime::{AvailableAgent, AvailableCommand, MonitorRecord};
+use forge_primitives::runtime::{AvailableAgent, AvailableCommand};
+use forge_primitives::runtime_view::MonitorRecord;
 use forge_primitives::slack::SlackSubscription;
 use forge_primitives::tasks::TaskId;
 use forge_primitives::{ContentBlock, GotifySubscription, Message, SessionSlot, UserEnvelope};
@@ -529,7 +530,7 @@ pub struct SessionWire {
     /// The session's sub-agent instances, as the core joined them: one card
     /// per dispatch with its calls under it. The catalogue above names the
     /// TYPES the CLI offers; this is what actually ran.
-    pub subagent_instances: Vec<forge_primitives::runtime::SubagentCard>,
+    pub subagent_instances: Vec<forge_primitives::runtime_view::SubagentCard>,
     /// The seat's own walk, from the store its loop keeps fresh, or a walk
     /// taken for the read when the loop has not run. Shared rather than walked
     /// per subscriber: the walk is a whole tree. Serialises as the index
@@ -643,7 +644,7 @@ pub struct SessionStateWire {
 pub struct ComposerWire {
     /// The machine turn running on the seat, which takes the composer away:
     /// absent for a seat taking input.
-    pub machine: Option<forge_primitives::runtime::MachineTurn>,
+    pub machine: Option<forge_primitives::runtime_view::MachineTurn>,
     /// The push-to-talk key and how a press maps onto a take, in the
     /// vocabulary `forge.toml` accepts.
     ///
@@ -5315,7 +5316,7 @@ pub struct SessionPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<AvailableAgent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_instances: Option<Vec<forge_primitives::runtime::SubagentCard>>,
+    pub subagent_instances: Option<Vec<forge_primitives::runtime_view::SubagentCard>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_index: Option<Arc<FileIndex>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -8447,7 +8448,7 @@ provider = "anthropic"
                     command: Some("gh run watch 123 --exit-status".to_owned()),
                     tool_use_id: Some("tu-fixture".to_owned()),
                 }],
-                cards: vec![forge_primitives::runtime::SubagentCard {
+                cards: vec![forge_primitives::runtime_view::SubagentCard {
                     name: "map the calls".to_owned(),
                     dispatch_id: "tu-sub".to_owned(),
                     agent_type: Some("general-purpose".to_owned()),
@@ -8456,10 +8457,10 @@ provider = "anthropic"
                     backgrounded: false,
                     ended_at_ms: Some(1_750_000_000_000),
                     calls: 1,
-                    tail: vec![forge_primitives::runtime::SubagentCall {
+                    tail: vec![forge_primitives::runtime_view::SubagentCall {
                         name: "Read".to_owned(),
                         title: "Read src/lib.rs".to_owned(),
-                        status: forge_primitives::runtime::SubagentCallStatus::Completed,
+                        status: forge_primitives::runtime_view::SubagentCallStatus::Completed,
                     }],
                     usage: Some(forge_primitives::messages::TaskUsage {
                         total_tokens: 9_714,
@@ -9948,7 +9949,7 @@ provider = "anthropic"
         fleet.seed_view_facts(
             &fixture_seat(),
             ViewFacts {
-                cards: vec![forge_primitives::runtime::SubagentCard {
+                cards: vec![forge_primitives::runtime_view::SubagentCard {
                     name: "from the workspace".to_owned(),
                     dispatch_id: "tu-sub".to_owned(),
                     agent_type: Some("Explore".to_owned()),

@@ -1529,7 +1529,7 @@ mod tests {
     /// heavy seat pin its whole window.
     #[test]
     fn a_call_output_and_a_card_tail_are_charged_by_their_payload() {
-        use forge_primitives::runtime::{SubagentCall, SubagentCallStatus, SubagentCard};
+        use forge_primitives::runtime_view::{SubagentCall, SubagentCallStatus, SubagentCard};
 
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);

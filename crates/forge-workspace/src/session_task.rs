@@ -2853,7 +2853,7 @@ impl SessionTask {
         // page that attaches after this frame.
         self.emit(SessionUpdate::MachineTurn {
             key: self.key.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Handoff),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Handoff),
         });
         let text = handoff::judgment_prompt();
         let deadline_uuid = uuid.clone();
@@ -10827,7 +10827,7 @@ mod tests {
     /// The machine-turn frames this run emitted, in order.
     fn drain_machine_turns(
         rx: &mut mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<Option<forge_primitives::runtime::MachineTurn>> {
+    ) -> Vec<Option<forge_primitives::runtime_view::MachineTurn>> {
         let mut out = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             if let SessionUpdate::MachineTurn { machine, .. } =
@@ -10846,7 +10846,7 @@ mod tests {
     /// after an abort.
     #[tokio::test]
     async fn a_handoff_announces_its_machine_turn_both_ways() {
-        use forge_primitives::runtime::MachineTurn;
+        use forge_primitives::runtime_view::MachineTurn;
 
         let (_dir, workspace, _workspace_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
@@ -10884,7 +10884,7 @@ mod tests {
     /// composer would stay down for a handoff that never ran.
     #[tokio::test]
     async fn a_refused_judgment_prompt_clears_the_machine_turn() {
-        use forge_primitives::runtime::MachineTurn;
+        use forge_primitives::runtime_view::MachineTurn;
 
         let (_dir, workspace, _workspace_rx) = config_workspace();
         // No dispatch intercept and no seat route: the prompt cannot be sent.
@@ -15227,7 +15227,7 @@ provider = "anthropic"
     /// The card lists a task announced, in order.
     fn announced_cards(
         updates: &mut mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<Vec<forge_primitives::runtime::SubagentCard>> {
+    ) -> Vec<Vec<forge_primitives::runtime_view::SubagentCard>> {
         let mut announced = Vec::new();
         while let Ok(frame) = updates.try_recv() {
             if let SessionUpdate::SubagentCardsChanged { cards, .. } =
