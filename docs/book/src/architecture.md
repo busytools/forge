@@ -202,11 +202,15 @@ Work top-down; the first match wins.
     nothing runtime depends on; the monthly `model-portfolio-review` skill
     runs it.
 19. **A durable redb table, its row shape, or a store migration** goes in
-    `forge-store`. One database per config dir; a tenant's module is
-    `crates/forge-store/src/<table>.rs` beside `lib.rs`. A row type shared
-    across crates lives in `forge-primitives` (item 4 above); a row type
-    only a store table and its readers use may live beside its module.
-    `forge-workspace` re-exports the crate as `store`.
+    `forge-store`. One database per config dir; a table-owning feature's
+    module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
+    `crates/forge-store/src/` beside `lib.rs` and may own several tables.
+    A store row type lives beside its module and other crates import or
+    re-export it there. A domain type shared beyond the store's tables
+    (tasks, cron, Slack, review, handoff, usage) or one already owned by
+    an upstream crate stays where it lives (`forge-primitives`, `forge-env`,
+    `forge-userdata`, `forge-dictate`, `forge-agent`). `forge-workspace`
+    re-exports the crate as `store`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
