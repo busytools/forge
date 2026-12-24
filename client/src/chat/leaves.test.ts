@@ -806,3 +806,35 @@ describe('a call whose title depends on how far it got', () => {
     expect(fetching.forge?.chips, 'a fetch is not held').toEqual([]);
   });
 });
+
+describe('a vault call once its ask resolves', () => {
+  it('chips waiting while the ask is pending and running when none is', () => {
+    const input = { id: 'cipher-bank' };
+    const waiting = leafOf(
+      't1',
+      'mcp__forge__vault__update',
+      input,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      null,
+      null,
+      true,
+    );
+    expect(waiting.forge?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
+    const running = leafOf(
+      't2',
+      'mcp__forge__vault__update',
+      input,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      null,
+      null,
+      false,
+    );
+    expect(running.forge?.chips).toEqual([{ text: 'running', tone: 'info' }]);
+  });
+});

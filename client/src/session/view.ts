@@ -456,6 +456,24 @@ export interface McpRow {
 }
 
 /**
+ * Whether the seat is holding a vault ask: a single vault call or a batch
+ * parked on the dock awaiting the reader's approval.
+ *
+ * The vault draft carries no tool-call id, so the call rows read one
+ * session-level fact: while an ask is pending an in-flight vault call waits on
+ * the reader, and once the ask resolves it is running.
+ */
+export function vaultAskPending(asks: unknown[]): boolean {
+  return asks.some(
+    (ask) =>
+      ask !== null &&
+      typeof ask === 'object' &&
+      'kind' in ask &&
+      (ask.kind === 'vault' || ask.kind === 'vault_batch'),
+  );
+}
+
+/**
  * What the conversation column is handed, and what the chat's own task writes
  * its component against.
  *
@@ -476,6 +494,11 @@ export interface ConversationProps {
    * once neither is true (#1712's follow-up).
    */
   spawning: boolean;
+  /**
+   * Whether the seat is holding a vault ask: an in-flight vault call shows the
+   * waiting chip while it is true and the running chip once it resolves.
+   */
+  vaultAskPending: boolean;
   slot: SessionSlot;
   connection: Connection;
   /**

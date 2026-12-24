@@ -576,6 +576,26 @@ describe('the vault card', () => {
     expect(JSON.stringify(card), 'the input secret is never drawn').not.toContain('hunter2');
   });
 
+  it('chips a held single call as running once no vault ask is pending', () => {
+    const input = { type: 'login', name: 'bank' };
+    expect(forgeCardOf('mcp__forge__vault__create', input, undefined, true)?.chips).toEqual([
+      { text: 'waiting for your approval', tone: 'warn' },
+    ]);
+    expect(forgeCardOf('mcp__forge__vault__create', input, undefined, false)?.chips).toEqual([
+      { text: 'running', tone: 'info' },
+    ]);
+  });
+
+  it('chips a held batch as running once no vault ask is pending', () => {
+    const input = { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] };
+    expect(forgeCardOf('mcp__forge__vault__batch', input, undefined, true)?.chips).toEqual([
+      { text: 'waiting for your approval', tone: 'warn' },
+    ]);
+    expect(forgeCardOf('mcp__forge__vault__batch', input, undefined, false)?.chips).toEqual([
+      { text: 'running', tone: 'info' },
+    ]);
+  });
+
   it('says a held search waits too, naming the query', () => {
     const card = forgeCardOf('mcp__forge__vault__search', { query: 'bank' }, undefined);
     expect(card?.title).toBe("searching the vault for 'bank'");

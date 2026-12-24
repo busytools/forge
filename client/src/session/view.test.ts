@@ -47,6 +47,7 @@ import {
   seatTree,
   taskRows,
   untilOf,
+  vaultAskPending,
 } from './view';
 import { reviewsFrom, sessionFrom, type SessionRecord } from './wire';
 
@@ -2821,5 +2822,14 @@ describe('the engine label', () => {
     expect(engineLabel('cli')).toBe('CLI');
     expect(engineLabel('forge')).toBe('Forge');
     expect(engineLabel('some-future-engine')).toBe('some-future-engine');
+  });
+});
+
+describe('the vault ask fact', () => {
+  it('reads a pending vault single or batch ask', () => {
+    expect(vaultAskPending([{ kind: 'vault', request: {} }])).toBe(true);
+    expect(vaultAskPending([{ kind: 'vault_batch', request: {} }])).toBe(true);
+    expect(vaultAskPending([{ kind: 'permission', request: {} }])).toBe(false);
+    expect(vaultAskPending([])).toBe(false);
   });
 });

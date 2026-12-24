@@ -4547,6 +4547,7 @@ describe('one turn folded into the units a view draws', () => {
       settled: new Map(holds.settled),
       drawn: new Set(holds.drawn),
       dispatches: new Set(holds.dispatches),
+      vaultAskPending: false,
     };
     const [again] = [turnFold(carried, null, false, false, sameContent)];
     expect(again, 'a value-equal stop page keeps the carry').toBe(after);
@@ -6442,6 +6443,7 @@ describe('a page facts object kept across publishes', () => {
       settled: new Map(),
       drawn: new Set(),
       dispatches: new Set(),
+      vaultAskPending: false,
       ...patch,
     });
     const none = factsOf();
@@ -6504,5 +6506,33 @@ describe('a page facts object kept across publishes', () => {
       turnFold(stop, null, false, true, factsOf({ drawn: new Set(['c-stop']) })),
       'a drawn stop fact invalidates the stop that reads it',
     ).not.toBe(firstStop);
+  });
+
+  it('re-folds a turn when the vault pending fact flips, swapping waiting for running', () => {
+    const turn = {
+      messages: [
+        said([
+          use('c-vault', 'mcp__forge__vault__batch', {
+            actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }],
+          }),
+        ]),
+      ],
+    };
+    const facts = (vaultAskPending: boolean): PageFacts => ({
+      settled: new Map(),
+      drawn: new Set(),
+      dispatches: new Set(),
+      vaultAskPending,
+    });
+    const chips = (units: Unit[]): string[] =>
+      units.flatMap((unit) =>
+        callsOf(unit).flatMap((call) => (call.leaf.forge?.chips ?? []).map((chip) => chip.text)),
+      );
+    const waiting = turnFold(turn, null, true, false, facts(true));
+    expect(chips(waiting), 'while the ask is pending the call waits').toEqual([
+      'waiting for your approval',
+    ]);
+    const running = turnFold(turn, null, true, false, facts(false));
+    expect(chips(running), 'the same turn re-folds once the ask resolves').toEqual(['running']);
   });
 });

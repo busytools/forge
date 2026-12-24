@@ -2664,6 +2664,25 @@ describe('the chat column as it draws', () => {
     expect(pinnedRow.of(PIN), 'the landing did not bring the bar back').toBeNull();
   });
 
+  it('switches a waiting vault call to running when the ask resolves on a remount', async () => {
+    const server = stub();
+    draw({ vaultAskPending: true }, server);
+    server.answer([]);
+    server.send(appended(prompting('go')));
+    server.send(appended(toolCall('toolu_vault_batch', 'mcp__forge__vault__batch')));
+    await painted();
+    expect(drawn(), 'while the ask is pending the row waits').toContain(
+      'waiting for your approval',
+    );
+
+    if (app !== null) await unmount(app);
+    app = null;
+    document.body.innerHTML = '';
+    draw({ vaultAskPending: false }, server);
+    expect(drawn(), 'once no vault ask is pending the held call is running').toContain('running');
+    expect(drawn()).not.toContain('waiting for your approval');
+  });
+
   it('stops drawing a call as running once the record ends the turn', async () => {
     // The call's own result never arrived, and the record says the turn is
     // over: the fold's rule is that an unanswered call in a settled turn is

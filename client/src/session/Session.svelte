@@ -59,6 +59,7 @@
     seatState,
     seatTree,
     taskRows,
+    vaultAskPending,
     type ComposerProps,
     type ConversationProps,
   } from './view';
@@ -137,6 +138,8 @@
   });
 
   const record: SessionRecord | null = $derived(read.wire);
+  /** Whether the seat is holding a vault ask, which the chat's call rows read. */
+  const vaultAskInFlight = $derived(vaultAskPending(record?.pending_asks ?? []));
 
   /**
    * The terminal row reads the record's own half.
@@ -669,6 +672,7 @@
   const conversationProps = $derived<ConversationProps>({
     waking: seat.waking,
     spawning: seat.lifecycle === 'Spawning',
+    vaultAskPending: vaultAskInFlight,
     slot,
     connection,
     queue: seatQueue,

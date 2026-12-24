@@ -77,6 +77,9 @@ export interface PageFacts {
    * ending naming one of these draws on that dispatch's row rather than as a
    * notice of its own. */
   dispatches: ReadonlySet<string>;
+  /** Whether the seat holds a vault ask, which decides an in-flight vault
+   * call's waiting-versus-running chip. */
+  vaultAskPending: boolean;
 }
 
 /** What a page with no facts gets: one shared value, so its turns memoize as they did before. */
@@ -84,6 +87,7 @@ export const NO_FACTS: PageFacts = {
   settled: new Map(),
   drawn: new Set(),
   dispatches: new Set(),
+  vaultAskPending: false,
 };
 
 /**
@@ -142,7 +146,7 @@ export function pageFactsOf(turns: readonly { messages: readonly unknown[] }[]):
     if (merged.held.has(call) && (name === 'Task' || name === 'Agent')) dispatches.add(call);
   }
   if (settled.size === 0 && dispatches.size === 0) return NO_FACTS;
-  return { settled, drawn, dispatches };
+  return { settled, drawn, dispatches, vaultAskPending: false };
 }
 
 /** One question the assistant asked, with what was answered. */
@@ -4410,6 +4414,7 @@ export function fold(
           abandoned || refused,
           page.settled.get(id) ?? null,
           refusals.get(id) ?? null,
+          page.vaultAskPending,
         );
         // The continuation block that arrived right before this call anchors
         // here, where its state belongs: the row wears it as a chip and keeps
@@ -4599,6 +4604,7 @@ const memos = new WeakMap<object, TurnMemo>();
  */
 export function sameFacts(a: PageFacts, b: PageFacts): boolean {
   if (a === b) return true;
+  if (a.vaultAskPending !== b.vaultAskPending) return false;
   if (
     a.settled.size !== b.settled.size ||
     a.drawn.size !== b.drawn.size ||
@@ -4700,6 +4706,7 @@ function sameTurnFacts(
   facts: PageFacts,
 ): boolean {
   if (memo.facts === facts) return true;
+  if (memo.facts.vaultAskPending !== facts.vaultAskPending) return false;
   const ids = carriedValue(turn, 'fact-ids', () => new Set<string>(), addFactIds);
   for (const id of ids) {
     if (memo.facts.settled.get(id) !== facts.settled.get(id)) return false;
