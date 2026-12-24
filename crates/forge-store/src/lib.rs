@@ -9,15 +9,20 @@
 //!
 //! This wrapper is deliberately general - open plus the raw handle, with
 //! one exception: the boot's retirement pass lives here because it spans
-//! tenants. Table logic otherwise lives per-tenant in the submodules:
-//! biometric enrolments ([`biometric`]), Gotify subscriptions ([`gotify`]),
-//! Slack subscriptions ([`slack`]), durable crons ([`cron`]) and the
-//! schedules their fired prompts came from ([`cron_names`]), session
-//! identities ([`sessions`]), review threads ([`review`]), forge state
-//! ([`state`], the account-usage cache), the
-//! usage scan's per-file token summaries ([`token_usage`]), cached
-//! model pricing ([`pricing`]),
-//! and the catalog's per-file thread-tag scans ([`session_tags`]).
+//! modules. Table logic otherwise lives per table-owning feature in the
+//! submodules: forgotten-ack names ([`ack_named`]), biometric enrolments
+//! ([`biometric`]), board-seen stamps ([`board_seen`]), durable crons
+//! ([`cron`]) and the schedules their fired prompts came from
+//! ([`cron_names`]), installed dictation models ([`dictate_models`]),
+//! Gotify subscriptions ([`gotify`]), handoff records ([`handoffs`]),
+//! policy notes ([`policy`]), cached model pricing ([`pricing`]), the
+//! seat-label rewrite ([`reserved_label`]), review threads ([`review`]),
+//! the catalog's per-file thread-tag scans ([`session_tags`]), session
+//! identities ([`sessions`]), Slack subscriptions ([`slack`]), installed
+//! speaking models ([`speaking_models`]), forge state ([`state`], the
+//! account-usage cache), archived tasks ([`task_archive`]), task chases
+//! ([`task_chases`]), task history ([`task_history`]), tasks ([`tasks`]),
+//! and the usage scan's per-file token summaries ([`token_usage`]).
 //!
 //! The tables this build retired - the thread table from before threads
 //! moved onto [`sessions`], the OpenRouter catalog cache, and the one-row
@@ -30,7 +35,7 @@
 //! A fourth table, `plugin_updates`, was retired when the plugin host module
 //! was deleted (2026-12-20). It is deliberately left orphaned and unread in
 //! existing stores with no boot drop, and its name stays reserved: a future
-//! tenant must pick another name rather than reuse it.
+//! table-owning feature must pick another name rather than reuse it.
 //!
 //! The model-lifecycle removal retired three more tables - the runtime-pick
 //! table and the two result tables the server-side benches wrote - and they
@@ -149,10 +154,10 @@ impl Db {
 /// The tables this build retired, kept here only as names to drop. **The
 /// names stay retired**: a store that has not yet written
 /// [`RETIRED_TABLES_MIGRATION`] has any table under them dropped, so a
-/// future tenant must pick another name rather than reuse one. A later cut
-/// that retires more tables brings its own migration key and deletion pass;
-/// this list never grows, because a store already marked would skip a name
-/// added to it.
+/// future table-owning feature must pick another name rather than reuse
+/// one. A later cut that retires more tables brings its own migration key
+/// and deletion pass; this list never grows, because a store already marked
+/// would skip a name added to it.
 const RETIRED_DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
     TableDefinition::new("dynamic_workers");
 const RETIRED_MODEL_CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("model_catalog");
@@ -330,7 +335,8 @@ fn marker_state(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
 /// The tables the model-lifecycle removal retired. **The names stay
 /// retired**: a store that has not yet written
 /// [`RETIRED_DICTATE_TABLES_MIGRATION`] has any table under them dropped,
-/// so a future tenant must pick another name rather than reuse one.
+/// so a future table-owning feature must pick another name rather than
+/// reuse one.
 const RETIRED_DICTATE_ACTIVE: TableDefinition<&str, &[u8]> = TableDefinition::new("dictate_active");
 const RETIRED_BENCH_RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("bench_results");
 const RETIRED_SPEAKING_BENCH_RESULTS: TableDefinition<&str, &[u8]> =
@@ -436,10 +442,10 @@ mod tests {
 
     /// Called directly on a fresh store, the drop finds nothing, creates
     /// none of the retired tables, and records the settlement, so every later
-    /// run is a no-op and a table a future tenant creates under a retired
-    /// name is left alone. (A fresh store's first *boot* differs: the
-    /// reserved-label postcondition creates an empty `dynamic_workers`
-    /// table, which that boot drops with a zero row count.)
+    /// run is a no-op and a table a future table-owning feature creates
+    /// under a retired name is left alone. (A fresh store's first *boot*
+    /// differs: the reserved-label postcondition creates an empty
+    /// `dynamic_workers` table, which that boot drops with a zero row count.)
     #[test]
     fn a_fresh_store_drops_nothing_and_the_marker_stops_later_runs() {
         let dir = tempdir().expect("tempdir");
@@ -598,8 +604,8 @@ mod tests {
 
     /// A fresh store carried none of the model-lifecycle tables, so its
     /// first drop settles them without creating any, and the marker makes
-    /// every later run a no-op - a table a future tenant creates under a
-    /// retired name is left alone.
+    /// every later run a no-op - a table a future table-owning feature creates
+    /// under a retired name is left alone.
     #[test]
     fn a_fresh_store_settles_the_retired_dictate_tables_and_the_marker_stops_later_runs() {
         let dir = tempdir().expect("tempdir");
