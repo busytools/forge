@@ -1069,9 +1069,11 @@ fn emit_connected(
         current_model.supports_auto_mode == Some(true),
     ));
 
-    let resumed = resume_id.map(|prev_session_id| {
-        load_history_messages_main_thread(config_dir, prev_session_id, cwd, session_id)
-    });
+    // The folded read seeds the resumed seat's sub-agent cards (#1763); the
+    // workspace strips the parented frames from the Connected/SessionReplaced
+    // history so the chat copy and stream stay main-only.
+    let resumed = resume_id
+        .map(|prev_session_id| load_history_messages(config_dir, prev_session_id, cwd, session_id));
     let compaction_count = resumed.as_ref().map_or(0, |r| r.compaction_count);
     let history_updates = resumed.map(|r| r.messages).filter(|messages| !messages.is_empty());
 
@@ -1111,8 +1113,8 @@ pub(crate) fn load_history_messages(
 /// [`load_history_messages`] over the session's own rows only: sub-agent
 /// sidecars are neither opened nor folded. A handoff brief wants the
 /// conversation as chat rows and must not pay for frames it never draws; a
-/// resume and a chat page read want the same main-only conversation, because
-/// an expanded agent row reads its dispatch on demand.
+/// chat page read takes the session's own rows, and a resume takes the folded
+/// read while the workspace keeps only its main frames for the chat history.
 pub(crate) fn load_history_messages_main_thread(
     config_dir: &Path,
     prev_session_id: &str,
@@ -7426,6 +7428,66 @@ mod tests_reader_terminal {
             }
             other => panic!("expected ConnectionFailed on stream close, got {other:?}"),
         }
+    }
+
+    /// **A resume hands the workspace the folded read.** The session's own
+    /// rows plus every sub-agent sidecar frame, stamped with its dispatch -
+    /// the card fold is seeded from this history, and a main-only resume read
+    /// left a resumed seat with no cards (#1763). The chat copy stays
+    /// main-only downstream, where the workspace strips the parented frames.
+    #[tokio::test]
+    async fn emit_connected_resumes_with_the_folded_sidecar_history() {
+        let config_dir = tempfile::tempdir().expect("tempdir");
+        let session_id = "550e8400-e29b-41d4-a716-446655440000";
+        let project_dir = config_dir.path().join("projects").join("any-project-key");
+        std::fs::create_dir_all(&project_dir).expect("project dir");
+        std::fs::write(
+            project_dir.join(format!("{session_id}.jsonl")),
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_dispatch\",\"name\":\"Agent\",\"input\":{\"prompt\":\"explore\"}}]},\"uuid\":\"a1\"}\n\
+             {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_dispatch\",\"content\":\"done\"}]},\"uuid\":\"u1\"}\n",
+        )
+        .expect("write transcript");
+        let sidecars = project_dir.join(session_id).join("subagents");
+        std::fs::create_dir_all(&sidecars).expect("sidecar dir");
+        std::fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"description\":\"map it\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .expect("write sidecar meta");
+        std::fs::write(
+            sidecars.join("agent-abc.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_child\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}]},\"uuid\":\"c1\"}\n",
+        )
+        .expect("write sidecar");
+
+        let (client, _events) = mock_client().await;
+        let (event_tx, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        super::emit_connected(
+            &event_tx,
+            &client,
+            session_id,
+            "",
+            &crate::client::SessionLaunchSettings::default(),
+            Some(session_id),
+            config_dir.path(),
+        );
+
+        let event = observed.try_recv().expect("emit_connected sends the Connected");
+        let AgentEvent::Connected { history_updates, .. } = event else {
+            panic!("emit_connected emits a Connected, got {event:?}");
+        };
+        let history = history_updates.expect("the resumed read rides the Connected");
+        let parented = history
+            .iter()
+            .filter(|message| forge_primitives::messages::dispatch_parent(message).is_some())
+            .count();
+        assert_eq!(
+            parented, 1,
+            "the sidecar's parented frame rides the resume read so the card fold seeds: \
+             {history:?}",
+        );
+        assert_eq!(history.len(), 3, "beside the transcript's own two main frames: {history:?}");
+        client.disconnect().await.expect("the mock client disconnects");
     }
 
     /// A self-initiated disconnect is not a death. A session swap

@@ -476,9 +476,11 @@ on the failure line just under it.
 
 **The chat window holds main frames only.** A frame a sub-agent ran under -
 one carrying a non-blank `parent_tool_use_id` - leaves the chat pages, the
-subscribe snapshot, the settled deltas and the live chat stream; both chat
-seeds read the main thread only, so no sidecar is folded into a page. A
-parented frame still reaches a seat subscriber as a numbered `dispatch_elided`
+subscribe snapshot, the settled deltas and the live chat stream; the cold
+page read takes the session's own rows, a resume hands the page only the main
+frames of its read, and the sidecar frames a resume folds seed the agent
+cards, so no sidecar frame reaches a page. A parented frame still reaches a
+seat subscriber as a numbered `dispatch_elided`
 placeholder - the frame's sequence number and span, with no content - so seat
 numbering and repair stay contiguous, and the Home and Board get no fleet news
 from it either. The agent row's own transcript, read on demand, is where a
