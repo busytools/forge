@@ -918,6 +918,27 @@
   /* A muted line a row draws where there is no output to show. */
   .sg-pr { color: var(--muted); font-size: var(--fs-base); padding: 3px 0;
     max-width: 72ch; }
+  /* The dispatch row's own fields, the sheet's `.sg-` names: the agent type
+     after the title, the figures at the right, the load-earlier control above
+     the expansion's timeline, and the brief the timeline opens with. */
+  details.leaf > summary .sg-ty { color: var(--dim); font-size: var(--fs-data);
+    flex: none; }
+  details.leaf > summary .sg-ty::before { content: '\00b7'; color: var(--line);
+    margin-right: 6px; }
+  details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
+    font-family: var(--mono); font-size: var(--fs-data); }
+  details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
+  .sg-older-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sg-older { display: inline-flex; align-items: center; padding: 2px 0; border: 0;
+    background: none; color: var(--accent); font: inherit; font-size: var(--fs-data);
+    cursor: pointer; }
+  .sg-older:hover { color: var(--text); }
+  .sg-older:disabled { color: var(--dim); cursor: default; }
+  .sg-brief { color: var(--dim); font-size: var(--fs-base); padding: 2px 0 6px; }
+  .sg-brief .sg-lb { color: var(--warn); font-family: var(--mono);
+    font-size: var(--fs-label); letter-spacing: .06em; text-transform: uppercase; }
+  .sg-tl { padding-top: 4px; }
+  @media (pointer: coarse) { .sg-older { min-height: 44px; min-width: 44px; } }
   /* A stopped task wears the warning tone, and one that ended badly the bad one. */
   .term .warn, .bodytext .warn { color: var(--warn); }
   .term .fail, .bodytext .fail { color: var(--bad); }
@@ -4042,7 +4063,12 @@ branch main, nothing to commit</div>
   Reopening the seat when nothing is in flight asks again too, and a reconnect
   re-subscribes the shown seat itself. The control keeps the 44px target on a coarse
   pointer. It is reachable from the keyboard: up from an empty composer lands on it when no
-  queue stop is drawn, Tab leaves it, and Escape or down returns to the box.</p>
+  queue stop is drawn, Tab leaves it, and Escape or down returns to the box.
+  <b>Outside a refusal, a zero-row tail asks the page above while a cursor remains</b> -
+  until a trim drops the cursor the fill would ask, or a newest-page cut stands: the
+  zero-row fill then stops and the column rests on its
+  <span class="mono">Nothing to show here</span> hold line, while the reader's own pull
+  or scroll-back still re-fetches the trimmed stretch.</p>
   <div class="stage">
     <div class="row">
       <div class="col">
@@ -4065,7 +4091,112 @@ branch main, nothing to commit</div>
         </div></div>
       </div>
     </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">zero-row tail, fill stopped after a trim</div>
+        <div class="readwait"><div class="conv">
+          <div class="hold">Nothing to show here <span class="sub">this conversation's turns draw no chat rows</span></div>
+        </div></div>
+      </div>
+    </div>
   </div>
+</div>
+
+<!-- ============ THE EXPANDED AGENT ROW ============ -->
+<div class="piece">
+  <h2>The expanded agent row</h2>
+  <p class="note"><b>An agent call's row draws its card live, and expanding it
+  fetches that dispatch's own transcript.</b> The collapsed row carries the card's
+  liveness, call count and figures; the expansion asks for the dispatch's newest
+  page - bounded by the same <span class="mono">more_page_cap_kb</span> budget as any
+  page, a call and its result kept together - and watches the dispatch while the row
+  stays open. A frame the fetched page and the watch both carry joins by identity,
+  so one line draws once. Collapsing sends the watch false and drops the fetched
+  frames; reopening asks for the newest page again, and a reconnect refetches every
+  open row. The expanded row's states are drawn below.</p>
+  <div class="stage">
+    <div class="row">
+      <div class="col">
+        <div class="lab">collapsed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf">
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">loading</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr" role="status">Loading agent transcript...</div></div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">loaded timeline, earlier frames available</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button">Load earlier</button></div>
+              <div class="sg-brief"><span class="sg-lb">brief</span><div class="prose"><p>Review the fold against the trim contract.</p></div></div>
+              <div class="sg-tl">
+                <details class="leaf">
+                  <summary><svg class="ic gl ok"><use href="#i-read"/></svg><span class="tn">/Users/you/Projects/forge/client/src/chat/conversation.ts</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+                </details>
+                <div class="sg-pr">The instance's calls draw as the session's own tool rows, with its thoughts, prose, hook batches and notices between them.</div>
+              </div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">loading earlier</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="sg-older-row"><button class="sg-older" type="button" disabled>Load earlier</button><span class="sg-pr" role="status">Loading earlier...</span></div>
+              <div class="sg-tl"><div class="prose"><p>The timeline already held stays drawn while the older page is fetched.</p></div></div>
+            </div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+    <div class="row">
+      <div class="col">
+        <div class="lab">empty</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr">No agent transcript yet</div></div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">unavailable</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr">Agent transcript not available</div></div>
+          </details>
+        </div></div>
+      </div>
+      <div class="col">
+        <div class="lab">failed</div>
+        <div class="readwait"><div class="conv">
+          <details class="leaf" open>
+            <summary><svg class="ic gl"><use href="#i-subagents"/></svg><span class="tn">review the fold</span><span class="sg-ty">code-reviewer</span><span class="sg-fig">3 calls &#183; 12.4k tokens &#183; 1m 12s</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body"><div class="sg-pr">Could not load the agent transcript</div></div>
+          </details>
+        </div></div>
+      </div>
+    </div>
+  </div>
+  <div class="annot"><span class="dim">the load-earlier control is a native button, reachable by keyboard, and takes a 44px target under a coarse pointer</span></div>
 </div>
 
 <!-- ============ THE COMMAND PALETTE (Cmd+K) ============ -->

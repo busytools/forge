@@ -9,8 +9,9 @@ reach; `/new` and `/resume` swap the occupant and leave the slot alone.
 It is drawn from one read of the `session` subject - a snapshot, then the
 updates that move it - plus the home's snapshot for the facts that ride a
 project's row, the board's snapshot for the row's task, its schedules and its
-connector sets, and the connection's own `dictate` subject for a live take's
-card (a take is one dictation pass). The drawing it is held against is
+connector sets, the connection's own `dictate` subject for a live take's
+card (a take is one dictation pass), and each open agent row's own dispatch
+read on the same connection. The drawing it is held against is
 [web-session.html](./web-session.html), beside this page.
 
 ## What it draws
@@ -19,7 +20,7 @@ card (a take is one dictation pass). The drawing it is held against is
 |---|---|---|
 | Rail | every declared project grouped by the strongest state among its rows, the current seat marked, a seat running a non-default engine marked with the engine's own word after its name, each project's and seat's asks on the user marked with a glyph and a count, sleepers folded - a fold hiding an ask opens itself, so the mark is visible without expanding it; a seat row's own line names what happened to it - the ask it raised, drawn on the seat that raised it (a thread's question under the thread, the orchestrator's own under the project row), a turn failure, a death with its reason, a refused spawn, or `restarting (N of M)` while forge brings the seat back, and a seat that holds an ask and has also failed draws both lines, the ask first - and the footer carries the account and what it is costing, then the build facts: the server and client versions with their socket numbers, and the non-default engine the seat's last launch resolved when it states one (the built-in engine draws no stamp) | the home's snapshot, the board's snapshot for each row's task, `accounts`, and the seat's header |
 | Header | the chip, the seat's own mark, org and name, and the facts: session id, model with its effort, mode, context fill, and the compaction count | `header`, `conversation.compaction_count` |
-| Conversation | the turns and everything inside them, in the column's own scroll viewport | `conversation` |
+| Conversation | the turns and everything inside them, in the column's own scroll viewport; an expanded agent row's own transcript, read for that dispatch | `conversation`, and the dispatch read for an open agent row |
 | Queue | the prompts waiting, drawn against what is running | `queue`, `queue_ended` |
 | Bar | the composer's one bar: a live row of the seat's segments and the running turn's figures, and a body holding the field, an ask, a take or a blocked line | the seat's record, the project's board row, the page's clock, and the composer's own record |
 
@@ -207,8 +208,9 @@ of its own.
   **The chip keeps the place the turn's first silent stop fired**, so every
   row the turn gains after that stop draws below it, never above it.
   **A sub-agent's batches draw inside its own
-  expansion**, among the steps it took, with the same disclosure - the
-  session's conversation never carries another agent's hooks. And **a
+  expansion**, among the steps it took, with the same disclosure, from the
+  transcript the open row fetched - the session's conversation never carries
+  another agent's hooks. And **a
   sub-agent's ending is its dispatch row's own finish**: the row's mark and
   figures change when the agent actually ends, and no "Agent ... finished"
   notice draws beside it. An ending whose call the page does not hold - a
@@ -245,13 +247,13 @@ of its own.
   **A task notification for a task a sub-agent started or ran opens no turn
   once it carries a non-blank `parent_tool_use_id`** - the server stamps the
   owning dispatch's call id there, and a frame the wire already parented is
-  read the same way. The notification and the agent frames around it draw
-  inside that dispatch call row's expansion in the conversation (reached from
-  the agents strip), never as rows of the session's own turn; the
-  notification folds onto the call it names and adds no line of its own. A
-  sub-agent's notification the server could not attribute to any dispatch,
-  carrying no parent, opens its turn as a background command's completion
-  does; an agent's own ending stays its dispatch row's finish (above). **A
+  read the same way. It draws inside that dispatch call row's expansion in
+  the conversation (the expansion's own transcript, below), never as a row of
+  the session's own turn; the notification folds onto the call it names and
+  adds no line of its own. A sub-agent's notification the server could not
+  attribute to any dispatch, carrying no parent, opens its turn as a
+  background command's completion does; an agent's own ending stays its
+  dispatch row's finish (above). **A
   foreground call's
   own ending folds into its row while that row is still in the run**: a call
   that outlives the CLI's task threshold ends with a system frame whose
@@ -263,6 +265,41 @@ of its own.
   notice, because the ending is then the news, and any ending - a failure's,
   a stopped task's, a background command's - draws whenever its words say
   something the row does not.
+- **An agent call's row draws its card live, and its expansion reads the
+  dispatch's own transcript on demand.** The card - running, failed, call
+  count, tokens and duration, the agent type and background mark the agents
+  strip reads - keeps updating live from the session record whether the row is
+  collapsed or open; a collapsed row asks for nothing. Opening the row sends
+  a `dispatch` read for the newest page of that dispatch's frames and a
+  `watch_dispatch` for it over the connection. The page is cut under the same
+  `[server] more_page_cap_kb` budget as any `more` page, serves at least one
+  frame, and keeps a call and its result on the same page. The open row
+  watches the dispatch, so its new frames arrive live as `dispatch_frame`
+  pushes; a frame the fetched page also carried is joined by its top-level
+  `uuid` (or its serialised shape where it has none), so one line draws once.
+  Collapsing the row sends the watch false, ends it and drops the fetched
+  frames; opening it again asks for the newest page again, and a reconnect
+  refetches the newest page and re-arms the watch for every open row.
+- **An open agent row draws its own states, and pages older frames on
+  request.** While the first page is out the row draws `Loading agent
+  transcript...`; when it lands, the expansion draws the brief, the
+  instance's own calls as the session's own tool rows, its thoughts, prose,
+  hook batches and notices, the task facts and the result. An empty dispatch
+  draws `No agent transcript yet`, a dispatch the server cannot answer draws
+  `Agent transcript not available` (a cold seat with no sidecar meta naming
+  it, an unreadable sidecar, a malformed dispatch or cursor, or a read that
+  did not finish), and a refused read or one the connection could not send
+  draws `Could not load the agent transcript`. While older frames remain, a
+  `Load earlier` button above the timeline asks for the page above by the
+  server's `u:<uuid>` cursor; it is disabled with a `role="status"` line
+  reading `Loading earlier...` while that ask is out, and an empty answer
+  leaves the timeline drawn and the control gone. The button is a native
+  control, reachable by keyboard, and takes a 44px target under a coarse
+  pointer. A dispatch whose frames are not retained (a cold seat after a
+  restart or eviction, or older frames past the store's cap) answers from
+  that dispatch's sidecar, which resolves nested agents through the sidecar
+  metas; a page the store cannot serve falls through to the same read. A row
+  the reader has not opened holds no entry and sends nothing.
 - **A read** draws by what the file is, from the same per-format policy the
   Files reader uses: markdown renders as prose, code stays coloured with the
   file's own grammar (a `Justfile` is `just`, a script's shebang names its
@@ -374,21 +411,19 @@ of its own.
   opened after the call, or a peer message drawn as a card, the one card a
   call never also draws a row for - and the refusal is never dropped. **A
   sub-agent's refusal draws inside the dispatch that owns it**: the frame
-  names the agent rather than the dispatch, and the server walks the
-  agent's dispatch chain up to the top-level card - a second level's call is
-  a child line of the card and a third level's names that child line, so an
-  agent two or three levels down still resolves to the expansion that draws
-  it. The refusal rides that expansion's call row with the same chip and
-  body, or draws as a notice line there - the level glyph and the wire's own
-  chip the session's notice carries - when the expansion holds no call row
-  for it. A refusal no instance owns - a task the roster never linked -
-  stays at the session's level. A resumed page draws a sub-agent's refusal
-  from its own sidecar, as the call's errored result, and a nested sidecar's
-  frames fold under the expansion that owns them there too: the fold
-  resolves the chain from the sidecar metas, so a parent's body past the
-  resume budget does not strand its child, a sidecar whose own body is past
-  the budget is skipped, and a sidecar whose chain reaches no dispatch the
-  transcript answers joins nothing. **A question
+  names the agent rather than the dispatch, and the server walks the agent's
+  dispatch chain up to the top-level card, so an agent two or three levels
+  down still resolves to the expansion that draws it. The refusal rides that
+  expansion's call row with the same chip and body, or draws as a notice line
+  there - the level glyph and the wire's own chip the session's notice
+  carries - when the expansion holds no call row for it. A refusal no
+  instance owns - a task the roster never linked - stays at the session's
+  level. The expansion reads those frames from the dispatch's own transcript
+  on demand; a cold seat or a page past the retained store reads that
+  dispatch's sidecar, which resolves nested agents through the sidecar metas
+  so a nested agent's frames draw in the same expansion, and a refusal there
+  arrives as the call's errored result. A dispatch whose sidecar no meta names
+  draws the expansion's `Agent transcript not available` line. **A question
   draws nothing here
   while it waits**: the dock is its row. It draws as a card instead - the
   words the reader was asked, marked `unanswered`, with nothing picked or
@@ -438,6 +473,16 @@ each turn's frames into its rows; a compaction boundary draws where it
 happened, collapsed, with the header's count saying how many and the mark
 saying where. **A settled turn ends on its turn row**, and a failed turn
 on the failure line just under it.
+
+**The chat window holds main frames only.** A frame a sub-agent ran under -
+one carrying a non-blank `parent_tool_use_id` - leaves the chat pages, the
+subscribe snapshot, the settled deltas and the live chat stream; both chat
+seeds read the main thread only, so no sidecar is folded into a page. A
+parented frame still reaches a seat subscriber as a numbered `dispatch_elided`
+placeholder - the frame's sequence number and span, with no content - so seat
+numbering and repair stay contiguous, and the Home and Board get no fleet news
+from it either. The agent row's own transcript, read on demand, is where a
+sub-agent's frames are drawn.
 
 **A message draws where the CLI starts it, not where it arrived.** Every
 prompt - a person's send, a peer message, a cron fire, a Gotify push, a
@@ -504,16 +549,19 @@ heights against the rows it keeps, and dropping a whole turn's remembered row
 height when that turn splits into parts.
 
 **A turn that draws nothing is not a list item.** The column folds each turn
-to ask what it draws: a turn whose fold answers no rows - most often a
-sub-agent's own frames and the CLI status frames the chat draws nothing for
-(`thinking_tokens`, a dispatch's `task_progress`, `background_tasks_changed`),
-or text blocks with no words unless they carry a file, and thinking blocks
-with no words - never reaches the list, so no empty item sits at the turn's
-24px floor as a blank band between turns. When a conversation with turns has
-no item to list - its held turns all fold to no rows, or its newest turn's
-only row is the running report held on the composer's live row - the column
-draws the hold line `Nothing to show here` in place of the list rather than a
-blank pane, and still asks for the page above while one exists; a seat with no
+to ask what it draws: a turn whose fold answers no rows - the CLI status
+frames the chat draws nothing for (`thinking_tokens`, a dispatch's
+`task_progress`, `background_tasks_changed`), or text blocks with no words
+unless they carry a file, and thinking blocks with no words - never reaches
+the list, so no empty item sits at the turn's 24px floor as a blank band
+between turns. When a conversation with turns has no item to list - its held
+turns all fold to no rows, or its newest turn's only row is the running
+report held on the composer's live row - the column draws the hold line
+`Nothing to show here` in place of the list rather than a blank pane, and
+still asks for the page above while one exists and the last trim did not drop
+that page; a zero-row tail whose cursor names a page the trim just dropped,
+and a newest-page cut standing, both stop the automatic fill on this hold
+line rather than re-asking (see the trimmed window below); a seat with no
 turns and no floor cursor keeps its own `Nothing said yet` line. The held row is the one
 exception: while the queue holds a queued prompt, the prompt's emptied row
 stays as an item at the height it measured (#1890) so the list keeps the
@@ -765,7 +813,8 @@ own turns where the turns allow, one turn at minimum - while a walk
 toward a distant row keeps the full page. **A conversation that fits the
 room has no top to scroll to**, so it asks for the page above on the
 fitting state itself and keeps asking as pages land, until the history
-fills the room or ends.
+fills the room, ends, or the automatic fill stops on a page the trim just
+dropped or a newest-page cut standing (see the trimmed window below).
 
 **The held history settles on the newest window.** Reading back through a
 seat keeps whatever the reader pulls, and the server answers every page below
@@ -787,24 +836,38 @@ reader comes back to the latest, the oldest pages are dropped until the held
 set fits 8 MiB; a seat the reader has left whose conversation is still held
 settles on each page that lands while it is away. Dropping is by whole
 page - except the newest page, which may be cut inside down to the live turn -
-and never under the row at the column's top edge: a page's rows share the
-cursor that re-fetches it, so a row cut from inside one would be skipped.
-The page a subscription answers with stays whole even when it alone is over
-the window - its rows name the place above itself, and no `more` can name it
-again. The newest page may be cut inside, down to the live turn, which is
-never dropped: `more`
-with no cursor returns the newest page again (bounded by `more_page_cap_kb`
-like any page), so the dropped turns come back in place, and the cursor walk
-above the page reaches the rest. The first page left carries the cursor that
-re-fetches the stretch above it - the one its page was asked with, or, when
-the kept top is the page floor (the top of a rendered page, not the server
-floor defined above), that page's own handle. A cut inside the
-newest page is different: the kept top's handle names the place above the
-whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
-above is what re-fetches them, and a failed one is paced by the empty-page
-beat rather than asked per scroll event. Either way, scrolling back into a
-trimmed stretch asks for it again and the column's top-edge pill says it is
-loading. Nothing is made unreachable.
+and never under the row at the column's top edge: a page's rows carry its
+landing page's own response cursor, the ask for the page above it, not the
+row above them, so a row cut from inside one would be skipped. The older-run
+path stops at the subscribe seed's first row (the seed floor); when that page
+is still the newest page, the newest-page cut may still cut inside it and the
+no-cursor ask pays it back. The newest page may be cut inside, down to the
+live turn, which is never dropped: `more` with no cursor returns the newest
+page again (bounded by `more_page_cap_kb` like any page), so the dropped turns
+come back in place, and the cursor walk above the page reaches the rest. The
+first page left carries the cursor that re-fetches the stretch above it - the
+response cursor of the page the kept top row arrived on, the ask for the page
+above that landing, or, when the kept top is the page floor (the top of a
+rendered page, not the server floor defined above), that page's own handle.
+A cut inside the newest page is different: the kept top's handle names the
+place above the whole page, so the cursor walk cannot reach the cut rows - the
+no-cursor ask above is what re-fetches them, and a failed one is paced by the
+empty-page beat rather than asked per scroll event; a trim dropping rows under
+a kept top with no handle of its own, a row a settled delta or live frame
+built, arms the same whole-page re-fetch. **The automatic fill never chases a
+trimmed page.** The zero-row fill and the fitting-column fill both stop while
+the held cursor still equals the cursor a trim just dropped (a zero-row tail
+rests on its hold line `Nothing to show here`), and stop while a newest-page
+cut stands; the trim guard clears when a landing moves the held cursor on,
+when the seat is shown again, when the conversation is replaced or refreshed,
+or on a reconnect, and a newest-page cut clears when a newest page lands whole
+or the occupant changes. The reader's own pull or scroll-back still walks that
+cursor and re-fetches the trimmed stretch, and the automatic fill asks nothing
+while a cut stands: the reader's own ask pays it with the no-cursor request,
+and a page that lands still over the window leaves the fill stopped rather
+than arming a further ask. Either way, scrolling back into a trimmed stretch
+asks for it again and the column's top-edge pill says it is loading. Nothing
+is made unreachable.
 
 ## The live row
 
