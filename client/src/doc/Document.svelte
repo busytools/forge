@@ -6,7 +6,7 @@
    * hand-off's Open raises this page and a thread's deep link reopens it.
    * What it draws is the read's answer: markdown as the chat's own prose,
    * text as text, a PDF in the surface's viewer, anything else as itself,
-   * and a refusal in the server's own sentence.
+   * and a refusal in its own sentence.
    *
    * **A reviewable document draws as its rendered BLOCKS, each one a
    * comment target with a hover `+` on its own line**: a press on the block
@@ -14,12 +14,14 @@
    * exact line with the line first in its captured context. A plain-text
    * document has no blocks, so its rows are its lines.
    *
-   * **Threads draw where this version lets them.** The server re-anchors
-   * each doc thread by its first captured line, the way a code thread is
-   * re-anchored; the viewer draws a moved thread at its new line, one the
-   * revision left behind at its captured line marked outdated, and only a
-   * thread whose line is past the document collects at the end with the
-   * reason.
+   * **Threads draw where this version lets them.** A `placed` server
+   * landing in range places the thread; otherwise the viewer re-anchors by
+   * the anchored line's content score (its first content line for a
+   * markdown code block or table), then by the row at the recorded line. A
+   * thread draws outdated on a content tie (in range at its captured line,
+   * or past the last line collected in the end section) or on a past-the-end
+   * anchor with no qualifying content match; one with nowhere to draw
+   * collects at the end with the reason.
    *
    * **The door is the hand-off's answer.** The drafts are filed as one
    * review through the same commands a code review rides, and the parked
@@ -90,9 +92,9 @@
   } from './comments';
   import {
     adoptIntoHost,
-    blockHostOf,
     captureAnchor,
     collectTargets,
+    markSvgBand,
     placeHtmlThreads,
     resolveHtmlTarget,
     sanitizeDocument,
@@ -125,7 +127,7 @@
     left: number;
   }
 
-  /** One card in the HTML track, inline layer or panel: a placed thread or a draft. */
+  /** One card in the HTML track or the bottom panel: a placed thread or a draft. */
   type HtmlCard =
     | { kind: 'thread'; ordinal: number; placement: DocThreadPlacement; key: string }
     | { kind: 'draft'; ordinal: number; placement: DocDraftPlacement; key: string };
@@ -208,14 +210,12 @@
     return sanitizedResult;
   });
 
-  /** Drop the shadow-root spacers and the content-dependent layout state. */
+  /** Drop the content-dependent layout state. */
   function resetHtmlLayout(): void {
-    for (const pad of pads.values()) pad.remove();
-    pads.clear();
     noteTops = new SvelteMap();
     selection = null;
-    composerTop = 0;
-    composerPlaced = false;
+    composerBox = null;
+    revealPending = false;
   }
 
   /** The rendered HTML host, its open shadow root, its targets and overlays. */
@@ -236,10 +236,59 @@
   );
   let overlayRects = $state.raw<Record<number, HtmlRect>>({});
   let wideBlocks = $state.raw<HtmlWideBlock[]>([]);
-  let hoveredOrdinal = $state<number | null>(null);
-  let activeOrdinal = $state<number | null>(null);
+  let selectedOrdinal = $state<number | null>(null);
+  let hoverOrdinal = $state<number | null>(null);
+  let cardHoverOrdinal = $state<number | null>(null);
+  let cardHoverKey = $state<string | null>(null);
+  const markOrdinal = $derived(cardHoverOrdinal ?? hoverOrdinal ?? selectedOrdinal);
   let composingHtml = $state.raw<HtmlTarget | null>(null);
   let composingAnchor = $state.raw<HtmlAnchor | null>(null);
+  /** Whether a composer's field must take the caret when it next draws: a
+   *  deliberate open or target switch sets it when the field mounts,
+   *  including a landed take's reopen or replacement. A same-row switch on
+   *  the mounted field focuses directly and leaves nothing pending; a
+   *  revision's HTML re-resolution never sets it. An in-flow markdown/text
+   *  row move carries the caret through `composerFieldFocused` instead. */
+  let focusComposerPending = $state(false);
+  /** Whether the caret was last in an in-flow markdown/text composer's field.
+   *  Plain, not reactive: a field mount reads it once, and the listeners
+   *  below write it. Every Element focus writes the flag, except focus
+   *  falling to the page body or documentElement, which is skipped so a
+   *  focused field removed by a row move or a reading gap leaves the caret
+   *  claim for the field that remounts rather than overwriting it. A
+   *  deliberate blur or click-away clears the claim through the connected
+   *  field's focusout, and a window switch through the window blur. */
+  let composerFieldFocused = false;
+  $effect(() => {
+    const inFlowComposerField = (target: EventTarget | null): target is HTMLTextAreaElement =>
+      target instanceof HTMLTextAreaElement &&
+      target.closest('.doc-compose') !== null &&
+      target.closest('.doc-html-compose') === null;
+    const onFocusIn = (event: FocusEvent): void => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target === document.body || target === document.documentElement) return;
+      composerFieldFocused = inFlowComposerField(target);
+    };
+    const onFocusOut = (event: FocusEvent): void => {
+      const target = event.target;
+      // A focusout from the field while it is still in the document is a
+      // deliberate blur (or window switch); a field removed by a row move or
+      // a reading gap drops out without clearing the caret claim.
+      if (inFlowComposerField(target) && target.isConnected) composerFieldFocused = false;
+    };
+    const onWindowBlur = (): void => {
+      composerFieldFocused = false;
+    };
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  });
   /** The element the HTML composer was opened from, refocused on cancel. */
   let composerTrigger: HTMLElement | null = null;
   /** The margin track's open state, toggled by the bar's comment count. */
@@ -247,25 +296,20 @@
   /** The selection pill: the target it would comment on and its rect relative
    *  to the document body. */
   let selection = $state<{ ordinal: number; top: number; left: number; text: string } | null>(null);
-  /** Where each HTML card sits in the track or the inline layer, by card key. */
+  /** Where each HTML rail card sits in the track, by card key. */
   let noteTops = $state.raw<Map<string, number>>(new SvelteMap());
-  /** The composer's overlay top relative to the HTML main column. */
-  let composerTop = $state(0);
-  /** The open HTML overlay composer, measured with the spacer and observed
-   *  as its height changes. */
+  /** The floating composer's box in the document body's coordinates. */
+  let composerBox = $state<{ top: number; left: number; right: number } | null>(null);
+  /** Whether the open composer still owes its one nearest reveal scroll. */
+  let revealPending = false;
+  /** The open HTML composer, measured as its height changes: bound in the
+   *  wide overlay and at the top of the narrow sheet. */
   let composerEl = $state<HTMLElement | null>(null);
-  /** Whether the open composer has been measured at its anchor: the reveal
-   *  scroll waits for this, never running against the stale top 0 the
-   *  element mounts with. */
-  let composerPlaced = $state(false);
   let mainEl = $state<HTMLElement | null>(null);
   let trackEl = $state<HTMLElement | null>(null);
-  /** The card wrapper nodes by key, and the last measured heights, so a
-   *  panel-hidden inline layer keeps its pads. */
+  /** The rail card wrapper nodes by key, and the last measured heights. */
   const cardEls = new SvelteMap<string, HTMLElement>();
   const cardHeights = new SvelteMap<string, number>();
-  /** The shadow-root spacers reserving room for inline cards and the composer. */
-  const pads = new SvelteMap<Element, HTMLElement>();
   let panelOpen = $state(false);
   let panelClosing = $state(false);
   let panelToken: string | null = null;
@@ -296,12 +340,18 @@
   /** The document's own lines, the numbering a comment anchors by. */
   const lines = $derived(linesOf(text));
 
+  /** The comment targets: rendered blocks for markdown, lines for text. */
+  const rows = $derived(
+    htmlKind !== null ? [] : held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'),
+  );
+
   /**
-   * Every thread where this version lets it draw: a landing the server
-   * re-found draws at its line, one the revision left nowhere draws stale
-   * at its captured line, and only a line the document no longer reaches
-   * has no place at all. HTML and SVG threads are placed by the client
-   * against the rendered DOM, key first then the scored quote.
+   * Every thread where this version lets it draw: a `placed` server landing
+   * in range places the thread; an outdated, out-of-range or absent landing
+   * falls to the viewer's re-anchor by the anchored line's content score
+   * (its first content line for a fence/table block), then by the row at the
+   * recorded line. HTML and SVG threads are placed by the client against
+   * the rendered DOM, key first then the scored quote.
    */
   const placements = $derived.by((): DocThreadPlacement[] => {
     if (htmlKind !== null) {
@@ -313,13 +363,8 @@
         why: spot.why === '' ? null : spot.why,
       }));
     }
-    return placeThreads(held.threads, lines.length);
+    return placeThreads(held.threads, rows, lines, held.kind === 'text' ? 'text' : 'markdown');
   });
-
-  /** The comment targets: rendered blocks for markdown, lines for text. */
-  const rows = $derived(
-    htmlKind !== null ? [] : held.kind === 'text' ? rowsOf(text, 'text') : rowsOf(text, 'markdown'),
-  );
 
   /** The HTML/SVG drafts in this scope, drawn as drafted rail rows. */
   const htmlDrafts = $derived(drafts.filter((draft) => draft.html !== undefined));
@@ -445,9 +490,11 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
-      activeOrdinal = null;
+      selectedOrdinal = null;
       panelOrdinal = null;
-      hoveredOrdinal = null;
+      hoverOrdinal = null;
+      cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
@@ -472,9 +519,11 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
-      activeOrdinal = null;
+      selectedOrdinal = null;
       panelOrdinal = null;
-      hoveredOrdinal = null;
+      hoverOrdinal = null;
+      cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
@@ -487,18 +536,22 @@
       renderedOrdinals = [];
       wideBlocks = [];
       overlayRects = {};
-      activeOrdinal = null;
+      selectedOrdinal = null;
       panelOrdinal = null;
-      hoveredOrdinal = null;
+      hoverOrdinal = null;
+      cardHoverOrdinal = null;
+      cardHoverKey = null;
       resetHtmlLayout();
       return;
     }
     const previous = htmlTargets;
     const targets = collectTargets(root);
     htmlTargets = targets;
-    activeOrdinal = remapSelected(activeOrdinal, previous, targets);
+    selectedOrdinal = remapSelected(selectedOrdinal, previous, targets);
     panelOrdinal = remapSelected(panelOrdinal, previous, targets);
-    hoveredOrdinal = remapSelected(hoveredOrdinal, previous, targets);
+    hoverOrdinal = null;
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
     readLayoutWide();
     measureAll(targets);
   });
@@ -551,7 +604,11 @@
    *  candidate matches. A tie between duplicate candidates keeps the box
    *  open on the target it was opened on - placement refuses to choose among
    *  tied candidates, and the composer keeps the reader's draft rather than
-   *  closing or moving it to an arbitrary match. */
+   *  closing or moving it to an arbitrary match. An active take's captured
+   *  target and ordinals follow the same re-resolution only while the open
+   *  composer is the take's own box (`takeAt === at`); a foreign composer at
+   *  the take's stale ordinal never rewrites the take's binding, so a
+   *  revision that renumbers the block does not cancel the live take. */
   $effect(() => {
     const at = composingHtml;
     const result = htmlResult;
@@ -564,38 +621,260 @@
       return;
     }
     if (found.kind === 'tied' || found.target === at) return;
+    const nextAnchor = captureAnchor(found.target, targets);
+    if (takeAt === at) {
+      takeAt = found.target;
+      takeAnchor = nextAnchor;
+      if (takeIn === at.ordinal) takeIn = found.target.ordinal;
+      if (takeLine === at.ordinal) takeLine = found.target.ordinal;
+    }
     composingHtml = found.target;
     composing = { row: found.target.ordinal, line: found.target.ordinal, target: 'block' };
-    composingAnchor = captureAnchor(found.target, targets);
+    composingAnchor = nextAnchor;
   });
 
-  /** The hover or focus band inside the shadow root: one attribute per target. */
+  /** **A landed kind change on the same path is another document.** A re-read
+   *  of the same address that answers a different document kind swaps the
+   *  whole body under the page without an address change, so every bit of
+   *  state captured on the old kind - an HTML composer, an edit box or take,
+   *  a composer take - is reset when the new kind lands. The first landed
+   *  read records its kind; a reading gap in between leaves the last landed
+   *  kind standing. */
+  let lastLandedKind: string | null = null;
+  $effect(() => {
+    const state = held.state;
+    const kind = held.kind;
+    if (state !== 'landed') return;
+    let key = 'none';
+    if (typeof kind === 'string') key = kind;
+    else if (kind !== null) key = `other:${kind.other}`;
+    if (lastLandedKind === null) {
+      lastLandedKind = key;
+      return;
+    }
+    if (lastLandedKind === key) return;
+    lastLandedKind = key;
+    untrack(() => {
+      resetDocumentState();
+    });
+  });
+
+  /** **The markdown/text composer's anchored line belongs to the revision it
+   *  was opened on.** A content revision re-resolves its row by the captured
+   *  line text, moves the box onto the row that holds it, and closes the box
+   *  - cancelling its own unsubmitted take - when no row resolves. The
+   *  take's binding follows its own row by identity only: a foreign composer
+   *  opened at the take's stale ordinal leaves the take alone, and a take on
+   *  a row whose line is edited in place keeps its captured text in step.
+   *  Every write is guarded so the effect converges. A reading gap or a
+   *  refusal leaves the box and its take alone, so it cannot close either;
+   *  the effect re-resolves when the rows return, and a landed change to
+   *  another document kind resets the box and take through
+   *  `resetDocumentState`. */
+  $effect(() => {
+    if (htmlKind !== null || (held.kind !== 'markdown' && held.kind !== 'text')) return;
+    const at = composing;
+    if (at === null) return;
+    void rows;
+    void lines;
+    const row = findTakeRow(at.line, composingLineText);
+    if (row === null) {
+      const live = dictate.take;
+      // The take belongs to this box only when its own line, text and target
+      // are the ones this composer was opened on: a foreign composer sitting
+      // at the take's stale ordinal does not own it.
+      const owns =
+        typeof takeIn === 'number' &&
+        takeIn === at.row &&
+        takeLine === at.line &&
+        takeLineText === composingLineText &&
+        takeTarget === at.target;
+      if (owns) {
+        if (dictate.opening || (live !== null && !live.submitted)) {
+          landing.drop();
+          dictate.act('cancel');
+        }
+        forgetTake();
+      }
+      composing = null;
+      composingLineText = null;
+      composingHtml = null;
+      composingAnchor = null;
+      composerTrigger = null;
+      commentText = '';
+      selectedOrdinal = null;
+      revealPending = false;
+      focusComposerPending = false;
+      composerFieldFocused = false;
+      // Only the composer's own settings panel went with the box; an edit box's
+      // panel is still its box's.
+      if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+      return;
+    }
+    const nextText = lines[row.line - 1]?.text ?? null;
+    if (composingLineText !== nextText) composingLineText = nextText;
+    // The take is bound to this box only when the take's own row resolves to
+    // the row this composer followed: a foreign composer opened at the take's
+    // stale ordinal never rewrites the take's binding.
+    const takeRow =
+      typeof takeIn === 'number' ? findTakeRow(takeLine ?? takeIn, takeLineText) : null;
+    const bound = takeRow !== null && takeRow.line === row.line && takeTarget === at.target;
+    if (at.row !== row.line || at.line !== row.line) {
+      composing = { row: row.line, line: row.line, target: at.target };
+    }
+    if (bound) {
+      if (takeIn !== row.line) takeIn = row.line;
+      if (takeLine !== row.line) takeLine = row.line;
+      if (takeLineText !== nextText) takeLineText = nextText;
+    }
+  });
+
+  /** The one marked HTML/SVG target: an attribute, the SVG band rect and an
+   *  inline !important band on HTML, which beats every author stylesheet
+   *  rule including the author's own important ones. */
+  let banded: HTMLElement | null = null;
+  function clearBandStyle(): void {
+    if (banded === null) return;
+    banded.style.removeProperty('background-color');
+    banded.style.removeProperty('box-shadow');
+    banded = null;
+  }
   $effect(() => {
     if (held.reviewable !== true) return;
-    const targets = htmlTargets;
-    const active = activeOrdinal;
-    const hovered = hoveredOrdinal;
-    for (const target of targets) {
-      if (target.ordinal === active || target.ordinal === hovered) {
+    const mark = markOrdinal;
+    for (const target of htmlTargets) {
+      if (target.ordinal === mark && target.element instanceof HTMLElement) {
         target.element.setAttribute('data-forge-active', '');
       } else {
         target.element.removeAttribute('data-forge-active');
       }
     }
+    const marked = htmlTargets.find((target) => target.ordinal === mark) ?? null;
+    markSvgBand(htmlShadow ?? document, marked === null ? null : marked.element);
+    if (banded !== null && banded !== marked?.element) clearBandStyle();
+    if (marked !== null && marked.element instanceof HTMLElement) {
+      const over =
+        marked.element.closest(
+          ':is(.d-tldr, .d-callout, .d-kpi, .d-step, .d-figure, .d-code, details)',
+        ) !== null;
+      const tint = over ? 'var(--doc-s3)' : 'var(--doc-s2)';
+      marked.element.style.setProperty('background-color', tint, 'important');
+      if (!marked.element.matches('tr, td, th')) {
+        marked.element.style.setProperty('box-shadow', `0 0 0 4px ${tint}`, 'important');
+      }
+      banded = marked.element;
+    }
   });
 
-  /** Hover, focus and presses inside the shadow root, resolved by identity. */
+  /** A hovered card that leaves the list - deleted, or unplaced by a
+   *  revision - takes its hover mark with it, and so does one whose rail or
+   *  sheet is hidden: the cards stay in state after the surface closes, so
+   *  the shown state is part of whether the mark survives. The card key
+   *  names the exact card, so a sibling at the same ordinal does not inherit
+   *  its hover. */
+  $effect(() => {
+    if (cardHoverOrdinal === null && cardHoverKey === null) return;
+    const shown = layoutWide ? trackOpen && htmlCards.length > 0 : panelOpen;
+    const survived =
+      shown &&
+      (cardHoverKey !== null
+        ? htmlCards.some((card) => card.key === cardHoverKey)
+        : htmlCards.some((card) => card.ordinal === cardHoverOrdinal));
+    if (survived) return;
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
+  });
+
+  /** Hover provenance: one real pointer movement, a focused marker, or a
+   *  hovered card moves the mark; scroll, pointer leave and blur clear it. */
+  $effect(() => {
+    const host = htmlHost;
+    if (held.reviewable !== true || htmlKind === null || host === null) return;
+    let lastPointer: { x: number; y: number } | null = null;
+    const clearHover = (): void => {
+      if (hoverOrdinal !== null) hoverOrdinal = null;
+      if (cardHoverOrdinal !== null) cardHoverOrdinal = null;
+      if (cardHoverKey !== null) cardHoverKey = null;
+    };
+    const leave = (): void => {
+      clearHover();
+      lastPointer = null;
+    };
+    const onMove = (event: PointerEvent): void => {
+      if (event.pointerType === 'touch') return;
+      if (
+        lastPointer !== null &&
+        lastPointer.x === event.clientX &&
+        lastPointer.y === event.clientY
+      ) {
+        return;
+      }
+      lastPointer = { x: event.clientX, y: event.clientY };
+      let card: number | null = null;
+      let cardKey: string | null = null;
+      let marker: number | null = null;
+      for (const node of event.composedPath()) {
+        if (!(node instanceof Element)) continue;
+        const ordinal = node.getAttribute('data-ordinal');
+        if (ordinal === null) continue;
+        if (node.matches('.doc-html-card, .doc-html-resolved')) {
+          card = Number(ordinal);
+          cardKey = node.getAttribute('data-key');
+          break;
+        }
+        if (node.classList.contains('doc-html-add')) {
+          marker = Number(ordinal);
+          break;
+        }
+      }
+      const target = card === null && marker === null ? targetOfEvent(event) : null;
+      cardHoverOrdinal = card;
+      cardHoverKey = cardKey;
+      hoverOrdinal = card !== null ? null : (marker ?? (target === null ? null : target.ordinal));
+    };
+    const onFocusIn = (event: FocusEvent): void => {
+      const at =
+        event.target instanceof Element
+          ? event.target.closest('.doc-html-add[data-ordinal]')
+          : null;
+      if (at instanceof HTMLElement && at.dataset.ordinal !== undefined) {
+        hoverOrdinal = Number(at.dataset.ordinal);
+      }
+    };
+    const onFocusOut = (event: FocusEvent): void => {
+      const at =
+        event.target instanceof Element
+          ? event.target.closest('.doc-html-add[data-ordinal]')
+          : null;
+      if (
+        at instanceof HTMLElement &&
+        at.dataset.ordinal !== undefined &&
+        hoverOrdinal === Number(at.dataset.ordinal)
+      ) {
+        hoverOrdinal = null;
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    document.documentElement.addEventListener('pointerleave', leave);
+    window.addEventListener('blur', leave);
+    const canvas = bodyEl?.closest('.doc-canvas') ?? null;
+    canvas?.addEventListener('scroll', clearHover, { passive: true });
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      document.documentElement.removeEventListener('pointerleave', leave);
+      window.removeEventListener('blur', leave);
+      canvas?.removeEventListener('scroll', clearHover);
+    };
+  });
+
+  /** Presses inside the shadow root, resolved by identity. */
   $effect(() => {
     const host = htmlHost;
     if (host === null || held.reviewable !== true) return;
-    const over = (event: Event): void => {
-      const target = targetOfEvent(event);
-      if (target !== null) hoveredOrdinal = target.ordinal;
-    };
-    const out = (event: Event): void => {
-      const target = targetOfEvent(event);
-      if (target !== null && hoveredOrdinal === target.ordinal) hoveredOrdinal = null;
-    };
     const click = (event: MouseEvent): void => {
       if (event.defaultPrevented) return;
       for (const node of event.composedPath()) {
@@ -614,10 +893,6 @@
       }
       openHtmlComposer(target, target.element);
     };
-    host.addEventListener('pointerover', over);
-    host.addEventListener('pointerout', out);
-    host.addEventListener('focusin', over);
-    host.addEventListener('focusout', out);
     host.addEventListener('click', click);
     // A details opening or closing inside the shadow root changes which
     // targets draw overlays; re-measure on its capture-phase toggle.
@@ -627,10 +902,6 @@
     };
     root?.addEventListener('toggle', onToggle, true);
     return () => {
-      host.removeEventListener('pointerover', over);
-      host.removeEventListener('pointerout', out);
-      host.removeEventListener('focusin', over);
-      host.removeEventListener('focusout', out);
       host.removeEventListener('click', click);
       root?.removeEventListener('toggle', onToggle, true);
     };
@@ -678,9 +949,9 @@
     measureAll();
   });
 
-  /** The overlay composer grows with its own contents - a take's line, the
-   *  dictation panel, a hand-resized textarea - and the spacer that reserves
-   *  its room must follow that height, not only the open itself. */
+  /** The floating composer grows with its own contents - a take's line, the
+   *  dictation panel, a hand-resized textarea - and its clamped box must
+   *  follow that height, not only the open itself. */
   $effect(() => {
     const target = composerEl;
     if (target === null || typeof ResizeObserver === 'undefined') return;
@@ -691,14 +962,44 @@
     return () => observer.disconnect();
   });
 
-  /** Reveal a freshly placed overlay composer inside the canvas: nearest
-   *  scroll keeps the reader's place when it is already on screen and moves
-   *  the canvas only enough for the composer and its actions to show. Runs
-   *  once the measure pass has set the anchor top, so it never scrolls to
-   *  the 0 the element mounts with. */
+  /** Re-measure when the host content shifts in place: a font or image
+   *  loading inside the shadow root, or the host resizing its content. */
   $effect(() => {
+    const host = htmlHost;
+    void htmlAdopted;
+    if (host === null) return;
+    const root = host.shadowRoot;
+    let disposed = false;
+    const soon = (): void => {
+      if (disposed) return;
+      queueMeasure();
+    };
+    root?.addEventListener('load', soon, true);
+    void document.fonts?.ready.then(soon);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(soon);
+      observer.observe(host);
+    }
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      root?.removeEventListener('load', soon, true);
+    };
+  });
+
+  /** Reveal a freshly placed floating composer inside the canvas: one
+   *  nearest scroll runs after the measure pass has written its box and the
+   *  composer node is bound, never against a stale top. */
+  $effect(() => {
+    // Both reactive dependencies are read before the guard so the effect
+    // keeps subscribing to them: a re-measure while revealPending is false
+    // would otherwise drop composerBox and a later target switch would never
+    // reveal.
     const node = composerEl;
-    if (node === null || !composerPlaced) return;
+    const box = composerBox;
+    if (node === null || !revealPending || box === null) return;
+    revealPending = false;
     if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' });
   });
 
@@ -707,7 +1008,9 @@
    *  scroll-invariant, so scrolling needs no re-measure. */
   $effect(() => {
     const reflow = (): void => {
+      const before = layoutWide;
       const flipped = readLayoutWide();
+      if (layoutWide !== before && composing !== null) closeComposer();
       if (flipped && panelOpen) closePanel();
       queueMeasure();
     };
@@ -719,7 +1022,9 @@
       observer = new ResizeObserver((entries) => {
         const first = entries[0];
         const width = first?.contentRect?.width;
+        const before = layoutWide;
         const flipped = readLayoutWide(width);
+        if (layoutWide !== before && composing !== null) closeComposer();
         if (flipped && panelOpen) closePanel();
         queueMeasure();
       });
@@ -752,12 +1057,49 @@
     panelToken = null;
   });
 
-  /** The narrow dialog takes the keyboard when it opens, or when it moves
-   *  to another target's cards. */
+  /** The narrow panel takes the keyboard when it opens, or when it moves
+   *  to another target's cards - and its composer takes the caret on a
+   *  deliberate open or target switch, or on a landed take's reopen or
+   *  replacement, never on a revision re-resolution. */
+  let panelComposerShown = false;
   $effect(() => {
-    if (!panelOpen) return;
+    const pending = focusComposerPending;
+    if (!panelOpen) {
+      panelComposerShown = false;
+      return;
+    }
     void panelOrdinal;
+    if (composing !== null) {
+      panelComposerShown = true;
+      if (!pending) return;
+      focusComposerPending = false;
+      document
+        .querySelector<HTMLElement>('.doc-html-compose textarea')
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    if (panelComposerShown) {
+      panelComposerShown = false;
+      return;
+    }
     if (panelEl !== null) panelEl.focus();
+  });
+
+  /** **A wide composer takes the caret on a deliberate open or target
+   *  switch, or on a landed take's reopen or replacement, never on a
+   *  revision re-resolution.** The field's mount focus runs once, so a
+   *  switch would otherwise leave focus on the marker that was pressed;
+   *  narrow keeps its panel effect above. A revision re-resolves the target
+   *  without setting `focusComposerPending`, so this effect never focuses
+   *  the textarea and focus stays wherever it was. */
+  $effect(() => {
+    const pending = focusComposerPending;
+    const at = composingHtml;
+    const node = composerEl;
+    const wide = layoutWide;
+    if (!pending || !wide || at === null || node === null) return;
+    focusComposerPending = false;
+    node.querySelector<HTMLTextAreaElement>('textarea')?.focus({ preventScroll: true });
   });
 
   /**
@@ -795,6 +1137,9 @@
    * `target` is what decides which lines the comment captures.
    */
   let composing = $state<{ row: number; line: number; target: 'block' | 'line' } | null>(null);
+  /** The source line text the markdown/text composer was opened on, captured
+   *  so a revision re-resolves the row it moved to. */
+  let composingLineText = $state<string | null>(null);
   let commentText = $state('');
   /** The box whose take is running, stamped when the take starts: it is what
    *  says the take goes with that box and lands only there. */
@@ -804,6 +1149,13 @@
    *  was - a line comment must not come back as a section comment. */
   let takeLine = $state<number | null>(null);
   let takeTarget = $state<'block' | 'line'>('block');
+  /** The HTML target and captured anchor the open composer was on when the
+   *  take started: a landing resolves the target through them rather than
+   *  the ordinal stamped at take start, which a revision never updates. */
+  let takeAt = $state.raw<HtmlTarget | null>(null);
+  let takeAnchor = $state.raw<HtmlAnchor | null>(null);
+  /** The source line text a markdown/text take began on, for the same reason. */
+  let takeLineText = $state<string | null>(null);
   /** The route hand-off id the feedback take was spoken into, so neither its
    *  card nor its landed words ever reach another ask's box. */
   let takeAsk = $state<string | null>(null);
@@ -869,6 +1221,38 @@
     }
     return null;
   });
+
+  /** The route's hand-off id last observed parked in the seat's pending
+   *  asks. A refused read cannot prove that ask left, but only an ask seen
+   *  parked before the refusal is the route's to hold. The held id clears
+   *  whenever the route no longer names it, and on any readable read with no
+   *  parked ask: a hold is only the route's own ask across a refusal, never
+   *  a previous route's id to revive if the route names it again later. */
+  let parkedAskId = $state<string | null>(null);
+  $effect(() => {
+    if (parkedHandoff !== null) {
+      parkedAskId = parkedHandoff.id;
+      return;
+    }
+    if (handoff !== parkedAskId) {
+      parkedAskId = null;
+      return;
+    }
+    if (session.wire !== null && session.refused === null) {
+      parkedAskId = null;
+    }
+  });
+
+  /** Whether the seat's read is refused while the route names a hand-off
+   *  whose ask it was holding: the wire goes null and the pending asks cannot
+   *  be read, so that ask is treated as still pending rather than gone. */
+  const refusedHandoff = $derived(
+    handoff !== null && session.refused !== null && parkedAskId === handoff,
+  );
+
+  /** Whether the route still holds the deck's state: the parked hand-off
+   *  itself, or a refused seat read that cannot prove the ask left. */
+  const deckHere = $derived(parkedHandoff !== null || refusedHandoff);
 
   /** The shell bar's title and path: the hand-off's kind title while parked,
    *  else the viewer's own name. */
@@ -945,6 +1329,10 @@
       takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
       takeTarget = composing?.target ?? 'block';
+      takeAt = htmlKind !== null && composingHtml !== null ? composingHtml : null;
+      takeAnchor = takeAt === null ? null : captureAnchor(takeAt, htmlTargets);
+      takeLineText =
+        htmlKind === null && takeLine !== null ? (lines[takeLine - 1]?.text ?? null) : null;
       dictateLine = null;
       // **A refused answer is not this take's line.** The deck's own line
       // belongs to the take the reader just began, so the stale refusal clears
@@ -1080,6 +1468,130 @@
     edit.line = pressedEdit || takeIn === 'edit' ? blockLine : null;
   });
 
+  /** Drop an unplaceable take's binding: the box is not reopened and no
+   *  stale target or words are left for a later landing. */
+  function forgetTake(): void {
+    takeIn = null;
+    takeLine = null;
+    takeTarget = 'block';
+    takeAt = null;
+    takeAnchor = null;
+    takeLineText = null;
+    takeAsk = null;
+  }
+
+  /** **Composer state belongs to one document.** A route address change
+   *  reuses this instance for another document, so every bit of composer and
+   *  composer-take state captured on the old rows, blocks or sheet - its
+   *  draft, its failed-take line and its feedback note - is dropped rather
+   *  than re-homed onto the new document. The edit box and an edit take are
+   *  cleared with it. While an ask is parked on this route the deck's
+   *  feedback box belongs to the deck: its feedback take keeps its binding,
+   *  its dictation settings panel stays where the reader put it, and its
+   *  failed-take line stays with the deck. A refused seat read keeps a parked
+   *  ask's deck state - binding, note, panel, line - until the seat's read
+   *  lands again, since the asks cannot be read. Any bottom box that is not the parked
+   *  deck's - a deep link's or an unparked hand-off route's - belongs to the
+   *  document, as every composer or edit box does, and goes with it. The
+   *  narrow sheet (`panelOpen` and its token) closes. */
+  function resetDocumentState(): void {
+    // Only the parked deck's feedback box is the deck's, including through a
+    // refused seat read until the seat's read lands again; a deep link's bottom-box
+    // feedback take, or one spoken into an ask this route does not hold
+    // parked, belongs to the document it was spoken on.
+    const deckFeedback =
+      takeIn === 'feedback' && takeAsk !== null && takeAsk === handoff && deckHere;
+    const forgotTake = takeIn !== null && !deckFeedback;
+    if (forgotTake) {
+      const live = dictate.take;
+      if (dictate.opening || (live !== null && !live.submitted)) {
+        landing.drop();
+        dictate.act('cancel');
+      }
+      forgetTake();
+    }
+    composing = null;
+    composingLineText = null;
+    composingHtml = null;
+    composingAnchor = null;
+    composerTrigger = null;
+    commentText = '';
+    selectedOrdinal = null;
+    revealPending = false;
+    focusComposerPending = false;
+    composerFieldFocused = false;
+    panelOpen = false;
+    panelOrdinal = null;
+    panelClosing = false;
+    panelToken = null;
+    setLiveDocPanelToken(null);
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
+    hoverOrdinal = null;
+    edit.thread = null;
+    edit.index = null;
+    edit.draftId = null;
+    edit.draft = '';
+    pressedEdit = false;
+    // The deck's settings panel stays with its box while the ask stays parked
+    // (a refused seat read cannot prove it left); the deck's own feedback
+    // take's failed line stays with it, and a composer, edit or bottom-box
+    // take's line goes with the document whose reset drops it, whether or not
+    // the reset itself cancelled or forgot the take.
+    if (!deckHere) {
+      pressedFeedback = false;
+      feedbackText = '';
+      feedbackHint = false;
+      feedbackLanded = false;
+    }
+    if (!deckFeedback) dictateLine = null;
+    if (!pressedEdit && !pressedFeedback) dictate.panel = false;
+  }
+
+  /** The document address this instance is showing: the seat and the path.
+   *  A re-hand changes only `handoff`, not the path or the seat, so the
+   *  address is unchanged and this effect does not reset the state. */
+  let docAddress: string | null = null;
+  $effect(() => {
+    const address = `${slot.org}\u0000${slot.project}\u0000${slot.label}\u0000${path}`;
+    if (docAddress === null) {
+      docAddress = address;
+      return;
+    }
+    if (docAddress === address) return;
+    docAddress = address;
+    untrack(() => {
+      resetDocumentState();
+    });
+  });
+
+  function normalizedSource(text: string): string {
+    return text.trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  /** The row in this version holding a markdown/text take's line. A row
+   *  whose span carries the captured line's normalized text is preferred:
+   *  the row covering the taken line first, else the carrying row nearest
+   *  that line (lowest row on a tie); a line whose text no row carries falls
+   *  back to the row covering the taken line. */
+  function findTakeRow(takenLine: number, takenText: string | null): DocRow | null {
+    const rowAt = rows.find((row) => takenLine >= row.line && takenLine <= row.end) ?? null;
+    const wanted = takenText === null ? '' : normalizedSource(takenText);
+    if (wanted === '') return rowAt;
+    const carries = (row: DocRow): boolean =>
+      lines.slice(row.line - 1, row.end).some((held) => normalizedSource(held.text) === wanted);
+    if (rowAt !== null && carries(rowAt)) return rowAt;
+    const carrying = rows.filter(carries);
+    if (carrying.length === 0) return rowAt;
+    const distance = (row: DocRow): number =>
+      takenLine < row.line ? row.line - takenLine : takenLine > row.end ? takenLine - row.end : 0;
+    return carrying.reduce((best, row) => {
+      const gap = distance(row);
+      const bestGap = distance(best);
+      return gap < bestGap || (gap === bestGap && row.line < best.line) ? row : best;
+    });
+  }
+
   /**
    * A landed take puts its words at the end of the box that began it, once.
    *
@@ -1096,6 +1608,17 @@
    * to the composer.
    */
   $effect(() => {
+    // **A composer take needs the landed read to resolve its target; edit
+    // and feedback takes place without one.** An unlanded read has no
+    // document rows for the take and no HTML targets to resolve against (a
+    // reading state draws only the pending line; a refusal draws its
+    // sentence), and the derived `rows` for markdown/text is one raw fallback
+    // row from `rowsOf('')` (line 1) that `findTakeRow` would match for a
+    // line-1 take, so the notice waits for the landed read; `held.state` and
+    // `takeIn` are read so the effect re-runs when either changes.
+    const readState = held.state;
+    const take = takeIn;
+    if (readState !== 'landed' && take !== 'edit' && take !== 'feedback') return;
     // **Whether this page's own take produced the words**, read before
     // placing: the placement spends the arm, and the guard below is about a
     // record re-hand this page has no claim on (#3193 review).
@@ -1133,16 +1656,66 @@
       // the box's binding clears with it.
       return;
     }
-    // The words were submitted: a box closed or moved between the release
-    // and the landing is opened again at the row that began the take, where
-    // the reader sees them, rather than the drop being silent.
-    if (composing?.row !== takeIn) {
-      const line = takeLine ?? takeIn;
-      composing = { row: takeIn, line, target: takeTarget };
-      if (htmlKind !== null) {
-        const target = htmlTargets.find((candidate) => candidate.ordinal === line) ?? null;
-        composingHtml = target;
-        composingAnchor = target === null ? null : captureAnchor(target, htmlTargets);
+    // The words were submitted: the box is settled on the target that began
+    // the take, resolved against this revision rather than the ordinal
+    // stamped at take start, where the reader sees them. HTML/SVG resolves by
+    // the captured anchor (key, then scored quote, through the shared
+    // resolver); markdown/text by the taken line's row and captured text. A
+    // target the revision removed or left ambiguous drops the take's binding
+    // with forgetTake and returns without appending the words. A composer
+    // already on the resolved target is kept as it stands; a composer on
+    // another target is replaced by the take's box.
+    // **The branch follows the take's own kind, not the read's**: HTML/SVG
+    // takes stamp their target at take start and markdown/text takes carry
+    // none, so a take of the other kind finds no targets or rows in the
+    // landed read and drops its binding.
+    const at = takeAt;
+    if (at !== null) {
+      const found = resolveComposingTarget(at, takeAnchor, htmlTargets);
+      if (found.kind !== 'matched') {
+        forgetTake();
+        return;
+      }
+      const onTake = composingHtml === found.target;
+      if (!onTake) {
+        const line = found.target.ordinal;
+        composing = { row: line, line, target: 'block' };
+        composingLineText = null;
+        composingHtml = found.target;
+        composingAnchor = captureAnchor(found.target, htmlTargets);
+        selectedOrdinal = line;
+        revealPending = true;
+        focusComposerPending = true;
+        // A composer displaced from another target loses its typed draft:
+        // the box is the take's, and only its words belong in it.
+        commentText = '';
+        if (!layoutWide) {
+          const opener = document.querySelector<HTMLElement>(
+            `.doc-html-add[data-ordinal="${line}"]`,
+          );
+          openPanel(line, opener, false);
+        }
+      }
+    } else {
+      const row = findTakeRow(takeLine ?? takeIn, takeLineText);
+      if (row === null) {
+        forgetTake();
+        return;
+      }
+      const onTake =
+        composing?.row === row.line &&
+        composing.line === row.line &&
+        composing.target === takeTarget;
+      if (!onTake) {
+        const remounts = composing === null || composing.row !== row.line;
+        composing = { row: row.line, line: row.line, target: takeTarget };
+        composingLineText = lines[row.line - 1]?.text ?? null;
+        // The reopened or replaced box takes the caret when its field mounts;
+        // a same-row target switch keeps the mounted field, focused below.
+        focusComposerPending = remounts;
+        // A composer displaced from another row loses its typed draft: the
+        // box is the take's, and only its words belong in it.
+        commentText = '';
       }
     }
     commentText = joined(commentText, words);
@@ -1222,12 +1795,25 @@
     },
   });
 
+  /** Whether the open composer is the box that began the running take. An
+   *  HTML/SVG take goes with its captured target; a markdown/text take with
+   *  the row its own line resolves to, never merely a matching ordinal. */
+  function composerOwnsTake(): boolean {
+    if (composing === null) return false;
+    if (typeof takeIn !== 'number') return false;
+    if (takeTarget !== composing.target) return false;
+    if (composingHtml !== null) return takeAt === composingHtml;
+    const row = findTakeRow(takeLine ?? takeIn, takeLineText);
+    return row !== null && row.line === composing.row;
+  }
+
   /**
-   * Esc belongs to one thing at a time: the settings panel opened off an edit
-   * box owns it first, even when that box lives inside the narrow panel, then
-   * an open narrow panel, then a live take wherever the focus is, then any
-   * other settings panel - the same rule the composer's box applies to its
-   * own.
+   * Esc belongs to one thing at a time, top to bottom: the edit box's
+   * settings panel, the open composer's own take, the composer's settings
+   * panel, the narrow sheet (its composer first, then the sheet itself), a
+   * live take on the seat, the feedback box's settings panel, then any
+   * remaining composer (the wide floating HTML composer, or the in-flow
+   * markdown and text box at either layout).
    */
   $effect(() => {
     const onDown = (event: KeyboardEvent): void => {
@@ -1269,10 +1855,25 @@
         editField?.focus();
         return;
       }
+      if (composerOwnsTake() && (dictate.take !== null || dictate.opening || dictate.held)) {
+        event.preventDefault();
+        event.stopPropagation();
+        landing.drop();
+        dictate.act('cancel');
+        return;
+      }
+      if (dictate.panel && composing !== null && !pressedFeedback && !pressedEdit) {
+        event.preventDefault();
+        event.stopPropagation();
+        dictate.panel = false;
+        field?.focus();
+        return;
+      }
       if (panelOpen) {
         event.preventDefault();
         event.stopPropagation();
-        closePanel();
+        if (composing !== null) closeComposer();
+        else closePanel();
         return;
       }
       if (dictate.take !== null || dictate.opening || dictate.held) {
@@ -1297,6 +1898,12 @@
         const target = wasFeedback ? feedbackField : field;
         if (target !== null) target.focus();
         else focusAfterPanel();
+        return;
+      }
+      if (composing !== null) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeComposer();
         return;
       }
     };
@@ -1348,8 +1955,9 @@
 
   /** Whether the deep-link feedback box is drawn. */
   const feedbackBox = $derived(held.path !== null && drafts.length > 0);
-  /** Whether either feedback box is on screen: the deck, or the deep-link box. */
-  const feedbackHome = $derived(deckShown || feedbackBox);
+  /** Whether either feedback box is on screen - the deck, or the deep-link
+   *  box - or a refused seat read still holds the deck's box state. */
+  const feedbackHome = $derived(deckShown || feedbackBox || refusedHandoff);
 
   /** The finish sentence the bottom slot draws after an answer or a done. */
   const finishLine = $derived.by(() => {
@@ -1436,15 +2044,20 @@
     return live !== null && live.submitted;
   }
 
-  /** The feedback box's own take ends, and its panel closes, when the box
-   *  leaves the page. */
+  /** The feedback box's own take ends, and its panel closes, when
+   *  `feedbackHome` turns false - the box is no longer home. A refused seat
+   *  read for a parked ask holds it home while the box is undrawn. */
   $effect(() => {
     if (!feedbackHome) return;
     return () => {
+      // A feedback box's own failure line goes with the box; a composer's or
+      // an edit box's line stays with its own.
+      const feedbackTake = takeIn === 'feedback';
       cancelFeedbackTake();
       // A cancelled take leaves nothing to land, so its binding goes with the
       // box; a submitted take keeps it for the landing that clears it.
       if (takeIn === 'feedback' && !feedbackTakeToLand()) takeIn = null;
+      if (feedbackTake) dictateLine = null;
       if (pressedFeedback) {
         pressedFeedback = false;
         dictate.panel = false;
@@ -1455,6 +2068,24 @@
         }
       }
     };
+  });
+
+  /** The deck's open settings panel keeps the keyboard when a refused seat
+   *  read unmounted the deck and the seat's read lands again: the remounted
+   *  deck puts focus inside the panel, or its note field, rather than leaving
+   *  it on the page body. */
+  $effect(() => {
+    if (!deckShown || !pressedFeedback || !dictate.panel) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    const control = document.querySelector<HTMLElement>(
+      '.hf-ask .pop button, .hf-ask .pop input, .hf-ask .pop select, .hf-ask .pop textarea, .hf-ask .pop a[href]',
+    );
+    if (control !== null) {
+      control.focus({ preventScroll: true });
+      return;
+    }
+    feedbackField?.focus({ preventScroll: true });
   });
 
   /** Whether the seat's pending asks still hold the document hand-off `id`.
@@ -1492,12 +2123,17 @@
   });
 
   $effect(() => {
-    const id = parkedHandoff?.id ?? null;
+    // A refused seat read cannot prove the route's ask left, so the id stays
+    // the route's hand-off until the seat's read lands again.
+    const id = parkedHandoff?.id ?? (refusedHandoff ? handoff : null);
     if (id === lastParkedId) return;
     const previous = lastParkedId;
     lastParkedId = id;
     if (id === null) {
       if (previous !== null) {
+        // A feedback take's line goes with its deck; a composer's or an edit
+        // box's line is not the deck's to clear.
+        const deckTake = takeIn === 'feedback';
         cancelFeedbackTake();
         // Only the deck's own take goes: a submitted feedback take keeps its
         // binding so its words reach the box, and a row or edit take is not
@@ -1508,6 +2144,7 @@
           takeIn = null;
           takeAsk = null;
         }
+        if (deckTake) dictateLine = null;
         const deckPanel = pressedFeedback && dictate.panel;
         pressedFeedback = false;
         // A comment or edit panel is not the deck's to close.
@@ -1522,6 +2159,9 @@
     }
     askGeneration += 1;
     cancelBeat();
+    // A feedback take's line goes with its ask; a composer's or an edit box's
+    // line is not the deck's to clear.
+    const deckTake = takeIn === 'feedback';
     cancelFeedbackTake();
     // A submitted feedback take outlives the reset only for the ask it was
     // spoken into; another ask's take is dropped with its binding rather
@@ -1538,7 +2178,7 @@
     pendingAnswer = null;
     filedReview = null;
     promptedWords = null;
-    dictateLine = null;
+    if (deckTake) dictateLine = null;
     const deckPanel = pressedFeedback && dictate.panel;
     pressedFeedback = false;
     if (deckPanel) dictate.panel = false;
@@ -1594,13 +2234,22 @@
   function openComposer(row: DocRow, line: number, target: 'block' | 'line'): void {
     const same =
       composing?.row === row.line && composing.line === line && composing.target === target;
+    const remounts = composing === null || composing.row !== row.line;
     composing = same ? null : { row: row.line, line, target };
+    composingLineText = same ? null : (lines[line - 1]?.text ?? null);
     composingHtml = null;
     composingAnchor = null;
     composerTrigger = null;
     commentText = '';
+    // A deliberate open takes the caret when the field mounts; a same-row
+    // switch keeps the mounted Field (unless a take card replaces it), so a
+    // mounted field is focused directly below and nothing stays pending for a
+    // later row move. Toggling the box closed leaves nothing pending.
+    focusComposerPending = !same && (remounts || field === null);
+    composerFieldFocused = false;
     // The panel was opened off the box that is going; it goes with it.
     dictate.panel = false;
+    if (!same && !remounts) field?.focus();
   }
 
   /** Close the composer, whatever target it was on. Cancel is a close, not a
@@ -1608,23 +2257,30 @@
   function closeComposer(): void {
     const at = composingHtml;
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
+    focusComposerPending = false;
+    composerFieldFocused = false;
     commentText = '';
     dictate.panel = false;
-    composerPlaced = false;
+    selectedOrdinal = null;
+    revealPending = false;
     const trigger = composerTrigger;
     composerTrigger = null;
+    let returned = false;
     if (trigger !== null && trigger.isConnected) {
       trigger.focus();
-      if (document.activeElement === trigger) return;
+      returned = document.activeElement === trigger;
     }
-    if (at !== null) {
+    if (!returned && at !== null) {
       const marker = document.querySelector<HTMLElement>(
         `.doc-html-add[data-ordinal="${at.ordinal}"]`,
       );
       marker?.focus();
     }
+    // The restored focus is a return, not a hover: closing clears the band.
+    hoverOrdinal = null;
   }
 
   /** The comment target nearest an event inside the shadow root, by identity. */
@@ -1799,36 +2455,6 @@
     if (target !== null) openHtmlComposer(target, trigger);
   }
 
-  /** Zero every spacer before measuring the natural layout. */
-  function zeroPads(): void {
-    for (const pad of pads.values()) pad.style.height = '0px';
-  }
-
-  /** Create, size and retire the shadow-root spacers for the wanted hosts. */
-  function syncPads(want: Map<Element, number>): void {
-    for (const [host, pad] of [...pads]) {
-      if (!want.has(host)) {
-        pad.remove();
-        pads.delete(host);
-      }
-    }
-    const root = htmlShadow;
-    if (root === null) return;
-    for (const [host, total] of want) {
-      if (!root.contains(host)) continue;
-      let pad = pads.get(host);
-      if (pad === undefined || pad.parentNode === null) {
-        pad = document.createElement('div');
-        pad.className = 'doc-forge-pad';
-        pad.setAttribute('aria-hidden', 'true');
-        host.insertAdjacentElement('afterend', pad);
-        pads.set(host, pad);
-      }
-      const height = `${total + 12}px`;
-      if (pad.style.height !== height) pad.style.height = height;
-    }
-  }
-
   /** The card wrapper's node and height, keyed by card key. */
   function trackCard(
     node: HTMLElement,
@@ -1848,10 +2474,9 @@
     };
   }
 
-  /** Measure where each HTML card and the composer sit, and reserve the
-   *  content's height for the narrow inline layer and the composer overlay. */
+  /** Measure where each HTML rail card sits and the floating composer's box
+   *  in the document body's coordinates. */
   function measureCardLayout(targets: readonly HtmlTarget[]): void {
-    zeroPads();
     const byOrdinal = new SvelteMap<number, HtmlTarget>();
     for (const target of targets) byOrdinal.set(target.ordinal, target);
     const live = new Set(htmlCards.map((card) => card.key));
@@ -1869,24 +2494,6 @@
         heights.set(card.key, cardHeights.get(card.key) ?? 0);
       }
     }
-    const composeHeight = composerEl?.offsetHeight ?? 0;
-    const at = composingHtml;
-    const want = new SvelteMap<Element, number>();
-    if (htmlShadow !== null) {
-      if (!layoutWide) {
-        for (const card of htmlCards) {
-          const target = byOrdinal.get(card.ordinal);
-          if (target === undefined) continue;
-          const host = blockHostOf(target.element);
-          want.set(host, (want.get(host) ?? 0) + (heights.get(card.key) ?? 0));
-        }
-      }
-      if (at !== null) {
-        const host = blockHostOf(at.element);
-        want.set(host, (want.get(host) ?? 0) + composeHeight);
-      }
-    }
-    syncPads(want);
     const main = mainEl;
     const track = trackEl;
     const nextTops = new SvelteMap<string, number>();
@@ -1904,48 +2511,28 @@
           nextTops.set(card.key, tops.get(index) ?? 0);
         });
       }
-    } else if (main !== null) {
-      const mainTop = main.getBoundingClientRect().top;
-      const items = htmlCards.map((card, index) => {
-        const target = byOrdinal.get(card.ordinal);
-        const rect = target?.element.getBoundingClientRect();
-        const anchorTop = rect === undefined ? 0 : rect.top - mainTop + rect.height;
-        return {
-          ordinal: index,
-          anchorTop: Math.max(0, anchorTop),
-          height: heights.get(card.key) ?? 0,
-        };
-      });
-      const tops = trackTops(items, 12);
-      htmlCards.forEach((card, index) => {
-        nextTops.set(card.key, tops.get(index) ?? 0);
-      });
     }
     noteTops = nextTops;
-    if (at !== null && main !== null) {
+    const composeHeight = composerEl?.offsetHeight ?? 0;
+    const at = composingHtml;
+    if (layoutWide && at !== null && main !== null && bodyEl !== null) {
       const mainBox = main.getBoundingClientRect();
+      const bodyBox = bodyEl.getBoundingClientRect();
+      const style = getComputedStyle(main);
+      const padLeft = Number.parseFloat(style.paddingLeft) || 0;
+      const padRight = Number.parseFloat(style.paddingRight) || 0;
       const hidden = !targetRendered(at.element);
-      let top = fallbackComposerTop(main, composeHeight);
-      if (!hidden) {
-        const rect = at.element.getBoundingClientRect();
-        top = rect.bottom - mainBox.top + 8;
-      }
-      if (layoutAvailable()) {
-        const limit = Math.max(0, main.scrollHeight - composeHeight);
-        top = Math.min(top, limit);
-      }
-      composerTop = Math.max(0, top);
-      composerPlaced = composerEl !== null;
-    } else if (at === null) {
-      composerTop = 0;
-      composerPlaced = false;
+      let top = Math.max(0, bodyEl.offsetHeight - composeHeight - 8);
+      if (!hidden) top = at.element.getBoundingClientRect().bottom - bodyBox.top + 8;
+      const limit = Math.max(0, bodyEl.offsetHeight - composeHeight - 8);
+      composerBox = {
+        top: Math.max(0, Math.min(top, limit)),
+        left: mainBox.left - bodyBox.left + padLeft,
+        right: bodyBox.right - (mainBox.right - padRight),
+      };
+    } else {
+      composerBox = null;
     }
-  }
-
-  /** The composer's resting place when its target is hidden: the bottom of
-   *  the main column. */
-  function fallbackComposerTop(main: HTMLElement, composeHeight: number): number {
-    return Math.max(0, main.scrollHeight - composeHeight);
   }
 
   /**
@@ -2001,7 +2588,10 @@
   }
 
   /** Open the HTML composer on a target, capturing its anchor at open time
-   *  and remembering the control the reader pressed for cancel's focus. */
+   *  and remembering the control the reader pressed for cancel's focus. At
+   *  narrow the sheet owns it: the composer draws at the sheet's top and the
+   *  opening press's focusable opener is the marker when the block itself
+   *  was pressed. */
   function openHtmlComposer(target: HtmlTarget, trigger: Element | null = null): void {
     const same = composing?.row === target.ordinal && composingHtml?.ordinal === target.ordinal;
     if (same) {
@@ -2009,14 +2599,25 @@
       return;
     }
     selection = null;
-    activeOrdinal = target.ordinal;
+    selectedOrdinal = target.ordinal;
     composing = { row: target.ordinal, line: target.ordinal, target: 'block' };
+    composingLineText = null;
     composingHtml = target;
     composingAnchor = captureAnchor(target, htmlTargets);
     commentText = '';
     dictate.panel = false;
-    composerPlaced = false;
-    composerTrigger = trigger instanceof HTMLElement ? trigger : null;
+    revealPending = true;
+    focusComposerPending = true;
+    if (layoutWide) {
+      composerTrigger = trigger instanceof HTMLElement ? trigger : null;
+      return;
+    }
+    const opener =
+      trigger instanceof HTMLElement && trigger !== target.element
+        ? trigger
+        : document.querySelector<HTMLElement>(`.doc-html-add[data-ordinal="${target.ordinal}"]`);
+    composerTrigger = opener;
+    openPanel(target.ordinal, opener, false);
   }
 
   /** Whether the keyboard is in the block composer that a submit is about to
@@ -2054,6 +2655,7 @@
       report('a comment could not be sent', why);
     }
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
     commentText = '';
@@ -2061,7 +2663,13 @@
     // panel is still its box's.
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
     composerTrigger = null;
-    if (hadKeyboard) {
+    selectedOrdinal = null;
+    revealPending = false;
+    focusComposerPending = false;
+    composerBox = null;
+    if (panelOpen) {
+      panelEl?.focus();
+    } else if (hadKeyboard) {
       focusAfterPanel();
     }
   }
@@ -2076,9 +2684,12 @@
   }
 
   /** Highlight a target's card and bring the target into view, opening any
-   *  closed details hiding it first and scrolling once the reveal lands. */
+   *  closed details hiding it first and scrolling once the reveal lands. A
+   *  sheet card press closes the sheet first; the mark follows the selected
+   *  ordinal. */
   function selectOrdinal(ordinal: number): void {
-    activeOrdinal = ordinal;
+    if (!layoutWide && panelOpen) closePanel();
+    selectedOrdinal = ordinal;
     const target = htmlTargets.find((candidate) => candidate.ordinal === ordinal);
     if (target === undefined) return;
     const revealed = openClosedDetails(target.element);
@@ -2137,8 +2748,11 @@
     return isOwnDocPanelState(history.state, panelToken);
   }
 
-  /** Open the narrow panel, taking one history entry so Back closes it. */
-  function openPanel(ordinal: number | null, trigger: HTMLElement | null): void {
+  /** Open the narrow panel, taking one history entry so Back closes it. The
+   *  card reveal scroll is skipped when the sheet opens for a composer, so
+   *  the composer at its top is not scrolled out. */
+  function openPanel(ordinal: number | null, trigger: HTMLElement | null, revealCard = true): void {
+    const wasOpen = panelOpen;
     panelOpener =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     if (!panelOpen) {
@@ -2158,9 +2772,13 @@
     }
     panelOpen = true;
     panelOrdinal = ordinal;
+    // A composer opens at the sheet's top: a sheet already scrolled down to
+    // its cards resets before the composer focus effect runs, so the field
+    // is not focused off screen.
+    if ((wasOpen || !revealCard) && panelEl !== null) panelEl.scrollTop = 0;
     if (ordinal !== null) {
-      activeOrdinal = ordinal;
-      if (typeof requestAnimationFrame === 'function') {
+      selectedOrdinal = ordinal;
+      if (revealCard && typeof requestAnimationFrame === 'function') {
         requestAnimationFrame(() => {
           const card = document.querySelector<HTMLElement>(
             `.doc-html-panel [data-ordinal="${ordinal}"]`,
@@ -2188,9 +2806,26 @@
     }
   }
 
-  /** The close itself: no history, just the state and the keyboard. */
+  /** The close itself: no history, just the state and the keyboard. An open
+   *  sheet composer goes with the sheet, without focusing the composer's own
+   *  trigger (the panel's opener handles the return). */
   function dropPanel(): void {
+    focusComposerPending = false;
+    composerFieldFocused = false;
+    if (composing !== null) {
+      composing = null;
+      composingLineText = null;
+      composingHtml = null;
+      composingAnchor = null;
+      commentText = '';
+      composerTrigger = null;
+      dictate.panel = false;
+      selectedOrdinal = null;
+      revealPending = false;
+    }
     const wasOpen = panelOpen;
+    cardHoverOrdinal = null;
+    cardHoverKey = null;
     panelOpen = false;
     panelOrdinal = null;
     setLiveDocPanelToken(null);
@@ -2200,9 +2835,11 @@
     if (!wasOpen) return;
     if (opener !== null && opener.isConnected) {
       opener.focus();
-      return;
+    } else {
+      focusAfterPanel();
     }
-    focusAfterPanel();
+    // The restored focus is a return, not a hover: closing clears the band.
+    hoverOrdinal = null;
   }
 
   /** Close the panel and step back over its history entry, when it has one. */
@@ -2246,8 +2883,11 @@
       report('a comment could not be sent', why);
     }
     composing = null;
+    composingLineText = null;
     composingHtml = null;
     composingAnchor = null;
+    focusComposerPending = false;
+    composerFieldFocused = false;
     commentText = '';
     // Only the composer's own settings panel went with the box; an edit box's
     // panel is still its box's.
@@ -2723,12 +3363,23 @@
             if (el === null) return;
             // Clicking the target opens a box that is already ready to
             // type: the reader types and presses Enter (the maintainer,
-            // 2026-11-05). **The overlay composer is positioned by the
+            // 2026-11-05). **The wide overlay composer is positioned by the
             // measure pass after this mount**, so the browser's own
             // scroll-to-focus would jump the canvas to the element's stale
-            // top 0; its reveal scroll runs once it is placed instead.
+            // top 0; its one nearest reveal scroll runs once it is placed
+            // instead. At the narrow sheet top the box is already in view:
+            // preventScroll keeps the sheet's own scroll position and no
+            // reveal scroll runs. The in-flow markdown/text field takes the
+            // caret only when a pending request asks for it - a deliberate
+            // open or a landing's reopen - or when the reader's caret was in
+            // the field before a remount (a row move, or a reading gap or
+            // refusal), so a revision's remount does not steal focus from
+            // outside.
             if (overlay) el.focus({ preventScroll: true });
-            else el.focus();
+            else if (focusComposerPending || composerFieldFocused) {
+              focusComposerPending = false;
+              el.focus();
+            }
           }}
         />
       {/if}
@@ -2783,9 +3434,10 @@
     {#if statusName(thread.status) === 'resolved' && !opened.has(thread.id)}
       <div
         class="doc-html-resolved"
-        class:is-active={activeOrdinal === card.ordinal}
+        class:is-active={markOrdinal === card.ordinal}
         class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
         data-ordinal={card.ordinal}
+        data-key={card.key}
       >
         <ResolvedMarker
           first={thread.comments[0]?.text ?? ''}
@@ -2804,11 +3456,12 @@
       <div
         class="doc-note doc-html-card"
         class:doc-outdated={spot.stale}
-        class:is-active={activeOrdinal === card.ordinal}
+        class:is-active={markOrdinal === card.ordinal}
         class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
         role="group"
         tabindex="0"
         aria-label={cardLabel(card.ordinal)}
+        data-key={card.key}
         data-ordinal={card.ordinal}
         onclick={(event) => {
           if (cardControl(event)) return;
@@ -2864,11 +3517,12 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="doc-note doc-draft doc-html-card"
-      class:is-active={activeOrdinal === card.ordinal}
+      class:is-active={markOrdinal === card.ordinal}
       class:doc-html-card-hidden={!renderedOrdinals.includes(card.ordinal)}
       role="group"
       tabindex="0"
       aria-label={cardLabel(card.ordinal)}
+      data-key={card.key}
       data-ordinal={card.ordinal}
       onclick={(event) => {
         if (cardControl(event)) return;
@@ -2956,32 +3610,6 @@
                   </p>
                 {/if}
                 <div class="doc-html-host" bind:this={htmlHost}></div>
-                {#if composing !== null && composingHtml !== null}
-                  <div
-                    class="doc-html-compose"
-                    bind:this={composerEl}
-                    style:top={`${composerTop}px`}
-                  >
-                    {@render docComposer(
-                      writeHtmlComment,
-                      `comment on ${composingHtml.label}`,
-                      true,
-                    )}
-                  </div>
-                {/if}
-                {#if !layoutWide && !panelOpen && htmlCards.length > 0}
-                  <div class="doc-inline-layer">
-                    {#each htmlCards as card (card.key)}
-                      <div
-                        class="doc-inline-card"
-                        style:top={`${noteTops.get(card.key) ?? 0}px`}
-                        use:trackCard={card.key}
-                      >
-                        {@render htmlCard(card)}
-                      </div>
-                    {/each}
-                  </div>
-                {/if}
               </div>
               {#if layoutWide && trackOpen && htmlCards.length > 0}
                 <aside class="doc-html-track" bind:this={trackEl} aria-label="document comments">
@@ -3002,8 +3630,7 @@
                 {@const rect = overlayRects[target.ordinal]}
                 <button
                   class="doc-html-add"
-                  class:is-active={activeOrdinal === target.ordinal ||
-                    hoveredOrdinal === target.ordinal}
+                  class:is-active={markOrdinal === target.ordinal}
                   type="button"
                   data-ordinal={target.ordinal}
                   aria-label={`comment on ${target.label}`}
@@ -3032,6 +3659,17 @@
                   onclick={() => scrollSideways(block.element)}>scroll</button
                 >
               {/each}
+              {#if composing !== null && composingHtml !== null && layoutWide && composerBox !== null}
+                <div
+                  class="doc-html-compose"
+                  bind:this={composerEl}
+                  style:top={`${composerBox.top}px`}
+                  style:left={`${composerBox.left}px`}
+                  style:right={`${composerBox.right}px`}
+                >
+                  {@render docComposer(writeHtmlComment, `comment on ${composingHtml.label}`, true)}
+                </div>
+              {/if}
             </div>
             {#if unplaceable.length > 0 || unplaceableDrafts.length > 0}
               <section class="doc-stale">
@@ -3127,9 +3765,21 @@
               tabindex="-1"
               bind:this={panelEl}
             >
-              <button class="doc-cancel-btn doc-html-panel-close" type="button" onclick={closePanel}
-                >close</button
-              >
+              <div class="doc-sheet-head">
+                <span class="doc-sheet-count"
+                  >{panelCards.length} {panelCards.length === 1 ? 'comment' : 'comments'}</span
+                >
+                <button
+                  class="doc-cancel-btn doc-html-panel-close"
+                  type="button"
+                  onclick={closePanel}>close</button
+                >
+              </div>
+              {#if composing !== null && composingHtml !== null}
+                <div class="doc-html-compose" bind:this={composerEl}>
+                  {@render docComposer(writeHtmlComment, `comment on ${composingHtml.label}`, true)}
+                </div>
+              {/if}
               {#each panelCards as card (card.key)}
                 {@render htmlCard(card)}
               {/each}

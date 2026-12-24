@@ -1048,9 +1048,9 @@ describe('the reviewable document', () => {
     });
     addDraft(docScope(PATH), {
       id: 't-5',
-      line: 5,
+      line: 7,
       text: 'past the document',
-      context: ['line two'],
+      context: ['^ old line'],
     });
     const suppressed = {
       ...placedThread('t-1', 2, { state: 'outdated', reason: 'gone' }, ['line two']),
@@ -1058,13 +1058,13 @@ describe('the reviewable document', () => {
     };
     const drifted = placedThread('d-9', 2, { state: 'outdated', reason: 'gone' }, ['line two']);
     const past = {
-      ...placedThread('t-5', 5, { state: 'outdated', reason: 'gone' }, ['line two']),
+      ...placedThread('t-5', 7, { state: 'outdated', reason: 'gone' }, ['^ old line']),
       comments: [{ author: 'User', text: 'past the document', at: 'x', review_id: null }],
     };
     const page = drawReviewable({
       kind: 'landed',
       document_kind: 'markdown',
-      bytes: enc('# hi\nline two\nline three'),
+      bytes: enc('# hi\nline two\nline three\n\nline two\nline three'),
       reviewable: true,
       content_hash: '42',
       threads: [suppressed, drifted, past],
@@ -1701,17 +1701,47 @@ describe('the reviewable document', () => {
   });
 
   /**
-   * **A thread the revision left nowhere still draws inline, marked.** Its
-   * captured line is the reader's, and collecting it below the document
-   * would hide what it was about; the mark says the content is gone.
+   * **An agent edit keeps the thread on its block.** The captured wording is
+   * gone, so no row matches by content and the positional fallback holds the
+   * recorded line: the thread draws at that block with the reply, not marked
+   * outdated, and the store is not aged.
    */
-  it('keeps a thread with no landing inline, marked outdated', () => {
-    revision([placedThread('d9', 2, { state: 'outdated', reason: 'gone' }, ['^ old line'])]);
+  it('re-anchors an edited markdown thread without drawing it outdated or aging the store', () => {
+    const edited = {
+      ...placedThread('d9', 2, { state: 'outdated', reason: 'gone' }, ['^ the old wording']),
+      comments: [
+        { author: 'User', text: 'from before', at: 'x', review_id: null },
+        {
+          author: { Agent: { label: 'implementer' } },
+          text: 'rewrote this block',
+          at: 'x',
+          review_id: null,
+        },
+      ],
+    };
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two, rewritten\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [edited],
+    });
 
     const note = document.querySelector('.doc-note:not(.doc-quoted)');
-    expect(note?.textContent, 'the thread stays where it was written').toContain('from before');
-    expect(note?.textContent, 'marked for what happened to it').toContain('outdated');
-    expect(document.querySelector('.doc-stale'), 'still not the bottom section').toBeNull();
+    expect(note?.textContent, 'the thread draws under the edited block').toContain('from before');
+    expect(note?.textContent, "the agent's reply reads beside it").toContain('rewrote this block');
+    expect(note?.textContent, 'no outdated tag is drawn').not.toContain('outdated');
+    expect(note?.classList.contains('doc-outdated'), 'no stale card mark').toBe(false);
+    expect(
+      blockTarget('line two, rewritten').nextElementSibling?.classList.contains('doc-note'),
+      'the thread is the next sibling of the edited block',
+    ).toBe(true);
+    expect(document.querySelector('.doc-stale'), 'nothing collects at the bottom').toBeNull();
+    const aged = (page.sent as Record<string, Record<string, unknown>>[]).filter(
+      (command) => 'set_review_thread_status' in command,
+    );
+    expect(aged, 'no Outdated status command leaves').toEqual([]);
   });
 
   /** **Only a captured line the document no longer reaches has no place**:
@@ -1819,6 +1849,489 @@ describe('the reviewable document', () => {
     expect(aged).toEqual([]);
   });
 
+  /** **An open markdown composer follows its row across a revision.** Its
+   *  captured line text resolves the row that moved, and submitting there
+   *  anchors at the moved line with that row's context. */
+  it('moves an open markdown composer to the row its line moved to across a revision', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a note on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer followed the row to its new line',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row above does not hold the composer',
+    ).toBe(false);
+    expect(document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value).toBe(
+      'a note on line two',
+    );
+    buttonByText('comment').click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined);
+    expect(thread?.['anchor']).toMatchObject({
+      path: PATH,
+      side: 'New',
+      line: 5,
+      context: ['line two'],
+      base_ref: `doc:${PATH}`,
+    });
+  });
+
+  /** **A revision that removes the row closes the composer.** There is no
+   *  target left to resolve to, so the box goes rather than pointing at the
+   *  wrong row. */
+  it('closes an open markdown composer when a revision removes its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box is open').not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row stays marked as the composer target',
+    ).toBe(false);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'restoring the row does not resurrect the closed composer',
+    ).toBeNull();
+  });
+
+  /** **A refused reread leaves the open markdown composer and its draft
+   *  alone.** The reader's words survive the refusal and the composer
+   *  re-resolves onto the row the recovery revision moved them to. */
+  it('keeps an open markdown composer and its draft across a refused reread', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'error',
+      what: 'document_read',
+      why: 'the file is gone',
+      seat: SLOT,
+    });
+    flushSync();
+    expect(document.querySelector('.doc-said')?.textContent, 'the refusal draws').toContain(
+      'the file is gone',
+    );
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer re-resolves onto the moved row',
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+      'the typed draft survived the refusal',
+    ).toBe('a draft on line two');
+  });
+
+  it('focuses the markdown composer field on a deliberate open', () => {
+    drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    expect(document.activeElement, 'the composer field takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+  });
+
+  /** **A revision that moves the composer's row keeps the caret with it.** The
+   *  new row's field takes the caret the old field held. */
+  it('keeps the caret in the markdown composer when a revision moves its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer drew its field on the moved row').not.toBeNull();
+    expect(moved, 'the field was replaced with the moved row').not.toBe(box);
+    expect(document.activeElement, 'the caret stays in the moved textarea').toBe(moved);
+    expect(blockTarget('line two').classList.contains('target')).toBe(true);
+  });
+
+  /** **A revision that moves the composer's row does not steal focus from a
+   *  control outside it.** Only a field that held the caret takes it back. */
+  it('keeps focus outside the markdown composer when a revision moves its row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'the composer followed the moved row',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the block outside the composer').toBe(outside);
+  });
+
+  /** **A field the reader blurred deliberately does not claim the caret back
+   *  on a later remount.** Clicking onto the page body leaves the field, and
+   *  a revision that moves the composer's row then keeps focus out rather
+   *  than pulling it back into the moved textarea. */
+  it('does not steal focus on a row move after the field was blurred to the body', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+    box.blur();
+    flushSync();
+    expect(document.activeElement, 'precondition: the blur left the field').toBe(document.body);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field is a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the blurred field does not claim the caret back').toBe(
+      document.body,
+    );
+  });
+
+  /** **A window that lost focus takes the caret claim with it.** Returning to
+   *  the window after a revision moved the composer's row does not pull focus
+   *  into the moved textarea. */
+  it('does not steal focus on a row move after the window lost focus', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+    window.dispatchEvent(new Event('blur'));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field is a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the window blur drops the caret claim').toBe(document.body);
+  });
+
+  /** **A same-row target switch puts the caret in the mounted field at once.**
+   *  Pressing the row's `+` on an open block composer moves the box to its
+   *  line target without remounting the field; the click focuses the mounted
+   *  field directly, and no caret request is left behind to pull a later row
+   *  move back into the moved box. */
+  it('focuses the mounted field at once on a same-row target switch', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    expect(document.activeElement, 'precondition: the opened box holds the caret').toBe(box);
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    const add = blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add');
+    if (add === null) throw new Error('the row drew no line target');
+    add.click();
+    expect(document.activeElement, 'the switched box takes the caret at the click').toBe(box);
+    flushSync();
+    expect(
+      box.getAttribute('aria-label'),
+      'precondition: the same row switched to its line target',
+    ).toBe('comment on line 3');
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the same-row switch did not remount the field',
+    ).toBe(box);
+
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer followed the moved row').not.toBeNull();
+    expect(moved, 'the field remounted on the moved row').not.toBe(box);
+    expect(
+      document.activeElement,
+      'the moved field does not take a caret the reader left outside',
+    ).toBe(outside);
+  });
+
+  /** **A row move whose old row key disappears keeps the caret in the box.**
+   *  The old field unmounts with its row, and the field that mounts on the
+   *  row the composer moved to takes the caret the old one held. */
+  it('keeps the caret in the markdown composer when a revision removes its old row', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nother\n\nline two'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraph blocks');
+    last.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const moved = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(moved, 'the composer drew its field on the moved row').not.toBeNull();
+    expect(moved, 'the field was replaced with the moved row').not.toBe(box);
+    expect(document.activeElement, 'the caret follows into the moved textarea').toBe(moved);
+    expect(
+      [...document.querySelectorAll<HTMLElement>('.doc-block')]
+        .at(-1)
+        ?.classList.contains('target'),
+      'the composer moved to the row holding the taken line text',
+    ).toBe(true);
+  });
+
+  /** **A refused reread returns the caret to the remounted field.** The field
+   *  unmounts with the rows; when the landed read draws them again, the new
+   *  field takes the caret the old one held. */
+  it('returns the caret to the markdown composer field after a refused reread', () => {
+    const page = drawReviewable({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the field holds the caret').toBe(box);
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the refusal unmounts the field').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const restored = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    expect(restored, 'the composer redrew its field').not.toBeNull();
+    expect(restored, 'on a fresh node').not.toBe(box);
+    expect(document.activeElement, 'the caret returns to the remounted textarea').toBe(restored);
+    expect(blockTarget('line two').classList.contains('target')).toBe(true);
+  });
+
   /**
    * **The comment words render as the chat does.** A comment is markdown
    * wherever it is read: the review page's turns go through the chat's own
@@ -1837,7 +2350,7 @@ describe('the reviewable document', () => {
     });
     const words = 'a `code` span and **emphasis**\nkept on its own line';
     const before = {
-      ...placedThread('d9', 42, { state: 'outdated', reason: 'gone' }, ['^ old line', 'old three']),
+      ...placedThread('d9', 42, { state: 'outdated', reason: 'gone' }, ['^ old line', 'old words']),
       comments: [{ author: 'User', text: words, at: 'x', review_id: null }],
     };
     const here = {
@@ -1881,13 +2394,13 @@ describe('the reviewable document', () => {
    */
   it('ages a drifted thread in the store while drawing it', () => {
     const drifted = (id: string, status: string, resolution: Record<string, unknown>) => ({
-      ...placedThread(id, 2, resolution, ['^ old line']),
+      ...placedThread(id, 2, resolution, ['line two']),
       status,
     });
     const page = drawReviewable({
       kind: 'landed',
       document_kind: 'markdown',
-      bytes: enc('# hi\nline two\nline three'),
+      bytes: enc('# hi\nline two\nline three\n\nline two\nline three'),
       reviewable: true,
       content_hash: '42',
       threads: [
@@ -1905,6 +2418,11 @@ describe('the reviewable document', () => {
       { project: SLOT.project, branch: `doc:${PATH}`, thread_id: 'd1', status: 'Outdated' },
       { project: SLOT.project, branch: `doc:${PATH}`, thread_id: 'd2', status: 'Outdated' },
     ]);
+    const card = document.querySelector<HTMLElement>('.doc-note:not(.doc-quoted)');
+    expect(card?.classList.contains('doc-outdated'), 'the tied thread draws marked outdated').toBe(
+      true,
+    );
+    expect(card?.textContent, 'and names the drift in words').toContain('outdated');
   });
 
   /** The rendered document with a composer open, through axe: every block
@@ -3611,6 +4129,83 @@ describe("the block's own take", () => {
     return found;
   }
 
+  /** A viewer on a custom document with dictation on, for takes in a
+   *  document shape the shared fixture does not draw. */
+  function drawTakeDoc(
+    bytes: string,
+    kind: 'markdown' | 'text' = 'markdown',
+  ): ReturnType<typeof fakeDoc> {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: kind,
+      bytes: enc(bytes),
+      reviewable: true,
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    return page;
+  }
+
+  /** Begin a take in the open markdown box and let the record show it running. */
+  async function startComposerTake(): Promise<void> {
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+  }
+
+  /** Release the take to the server, which transcribes it. */
+  function submitComposerTake(): void {
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+  }
+
+  /** Close the open markdown box without ending its submitted take. */
+  function cancelComposer(): void {
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the box drew no cancel');
+    cancel.click();
+    flushSync();
+  }
+
+  /** Land the submitted take's words on the seat. */
+  function landWords(): void {
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+  }
+
+  /** The op thread a submit of the open box wrote, if any. */
+  function filedThread(
+    page: ReturnType<typeof fakeDoc>,
+  ): { anchor: Record<string, unknown>; comments: { text: string }[] } | undefined {
+    return (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      { anchor: Record<string, unknown>; comments: { text: string }[] } | undefined;
+  }
+
   it('lands the words in the box that was open, with the bar taking its line', async () => {
     const page = drawWithDictation();
     push(dictateSeat(DICTATE_IDLE));
@@ -5073,6 +5668,37 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A landed take that reopens a closed box takes the caret.** The field
+   *  the reopened box mounts takes focus with the landed words, even though
+   *  focus was elsewhere when the notice arrived. */
+  it('focuses the reopened markdown box when a closed-box take lands', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the reopened box holds the landed words').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+  });
+
   /** **A press on another line is another box.** The take goes with the
    *  exact target it began on, not merely the row: the hover target is live
    *  while it runs, and words aimed at line 2 must not land in line 1's
@@ -5169,6 +5795,1605 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
+  });
+
+  it('reopens the line box when the same row switched to its block mid-take', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+
+    blockTarget('hi').querySelector<HTMLButtonElement>('button.doc-add')?.click();
+    flushSync();
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    // The reader presses the block itself while the submitted take is on its
+    // way back: same row, another target.
+    blockTarget('hi').click();
+    flushSync();
+    expect(
+      blockTarget('hi').classList.contains('target'),
+      'precondition: the block box is open on the row',
+    ).toBe(true);
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.getAttribute('aria-label'), 'the box returns to the line target').toBe(
+          'comment on line 1',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+
+    buttonByText('comment').click();
+    flushSync();
+    const sent = (page.sent as Record<string, Record<string, Record<string, unknown>>>[]).find(
+      (command) => command['upsert_review_thread'] !== undefined,
+    );
+    const thread = sent?.['upsert_review_thread']?.['thread'];
+    expect(thread?.['anchor']).toMatchObject({
+      path: PATH,
+      side: 'New',
+      line: 1,
+      context: ['# hi', 'line two', 'line three'],
+      base_ref: `doc:${PATH}`,
+    });
+  });
+
+  it('reopens a markdown composer under the row now holding the take line after a revision', async () => {
+    const page = drawWithDictation();
+    push(dictateSeat(DICTATE_IDLE));
+    blockTarget('line two').click();
+    flushSync();
+
+    composeMic().click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    composeMic().click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error("the block's box drew no cancel");
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the landed words are in the composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const opened = document.querySelector<HTMLElement>('.doc-block.target');
+    expect(opened?.textContent, 'the box reopens under the row that now holds line two').toContain(
+      'line two',
+    );
+    expect(opened?.textContent, 'not under the inserted row').not.toContain('inserted paragraph');
+  });
+
+  /** **A repeated line lands on the row that was taken, not the first row
+   *  that happens to carry the same words.** */
+  it('lands a text take on its own repeated line, not the first match', async () => {
+    const page = drawTakeDoc('alpha\nalpha', 'text');
+    const target = [...document.querySelectorAll<HTMLButtonElement>('button.doc-add')].find(
+      (button) => button.getAttribute('aria-label') === 'comment on line 2',
+    );
+    if (target === undefined) throw new Error('no line 2 target');
+    target.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.getAttribute('aria-label'), 'the box reopens on line 2').toBe(
+          'comment on line 2',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const rows = [...document.querySelectorAll('.doc-block')];
+    expect(rows[1]?.classList.contains('target'), 'the second row holds the box').toBe(true);
+    expect(rows[0]?.classList.contains('target'), 'the first repeated row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      path: PATH,
+      side: 'New',
+      line: 2,
+      context: ['alpha'],
+      base_ref: `doc:${PATH}`,
+    });
+  });
+
+  /** **A repeated fence lands on the later row it was taken on.** Both
+   *  blocks share the fence opener's text; the row covering the taken line
+   *  wins over the first row carrying it. */
+  it('lands a repeated fenced block take on the later block', async () => {
+    const page = drawTakeDoc('```ts\nlet a = 1;\n```\n\n```ts\nlet a = 1;\n```');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no fenced blocks');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after.at(-1)?.classList.contains('target'), 'the later block holds the box').toBe(true);
+    expect(after[0]?.classList.contains('target'), 'the first block does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      line: 5,
+      context: ['```ts', 'let a = 1;', '```'],
+    });
+  });
+
+  /** **A row covering the taken line wins on normalized text:** an earlier
+   *  row differs from the captured line in case and spacing, while the row
+   *  covering the taken line carries the exact words; the composer stays on
+   *  the row it was opened on. */
+  it('keeps a take on the row covering its line when the normalized text matches', async () => {
+    const page = drawTakeDoc('# hi\n\nFirst   line\n\nfirst line');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraph blocks');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after.at(-1)?.classList.contains('target'), 'the later row holds the box').toBe(true);
+    expect(after[1]?.classList.contains('target'), 'the earlier repeated row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['first line'] });
+  });
+
+  /** **A displaced markdown composer loses its typed draft, and the landed
+   *  take's reopened box takes the caret like a deliberate open.** The box
+   *  moves to the block that began the take, only the take's words remain,
+   *  and the fresh field it mounts with takes focus. */
+  it('discards a displaced markdown composer draft when the take lands', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    blockTarget('line three').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the displaced composer draws its field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the displaced composer drew no field');
+    box.value = 'a draft on line three';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replace the displaced draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-block.target')?.textContent,
+      'the box moved to the block that began the take',
+    ).toContain('line two');
+    expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+      document.querySelector('.doc-compose textarea'),
+    );
+    buttonByText('comment').click();
+    flushSync();
+    const thread = filedThread(page);
+    expect(thread?.anchor).toMatchObject({ line: 3, context: ['line two'] });
+    expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
+      'the second line reads well',
+    );
+  });
+
+  /** **A row move under a take card leaves no focus request behind.** With no
+   *  field drawn, a composer control holding focus does not arm the caret for
+   *  a field that mounts later. */
+  it('leaves no pending composer focus when a revision moves a row under a take card', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the take box drew no mic');
+    mic.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the mic holds focus').toBe(mic);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the take card moved with its row',
+    ).not.toBeNull();
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-compose textarea'),
+          'the field mounts once the take ends',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.activeElement,
+      'the later field does not take a caret nobody left in it',
+    ).not.toBe(document.querySelector('.doc-compose textarea'));
+  });
+
+  /** **The deliberate open's caret request is spent once.** After the open
+   *  focused its field and the reader moved focus outside, a later remount
+   *  does not steal focus back into the textarea. */
+  it('does not steal focus into a remounted markdown composer after a deliberate open', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (field === null) throw new Error('the composer did not open');
+    expect(document.activeElement, 'precondition: the deliberate open focused the field').toBe(
+      field,
+    );
+    const outside = document.querySelector<HTMLElement>('.doc-block');
+    if (outside === null) throw new Error('no block to hold focus');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block holds focus').toBe(outside);
+
+    await startComposerTake();
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-compose textarea'),
+          'the field remounts once the take ends',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.activeElement,
+      'the spent open request does not refocus the remounted field',
+    ).toBe(outside);
+  });
+
+  /** **A same-row landing that arrives while the take card replaces the
+   *  field arms no caret request.** The landing replaces the line-target box
+   *  on the same row with the take's block target while the field is
+   *  unmounted; when the card ends and the field returns, the reader's focus
+   *  outside stays outside. */
+  it('does not steal focus when a same-row landing returns the box after the take card ends', async () => {
+    drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the submitted take is still running',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the take card replaces the field',
+    ).toBeNull();
+
+    const add = blockTarget('line two').querySelector<HTMLButtonElement>('button.doc-add');
+    if (add === null) throw new Error('the row drew no line target');
+    add.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the same-row switch did not bring the field back under the card',
+    ).toBeNull();
+
+    const outside = blockTarget('hi');
+    outside.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the block outside holds focus').toBe(outside);
+
+    landWords();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose textarea'),
+      'precondition: the take card still replaces the field when the landing arrives',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is still running at the landing',
+    ).not.toBeNull();
+
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.getAttribute('aria-label'), 'the landing returned the box to the block').toBe(
+          'comment on this part of the document',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.activeElement,
+      'the returned field does not take a caret the reader left outside',
+    ).toBe(outside);
+  });
+
+  /** **A row inserted at the taken line's number does not capture a landing.**
+   *  The take resolves by its captured text, so the composer moves to the
+   *  block that moved and the draft on the inserted row is discarded. */
+  it('moves a markdown landing off a same-line revision insert onto the taken row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted line\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted line').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the inserted row draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('no composer field on the inserted row');
+    box.value = 'a draft on the inserted row';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replace the inserted row's draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-block.target')?.textContent,
+      'the composer moved to the row that moved',
+    ).toContain('line two');
+    expect(
+      blockTarget('inserted line').classList.contains('target'),
+      'the inserted row does not keep the composer',
+    ).toBe(false);
+    buttonByText('comment').click();
+    flushSync();
+    const thread = filedThread(page);
+    expect(thread?.anchor).toMatchObject({ line: 5, context: ['line two'] });
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  /** **A re-hand's reading gap leaves the markdown composer, its draft and a
+   *  live take alone.** The read resets to reading before the re-handed
+   *  document lands, and the box re-resolves on the landed revision with the
+   *  draft still in it. */
+  it('keeps a markdown composer, its draft and its live take across a re-hand reading gap', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    await startComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is running',
+    ).not.toBeNull();
+
+    // A re-hand carries a new id: the read goes back to reading before it
+    // lands, and the composer is not open on an empty document meanwhile.
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    expect(page.sent, 'the reading gap did not cancel the live take').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer re-resolves onto the moved row',
+    ).toBe(true);
+    expect(blockTarget('inserted paragraph').classList.contains('target')).toBe(false);
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs after the re-hand',
+    ).not.toBeNull();
+
+    submitComposerTake();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the draft survived the gap and the words landed after it',
+        ).toBe('a draft on line two the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A landing that arrives while the read is in a re-hand's reading gap
+   *  waits for the landed read.** The arm is not spent and the take is not
+   *  forgotten on a reading state that holds no row for it: the words settle
+   *  on the row the landed revision holds for the take. */
+  it('reopens a markdown take on its row when its notice lands before the re-handed read', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the reading gap opens no box').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words settle in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the landed revision holds for the take',
+    ).toBe(true);
+    expect(blockTarget('inserted paragraph').classList.contains('target')).toBe(false);
+  });
+
+  /** **An edit take lands in its edit draft even while the read is a
+   *  re-hand's gap.** The edit take's words belong to the edit draft
+   *  (`edit.draft`) rather than a row target, so they are not deferred to the
+   *  landed read: the reopened box still holds them after the record has
+   *  moved past the notice. The edit box itself draws under the row holding
+   *  the draft and unmounts with the rows. */
+  it('lands an edit take into its draft during a re-hand reading gap', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-gap',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-editbox .takeline'),
+          "the take's bar takes the edit box line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box unmounted with the rows',
+    ).toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    // The record moves past the notice while the read is still out.
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+          'the words land in the edit draft despite the gap',
+        ).toBe('a note to fix the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A vanished composer closes only its own box's take.** A submitted take
+   *  bound to another row keeps its binding while the open composer's row is
+   *  removed, and its words land and reopen on the row it was spoken into. */
+  it('lands a submitted take on its own row when another row the composer sat on vanishes', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    blockTarget('line three').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the row that will vanish',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the vanished row closed its box').toBeNull();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, 'the submitted words are in the reopened box').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 3, context: ['line two'] });
+  });
+
+  /** **A vanished foreign composer's row leaves another box's take bound.**
+   *  The take's binding follows its own line, not a composer at the take's
+   *  stale ordinal: when that composer's row vanishes, the submitted take is
+   *  neither cancelled nor forgotten, and the landing reopens on the row its
+   *  line resolves to. */
+  it('keeps a submitted take bound when a foreign composer row vanishes', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'precondition: the foreign composer is open at the take old row',
+    ).toBe(true);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('line two\n\n'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'the vanished row closed its box').toBeNull();
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the take still lands after the foreign row vanished',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 1, context: ['line two'] });
+  });
+
+  /** **A vanished markdown composer's row leaves another box's take and panel
+   *  alone.** The deck's live feedback take stays on its card with its
+   *  settings panel open, is not cancelled, and its words reach its box. */
+  it('keeps a live feedback take and its panel when an unrelated markdown composer row vanishes', async () => {
+    const page = drawTakeDoc('# hi\nline two\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    deckMic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    expect(document.querySelector('.hf-ask .pop'), 'precondition: deck panel open').not.toBeNull();
+    page.sent.length = 0;
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the markdown composer closed with its row',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask .tc'), "the deck's take card survives").not.toBeNull();
+    expect(document.querySelector('.hf-ask .pop'), "the deck's panel stays open").not.toBeNull();
+    expect(page.sent, 'the feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A foreign composer at a stale take ordinal never inherits the take.**
+   *  The take's binding follows its own row by identity: after the first
+   *  insertion moves the taken row off its ordinal and a second moves a
+   *  foreign composer opened at the take's old ordinal, the words still
+   *  land and file against the taken row, not the inserted row. */
+  it('keeps a submitted take bound to its own line after a foreign composer moves', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea'),
+          'the inserted row draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the inserted row drew no composer field');
+    box.value = 'a draft on the inserted row';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nnew top\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'precondition: the foreign composer followed the inserted row',
+    ).toBe(true);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+        expect(field?.value, "the take's words replaced the foreign draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box reopens on the row the take was spoken into',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'the inserted row does not keep the box',
+    ).toBe(false);
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 7, context: ['line two'] });
+  });
+
+  /** **A live take follows its markdown row across a revision and Escape
+   *  cancels it.** The moved row keeps the take bound (not cancelled), and
+   *  Escape on the box cancels the composer's own take. */
+  it('keeps a live markdown take across a revision that moves its row and cancels it on Escape', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the live take was not cancelled by the revision',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the box follows the moved row',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row does not hold the box',
+    ).toBe(false);
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'the composer own take claims Escape').toBe(true);
+    expect(page.sent, 'Escape cancels the composer own take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
+  /** **A live take follows its line when the line is edited in place and
+   *  then moved.** The row binding keeps the take's captured line text in
+   *  step, so the insertion above the edited row moves the box and the
+   *  landing with it rather than cancelling the take or resolving the stale
+   *  words. */
+  it('keeps a live markdown take bound across an in-place edit and a row move', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two edited\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the in-place edit did not cancel the live take',
+    ).not.toContain('dictate_stop');
+    expect(
+      blockTarget('line two edited').classList.contains('target'),
+      'the box stays on the edited row',
+    ).toBe(true);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted paragraph\n\nline two edited\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the insertion above did not cancel the live take',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    expect(
+      blockTarget('line two edited').classList.contains('target'),
+      'the box follows the edited row to its new line',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted paragraph').classList.contains('target'),
+      'the inserted row does not hold the box',
+    ).toBe(false);
+
+    submitComposerTake();
+    cancelComposer();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words reopen on the edited row',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({
+      line: 5,
+      context: ['line two edited'],
+    });
+  });
+
+  /** **Escape keys the take to the open composer's own box, not a stale
+   *  ordinal.** A foreign composer opened at the take's old row does not own
+   *  the submitted take: Escape closes its settings panel instead of
+   *  cancelling the take, and the landing still reopens on the taken row. */
+  it('closes a foreign markdown composer panel on Escape without cancelling the submitted take', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\ninserted\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('inserted').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the foreign composer drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .pop'),
+      'precondition: the foreign composer panel is open',
+    ).not.toBeNull();
+
+    const before = page.sent.length;
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the panel').toBe(true);
+    expect(document.querySelector('.doc-compose .pop'), 'the panel closes').toBeNull();
+    expect(document.querySelector('.doc-compose'), 'the composer stays open').not.toBeNull();
+    expect(
+      page.sent.slice(before),
+      'the foreign composer does not cancel the submitted take',
+    ).toEqual([]);
+
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words reopen on the taken row',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      blockTarget('line two').classList.contains('target'),
+      'the composer moved to the row the take was spoken into',
+    ).toBe(true);
+    expect(
+      blockTarget('inserted').classList.contains('target'),
+      'the inserted row does not keep the box',
+    ).toBe(false);
+  });
+
+  /** **A submitted markdown take whose row is removed is not cancelled.**
+   *  The stop would read as an abandon and drop the kept words; the binding
+   *  is dropped instead so nothing lands even if the row returns. */
+  it('does not cancel a submitted take when a revision removes its row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the submitted take draws its card',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'a submitted take is not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    landWords();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the dropped binding does not reopen a box when the row returns',
+    ).toBeNull();
+  });
+
+  /** **A microphone-opening turn in a removed row is cancelled.** The box has
+   *  gone, so the queued abandon stops the take as it starts. */
+  it('cancels a mic-opening take when a revision removes its row', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    const spy = vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    try {
+      composeMic().click();
+      flushSync();
+      page.emit({
+        kind: 'document_read',
+        session: SLOT,
+        path: PATH,
+        document_kind: 'markdown',
+        bytes: btoa('# hi'),
+        reviewable: true,
+        content_hash: '43',
+        threads: [],
+        reviews: [],
+      });
+      flushSync();
+      expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+      release({
+        onFrame: null,
+        resolved: undefined,
+        flush: () => null,
+        flushWorklet: () => undefined,
+        stop: () => undefined,
+      } as unknown as OpenedMic);
+      await Promise.resolve();
+      await Promise.resolve();
+      flushSync();
+      await vi.waitFor(
+        () => {
+          expect(page.sent, 'the opening take was cancelled').toContainEqual({
+            dictate_stop: { key: SLOT, submit: false },
+          });
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  /** **A markdown take whose row is gone at landing drops its words.** No
+   *  composer reopens, nothing is appended, and a fresh press opens empty. */
+  it('drops a landed markdown take whose row a revision removed', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline three');
+    blockTarget('line three').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'nothing reopens').toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row is marked',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'the words are not appended to any field',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A dropped landing leaves no take binding behind.** With the row gone,
+   *  the push-to-talk key offers no box and starts nothing: no hidden
+   *  composing take survives the dropped words. */
+  it('leaves no take binding after a landed take whose row is gone', async () => {
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    blockTarget('line three').click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'nothing reopens').toBeNull();
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if any box were bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when no box is bound',
+    ).toBe(false);
+    expect(document.querySelector('.doc-compose'), 'no composer appears').toBeNull();
+  });
+
+  /** **A revision closes the composer and cancels its live take when the row
+   *  is gone**, leaving no binding for a later landing to place words into. */
+  it('closes the composer and cancels its live take when a revision removes the row', async () => {
+    const page = drawTakeDoc('# hi\nline two\nline three');
+    blockTarget('line two').click();
+    flushSync();
+    await startComposerTake();
+    expect(
+      document.querySelector('.doc-compose .takeline'),
+      'precondition: the take is running',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live take was cancelled with the box').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(document.querySelector('.doc-compose'), 'the composer closed with its row').toBeNull();
+
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    landWords();
+    expect(document.querySelector('.doc-compose'), 'a later landing reopens nothing').toBeNull();
+  });
+
+  /** **When the taken row no longer carries the words, the nearest row
+   *  carrying them takes the box** - not the first one in the document. */
+  it('lands a repeated-row take on the carrying row nearest its taken line', async () => {
+    const page = drawTakeDoc('# hi\n\nline two\n\nline two\n\nline two');
+    const blocks = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    const last = blocks.at(-1);
+    if (last === undefined) throw new Error('no paragraphs');
+    last.click();
+    flushSync();
+    await startComposerTake();
+    submitComposerTake();
+    cancelComposer();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline two\n\nchanged'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    landWords();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-compose textarea')?.value,
+          'the landed words are in the reopened box',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    const after = [...document.querySelectorAll<HTMLElement>('.doc-block')];
+    expect(after[2]?.classList.contains('target'), 'the nearest carrying row holds the box').toBe(
+      true,
+    );
+    expect(after[1]?.classList.contains('target'), 'the first carrying row does not').toBe(false);
+    expect(after[3]?.classList.contains('target'), 'the changed row does not').toBe(false);
+
+    buttonByText('comment').click();
+    flushSync();
+    expect(filedThread(page)?.anchor).toMatchObject({ line: 5, context: ['line two'] });
   });
 
   /** **A feedback take goes with the ask it was spoken into.** A new parked
@@ -5424,6 +7649,65 @@ describe("the block's own take", () => {
       "ask A's landed words do not fill B's feedback box",
     ).toBe('');
   });
+
+  /** **A deck feedback take lands even when the document read is refused.**
+   *  The deck draws with no document, so its feedback landing does not wait
+   *  for a landed read: the note takes the words, and the record handing the
+   *  same notice over again does not append them twice. */
+  it('lands a feedback take in the deck note when the document read is refused', async () => {
+    const page = fakeDoc({ kind: 'refused', why: 'the file is gone' });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: 'h-1',
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-said')?.textContent,
+      'precondition: the read is refused',
+    ).toContain('the file is gone');
+    expect(document.querySelector('.hf-ask'), 'precondition: the deck is drawn').not.toBeNull();
+
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    mic.click();
+    flushSync();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    const note = (): HTMLTextAreaElement => {
+      const found = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+      if (found === null) throw new Error('the deck drew no note field');
+      return found;
+    };
+    expect(note().value, 'the words fill the deck note').toBe('the second line reads well');
+
+    // The record hands the same notice over on every write; it places once.
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(note().value, 'the same notice does not append twice').toBe(
+      'the second line reads well',
+    );
+  });
 });
 
 function enc(text: string): Uint8Array {
@@ -5557,9 +7841,36 @@ describe('the HTML and SVG document viewer', () => {
     return host.shadowRoot;
   }
 
+  function domRect(top: number, left: number, width: number, height: number): DOMRect {
+    return {
+      top,
+      left,
+      width,
+      height,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    };
+  }
+
+  function stubRect(element: Element, rect: DOMRect): void {
+    Object.defineProperty(element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => rect,
+    });
+  }
+
   const SAMPLE_HTML =
     '<article><h1 data-anchor="title">Pricing</h1>' +
     '<p data-anchor="pricing-model">The model bills per seat.</p></article>';
+
+  const TWO_BLOCK_HTML =
+    '<article><h1 data-anchor="title">Pricing</h1>' +
+    '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+    '<h2 data-anchor="support-heading">Support</h2>' +
+    '<p data-anchor="support">Support is extra.</p></article>';
 
   it('draws the HTML viewer states with their notices and no stray chrome', async () => {
     const cases: {
@@ -5815,6 +8126,7 @@ describe('the HTML and SVG document viewer', () => {
     const root = shadowRoot();
     expect(root.querySelectorAll('svg')).toHaveLength(1);
     expect(root.querySelector('text')?.textContent).toBe('Flow');
+    expect(root.querySelector('.doc-forge-pad'), 'an SVG root document draws no spacer').toBeNull();
     expect(
       document.querySelector('.doc-html-add')?.getAttribute('aria-label'),
       'the margin marker names its target',
@@ -5989,10 +8301,12 @@ describe('the HTML and SVG document viewer', () => {
       'every marker is a keyboard-reachable button',
     ).toBe(true);
     expect(document.querySelector('.doc-html-badge'), 'no numbered badges exist').toBeNull();
+    expect(document.querySelector('.doc-inline-layer'), 'no inline layer exists').toBeNull();
+    expect(document.querySelector('.doc-inline-card'), 'no inline card exists').toBeNull();
     expect(
-      document.querySelector('.doc-inline-layer .doc-html-card'),
-      'narrow cards draw inline under their anchors',
-    ).not.toBeNull();
+      document.querySelector('.doc-html-card'),
+      'no card draws before the sheet opens from the bar count',
+    ).toBeNull();
 
     const control = commentsControl();
     expect(control?.textContent?.trim(), 'the bar count names every comment').toBe('3 comments');
@@ -6009,6 +8323,10 @@ describe('the HTML and SVG document viewer', () => {
     const panel = document.querySelector('.doc-html-panel');
     expect(panel, 'the control opens the panel').not.toBeNull();
     expect(panel?.querySelectorAll('.doc-html-card')).toHaveLength(3);
+    expect(
+      panel?.querySelector('.doc-sheet-count')?.textContent?.trim(),
+      'the sheet head counts every card in the sheet',
+    ).toBe('3 comments');
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     flushSync();
@@ -6052,12 +8370,16 @@ describe('the HTML and SVG document viewer', () => {
   });
 
   it('measures the wide layout on the content box, not the padded box', () => {
-    const callbacks: ((entries: ResizeObserverEntry[]) => void)[] = [];
+    const observers: { target: Element | null; callback: ResizeObserverCallback }[] = [];
     class StubObserver {
-      constructor(callback: (entries: ResizeObserverEntry[]) => void) {
-        callbacks.push(callback);
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback };
+        observers.push(this.record);
       }
-      observe(): void {}
+      observe(target: Element): void {
+        this.record.target = target;
+      }
       disconnect(): void {}
       unobserve(): void {}
     }
@@ -6071,16 +8393,27 @@ describe('the HTML and SVG document viewer', () => {
       const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
       mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
       expect(document.querySelector('.doc-html-track'), 'the fallback is wide').not.toBeNull();
+      const bodyObserver = observers.find((record) =>
+        record.target?.classList.contains('doc-html-body'),
+      );
+      expect(bodyObserver, 'the body observer is attached').toBeDefined();
 
-      callbacks.at(-1)?.([{ contentRect: { width: 1090 } } as ResizeObserverEntry]);
+      bodyObserver?.callback(
+        [{ contentRect: { width: 1090 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
       flushSync();
       expect(
         document.querySelector('.doc-html-track'),
         'a content box under 1100 takes the narrow layout',
       ).toBeNull();
-      expect(document.querySelector('.doc-inline-layer'), 'and draws cards inline').not.toBeNull();
+      expect(document.querySelector('.doc-inline-layer'), 'no inline layer draws').toBeNull();
+      expect(document.querySelector('.doc-html-panel'), 'the sheet stays closed').toBeNull();
 
-      callbacks.at(-1)?.([{ contentRect: { width: 1100 } } as ResizeObserverEntry]);
+      bodyObserver?.callback(
+        [{ contentRect: { width: 1100 } } as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
       flushSync();
       expect(
         document.querySelector('.doc-html-track'),
@@ -6225,6 +8558,29 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
+  it('resets a scrolled narrow sheet to its top when a block opens the composer', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.click();
+    flushSync();
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    if (panel === null) throw new Error('the sheet did not open');
+    panel.scrollTop = 120;
+    expect(panel.scrollTop, 'precondition: the sheet is scrolled').toBe(120);
+
+    const target = shadowRoot().querySelector('p');
+    if (target === null) throw new Error('no target');
+    target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet stays the same node').toBe(panel);
+    expect(panel.scrollTop, 'the sheet resets to its top for the composer').toBe(0);
+    expect(document.activeElement, 'and the composer at the top takes the caret').toBe(
+      panel.querySelector('.doc-html-compose textarea'),
+    );
+  });
+
   it('opens the composer from an anchored element and carries the HTML anchor', () => {
     const page = mountHtml(SAMPLE_HTML);
     const target = [...shadowRoot().querySelectorAll('p')].find(
@@ -6271,7 +8627,7 @@ describe('the HTML and SVG document viewer', () => {
     ).not.toBeNull();
   });
 
-  it('closes the HTML composer panel state when a comment is submitted', () => {
+  it('keeps the narrow sheet open for the list after an HTML comment submit, and the next Escape closes it', () => {
     mountHtml(SAMPLE_HTML, { dictation: true });
     push(dictateSeat(DICTATE_IDLE));
     const target = [...shadowRoot().querySelectorAll('p')].find(
@@ -6304,11 +8660,34 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     const comment = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn');
     if (comment === null) throw new Error('the HTML composer drew no comment button');
+    expect(
+      target?.hasAttribute('data-forge-active'),
+      'precondition: the composer marks its target',
+    ).toBe(true);
     comment.focus();
     comment.click();
     flushSync();
 
     expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
+    expect(target?.hasAttribute('data-forge-active'), 'the submit clears the target mark').toBe(
+      false,
+    );
+    expect(
+      target instanceof HTMLElement ? target.style.getPropertyValue('background-color') : null,
+      'the submit clears the inline band',
+    ).toBe('');
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the sheet stays open for the list',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-panel')?.textContent,
+      'the list carries the submitted comment',
+    ).toContain('per workspace?');
+    expect(document.activeElement, 'focus lands on the sheet').toBe(
+      document.querySelector('.doc-html-panel'),
+    );
+
     const press = new KeyboardEvent('keydown', {
       key: 'Escape',
       bubbles: true,
@@ -6316,8 +8695,18 @@ describe('the HTML and SVG document viewer', () => {
     });
     window.dispatchEvent(press);
     flushSync();
-    expect(press.defaultPrevented, 'no stale panel state takes the Escape').toBe(false);
+    expect(press.defaultPrevented, 'the sheet takes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
     expect(document.activeElement, 'focus does not fall to the page body').not.toBe(document.body);
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'no stale panel state takes a further Escape').toBe(false);
   });
 
   /** **An HTML comment submit closes the composer's own panel, not an edit
@@ -6472,6 +8861,4326 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
       'the landed words fill the edit box',
     ).toBe('an existing note the second line reads well');
+  });
+
+  it('reopens the wide composer on the block a landed take was spoken into', async () => {
+    mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const target = shadowRoot().querySelector('p');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (target === null || door === null) throw new Error('no target or marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          "the take's bar takes the composer's line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    const scrolled: { element: Element; options: unknown }[] = [];
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: function (this: Element, options?: ScrollIntoViewOptions): void {
+        scrolled.push({ element: this, options });
+      },
+    });
+    try {
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-html-compose'),
+        'precondition: the composer closed',
+      ).toBeNull();
+      expect(target.hasAttribute('data-forge-active'), 'precondition: mark cleared').toBe(false);
+      scrolled.length = 0;
+
+      push(dictateSeat(DICTATE_LANDED));
+      flushSync();
+      await vi.waitFor(
+        () => {
+          const field = document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          );
+          expect(field?.getAttribute('aria-label'), 'on the target that began the take').toBe(
+            'comment on Pricing · p',
+          );
+          expect(field?.value, 'with the landed words').toBe('the second line reads well');
+        },
+        { timeout: 2000 },
+      );
+      expect(document.activeElement, 'the reopened composer takes the caret').toBe(
+        document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        ),
+      );
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+      expect(compose, 'the composer reopens at its target').not.toBeNull();
+      expect(target.hasAttribute('data-forge-active'), 'the target is marked again').toBe(true);
+      expect(scrolled, 'one nearest reveal scroll runs on the reopened composer').toEqual([
+        { element: compose, options: { block: 'nearest' } },
+      ]);
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+    }
+  });
+
+  it('reopens a landed take on its own block after another block opened the composer', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const a = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (a === undefined || b === undefined) throw new Error('no blocks');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          "the take's bar takes the composer's line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    // Another block's composer opens while the take is still transcribing.
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'precondition: the composer moved to B',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'precondition: the marker on A is cleared',
+    ).toBe(false);
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(
+          field?.getAttribute('aria-label'),
+          'the composer reopens on the block that began the take',
+        ).toBe('comment on Pricing · p');
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(a.hasAttribute('data-forge-active'), 'block A is marked').toBe(true);
+    expect(b.hasAttribute('data-forge-active'), 'block B is not marked').toBe(false);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the marker on A is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'the marker on B is not active',
+    ).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const written = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .filter((command) => 'upsert_review_thread' in command)
+      .map((command) => command['upsert_review_thread'] ?? {});
+    expect(written, 'one comment filed').toHaveLength(1);
+    const thread = written[0]?.['thread'] as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against block A').toBe(2);
+    expect(thread?.anchor.html?.['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.anchor.html?.['quote'], "with block A's words").toBe(
+      'The model bills per seat.',
+    );
+    expect(thread?.comments[0]?.text, 'with the landed words').toBe('the second line reads well');
+  });
+
+  it('discards a displaced HTML composer draft when the take lands', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (b === undefined) throw new Error('no block B');
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document
+            .querySelector<HTMLTextAreaElement>('.doc-html-overlay > .doc-html-compose textarea')
+            ?.getAttribute('aria-label'),
+          'precondition: the composer moved to B',
+        ).toBe('comment on Support · p');
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer field on B');
+    box.value = 'a draft on B';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer reopens on A').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, "the take's words replace the displaced draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against block A').toBe(2);
+    expect(thread?.anchor.html['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.comments[0]?.text, "the filed comment carries only the take's words").toBe(
+      'the second line reads well',
+    );
+  });
+
+  it('moves an HTML landing off a same-ordinal revision insert onto the taken block', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          ),
+          'the inserted block draws its composer field',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer field on the inserted block');
+    box.value = 'a draft on the inserted block C';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer moves to the moved block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, "the take's words replace the inserted block's draft").toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the moved block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the moved block A, not the inserted C').toBe(3);
+    expect(thread?.anchor.html['key'], 'the anchor names block A').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  it('drops a landed take when its duplicate-key anchor resolves tied', async () => {
+    const page = mountHtml(
+      '<article><p data-anchor="dup">Same words.</p>' +
+        '<p data-anchor="dup">Same words.</p></article>',
+      { dictation: true, wide: true },
+    );
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    if (door === null) throw new Error('no marker on the first duplicate');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><p data-anchor="dup">Other words.</p>' +
+          '<p data-anchor="dup">Changed words.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'nothing reopens on a tied duplicate-key anchor',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'the words are not in any composer field',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if the dropped take had left a box bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when the tied landing left no box bound',
+    ).toBe(false);
+
+    // A fresh press opens an empty box: the tied landing left no take binding.
+    const first = shadowRoot().querySelector('p');
+    first?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          )?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it('reopens the narrow sheet composer on the block a landed take was spoken into', async () => {
+    const cases: { name: string; back: boolean }[] = [
+      { name: 'close control', back: false },
+      { name: 'hardware Back', back: true },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      history.replaceState(null, '', location.href);
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+      try {
+        mountHtml(SAMPLE_HTML, { dictation: true });
+        push(dictateSeat(DICTATE_IDLE));
+        flushSync();
+        const target = shadowRoot().querySelector('p');
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        door.click();
+        flushSync();
+        const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+        if (mic === null) throw new Error(`${c.name}: the composer drew no mic`);
+        mic.click();
+        await vi.waitFor(
+          () => {
+            expect(
+              document.querySelector('.doc-html-compose .takeline'),
+              `${c.name}: the take's bar takes the composer's line`,
+            ).not.toBeNull();
+          },
+          { timeout: 2000 },
+        );
+        push(dictateSeat(DICTATE_TAKE));
+        flushSync();
+        document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+        push(dictateSeat(DICTATE_TRANSCRIBING));
+        flushSync();
+
+        if (c.back) {
+          history.replaceState(null, '', location.href);
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        } else {
+          document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+        }
+        flushSync();
+        expect(document.querySelector('.doc-html-panel'), `${c.name}: sheet closed`).toBeNull();
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer closed`,
+        ).toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: mark cleared`).toBe(false);
+
+        push(dictateSeat(DICTATE_LANDED));
+        flushSync();
+        await vi.waitFor(
+          () => {
+            expect(
+              document.querySelector('.doc-html-panel'),
+              `${c.name}: the sheet reopens`,
+            ).not.toBeNull();
+          },
+          { timeout: 2000 },
+        );
+        await vi.waitFor(
+          () => {
+            const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+            const field =
+              panel?.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea') ?? null;
+            expect(field, `${c.name}: the composer reopens in the sheet`).not.toBeNull();
+            expect(
+              field?.getAttribute('aria-label'),
+              `${c.name}: on the block that began the take`,
+            ).toBe('comment on Pricing · p');
+            expect(field?.value, `${c.name}: with the landed words`).toBe(
+              'the second line reads well',
+            );
+          },
+          { timeout: 2000 },
+        );
+        expect(
+          document.activeElement,
+          `${c.name}: the reopened sheet composer takes the caret`,
+        ).toBe(
+          document.querySelector<HTMLTextAreaElement>('.doc-html-panel .doc-html-compose textarea'),
+        );
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: the target is marked`).toBe(
+          true,
+        );
+        expect(
+          document
+            .querySelector('.doc-html-add[data-ordinal="2"]')
+            ?.classList.contains('is-active'),
+          `${c.name}: the marker is active`,
+        ).toBe(true);
+      } finally {
+        back.mockRestore();
+      }
+    }
+  });
+
+  it('reopens the wide composer on the block a revision moved the take to', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'precondition: the composer closed',
+    ).toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer names the moved block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, 'the landed words are in the composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the moved target is marked').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'the comment is filed on the moved block').toBe(3);
+    expect(thread?.anchor.html['key'], 'the anchor names the moved block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text, 'with the landed words').toBe('the second line reads well');
+  });
+
+  it('keeps an open composer on the block a revision moved the take to', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-overlay > .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the composer names the moved block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, 'the landed words are in the open composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the re-resolved target is marked').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+  });
+
+  it('keeps a live take across a revision that moves its block and cancels it on Escape', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      JSON.stringify(page.sent),
+      'the live take was not cancelled by the revision',
+    ).not.toContain('dictate_stop');
+    expect(
+      document.querySelector('.doc-html-compose .takeline'),
+      'the live take still runs in the moved box',
+    ).not.toBeNull();
+    const moved = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'The model bills per seat.',
+    );
+    expect(moved?.hasAttribute('data-forge-active'), 'the box follows the moved block').toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the marker on the moved ordinal is active',
+    ).toBe(true);
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'the composer own take claims Escape').toBe(true);
+    expect(page.sent, 'Escape cancels the composer own take').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+  });
+
+  /** **A foreign composer at the take's stale ordinal is not the take's
+   *  box.** Escape on the moved composer closes it without cancelling the
+   *  submitted take, and the landing reopens on the block the take was
+   *  spoken into. */
+  it('keeps a submitted HTML take on its own block after a foreign composer moves', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the foreign composer is open in the sheet',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="new">New</h2>' +
+          '<p data-anchor="inserted">Inserted above.</p>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the foreign composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'the foreign composer closes with Escape',
+    ).toBeNull();
+    expect(
+      JSON.stringify(page.sent),
+      'the foreign box does not cancel the submitted take',
+    ).not.toContain('dictate_stop');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the reopened composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the taken block').toBe(4);
+    expect(thread?.anchor.html['key'], 'the anchor names the taken block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  /** **Escape keys the take to the open composer's own target, not a stale
+   *  ordinal.** A foreign composer opened on the block inserted at the take's
+   *  old ordinal does not own the submitted take: Escape closes the sheet
+   *  composer without cancelling the take, and the landing reopens on the
+   *  block the take was spoken into. */
+  it('closes a foreign HTML sheet composer on Escape without cancelling the submitted take', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="new">New</h2>' +
+          '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const inserted = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (inserted === null) throw new Error('no marker on the inserted block');
+    inserted.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the foreign composer is open in the sheet',
+    ).not.toBeNull();
+
+    const before = page.sent.length;
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(escape);
+    flushSync();
+    expect(escape.defaultPrevented, 'Escape closes the sheet composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'the foreign composer closes with Escape',
+    ).toBeNull();
+    expect(page.sent.slice(before), 'the foreign box does not cancel the submitted take').toEqual(
+      [],
+    );
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.value, 'the landed words are in the reopened composer').toBe(
+          'the second line reads well',
+        );
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the inserted block marker is not active',
+    ).toBe(false);
+    document
+      .querySelector<HTMLButtonElement>('.doc-html-panel .doc-html-compose .doc-comment-btn')
+      ?.click();
+    flushSync();
+    const thread = (page.sent as Record<string, Record<string, Record<string, unknown>>>[])
+      .map((command) => command['upsert_review_thread']?.['thread'])
+      .find((candidate) => candidate !== undefined) as
+      | {
+          anchor: { line: number; html: Record<string, unknown> };
+          comments: { text: string }[];
+        }
+      | undefined;
+    expect(thread?.anchor.line, 'filed against the taken block').toBe(3);
+    expect(thread?.anchor.html['key'], 'the anchor names the taken block').toBe('pricing-model');
+    expect(thread?.comments[0]?.text).toBe('the second line reads well');
+  });
+
+  it('reopens the narrow sheet composer on the block a revision moved the take to', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const page = mountHtml(SAMPLE_HTML, { dictation: true });
+      push(dictateSeat(DICTATE_IDLE));
+      flushSync();
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+      if (door === null) throw new Error('no marker');
+      door.click();
+      flushSync();
+      const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+      if (mic === null) throw new Error('the sheet composer drew no mic');
+      mic.click();
+      await vi.waitFor(
+        () => {
+          expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      push(dictateSeat(DICTATE_TAKE));
+      flushSync();
+      document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+      push(dictateSeat(DICTATE_TRANSCRIBING));
+      flushSync();
+      document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+      flushSync();
+      expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+      page.emit({
+        kind: 'document_read',
+        session: SLOT,
+        path: HTML_PATH,
+        document_kind: 'html',
+        bytes: btoa(
+          '<article><h1 data-anchor="title">Pricing</h1>' +
+            '<p data-anchor="inserted">Inserted above.</p>' +
+            '<p data-anchor="pricing-model">The model bills per seat.</p></article>',
+        ),
+        reviewable: true,
+        content_hash: '43',
+        threads: [],
+        reviews: [],
+      });
+      flushSync();
+
+      push(dictateSeat(DICTATE_LANDED));
+      flushSync();
+      await vi.waitFor(
+        () => {
+          const field = document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-panel .doc-html-compose textarea',
+          );
+          expect(
+            field?.getAttribute('aria-label'),
+            'the sheet composer names the moved block',
+          ).toBe('comment on Pricing · p');
+          expect(field?.value, 'the sheet composer reopens with the words').toBe(
+            'the second line reads well',
+          );
+        },
+        { timeout: 2000 },
+      );
+      const moved = [...shadowRoot().querySelectorAll('p')].find(
+        (para) => para.textContent === 'The model bills per seat.',
+      );
+      expect(moved?.hasAttribute('data-forge-active'), 'the moved target is marked').toBe(true);
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="3"]')?.classList.contains('is-active'),
+        'the marker on the moved ordinal is active',
+      ).toBe(true);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  /** **A refused read leaves the HTML composer's draft to recover with the
+   *  document.** Nothing closes it to come back empty: the composer reopens
+   *  on the same block with the reader's words. */
+  it('keeps an HTML composer draft across a refused read and reopens it on recovery', () => {
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the refusal draws no composer').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const field = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(field?.getAttribute('aria-label'), 'the composer reopens on the same block').toBe(
+      'comment on Pricing · p',
+    );
+    expect(field?.value, 'with the draft intact').toBe('a draft on pricing');
+  });
+
+  it('reopens an HTML take on its block when its notice lands during a refused read', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: sheet closed').toBeNull();
+
+    page.emit({ kind: 'error', what: 'document_read', why: 'the file is gone', seat: SLOT });
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the refusal opens no box').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        const field = document.querySelector<HTMLTextAreaElement>(
+          '.doc-html-panel .doc-html-compose textarea',
+        );
+        expect(field?.getAttribute('aria-label'), 'the sheet composer reopens on the block').toBe(
+          'comment on Pricing · p',
+        );
+        expect(field?.value, 'with the landed words').toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+      'the taken block marker is active',
+    ).toBe(true);
+  });
+
+  /** **A document that takes over the viewer from an open HTML composer
+   *  clears its state.** The route's path change drops the HTML composer and
+   *  its draft before the multi-row markdown document lands: no markdown row
+   *  holds the foreign state, and a later HTML read resolves nothing to
+   *  reopen: no empty composer comes back to take the caret. */
+  it('clears an open HTML composer state when the route moves to a markdown document', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'precondition: the HTML composer is open with its draft',
+    ).not.toBeNull();
+
+    props.path = PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no markdown row holds the HTML composer',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no markdown row is marked as its target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach any markdown composer',
+    ).toBe(false);
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'no composer reopens on the HTML read',
+    ).toBeNull();
+  });
+
+  /** **A landed markdown read clears an open HTML composer state on the
+   *  same path.** The HTML/SVG composer state cannot be re-homed onto the
+   *  markdown rows; no composer or draft survives, and a later HTML read
+   *  resolves nothing to reopen. */
+  it('clears an open HTML composer state when a markdown read lands on the same path', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no markdown row holds the HTML composer',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no markdown row is marked as its target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach any markdown composer',
+    ).toBe(false);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'no composer reopens on the HTML read',
+    ).toBeNull();
+  });
+
+  /** **A same-path read that changes the document kind resets what was
+   *  captured on the old one even with no HTML composer open.** A live edit
+   *  take running on an HTML draft's box is cancelled and the edit box
+   *  cleared when the same path re-reads as text, so the take cannot keep
+   *  capturing or land hidden on the new rows. */
+  it('cancels a live edit take and clears the edit box when a same-path read switches to text', async () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-edit-kind',
+      line: 2,
+      text: 'an existing note',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-track .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box is open',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-raw')?.textContent,
+      'precondition: the document is now text',
+    ).toContain('first line');
+    expect(page.sent, 'the live edit take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the old edit box does not reopen under the text rows',
+    ).toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'nothing lands hidden on the text document',
+    ).toBe(false);
+  });
+
+  /** **A take's landing branch follows the take's kind, not the read's.** An
+   *  HTML take whose same-path read flips to text has no HTML targets to
+   *  resolve against; it drops its binding instead of marking a text row with
+   *  a box or filing the words. */
+  it('drops an HTML take whose same-path read switched the document to text', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'precondition: the box closed').toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-raw')?.textContent,
+      'precondition: the document is now text',
+    ).toContain('first line');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no composer opens on the text document',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no text row is marked as target',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if the dropped take had left a box bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when the dropped take left no box bound',
+    ).toBe(false);
+  });
+
+  it('clears an HTML composer state when a text document replaces the document', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('the HTML composer drew no field');
+    box.value = 'a draft on pricing';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/notes.txt';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/notes.txt',
+      document_kind: 'text',
+      bytes: btoa('first line\nsecond line\ntext line two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'no text row holds the HTML composer',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on pricing'),
+      ),
+      'the HTML draft does not reach a text composer',
+    ).toBe(false);
+  });
+
+  it('does not carry a markdown composer draft onto another document at the same line', () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: '/proj/docs/a.md',
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/a.md',
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-compose textarea');
+    if (box === null) throw new Error('the markdown composer did not open');
+    box.value = 'a draft on line two';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'the new document carries no composer at the old line',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row of the new document is marked as the composer target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('a draft on line two'),
+      ),
+      'the old document draft is gone',
+    ).toBe(false);
+  });
+
+  /** **A submitted markdown take's binding belongs to the document it was
+   *  spoken on.** A path change forgets it without cancelling the submitted
+   *  take, and its landing on the new document re-homes nothing: no box, no
+   *  target, no filed comment. */
+  it('drops a submitted markdown take across a document path change', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the composer drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box closed with the submitted take in flight',
+    ).toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'a submitted take is not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'nothing reopens on the new document',
+    ).toBeNull();
+    expect(
+      [...document.querySelectorAll('.doc-block')].some((block) =>
+        block.classList.contains('target'),
+      ),
+      'no row of the new document is marked as target',
+    ).toBe(false);
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'the words are not re-homed onto the new document',
+    ).toBe(false);
+    expect(
+      (page.sent as Record<string, Record<string, unknown>>[]).some(
+        (command) => 'upsert_review_thread' in command,
+      ),
+      'no comment is filed with the dropped words',
+    ).toBe(false);
+  });
+
+  /** **A failed take's line belongs to the document it was spoken on.** The
+   *  route moving to another document clears the old box's failure, so the
+   *  new document's composer opens without the stale sentence. */
+  it('clears a failed take line when the route moves to another document', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: '/proj/docs/a.md',
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/a.md',
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'the failed take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old document failure line is gone',
+    ).toBeNull();
+  });
+
+  /** **An edit box and its take belong to the document they were opened on.**
+   *  A path change cancels a live edit take, drops its binding and clears the
+   *  edit box, so nothing captures invisibly or lands hidden on the new
+   *  document, and returning to the old one draws no stale editor. */
+  it('cancels a live edit take and clears the edit box on a document change', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1600,
+    });
+    addDraft(docScope(PATH), {
+      id: 'd-edit-move',
+      line: 2,
+      text: 'a note to edit',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live edit take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-editbox'),
+      'no edit box draws on the new document',
+    ).toBeNull();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      'nothing lands hidden on the new document',
+    ).toBe(false);
+
+    props.path = PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the old edit box does not reopen on return',
+    ).toBeNull();
+  });
+
+  /** **The deck's feedback settings panel stays with the deck across a
+   *  document change.** A parked feedback take keeps its binding and its
+   *  open dictation settings panel when the route moves to another document. */
+  it('keeps the parked feedback take and its settings panel across a document address change', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.hf-ask .tc'),
+      "the deck's take card stays drawn",
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel stays open with its take",
+    ).not.toBeNull();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck note',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **The deck's settings panel belongs to the deck box, not a running
+   *  take.** A panel opened from the deck's mic with no take stays open when
+   *  the route moves to another document while the ask stays parked. */
+  it('keeps the deck settings panel open across a document address change with no take running', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
+    ).not.toBeNull();
+    expect(document.querySelector('.hf-ask .tc'), 'precondition: no take is running').toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck stays drawn').not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel stays open without a take",
+    ).not.toBeNull();
+  });
+
+  /** **A refused seat read is not the ask leaving.** The refusal publishes a
+   *  null wire, so the parked ask cannot be read and the deck cannot draw; a
+   *  document change in that window must keep the deck's submitted feedback
+   *  take and its settings panel rather than forgetting them, and the words
+   *  reach the deck note once the seat recovers. */
+  it('keeps a parked feedback take and its panel across a document change during a refused seat read', async () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the deck feedback settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.hf-ask .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const submit = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (submit === null) throw new Error('the deck mic went away mid-take');
+    submit.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: a refused seat read leaves no parked ask to draw',
+    ).toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    pushAsk('h-1');
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'the deck draws with the recovered seat',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      "the deck's settings panel survived the refused read and document change",
+    ).not.toBeNull();
+    expect(page.sent, 'the submitted feedback take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+          'the feedback words land in the deck note',
+        ).toBe('the second line reads well');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  /** **A refused seat read does not hold the deck for an ask the route
+   *  never parked.** An unparked hand-off route's bottom box belongs to the
+   *  document: the refusal leaves the note where the reader typed it, and a
+   *  document change drops the note and a live feedback take with the old
+   *  document. */
+  it('keeps an unparked hand-off route note across a refused seat read and drops it on a document change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-unparked-note-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-unparked-note-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-unparked',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the unparked hand-off route drew no bottom-box note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the refusal did not wipe the bottom-box note',
+    ).toBe('note from A');
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the unparked bottom box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the live bottom-box feedback take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
+  /** **A held hand-off id does not outlive the route that named it.** The
+   *  route moves to h-2 and a readable empty asks read clears the hold; a
+   *  note is typed in the bottom box, a refusal lands, and the route names
+   *  h-1 again during the refusal; no deck hold revives, so the note is kept
+   *  and a document change drops it. */
+  it('does not hold a hand-off ask after the route names another id', () => {
+    addDraft(docScope(PATH), {
+      id: 'd-held-old-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-held-old-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: the route holds the parked deck',
+    ).not.toBeNull();
+
+    props.handoff = 'h-2';
+    pendingAsks = [];
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the document bottom box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    props.handoff = 'h-1';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the refusal did not wipe the document bottom-box note',
+    ).toBe('note from A');
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
+  /** **A route change during a refused seat read drops the held id.** The
+   *  route moves off the parked ask while the seat's read is refused and
+   *  names the old id again before any readable read lands: no deck hold
+   *  revives, so a note typed while the seat read is refused survives the
+   *  same-path document read and a document change drops it. */
+  it('does not hold a hand-off ask after the route moves during a refused read', () => {
+    addDraft(docScope(PATH), {
+      id: 'd-refused-route-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-refused-route-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: the route holds the parked deck',
+    ).not.toBeNull();
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    props.handoff = 'h-2';
+    flushSync();
+    props.handoff = 'h-1';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the document bottom box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the same-path document read during the refused seat read kept the note',
+    ).toBe('note from A');
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
+  /** **A refused seat read does not cancel the Not now beat for an ask that
+   *  already left.** The ask is gone from the readable asks before the
+   *  refusal lands, so the route holds no parked deck for the refusal to
+   *  revive and the beat still leaves for the seat. */
+  it('keeps the Not now return beat when a refused seat read lands after the ask left', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: true });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      buttonByText('Not now').click();
+      await vi.advanceTimersByTimeAsync(0);
+      flushSync();
+      expect(buttonByText('Not now').disabled, 'the Not now press holds the answers').toBe(true);
+
+      await vi.advanceTimersByTimeAsync(300);
+      pendingAsks = [];
+      push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+      flushSync();
+      expect(document.querySelector('.hf-ask'), 'the ask left with its pending entry').toBeNull();
+
+      push({ wire: null, refused: 'the seat could not be read' });
+      flushSync();
+
+      await vi.advanceTimersByTimeAsync(1000);
+      flushSync();
+      expect(get(currentRoute), 'the refused read did not cancel the return beat').toEqual({
+        name: 'session',
+        slot: SLOT,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** **A refused seat read leaves the deck's open settings panel focusable.**
+   *  The refusal unmounts the deck; when the seat's read lands again and the
+   *  deck draws with its panel still open, the keyboard returns inside that
+   *  panel rather than staying on the page body. */
+  it('returns focus to the deck settings panel after a refused seat read', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    const close = document.querySelector<HTMLButtonElement>(
+      '.hf-ask .pop button[aria-label="close dictation settings"]',
+    );
+    if (close === null) throw new Error('the deck panel drew no close button');
+    close.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: focus is inside the deck panel').toBe(close);
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask'),
+      'precondition: the refused read unmounts the deck',
+    ).toBeNull();
+
+    pushAsk('h-1');
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: the recovered deck draws its open panel',
+    ).not.toBeNull();
+    const active = document.activeElement;
+    expect(active, 'focus does not fall to the page body').not.toBe(document.body);
+    const panel = document.querySelector('.hf-ask .pop');
+    expect(
+      active instanceof Element && panel !== null && panel.contains(active),
+      'focus lands inside the recovered deck panel',
+    ).toBe(true);
+  });
+
+  /** **A failed deck take's line belongs to the deck box.** It stays while
+   *  the deck stays parked across a document change, and leaves with the
+   *  deck rather than carrying onto the new document. */
+  it('clears a failed deck feedback take line when the parked ask leaves after a document change', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      "the deck's failure line stays while the deck is parked",
+    ).toContain('the mic is gone');
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with its ask').toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old deck failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
+  /** **The deck-leaves path clears the deck's own failure line.** While a
+   *  bottom box still draws on the new document, the deck's line leaves with
+   *  the deck instead of carrying into the new document's composer. */
+  it('clears a failed deck feedback take line when the deck leaves while the bottom box draws', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-deck-leaves-bottom',
+      line: 2,
+      text: 'a note on the new document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+      "the deck's failure line stays while the deck is parked",
+    ).toContain('the mic is gone');
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'the deck left with its ask').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the bottom box draws on the new document',
+    ).not.toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old deck failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
+  /** **A composer take's failed line is not the deck's.** On a parked-deck
+   *  route a path change clears the block box's failure with its document
+   *  while the deck's own box stays. */
+  it('clears a failed composer take line on a document change while the deck stays parked', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old composer failure line is gone',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask'), 'the deck stays drawn').not.toBeNull();
+  });
+
+  /** **A failed composer take's line goes with its document even after its
+   *  binding was forgotten.** A revision that removes the taken row drops the
+   *  take's binding while the deck stays parked; a document change then
+   *  clears the line rather than drawing it under the new document's
+   *  composer. */
+  it('clears a failed composer take line whose row was removed when the parked deck route changes document', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line three').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the revision closed the box with its row',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask'), 'precondition: the deck stays parked').not.toBeNull();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '44',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: a box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the forgotten take failure line did not carry onto the new document',
+    ).toBeNull();
+  });
+
+  /** **A hand-off route whose ask is not parked draws the bottom box, and
+   *  that box is the document's.** Its feedback take is cancelled and
+   *  forgotten when the route moves to another document, its settings panel
+   *  closes, and no card or words follow it onto the new document. */
+  it('cancels a bottom-box feedback take when the route hand-off is not parked', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-unparked-live',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-unparked-live-other',
+      line: 2,
+      text: 'a note on the other document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'precondition: no ask is parked').toBeNull();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the bottom feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'precondition: the bottom settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    expect(page.sent, 'the bottom-box feedback take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the bottom settings panel closed with its box',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      "the old document's words did not reach the new document's box",
+    ).toBe(false);
+  });
+
+  /** **A bottom-box note belongs to its document.** A note typed into a deep
+   *  link's feedback box is not re-homed onto the next document the route
+   *  opens, and cannot ride that document's filing as its review summary. */
+  it('clears a document-owned bottom-box note on a document address change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-note-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-note-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the deep-link feedback box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+
+    page.submitAnswer = { body: { id: 'r9', number: 4, summary: null, created_at: 'x' } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(
+      () => {
+        expect(JSON.stringify(page.sent), 'the new document filed its draft').toContain(
+          'submit_review',
+        );
+      },
+      { timeout: 2000 },
+    );
+    const submit = (page.sent as Record<string, Record<string, unknown>>[]).find(
+      (command) => 'submit_review' in command,
+    )?.['submit_review'] as { summary?: unknown; branch?: unknown } | undefined;
+    expect(submit?.summary, "the old document's note did not become the new summary").toBeNull();
+    expect(submit?.branch, 'filed under the new document scope').toBe(`doc:${HTML_PATH}`);
+  });
+
+  /** **A deep link is never a refused hand-off route.** With no hand-off on
+   *  the route, a refused seat read leaves the bottom box's note to its
+   *  document, so a path change does not carry the note onto the new
+   *  document's box. */
+  it('clears a deep-link bottom-box note on a document change during a refused seat read', () => {
+    addDraft(docScope(PATH), {
+      id: 'd-note-refused-a',
+      line: 2,
+      text: 'a note on A',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-note-refused-b',
+      line: 2,
+      text: 'a note on B',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (note === null) throw new Error('the deep-link feedback box drew no note field');
+    note.value = 'note from A';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(note.value, 'precondition: the note is typed').toBe('note from A');
+
+    push({ wire: null, refused: 'the seat could not be read' });
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its bottom box',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+  });
+
+  /** **The parked deck's note stays with the deck.** A note typed into the
+   *  deck's feedback box survives a document address change while the ask
+   *  stays parked. */
+  it('keeps the parked deck note across a document address change', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const note = document.querySelector<HTMLTextAreaElement>('.hf-ask textarea');
+    if (note === null) throw new Error('the deck feedback box drew no note field');
+    note.value = 'note for the deck';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    props.path = '/proj/docs/b.md';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/b.md',
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
+      "the deck's note stays with its box",
+    ).toBe('note for the deck');
+  });
+
+  /** **A deep link's feedback take belongs to its document, not the deck.**
+   *  A live take from the bottom box is cancelled and forgotten when the
+   *  route moves to another document, its settings panel closes, and no
+   *  card or words follow it onto the new document. */
+  it('cancels a live deep-link feedback take and closes its panel on a document address change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-deep-live',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-deep-live-other',
+      line: 2,
+      text: 'a note on the other document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'precondition: the deep-link settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    expect(page.sent, 'the live deep-link feedback take was cancelled').toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the deep-link settings panel closed with its box',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document draws an empty feedback box',
+    ).toBe('');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      [...document.querySelectorAll<HTMLTextAreaElement>('textarea')].some((field) =>
+        field.value.includes('the second line reads well'),
+      ),
+      "the old document's words did not reach the new document's box",
+    ).toBe(false);
+  });
+
+  /** **A submitted deep-link feedback take is dropped, not re-homed.** The
+   *  capture is not cancelled, but its binding and settings panel go with
+   *  the old document and its landing fills nothing on the new one. */
+  it('drops a submitted deep-link feedback take across a document address change', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-deep-submit',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-deep-submit-other',
+      line: 2,
+      text: 'a note on the other document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'precondition: the deep-link settings panel is open',
+    ).not.toBeNull();
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    const submit = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (submit === null) throw new Error('the deep-link mic went away mid-take');
+    submit.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(page.sent, 'the submitted take was not cancelled').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+    expect(
+      document.querySelector('.doc-bottom .pop'),
+      'the deep-link settings panel closed with its box',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .tc'),
+      "the old take's card did not stay bound to the new document",
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      'the new document starts with an empty feedback box',
+    ).toBe('');
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
+      "the old document's words did not reach the new document's box",
+    ).toBe('');
+  });
+
+  /** **A failed deep-link feedback take's line belongs to its document.** The
+   *  bottom box has no line of its own, so the stale sentence would draw
+   *  under the next document's composer; a path change clears it. */
+  it('clears a failed deep-link feedback take line when the route moves to another document', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(PATH), {
+      id: 'd-deep-failed',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    blockTarget('line two').click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'the failed feedback take draws its line in the composer',
+      ).toContain('the mic is gone');
+    });
+
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the old document failure line is gone',
+    ).toBeNull();
+  });
+
+  /** **A composer take's failure line is not the feedback box's to clear.**
+   *  A re-hand's reading gap takes the deep-link bottom box off the page
+   *  while the open composer keeps its failed take's line; the line is still
+   *  drawn when the document lands. */
+  it('keeps a failed composer take line across a re-hand reading gap on a deep link', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(PATH), {
+      id: 'd-deep-gap-line',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the deep-link bottom box is drawn',
+    ).not.toBeNull();
+
+    props.handoff = 'h-rehand';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open after the re-land',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      "the composer's failed take line survived the reading gap",
+    ).toContain('the mic is gone');
+  });
+
+  /** **A composer take's failure line is not the deck's to clear.** When the
+   *  parked ask leaves without a document change, the open composer keeps its
+   *  failed take's line. */
+  it('keeps a failed composer take line when the parked deck leaves at the same path', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    expect(document.querySelector('.hf-ask'), 'precondition: the deck left').toBeNull();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer stays open at the same path',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      "the composer's failed take line is not the deck's to clear",
+    ).toContain('the mic is gone');
+  });
+
+  /** **A composer take's failure line is not the new ask's to clear.** When
+   *  the park of a document ask resets the deck at the same path, an open
+   *  composer keeps its failed take's line. */
+  it('keeps a failed composer take line when a document ask parks at the same path', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push({ wire: { composer: DICTATE_IDLE, pending_asks: [] }, refused: null });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    pushAsk('h-1');
+    expect(document.querySelector('.hf-ask'), 'precondition: the ask parked').not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer stays open at the same path',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+      "the composer's failed take line is not the new ask's to clear",
+    ).toContain('the mic is gone');
+  });
+
+  /** **A failed deck take's line is the new ask's to clear.** When the route
+   *  re-hands to a new ask at the same path while a composer is open, the
+   *  deck's stale failed take line leaves with its ask rather than drawing in
+   *  the composer. */
+  it('clears a failed deck feedback take line when a new ask arrives at the same path', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'the failed deck take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open at the same path',
+    ).not.toBeNull();
+
+    props.handoff = 'h-2';
+    pushAsk('h-2', 'a second look at the plan');
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer stays open at the same path',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      "the deck's failed take line is not the new ask's to carry",
+    ).toBeNull();
+  });
+
+  it('closes the narrow sheet when the route moves to another document', () => {
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+    }>({
+      slot: SLOT,
+      path: HTML_PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(SAMPLE_HTML),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on the pricing block');
+    door.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet is open',
+    ).not.toBeNull();
+
+    props.path = '/proj/docs/other.html';
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: '/proj/docs/other.html',
+      document_kind: 'html',
+      bytes: btoa('<article><p>Other.</p></article>'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the sheet does not open on the new document',
+    ).toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'and no composer is drawn').toBeNull();
+  });
+
+  it('leaves no composer and no take state when a revision removed the taken target', async () => {
+    const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="support">Support is extra.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'nothing reopens').toBeNull();
+    expect(
+      shadowRoot().querySelectorAll('[data-forge-active]'),
+      'no target is marked',
+    ).toHaveLength(0);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'no marker is active',
+    ).toHaveLength(0);
+
+    // End this page's own capture so the push-to-talk key could begin a new
+    // take if the dropped take had left a box bound.
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    const before = page.sent.length;
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keyup', { code: 'ControlRight', bubbles: true, cancelable: true }),
+    );
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      (page.sent.slice(before) as Record<string, unknown>[]).some(
+        (command) => command['dictate_stream'] !== undefined,
+      ),
+      'push-to-talk starts no take when the missing-target landing left no box bound',
+    ).toBe(false);
+
+    // A fresh press opens an empty box: the dropped take left nothing behind.
+    const support = shadowRoot().querySelector('p[data-anchor="support"]');
+    support?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>(
+            '.doc-html-overlay > .doc-html-compose textarea',
+          )?.value,
+          'a fresh composer opens empty',
+        ).toBe('');
+      },
+      { timeout: 2000 },
+    );
+  });
+
+  it('drops a landed take whose block a revision removed without filling another composer', async () => {
+    const page = mountHtml(TWO_BLOCK_HTML, { dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const b = [...shadowRoot().querySelectorAll('p')].find(
+      (para) => para.textContent === 'Support is extra.',
+    );
+    if (b === undefined) throw new Error('no block B');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker on A');
+    door.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-html-compose .takeline')).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+
+    b.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-add[data-ordinal="4"]')?.classList.contains('is-active'),
+      'precondition: the composer moved to B',
+    ).toBe(true);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document
+            .querySelector<HTMLTextAreaElement>('.doc-html-overlay > .doc-html-compose textarea')
+            ?.getAttribute('aria-label'),
+          'precondition: the composer on B draws its field',
+        ).toBe('comment on Support · p');
+      },
+      { timeout: 2000 },
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (box === null) throw new Error('no composer on B');
+    box.value = 'a note on B';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<h2 data-anchor="support-heading">Support</h2>' +
+          '<p data-anchor="support">Support is extra.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          'the take bar clears',
+        ).toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    const field = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(field?.getAttribute('aria-label'), 'B keeps its composer').toBe(
+      'comment on Support · p',
+    );
+    expect(field?.value, 'B keeps its own text, untouched by the take').toBe('a note on B');
+
+    // No hidden take binding is left to block the next press.
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .mic')?.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-html-compose .takeline'),
+          'a fresh press begins a take',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
   });
 
   it('drives the HTML rail card flow through the same commands as markdown', async () => {
@@ -6772,6 +13481,124 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose'),
       'a revision that removed the target closes the composer',
     ).toBeNull();
+    expect(
+      shadowRoot().querySelectorAll('[data-forge-active]'),
+      'no target stays marked after the target leaves',
+    ).toHaveLength(0);
+  });
+
+  it('keeps focus off the textarea when a revision re-resolves an open composer', () => {
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const cancel = document.querySelector<HTMLButtonElement>(
+      '.doc-html-overlay > .doc-html-compose .doc-cancel-btn',
+    );
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (cancel === null || box === null) throw new Error('the composer did not draw');
+    cancel.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the control holds focus').toBe(cancel);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the composer control').toBe(cancel);
+    expect(document.activeElement, 'the textarea is not refocused').not.toBe(box);
+  });
+
+  it('keeps focus outside the wide composer when a revision re-resolves its target', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const page = mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      wide: true,
+    });
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const control = commentsControl();
+    if (control === null) throw new Error('no comments control');
+    control.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: the bar control holds focus').toBe(control);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [htmlThread('t1', anchor, { line: 2 })],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on the bar control').toBe(control);
+  });
+
+  it('keeps focus off the narrow composer when a revision re-resolves its target', () => {
+    const page = mountHtml(SAMPLE_HTML);
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (door === null) throw new Error('no marker');
+    door.click();
+    flushSync();
+    const cancel = document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn');
+    if (cancel === null) throw new Error('the sheet composer did not draw');
+    cancel.focus();
+    flushSync();
+    expect(document.activeElement, 'precondition: cancel holds focus').toBe(cancel);
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'html',
+      bytes: btoa(
+        '<article><h1 data-anchor="title">Pricing</h1>' +
+          '<p data-anchor="pricing-model">The model bills per seat, revised.</p></article>',
+      ),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const sheet = document.querySelector('.doc-html-panel');
+    expect(sheet, 'the sheet stays open').not.toBeNull();
+    expect(
+      sheet?.querySelector('.doc-html-compose textarea'),
+      'the composer stays open on the re-resolved target',
+    ).not.toBeNull();
+    expect(document.activeElement, 'focus stays on cancel').toBe(cancel);
   });
 
   it('opens the composer on a keyless target whose text repeats, by click and by its + door', () => {
@@ -6941,22 +13768,32 @@ describe('the HTML and SVG document viewer', () => {
         ],
       },
     );
-    const control = commentsControl();
-    expect(control?.textContent?.trim(), 'the bar count names both comments').toBe('2 comments');
-    control?.click();
+    const modelBlock = shadowRoot().querySelector<HTMLElement>('p[data-anchor="model"]');
+    if (modelBlock === null) throw new Error('the model block did not render');
+    modelBlock.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     flushSync();
     expect(
-      document.querySelector('.doc-html-panel')?.textContent,
-      'the panel lists both comments',
-    ).toContain('model note');
-    const modelCard = document.querySelector<HTMLElement>(
-      '.doc-html-panel .doc-html-card[data-ordinal="2"]',
-    );
-    modelCard?.click();
-    flushSync();
-    expect(modelCard?.classList.contains('is-active'), 'pressing the model card selects it').toBe(
-      true,
-    );
+      modelBlock.hasAttribute('data-forge-active'),
+      'pressing the model block opens the sheet on its composer and marks it',
+    ).toBe(true);
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'the narrow sheet opens with the composer').not.toBeNull();
+    expect(
+      panel
+        ?.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea')
+        ?.getAttribute('aria-label'),
+      'the composer is labelled for the model target',
+    ).toBe('comment on Pricing · p');
+    expect(
+      panel?.querySelectorAll('.doc-html-card'),
+      'the sheet is filtered to the model card',
+    ).toHaveLength(1);
+    expect(panel?.textContent, 'the model note is listed').toContain('model note');
+    expect(panel?.textContent, 'the support note is filtered out').not.toContain('support note');
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('data-ordinal'),
+      'the model marker is active',
+    ).toBe('2');
 
     page.emit({
       kind: 'document_read',
@@ -6983,17 +13820,32 @@ describe('the HTML and SVG document viewer', () => {
     const introTarget = shadowRoot().querySelector<HTMLElement>('p[data-anchor="intro"]');
     expect(
       modelTarget?.hasAttribute('data-forge-active'),
-      'the active target follows its anchor to the new ordinal',
+      'the mark follows its anchor to the new ordinal',
     ).toBe(true);
     expect(
       introTarget?.hasAttribute('data-forge-active'),
       'the target now holding the old ordinal is not highlighted',
     ).toBe(false);
-    const panel = document.querySelector('.doc-html-panel');
-    const active = panel?.querySelectorAll('.doc-html-card.is-active') ?? [];
+    expect(
+      document.querySelector('.doc-html-add.is-active')?.getAttribute('data-ordinal'),
+      'the active marker moved to the new model ordinal',
+    ).toBe('3');
+    const sheet = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(sheet, 'the sheet stays open').not.toBeNull();
+    expect(
+      sheet
+        ?.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea')
+        ?.getAttribute('aria-label'),
+      'the composer re-resolved to the new model target',
+    ).toBe('comment on Pricing · p');
+    expect(
+      sheet?.querySelectorAll('.doc-html-card'),
+      'the sheet stays filtered to the model card',
+    ).toHaveLength(1);
+    const active = sheet?.querySelectorAll('.doc-html-card.is-active') ?? [];
     expect(active, 'the selected card follows its target').toHaveLength(1);
     expect(active[0]?.textContent, 'and is the model card').toContain('model note');
-    expect(panel?.textContent, 'the list keeps both comments').toContain('support note');
+    expect(sheet?.textContent, 'the support note stays filtered out').not.toContain('support note');
   });
 
   it('ages a stale HTML placement even though the server resolution is null', () => {
@@ -7230,9 +14082,13 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelectorAll('.doc-html-add'),
       'the closed details target earns no + door',
     ).toHaveLength(1);
+    expect(document.querySelector('.doc-inline-layer, .doc-inline-card')).toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet is closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
     expect(
-      document.querySelector('.doc-inline-layer .doc-html-card.doc-html-card-hidden'),
-      'its card draws in the hidden state',
+      document.querySelector('.doc-html-panel .doc-html-card.doc-html-card-hidden'),
+      'its card draws in the hidden state in the opened sheet',
     ).not.toBeNull();
     const details = shadowRoot().querySelector('details');
     if (details === null) throw new Error('the details did not render');
@@ -7429,6 +14285,40 @@ describe('the HTML and SVG document viewer', () => {
     expect(found.map((violation) => violation.id)).toEqual([]);
   });
 
+  it('draws the floating composer and narrow sheet with no axe violations', async () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-overlay > .doc-html-compose')).not.toBeNull();
+    const wideFound = await violationsOf(shadowAwareHtml(document));
+    expect(
+      wideFound.map((violation) => violation.id),
+      'the floating composer is axe clean',
+    ).toEqual([]);
+
+    if (app !== null) await unmount(app);
+    app = null;
+    document.body.innerHTML = '';
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the sheet composer is open',
+    ).not.toBeNull();
+    const narrowFound = await violationsOf(shadowAwareHtml(document));
+    expect(
+      narrowFound.map((violation) => violation.id),
+      'the narrow sheet composer is axe clean',
+    ).toEqual([]);
+  });
+
   it('reports an unnamed control inside a shadow root through the shadow-aware audit', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -7462,20 +14352,487 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('marks a target active on hover and focus inside the shadow root', () => {
-    mountHtml(SAMPLE_HTML);
-    const para = shadowRoot().querySelector('p');
-    expect(para).not.toBeNull();
+  it('marks a block only from real pointer movement and focus, and clears on scroll and pointerleave', () => {
+    const para = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', para, { line: 2 })], wide: true });
+    const root = shadowRoot();
+    const h1 = root.querySelector('h1');
+    const p = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    const secondMarker = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[data-ordinal="2"]',
+    );
+    if (
+      h1 === null ||
+      p === null ||
+      card === null ||
+      canvas === null ||
+      marker === null ||
+      secondMarker === null
+    ) {
+      throw new Error('the targets, card, markers or canvas did not render');
+    }
+    const move = (element: Element, x: number, y: number, pointerType = 'mouse'): void => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: x,
+          clientY: y,
+          pointerType,
+        }),
+      );
+      flushSync();
+    };
+    const active = (): string[] =>
+      [...root.querySelectorAll('[data-forge-active]')].map((element) => element.localName);
 
-    para?.dispatchEvent(new Event('pointerover', { bubbles: true, composed: true }));
+    move(p, 10, 20);
+    expect(active(), 'changed coordinates mark the target under the pointer').toEqual(['p']);
+
+    move(h1, 10, 20);
+    expect(active(), 'unchanged coordinates do not move the mark').toEqual(['p']);
+
+    move(h1, 11, 20);
+    expect(active(), 'changed coordinates mark the new target').toEqual(['h1']);
+
+    move(secondMarker, 18, 20);
+    expect(active(), 'moving from block 1 onto the paragraph marker marks target 2').toEqual(['p']);
+    move(h1, 19, 20);
+    expect(active(), 'moving back marks block 1').toEqual(['h1']);
+    move(p, 20, 20);
+    expect(active(), 'moving onto block 2 marks it').toEqual(['p']);
+    move(secondMarker, 21, 20);
+    expect(active(), 'moving from block 2 onto its own marker keeps it marked').toEqual(['p']);
+    move(h1, 22, 20);
+    expect(active(), 'back on block 1 before the touch check').toEqual(['h1']);
+
+    move(p, 12, 20, 'touch');
+    expect(active(), 'touch never creates a hover mark').toEqual(['h1']);
+
+    move(card, 13, 20);
+    expect(active(), 'a card hover marks its block').toEqual(['p']);
+    expect(card.classList.contains('is-active'), 'and the card').toBe(true);
+
+    canvas.dispatchEvent(new Event('scroll'));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'hover marks the target').toBe(true);
-    para?.dispatchEvent(new Event('pointerout', { bubbles: true, composed: true }));
+    expect(active(), 'a canvas scroll clears block and card hover').toEqual([]);
+    move(p, 13, 20);
+    expect(
+      active(),
+      'the synthetic move at the last coordinates stays ignored after scroll',
+    ).toEqual([]);
+
+    move(p, 14, 20);
+    expect(active(), 'a changed coordinate marks the block').toEqual(['p']);
+    document.documentElement.dispatchEvent(new Event('pointerleave'));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'leaving clears it').toBe(false);
-    para?.dispatchEvent(new Event('focusin', { bubbles: true, composed: true }));
+    expect(active(), 'pointerleave clears the hover').toEqual([]);
+    move(p, 14, 20);
+    expect(active(), 'a re-entry at the same point marks again').toEqual(['p']);
+    window.dispatchEvent(new Event('blur'));
     flushSync();
-    expect(para?.hasAttribute('data-forge-active'), 'focus marks it too').toBe(true);
+    expect(active(), 'a window blur clears the hover').toEqual([]);
+    move(p, 14, 20);
+    expect(active(), 'a re-entry after blur marks again').toEqual(['p']);
+
+    marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    flushSync();
+    expect(active(), 'marker focusin marks its target').toEqual(['h1']);
+    marker.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    flushSync();
+    expect(active(), 'marker focusout clears it').toEqual([]);
+  });
+
+  it('marks exactly one target with card hover over block hover over selected', () => {
+    const title = anchorFor('title', 'Pricing', 'Document · h1');
+    mountHtml(
+      '<h1 data-anchor="title">Pricing</h1>' +
+        '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      { threads: [htmlThread('t1', title, { line: 1 })], wide: true },
+    );
+    const root = shadowRoot();
+    const h1 = root.querySelector('h1');
+    const model = root.querySelector('p[data-anchor="pricing-model"]');
+    const support = root.querySelector('p[data-anchor="support"]');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    if (h1 === null || model === null || support === null || card === null) {
+      throw new Error('the targets or card did not render');
+    }
+    const activeTargets = (): Element[] => [...root.querySelectorAll('[data-forge-active]')];
+    const activeMarkers = (): Element[] => [
+      ...document.querySelectorAll('.doc-html-add.is-active'),
+    ];
+    const move = (element: Element, x: number, y: number): void => {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: x,
+          clientY: y,
+          pointerType: 'mouse',
+        }),
+      );
+      flushSync();
+    };
+
+    support.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(activeTargets(), 'selected marks its target').toEqual([support]);
+    expect(activeMarkers(), 'and one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
+
+    move(model, 10, 20);
+    expect(activeTargets(), 'block hover beats selected').toEqual([model]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('2');
+
+    const scrolled = vi.fn();
+    Object.defineProperty(h1, 'scrollIntoView', { configurable: true, value: scrolled });
+    move(card, 20, 30);
+    expect(activeTargets(), 'card hover beats block hover').toEqual([h1]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('1');
+    expect(card.classList.contains('is-active'), 'the hovered card is active').toBe(true);
+    expect(scrolled, 'hovering a card never scrolls its target').not.toHaveBeenCalled();
+
+    // A marker focusin moves hoverOrdinal without clearing the card hover:
+    // the card's mark still beats it.
+    const marker = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (marker === null) throw new Error('no marker for the second target');
+    marker.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    flushSync();
+    expect(activeTargets(), 'card hover beats a focused marker hover').toEqual([h1]);
+    expect(activeMarkers(), 'still one marker').toHaveLength(1);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('1');
+
+    move(document.body, 30, 40);
+    expect(activeTargets(), 'leaving falls back to the selected target').toEqual([support]);
+    expect(activeMarkers()[0]?.getAttribute('data-ordinal')).toBe('3');
+  });
+
+  it('clears a hovered card mark when the narrow sheet closes', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const root = shadowRoot();
+      const target = root.querySelector('p');
+      const control = commentsControl();
+      if (target === null || control === null) throw new Error('no target or control');
+      control.click();
+      flushSync();
+      const card = document.querySelector<HTMLElement>('.doc-html-panel .doc-html-card');
+      if (card === null) throw new Error('the sheet drew no card');
+      card.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          composed: true,
+          clientX: 20,
+          clientY: 30,
+          pointerType: 'mouse',
+        }),
+      );
+      flushSync();
+      expect(target.hasAttribute('data-forge-active'), 'hovering the card marks its target').toBe(
+        true,
+      );
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+        'and its marker',
+      ).toBe(true);
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      flushSync();
+      expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
+      expect(
+        target.hasAttribute('data-forge-active'),
+        'the target loses its mark with the sheet',
+      ).toBe(false);
+      expect(
+        document.querySelector('.doc-html-add[data-ordinal="2"]')?.classList.contains('is-active'),
+        'the marker loses its active state',
+      ).toBe(false);
+    } finally {
+      back.mockRestore();
+    }
+  });
+
+  it('clears a hovered card mark when its card is removed', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-hover',
+      line: 2,
+      text: 'a hovered draft',
+      context: [anchor.quote],
+      html: anchor,
+    });
+    mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-hover', anchor, { line: 2 })],
+      wide: true,
+    });
+    const root = shadowRoot();
+    const target = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-draft.doc-html-card');
+    if (target === null || card === null) throw new Error('no target or draft card');
+    card.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 20,
+        clientY: 30,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'precondition: the draft card hover marks its target',
+    ).toBe(true);
+
+    card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]')?.click();
+    flushSync();
+    [...document.querySelectorAll<HTMLButtonElement>('.doc-html-card .rv-delask .rv-a')]
+      .find((button) => button.textContent?.trim() === 'delete')
+      ?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-track .doc-draft'),
+      'the removed draft card leaves the track',
+    ).toBeNull();
+    const survivor = document.querySelector<HTMLElement>(
+      '.doc-html-track .doc-html-card:not(.doc-draft)',
+    );
+    expect(survivor, 'the thread card at the same ordinal stays').not.toBeNull();
+    expect(
+      survivor?.classList.contains('is-active'),
+      'the surviving card takes no hover mark',
+    ).toBe(false);
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'the removed draft no longer marks its target',
+    ).toBe(false);
+  });
+
+  it('clears a hovered card mark when the wide rail closes from the bar count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+    const root = shadowRoot();
+    const target = root.querySelector('p');
+    const card = document.querySelector<HTMLElement>('.doc-html-track .doc-html-card');
+    const control = commentsControl();
+    if (target === null || card === null || control === null) {
+      throw new Error('no target, card or comment count');
+    }
+    card.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 20,
+        clientY: 30,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'precondition: the card hover marks its block',
+    ).toBe(true);
+
+    control.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-track'), 'the rail closed').toBeNull();
+    expect(
+      target.hasAttribute('data-forge-active'),
+      'the card hover mark cleared with the rail',
+    ).toBe(false);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'and no marker stays active',
+    ).toHaveLength(0);
+  });
+
+  it('bands the marked HTML target inline with important styles and clears them on unmark', () => {
+    mountHtml(
+      '<article>' +
+        '<p data-anchor="p">The model bills per seat.</p>' +
+        '<div class="d-tldr" data-anchor="tldr">Summary.</div>' +
+        '<table><tbody><tr><td data-anchor="cell">Pro</td></tr></tbody></table>' +
+        '</article>',
+      { wide: true },
+    );
+    const root = shadowRoot();
+    const para = root.querySelector<HTMLElement>('p[data-anchor="p"]');
+    const tldr = root.querySelector<HTMLElement>('.d-tldr');
+    const cell = root.querySelector<HTMLElement>('td[data-anchor="cell"]');
+    if (para === null || tldr === null || cell === null) throw new Error('targets did not render');
+    const band = (element: HTMLElement): [string, string, string, string] => [
+      element.style.getPropertyValue('background-color'),
+      element.style.getPropertyPriority('background-color'),
+      element.style.getPropertyValue('box-shadow'),
+      element.style.getPropertyPriority('box-shadow'),
+    ];
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    expect(para.hasAttribute('data-forge-active'), 'the target carries the mark').toBe(true);
+    expect(band(para), 'a plain block takes the s2 tint as an important band').toEqual([
+      'var(--doc-s2)',
+      'important',
+      '0 0 0 4px var(--doc-s2)',
+      'important',
+    ]);
+    expect(root.querySelectorAll('[data-forge-active]'), 'one target marked').toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="3"]')?.click();
+    flushSync();
+    expect(para.hasAttribute('data-forge-active'), 'the old target loses the mark').toBe(false);
+    expect(band(para), 'and its inline band').toEqual(['', '', '', '']);
+    expect(band(cell), 'a cell takes the tint without the outer shadow').toEqual([
+      'var(--doc-s2)',
+      'important',
+      '',
+      '',
+    ]);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(band(tldr), 'a d-* surface takes the s3 tint').toEqual([
+      'var(--doc-s3)',
+      'important',
+      '0 0 0 4px var(--doc-s3)',
+      'important',
+    ]);
+    expect(band(cell), 'the previous target loses its band').toEqual(['', '', '', '']);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(band(tldr), 'unmarking removes the inline band').toEqual(['', '', '', '']);
+    expect(root.querySelectorAll('[data-forge-active]'), 'no target stays marked').toHaveLength(0);
+  });
+
+  it('bands a target nested inside a d-* surface with the s3 tint from its ancestor', () => {
+    mountHtml(
+      '<article>' +
+        '<div class="d-tldr"><p data-anchor="tldr-1">Summary.</p>' +
+        '<table><tbody><tr><td data-anchor="cell">Pro</td></tr></tbody></table></div>' +
+        '</article>',
+      { wide: true },
+    );
+    const root = shadowRoot();
+    const inner = root.querySelector<HTMLElement>('p[data-anchor="tldr-1"]');
+    const cell = root.querySelector<HTMLElement>('td[data-anchor="cell"]');
+    if (inner === null || cell === null) throw new Error('targets did not render');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    expect(inner.hasAttribute('data-forge-active'), 'the nested target carries the mark').toBe(
+      true,
+    );
+    expect(
+      [
+        inner.style.getPropertyValue('background-color'),
+        inner.style.getPropertyPriority('background-color'),
+        inner.style.getPropertyValue('box-shadow'),
+        inner.style.getPropertyPriority('box-shadow'),
+      ],
+      'a target inside a d-* surface takes the s3 tint and shadow',
+    ).toEqual(['var(--doc-s3)', 'important', '0 0 0 4px var(--doc-s3)', 'important']);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]')?.click();
+    flushSync();
+    expect(inner.hasAttribute('data-forge-active'), 'the inner target loses the mark').toBe(false);
+    expect(
+      [
+        cell.style.getPropertyValue('background-color'),
+        cell.style.getPropertyPriority('background-color'),
+        cell.style.getPropertyValue('box-shadow'),
+        cell.style.getPropertyPriority('box-shadow'),
+      ],
+      'a cell inside a d-* surface takes the s3 tint without the outer shadow',
+    ).toEqual(['var(--doc-s3)', 'important', '', '']);
+  });
+
+  it('draws the SVG band as the first child of the root svg and removes it when the mark clears', () => {
+    const rootCtm = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+    const targetCtm = { a: 2, b: 0, c: 0, d: 2, e: 10, f: 40 };
+    const box = { x: 0, y: 0, width: 30, height: 12 };
+    const rect = [-3, 12, 46, 28];
+    const anchor = anchorFor('n', 'Flow', 'Document · text');
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">' +
+        '<g><text data-anchor="n" x="5" y="20">Flow</text></g></svg>',
+      {
+        kind: 'svg',
+        path: SVG_PATH,
+        threads: [htmlThread('s-1', anchor, { path: SVG_PATH })],
+        wide: true,
+      },
+    );
+    const root = shadowRoot();
+    const svg = root.querySelector('svg');
+    const text = root.querySelector('text');
+    if (svg === null || text === null) throw new Error('the SVG did not render');
+    Object.defineProperty(svg, 'getCTM', { configurable: true, value: () => rootCtm });
+    Object.defineProperty(text, 'getCTM', { configurable: true, value: () => targetCtm });
+    Object.defineProperty(text, 'getBBox', { configurable: true, value: () => box });
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add')?.click();
+    flushSync();
+    const band = svg.firstElementChild;
+    expect(band?.localName, 'a rect is inserted as the first child').toBe('rect');
+    expect(band?.hasAttribute('data-forge-band'), 'the band is marked').toBe(true);
+    expect(
+      [
+        Number(band?.getAttribute('x')),
+        Number(band?.getAttribute('y')),
+        Number(band?.getAttribute('width')),
+        Number(band?.getAttribute('height')),
+      ],
+      'the band geometry',
+    ).toEqual(rect);
+    expect(band?.getAttribute('rx'), 'rounded corners').toBe('10');
+
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
+    flushSync();
+    expect(
+      root.querySelector('[data-forge-band]'),
+      'clearing the mark removes the band',
+    ).toBeNull();
+  });
+
+  it('marks an SVG target without painting the SVG element box', () => {
+    mountHtml(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" id="root" data-anchor="root">' +
+        '<text x="5" y="20">Flow</text></svg>',
+      { kind: 'svg', path: SVG_PATH, wide: true },
+    );
+    const root = shadowRoot();
+    const svg = root.querySelector('svg');
+    if (svg === null) throw new Error('the SVG root did not render');
+    Object.defineProperty(svg, 'getBBox', {
+      configurable: true,
+      value: () => ({ x: 0, y: 0, width: 100, height: 40 }),
+    });
+
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+    if (door === null) throw new Error('the SVG root drew no marker');
+    door.click();
+    flushSync();
+    expect(svg.hasAttribute('data-forge-active'), 'the SVG element takes no active attribute').toBe(
+      false,
+    );
+    expect(root.querySelectorAll('[data-forge-active]'), 'no element is marked').toHaveLength(0);
+    const band = svg.firstElementChild;
+    expect(band?.localName, 'the band rect draws behind the SVG target').toBe('rect');
+    expect(band?.hasAttribute('data-forge-band'), 'the band is marked').toBe(true);
+    expect(
+      root.querySelector('.doc-forge-pad'),
+      'commenting on the SVG root inserts no spacer',
+    ).toBeNull();
   });
 
   it('places the HTML margin marker outside the target right edge with no numbered badge', () => {
@@ -7630,7 +14987,7 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('draws a narrow card inline and opens the panel from the bar count for its draft editor', () => {
+  it('opens the narrow sheet from the bar count and edits a draft from it', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     addDraft(docScope(HTML_PATH), {
       id: 'draft-narrow',
@@ -7641,10 +14998,12 @@ describe('the HTML and SVG document viewer', () => {
     });
     mountHtml(SAMPLE_HTML);
 
+    expect(document.querySelector('.doc-inline-layer'), 'no inline layer exists').toBeNull();
+    expect(document.querySelector('.doc-inline-card'), 'no inline card exists').toBeNull();
     expect(
-      document.querySelectorAll('.doc-inline-layer .doc-inline-card .doc-html-card'),
-      'narrow cards draw inline under their anchors',
-    ).toHaveLength(1);
+      document.querySelector('.doc-html-card'),
+      'no card draws before the sheet opens',
+    ).toBeNull();
     expect(document.querySelector('.doc-html-panel'), 'the panel is closed').toBeNull();
     const control = commentsControl();
     expect(control?.textContent?.trim()).toBe('1 comment');
@@ -7652,7 +15011,7 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
     expect(
       document.querySelectorAll('.doc-html-panel .doc-html-card'),
-      'the panel lists the card once',
+      'the sheet lists the card once',
     ).toHaveLength(1);
     const edit = [
       ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
@@ -7663,6 +15022,212 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.querySelectorAll('.doc-editbox'), 'one editor instance exists').toHaveLength(1);
     const box = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
     expect(document.activeElement, 'the editor takes focus').toBe(box);
+  });
+
+  it('opens the narrow composer at the top of the bottom sheet without reflowing the document', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const p = root.querySelector<HTMLElement>('p');
+    if (body === null || p === null) throw new Error('no body or target');
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 640 });
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+
+    const panel = document.querySelector<HTMLElement>('.doc-html-panel');
+    expect(panel, 'the sheet opens from the block press').not.toBeNull();
+    const head = panel?.querySelector<HTMLElement>('.doc-sheet-head') ?? null;
+    expect(head, 'the sheet draws a head row').not.toBeNull();
+    expect(
+      head?.querySelector('.doc-sheet-count')?.textContent?.trim(),
+      'the head counts the sheet comments',
+    ).toBe('1 comment');
+    expect(
+      head?.querySelector('.doc-html-panel-close'),
+      'the close control sits in the head row',
+    ).not.toBeNull();
+    const compose = panel?.querySelector<HTMLElement>('.doc-html-compose') ?? null;
+    expect(compose, 'the composer draws at the top of the sheet').not.toBeNull();
+    expect(
+      compose?.previousElementSibling,
+      'the composer follows the sheet head, above the cards',
+    ).toBe(head);
+    const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
+    expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
+    expect(document.activeElement, 'the sheet composer takes the caret').toBe(box);
+    expect(root.querySelector('.doc-forge-pad'), 'no shadow-root spacer exists').toBeNull();
+    expect(
+      document.querySelector('.doc-inline-layer, .doc-inline-card'),
+      'no inline cards exist',
+    ).toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'the target is marked').toBe(true);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'the close control closes the sheet',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the composer closed with the sheet',
+    ).toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'the target loses its mark with the sheet').toBe(
+      false,
+    );
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'a second press reopens the sheet with its composer',
+    ).not.toBeNull();
+  });
+
+  it('drops the sheet composer and its mark on a hardware Back', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const p = root.querySelector<HTMLElement>('p');
+    if (p === null) throw new Error('no target');
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'precondition: the sheet composer is open',
+    ).not.toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'precondition: the target is marked').toBe(true);
+
+    history.replaceState(null, '', location.href);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Back closes the sheet').toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'and its composer').toBeNull();
+    expect(p.hasAttribute('data-forge-active'), 'and clears the target mark').toBe(false);
+
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .doc-html-compose'),
+      'a second press opens the sheet composer again',
+    ).not.toBeNull();
+  });
+
+  it('focuses the narrow composer on a press and keeps the sheet focus from the bar count', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });
+    const root = shadowRoot();
+    const p = root.querySelector<HTMLElement>('p');
+    if (p === null) throw new Error('the paragraph did not render');
+    p.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+    flushSync();
+    const first = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .doc-html-compose textarea',
+    );
+    expect(first?.getAttribute('aria-label'), 'the composer is labelled for the block').toBe(
+      'comment on Pricing · p',
+    );
+    expect(document.activeElement, 'a block press lands the caret in the composer').toBe(first);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]')?.click();
+    flushSync();
+    const second = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-panel .doc-html-compose textarea',
+    );
+    expect(second?.getAttribute('aria-label'), 'the composer switches to the new target').toBe(
+      'comment on Document · h1',
+    );
+    expect(document.activeElement, 'the new composer takes the caret').toBe(second);
+    expect(document.querySelectorAll('.doc-html-panel'), 'one sheet stays open').toHaveLength(1);
+
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    const control = commentsControl();
+    control?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-compose'),
+      'the bar count opens the list only',
+    ).toBeNull();
+    expect(document.activeElement, 'the bar-count open focuses the sheet').toBe(
+      document.querySelector('.doc-html-panel'),
+    );
+  });
+
+  it('presses a sheet card to close the sheet and reveal its target', () => {
+    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    const support = anchorFor('support', 'Support is extra.', 'Pricing · p');
+    mountHtml(
+      '<p data-anchor="pricing-model">The model bills per seat.</p>' +
+        '<p data-anchor="support">Support is extra.</p>',
+      {
+        threads: [
+          htmlThread('t1', model, { line: 1, text: 'model note' }),
+          htmlThread('t2', support, { line: 2, text: 'support note' }),
+        ],
+      },
+    );
+    const root = shadowRoot();
+    const target = [...root.querySelectorAll('p')].find(
+      (el) => el.textContent === 'The model bills per seat.',
+    );
+    if (target === undefined) throw new Error('the target did not render');
+    const scrolled = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scrolled });
+
+    const openCard = (text: string): HTMLElement => {
+      if (document.querySelector('.doc-html-panel') === null) {
+        commentsControl()?.click();
+        flushSync();
+      }
+      const card = [
+        ...document.querySelectorAll<HTMLElement>('.doc-html-panel .doc-html-card'),
+      ].find((candidate) => candidate.textContent?.includes(text));
+      if (card === undefined) throw new Error(`no sheet card for ${text}`);
+      return card;
+    };
+
+    openCard('model note').click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'the card press closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'and marks its target').toBe(true);
+    expect(scrolled, 'the target scrolls into view').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const enterCard = openCard('model note');
+    enterCard.focus();
+    enterCard.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Enter closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'Enter marks the target').toBe(true);
+    expect(scrolled, 'Enter scrolls the target').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const spaceCard = openCard('model note');
+    spaceCard.focus();
+    spaceCard.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'Space closes the sheet').toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'Space marks the target').toBe(true);
+    expect(scrolled, 'Space scrolls the target').toHaveBeenCalledTimes(1);
+
+    scrolled.mockClear();
+    const hoverCard = openCard('model note');
+    hoverCard.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        composed: true,
+        clientX: 5,
+        clientY: 6,
+        pointerType: 'mouse',
+      }),
+    );
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'hover keeps the sheet open').not.toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'hover marks its block').toBe(true);
+    expect(scrolled, 'hover never scrolls').not.toHaveBeenCalled();
   });
 
   it('moves focus into the narrow panel, contains Tab, and returns focus on close', () => {
@@ -8337,9 +15902,20 @@ describe('the HTML and SVG document viewer', () => {
   }
 
   it('raises the selection pill above a selection and opens the composer at that target', () => {
-    const page = mountHtml(SAMPLE_HTML);
+    const page = mountHtml(SAMPLE_HTML, { wide: true });
     const host = document.querySelector<HTMLElement>('.doc-html-host');
-    if (host === null) throw new Error('no host');
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const para = shadowRoot().querySelector<HTMLElement>('p');
+    if (host === null || body === null || main === null || para === null) {
+      throw new Error('no host, body, main or target');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(para, domRect(300, 38, 200, 20));
     selectShadowText('p', 4, 12);
     host.dispatchEvent(new Event('pointerup'));
     flushSync();
@@ -8351,12 +15927,18 @@ describe('the HTML and SVG document viewer', () => {
     flushSync();
 
     expect(document.querySelector('.doc-html-pill'), 'the pill clears on open').toBeNull();
-    const compose = document.querySelector<HTMLElement>('.doc-html-main > .doc-html-compose');
-    expect(compose, 'the composer renders inside the main column').not.toBeNull();
+    const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+    expect(compose, 'the composer renders in the body overlay').not.toBeNull();
+    expect(
+      document.querySelector('.doc-html-main .doc-html-compose'),
+      'the composer is not inside the main column',
+    ).toBeNull();
     const box = compose?.querySelector<HTMLTextAreaElement>('textarea') ?? null;
     expect(box?.getAttribute('aria-label')).toBe('comment on Pricing · p');
     expect(document.activeElement, 'focus enters the anchor composer').toBe(box);
-    expect(compose?.getAttribute('style'), 'the composer carries its anchor top').toContain('top:');
+    expect(compose?.style.top, 'the composer carries its body top').toBe('328px');
+    expect(compose?.style.left, 'the composer carries its left inset').toBe('38px');
+    expect(compose?.style.right, 'the composer carries its right inset').toBe('38px');
 
     if (box !== null) {
       box.value = 'a note on the selection';
@@ -8519,65 +16101,121 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
-  it('disables the comment doors motion under reduced motion', () => {
+  it('draws the comment doors instant and covers the transitioning + under reduced motion', () => {
     const sheet = readFileSync('src/assets/web.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const blocks = [
       ...sheet.matchAll(
         /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,
       ),
     ].map((match) => match[1] ?? '');
-    const block = blocks.find(
-      (text) => text.includes('.doc-add') && text.includes('.doc-html-add'),
-    );
-    expect(block, 'a reduced-motion block covers both comment doors').toBeDefined();
+    const block = blocks.find((text) => text.includes('.doc-add'));
+    expect(block, 'a reduced-motion block covers the block +').toBeDefined();
     const rules = [...(block ?? '').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({
       selector: match[1] ?? '',
       body: match[2] ?? '',
     }));
-    for (const selector of ['.doc-add', '.doc-html-add']) {
-      const rule = rules.find((candidate) =>
-        candidate.selector.split(',').some((part) => part.trim().endsWith(selector)),
-      );
-      expect(rule, `reduced motion covers ${selector}`).toBeDefined();
-      expect(rule?.body ?? '', `${selector} turns its transition off`).toMatch(
-        /transition:\s*none/,
-      );
+    for (const rule of rules) {
+      for (const part of rule.selector.split(',').map((selector) => selector.trim())) {
+        expect(rule.body, `${part} turns its transition off`).toMatch(/transition:\s*none/);
+        const declared = new RegExp(
+          `${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{[^}]*transition:`,
+        ).test(sheet);
+        expect(declared, `${part} still declares a transition in the sheet`).toBe(true);
+      }
     }
+    const markerRules = [...sheet.matchAll(/([^{}]*\.doc-html-add[^{}]*)\{([^{}]*)\}/g)].map(
+      (match) => ({ selector: match[1] ?? '', body: match[2] ?? '' }),
+    );
+    const exact = markerRules.find((rule) => rule.selector.trim().endsWith('.doc-html-add'));
+    expect(exact, 'the HTML marker rule exists').toBeDefined();
+    expect(exact?.body, 'the HTML marker has no fade transition').not.toMatch(/transition:/);
+    expect(block ?? '', 'the HTML marker is not listed under reduced motion').not.toContain(
+      '.doc-html-add',
+    );
   });
 
-  it('focuses the anchor composer, pads its block host, and returns focus to the marker on cancel', () => {
-    mountHtml(SAMPLE_HTML);
+  it('opens the anchor composer as a floating overlay without a spacer or a shifted block host', () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const root = shadowRoot();
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = root.querySelector<HTMLElement>('p');
     const door = document.querySelector<HTMLButtonElement>(
       '.doc-html-add[aria-label="comment on Pricing · p"]',
     );
-    if (door === null) throw new Error('no margin marker');
+    if (body === null || main === null || target === null || door === null) {
+      throw new Error('no body, main, target or marker');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(target, domRect(300, 38, 200, 20));
+
     door.click();
     flushSync();
 
-    const box = document.querySelector<HTMLTextAreaElement>('.doc-html-compose textarea');
+    const box = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    expect(box, 'the composer floats in the body overlay').not.toBeNull();
     expect(document.activeElement, 'focus enters the composer').toBe(box);
-    const pad = shadowRoot().querySelector('.doc-forge-pad');
-    expect(pad, 'a spacer reserves the composer height').not.toBeNull();
-    expect(pad?.previousElementSibling?.localName, 'the spacer follows its block host').toBe('p');
-    expect(pad?.getAttribute('style')).toContain('height:');
+    expect(root.querySelector('.doc-forge-pad'), 'no shadow-root spacer is inserted').toBeNull();
+    expect(target.nextElementSibling, 'the block host keeps its neighbours').toBeNull();
+    expect(
+      document.querySelector('.doc-inline-layer, .doc-inline-card'),
+      'no inline card layer exists',
+    ).toBeNull();
+    const compose = box?.closest<HTMLElement>('.doc-html-compose') ?? null;
+    expect(compose?.style.top, 'the composer floats below its target').toBe('328px');
+    expect(compose?.style.left, 'at the main content box left inset').toBe('38px');
+    expect(compose?.style.right, 'at the main content box right inset').toBe('38px');
 
     document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
     flushSync();
     expect(document.querySelector('.doc-html-compose'), 'cancel closes the composer').toBeNull();
-    expect(shadowRoot().querySelector('.doc-forge-pad'), 'the spacer goes with it').toBeNull();
+    expect(root.querySelector('.doc-forge-pad'), 'still no spacer').toBeNull();
+    expect(target.nextElementSibling, 'the block host is still untouched').toBeNull();
     expect(document.activeElement, 'cancel returns focus to the trigger').toBe(door);
+
+    door.click();
+    flushSync();
+    const typed = document.querySelector<HTMLTextAreaElement>(
+      '.doc-html-overlay > .doc-html-compose textarea',
+    );
+    if (typed === null) throw new Error('the reopened composer drew no field');
+    typed.value = 'per workspace?';
+    typed.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-comment-btn')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-compose'), 'the write closes the composer').toBeNull();
+    expect(root.querySelector('.doc-forge-pad'), 'a comment write inserts no spacer').toBeNull();
   });
 
-  it('highlights the card whose anchor opens the composer', () => {
+  it('marks the selected target and its card when the anchor composer opens', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
     const p = shadowRoot().querySelector('p');
     p?.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
     flushSync();
+    expect(shadowRoot().querySelectorAll('[data-forge-active]'), 'one target marked').toHaveLength(
+      1,
+    );
+    expect(p?.hasAttribute('data-forge-active'), 'the selected target carries the mark').toBe(true);
+    expect(
+      document.querySelectorAll('.doc-html-card.is-active'),
+      'its card is the only active card',
+    ).toHaveLength(1);
     expect(
       document.querySelector('.doc-html-card')?.classList.contains('is-active'),
       'opening on the anchor highlights its card',
     ).toBe(true);
+    expect(
+      document.querySelectorAll('.doc-html-add.is-active'),
+      'and its marker is the only active one',
+    ).toHaveLength(1);
   });
 
   it('positions wide track cards by their anchors with collision clamping', async () => {
@@ -8633,50 +16271,88 @@ describe('the HTML and SVG document viewer', () => {
     });
   });
 
-  it('reserves narrow inline card height with a shadow-root spacer', async () => {
-    const model = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
-    mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', model, { line: 2 })] });
-    const cards = [...document.querySelectorAll<HTMLElement>('.doc-inline-card')];
-    expect(cards, 'the card draws inline').toHaveLength(1);
-    Object.defineProperty(cards[0] as HTMLElement, 'offsetHeight', {
-      configurable: true,
-      value: 70,
-    });
+  it('floats the composer in body coordinates under its target and clamps it inside the body', async () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
+    const main = document.querySelector<HTMLElement>('.doc-html-main');
+    const target = shadowRoot().querySelector<HTMLElement>('p');
+    const door = document.querySelector<HTMLButtonElement>(
+      '.doc-html-add[aria-label="comment on Pricing · p"]',
+    );
+    if (body === null || main === null || target === null || door === null) {
+      throw new Error('no body, main, target or marker');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(target, domRect(300, 38, 200, 20));
 
+    door.click();
+    flushSync();
+
+    const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+    expect(compose, 'the composer floats in the body overlay').not.toBeNull();
+    expect(
+      compose?.style.top,
+      'the composer sits 8px below its target bottom from the body top',
+    ).toBe('328px');
+    expect(compose?.style.left, 'the left edge is the main content box left').toBe('38px');
+    expect(compose?.style.right, 'the right inset is the main content box right').toBe('38px');
+
+    Object.defineProperty(compose as HTMLElement, 'offsetHeight', {
+      configurable: true,
+      value: 100,
+    });
+    stubRect(target, domRect(1400, 38, 200, 20));
     window.dispatchEvent(new Event('resize'));
     await vi.waitFor(() => {
-      expect(shadowRoot().querySelector('.doc-forge-pad')?.getAttribute('style')).toContain(
-        'height: 82px',
-      );
+      expect(compose?.style.top, 'a target past the body clamps to the body bottom').toBe('792px');
+    });
+
+    stubRect(target, domRect(-220, 38, 200, 20));
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(compose?.style.top, 'a target above the body clamps to its top').toBe('0px');
     });
   });
 
-  it('opens the anchor composer without scrolling the canvas to the top', () => {
-    mountHtml(SAMPLE_HTML);
-    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
+  it('switches an open composer to another target without scrolling against a stale top', async () => {
+    mountHtml(SAMPLE_HTML, { wide: true });
+    const body = document.querySelector<HTMLElement>('.doc-html-body');
     const main = document.querySelector<HTMLElement>('.doc-html-main');
-    const target = shadowRoot().querySelector('p');
-    if (canvas === null || main === null || target === null) throw new Error('no canvas');
-    const box = (top: number, height: number): DOMRect => ({
-      top,
-      left: 0,
-      width: 100,
-      height,
-      right: 100,
-      bottom: top + height,
-      x: 0,
-      y: top,
-      toJSON: () => ({}),
-    });
-    Object.defineProperty(main, 'getBoundingClientRect', {
+    const root = shadowRoot();
+    const h1 = root.querySelector<HTMLElement>('h1');
+    const p = root.querySelector<HTMLElement>('p');
+    const first = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="1"]');
+    const second = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (
+      body === null ||
+      main === null ||
+      h1 === null ||
+      p === null ||
+      first === null ||
+      second === null
+    ) {
+      throw new Error('no body, main, targets or markers');
+    }
+    stubRect(body, domRect(0, 0, 704, 900));
+    Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+    stubRect(main, domRect(0, 0, 704, 900));
+    main.style.paddingLeft = '38px';
+    main.style.paddingRight = '38px';
+    stubRect(h1, domRect(100, 38, 300, 20));
+    stubRect(p, domRect(400, 38, 300, 20));
+    const rectOfP = p.getBoundingClientRect.bind(p);
+    let rectReads = 0;
+    Object.defineProperty(p, 'getBoundingClientRect', {
       configurable: true,
-      value: () => box(100, 800),
+      value: () => {
+        rectReads += 1;
+        return rectOfP();
+      },
     });
-    Object.defineProperty(target, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => box(300, 20),
-    });
-    canvas.scrollTop = 420;
 
     const scrolled: { element: Element; options: unknown; top: string }[] = [];
     const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
@@ -8693,34 +16369,59 @@ describe('the HTML and SVG document viewer', () => {
     const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'focus');
     const realFocus = descriptor?.value as
       ((this: HTMLElement, options?: FocusOptions) => void) | undefined;
+    const canvas = document.querySelector<HTMLElement>('.doc-canvas');
     const focus = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (
       this: HTMLElement,
       options?: FocusOptions,
     ) {
-      // Model the browser's scroll-to-focus: a focus without preventScroll
-      // brings the element into view, which for the unmounted top 0 is the
-      // top of the canvas.
-      if (options?.preventScroll !== true) canvas.scrollTop = 0;
+      if (options?.preventScroll !== true && canvas !== null) canvas.scrollTop = 0;
       realFocus?.call(this, options);
     });
     try {
-      document
-        .querySelector<HTMLButtonElement>('.doc-html-add[aria-label="comment on Pricing · p"]')
-        ?.click();
+      first.click();
       flushSync();
-      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
-      expect(compose, 'the composer opens').not.toBeNull();
-      expect(compose?.style.top, 'the composer carries its anchor top').toBe('228px');
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
+      expect(compose, 'the composer opens in the body overlay').not.toBeNull();
+      expect(compose?.style.top, 'placed from the first target').toBe('128px');
+      expect(scrolled, 'one nearest reveal scroll runs on the placed composer').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '128px' },
+      ]);
       expect(focus, 'focus is applied without a scroll').toHaveBeenCalledWith({
         preventScroll: true,
       });
-      expect(document.activeElement, 'the composer takes focus').toBe(
-        compose?.querySelector('textarea'),
+      expect(h1.hasAttribute('data-forge-active'), 'the first target is marked').toBe(true);
+
+      scrolled.length = 0;
+      // A re-measure with no target change updates the composer box while the
+      // reveal is spent; the switch must still reveal once at its new top.
+      const readsBefore = rectReads;
+      window.dispatchEvent(new Event('resize'));
+      await vi.waitFor(() => {
+        expect(rectReads, 'the resize re-measured the targets').toBeGreaterThan(readsBefore);
+      });
+      flushSync();
+      // A real press focuses the marker first, and the canvas is scrolled.
+      second.focus();
+      if (canvas !== null) canvas.scrollTop = 42;
+      focus.mockClear();
+      second.click();
+      flushSync();
+      expect(compose?.style.top, 'switching positions from the new target, not a stale top').toBe(
+        '428px',
       );
-      expect(canvas.scrollTop, 'the canvas stays where the reader left it').toBe(420);
-      expect(scrolled, 'the placed composer is revealed where it sits').toEqual([
-        { element: compose, options: { block: 'nearest' }, top: '228px' },
+      expect(scrolled, 'the switch reveals the composer once at its new top').toEqual([
+        { element: compose, options: { block: 'nearest' }, top: '428px' },
       ]);
+      expect(p.hasAttribute('data-forge-active'), 'the new target is marked').toBe(true);
+      expect(h1.hasAttribute('data-forge-active'), 'the old target is cleared').toBe(false);
+      expect(document.querySelectorAll('.doc-html-add.is-active')).toHaveLength(1);
+      expect(document.activeElement, 'the switch returns the caret to the composer textarea').toBe(
+        document.querySelector('.doc-html-overlay > .doc-html-compose textarea'),
+      );
+      expect(focus, 'the switch focus keeps the canvas scroll').toHaveBeenCalledWith({
+        preventScroll: true,
+      });
+      expect(canvas?.scrollTop, 'the canvas scroll stays put').toBe(42);
     } finally {
       if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
       else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
@@ -8754,7 +16455,7 @@ describe('the HTML and SVG document viewer', () => {
     expect(space.defaultPrevented, 'a held Space too').toBe(true);
   });
 
-  it('re-measures the composer spacer when the composer grows', async () => {
+  it('re-clamps the floating composer when it grows', async () => {
     const observers: {
       target: Element | null;
       callback: ResizeObserverCallback;
@@ -8776,18 +16477,32 @@ describe('the HTML and SVG document viewer', () => {
     }
     vi.stubGlobal('ResizeObserver', StubObserver);
     try {
-      mountHtml(SAMPLE_HTML);
-      const door = document.querySelector<HTMLButtonElement>('.doc-html-add');
+      mountHtml(SAMPLE_HTML, { wide: true });
+      const body = document.querySelector<HTMLElement>('.doc-html-body');
+      const main = document.querySelector<HTMLElement>('.doc-html-main');
+      const target = shadowRoot().querySelector<HTMLElement>('p');
+      if (body === null || main === null || target === null) {
+        throw new Error('no body, main or target');
+      }
+      stubRect(body, domRect(0, 0, 704, 900));
+      Object.defineProperty(body, 'offsetHeight', { configurable: true, value: 900 });
+      stubRect(main, domRect(0, 0, 704, 900));
+      main.style.paddingLeft = '38px';
+      main.style.paddingRight = '38px';
+      stubRect(target, domRect(1380, 38, 200, 20));
+      const door = document.querySelector<HTMLButtonElement>(
+        '.doc-html-add[aria-label="comment on Pricing · p"]',
+      );
       if (door === null) throw new Error('no margin marker');
       door.click();
       flushSync();
 
-      const compose = document.querySelector<HTMLElement>('.doc-html-compose');
+      const compose = document.querySelector<HTMLElement>('.doc-html-overlay > .doc-html-compose');
       if (compose === null) throw new Error('no composer');
+      expect(compose.style.top, 'the composer starts clamped to the body bottom').toBe('892px');
       const watched = observers.find((record) => record.target === compose);
       expect(watched, 'the open composer is observed').toBeDefined();
-      const pad = shadowRoot().querySelector<HTMLElement>('.doc-forge-pad');
-      expect(pad, 'the composer has a spacer').not.toBeNull();
+      expect(shadowRoot().querySelector('.doc-forge-pad'), 'no spacer exists').toBeNull();
 
       Object.defineProperty(compose, 'offsetHeight', { configurable: true, value: 180 });
       watched?.callback(
@@ -8795,14 +16510,228 @@ describe('the HTML and SVG document viewer', () => {
         {} as ResizeObserver,
       );
       await vi.waitFor(() => {
-        expect(pad?.getAttribute('style'), 'the spacer follows the grown composer').toContain(
-          'height: 192px',
-        );
+        expect(compose.style.top, 'the grown composer re-clamps inside the body').toBe('712px');
       });
 
       document.querySelector<HTMLButtonElement>('.doc-html-compose .doc-cancel-btn')?.click();
       flushSync();
       expect(watched?.disconnected, 'closing the composer stops observing it').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('closes an open composer when the layout flips between wide and narrow', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    const cases: { name: string; fromWide: boolean; width: number; via?: 'observer' }[] = [
+      { name: 'wide to narrow', fromWide: true, width: 1024 },
+      { name: 'narrow to wide', fromWide: false, width: 1600 },
+      {
+        name: 'wide to narrow via the body observer',
+        fromWide: true,
+        width: 1024,
+        via: 'observer',
+      },
+    ];
+    try {
+      for (const c of cases) {
+        if (app !== null) {
+          await unmount(app);
+        }
+        app = null;
+        document.body.innerHTML = '';
+        history.replaceState(null, '', location.href);
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.fromWide ? 1600 : 1024,
+        });
+        const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+        mountHtml(SAMPLE_HTML, {
+          threads: [htmlThread('t1', anchor, { line: 2 })],
+          wide: c.fromWide,
+        });
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (door === null) throw new Error(`${c.name}: no marker`);
+        door.click();
+        flushSync();
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer open`,
+        ).not.toBeNull();
+        const target = shadowRoot().querySelector('p');
+        if (target === null) throw new Error(`${c.name}: no target`);
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the target starts marked`,
+        ).toBe(true);
+
+        if (c.via === 'observer') {
+          const body = document.querySelector<HTMLElement>('.doc-html-body');
+          if (body === null) throw new Error(`${c.name}: no body`);
+          const record = observers
+            .filter((entry) => entry.target === body && !entry.disconnected)
+            .at(-1);
+          if (record === undefined) throw new Error(`${c.name}: no body observer`);
+          record.callback(
+            [{ contentRect: { width: c.width } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          );
+        } else {
+          Object.defineProperty(window, 'innerWidth', {
+            configurable: true,
+            writable: true,
+            value: c.width,
+          });
+          window.dispatchEvent(new Event('resize'));
+        }
+        flushSync();
+
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer closed`,
+        ).toBeNull();
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the target loses its mark`,
+        ).toBe(false);
+        expect(
+          document.querySelector('.doc-html-panel'),
+          `${c.name}: no sheet stays open`,
+        ).toBeNull();
+        if (c.width >= 1100) {
+          expect(
+            document.querySelector('.doc-html-track'),
+            `${c.name}: the wide track draws`,
+          ).not.toBeNull();
+        }
+
+        // One more press opens the composer again in the layout's own home.
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }));
+        flushSync();
+        if (c.width >= 1100) {
+          expect(
+            document.querySelector('.doc-html-overlay > .doc-html-compose'),
+            `${c.name}: the press opens the overlay composer`,
+          ).not.toBeNull();
+        } else {
+          expect(
+            document.querySelector('.doc-html-panel .doc-html-compose'),
+            `${c.name}: the press opens the sheet composer`,
+          ).not.toBeNull();
+        }
+      }
+    } finally {
+      back.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('re-measures rail cards when the host content shifts in place', async () => {
+    const observers: {
+      target: Element | null;
+      callback: ResizeObserverCallback;
+      disconnected: boolean;
+    }[] = [];
+    class StubObserver {
+      private readonly record: (typeof observers)[number];
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { target: null, callback, disconnected: false };
+        observers.push(this.record);
+      }
+      observe(target: Element): void {
+        this.record.target = target;
+      }
+      disconnect(): void {
+        this.record.disconnected = true;
+      }
+      unobserve(): void {}
+    }
+    vi.stubGlobal('ResizeObserver', StubObserver);
+    try {
+      const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+      mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })], wide: true });
+      const host = document.querySelector<HTMLElement>('.doc-html-host');
+      const track = document.querySelector<HTMLElement>('.doc-html-track');
+      const target = shadowRoot().querySelector<HTMLElement>('p');
+      const card = document.querySelector<HTMLElement>('.doc-track-card');
+      if (host === null || track === null || target === null || card === null) {
+        throw new Error('no host, track, target or card');
+      }
+      stubRect(track, domRect(0, 0, 340, 500));
+      const shift = (top: number): void => {
+        stubRect(target, domRect(top, 0, 100, 20));
+      };
+      const hostObserver = (): ResizeObserverCallback => {
+        const record = observers
+          .filter((entry) => entry.target === host && !entry.disconnected)
+          .at(-1);
+        if (record === undefined) throw new Error('no host observer');
+        return record.callback;
+      };
+
+      shift(40);
+      hostObserver()([], {} as ResizeObserver);
+      await vi.waitFor(() => {
+        expect(card.style.top, 'the host observer re-measures the rail card').toBe('40px');
+      });
+
+      shift(140);
+      hostObserver()([], {} as ResizeObserver);
+      await vi.waitFor(() => {
+        expect(card.style.top, 'a further in-place shift re-measures again').toBe('140px');
+      });
+
+      const root = shadowRoot();
+      shift(220);
+      root.dispatchEvent(new Event('load'));
+      await vi.waitFor(() => {
+        expect(card.style.top, 'a shadow-root load re-measures the rail card').toBe('220px');
+      });
+
+      const measured = vi.fn(() => domRect(220, 0, 100, 20));
+      Object.defineProperty(target, 'getBoundingClientRect', {
+        configurable: true,
+        value: measured,
+      });
+      if (app !== null) await unmount(app);
+      app = null;
+      const hostRecords = observers.filter((entry) => entry.target === host);
+      expect(hostRecords.length, 'the host observer existed').toBeGreaterThan(0);
+      expect(
+        hostRecords.every((entry) => entry.disconnected),
+        'the host observer disconnects on teardown',
+      ).toBe(true);
+      measured.mockClear();
+      root.dispatchEvent(new Event('load'));
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => resolve());
+        else resolve();
+      });
+      expect(
+        measured,
+        'a shadow-root load after teardown does not re-measure',
+      ).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -8882,7 +16811,7 @@ describe('the HTML and SVG document viewer', () => {
     );
   });
 
-  it('ignores a held Escape repeat after the narrow panel closed over a take', () => {
+  it('orders Escape through the composer popover, the composer and then the narrow sheet', () => {
     const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     const page = mountHtml(SAMPLE_HTML, {
@@ -8897,6 +16826,10 @@ describe('the HTML and SVG document viewer', () => {
     if (door === null) throw new Error('the + door did not draw');
     door.click();
     flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the sheet opened',
+    ).not.toBeNull();
     const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
     if (mic === null) throw new Error('the HTML composer drew no mic');
     mic.dispatchEvent(
@@ -8907,10 +16840,11 @@ describe('the HTML and SVG document viewer', () => {
       document.querySelector('.doc-html-compose .pop'),
       'precondition: dictation settings open',
     ).not.toBeNull();
-    const control = commentsControl();
-    control?.click();
-    flushSync();
-    expect(document.querySelector('.doc-html-panel'), 'precondition: panel open').not.toBeNull();
+    const target = shadowRoot().querySelector('p');
+    expect(
+      target?.hasAttribute('data-forge-active'),
+      'precondition: the composer marks its target',
+    ).toBe(true);
 
     const first = new KeyboardEvent('keydown', {
       key: 'Escape',
@@ -8919,26 +16853,366 @@ describe('the HTML and SVG document viewer', () => {
     });
     window.dispatchEvent(first);
     flushSync();
-    expect(first.defaultPrevented, 'the open panel consumes the first Escape').toBe(true);
-    expect(document.querySelector('.doc-html-panel'), 'the narrow panel closed').toBeNull();
-    expect(JSON.stringify(page.sent), 'the take was not cancelled').not.toContain('dictate_stop');
+    expect(first.defaultPrevented, 'the settings popover consumes the first Escape').toBe(true);
+    expect(document.querySelector('.doc-html-compose .pop'), 'the popover closed').toBeNull();
+    expect(document.querySelector('.doc-html-compose'), 'the composer stays open').not.toBeNull();
+    expect(document.querySelector('.doc-html-panel'), 'the sheet stays open').not.toBeNull();
+    expect(JSON.stringify(page.sent), 'the take on the seat was not stopped').not.toContain(
+      'dictate_stop',
+    );
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'the composer consumes the next Escape').toBe(true);
+    expect(document.querySelector('.doc-html-compose'), 'the composer closed').toBeNull();
     expect(
-      document.querySelector('.doc-html-compose .pop'),
-      'the dictation settings stay open',
+      document.querySelector('.doc-html-panel'),
+      'the sheet stays open on its list',
     ).not.toBeNull();
+    expect(target?.hasAttribute('data-forge-active'), 'the composer mark cleared').toBe(false);
+    expect(JSON.stringify(page.sent), 'the take was still not stopped').not.toContain(
+      'dictate_stop',
+    );
 
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', repeat: true, bubbles: true }),
     );
     flushSync();
-    expect(JSON.stringify(page.sent), 'the held repeat sent no stop for the take').not.toContain(
-      'dictate_stop',
-    );
     expect(
-      document.querySelector('.doc-html-compose .pop'),
-      'dictate.panel is unchanged',
+      document.querySelector('.doc-html-panel'),
+      'a held repeat leaves the sheet open',
     ).not.toBeNull();
-    expect(back, 'the panel stepped back once').toHaveBeenCalledTimes(1);
+    expect(back, 'and steps no history').not.toHaveBeenCalled();
+
+    const third = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(third);
+    flushSync();
+    expect(third.defaultPrevented, 'the sheet consumes the third Escape').toBe(true);
+    expect(document.querySelector('.doc-html-panel'), 'the sheet closed').toBeNull();
+    expect(back, 'through the panel history entry').toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(page.sent), 'the take was never cancelled').not.toContain('dictate_stop');
+  });
+
+  it('closes the composer and clears its mark before the sheet on Escape', async () => {
+    const cases: { name: string; wide: boolean; take?: boolean }[] = [
+      { name: 'wide overlay', wide: true, take: true },
+      { name: 'narrow sheet', wide: false },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      history.replaceState(null, '', location.href);
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+      try {
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.wide ? 1600 : 1024,
+        });
+        const page = mountHtml(SAMPLE_HTML, { wide: c.wide, dictation: c.take === true });
+        const target = shadowRoot().querySelector('p');
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        if (c.take === true) {
+          push(dictateSeat(DICTATE_IDLE));
+          flushSync();
+          push(dictateSeat(DICTATE_TAKE));
+          flushSync();
+        }
+        door.click();
+        flushSync();
+        expect(
+          target.hasAttribute('data-forge-active'),
+          `${c.name}: the open composer marks its target`,
+        ).toBe(true);
+        if (!c.wide) {
+          expect(document.querySelector('.doc-html-panel'), `${c.name}: sheet open`).not.toBeNull();
+        }
+
+        const escape = (): KeyboardEvent => {
+          const event = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          });
+          window.dispatchEvent(event);
+          flushSync();
+          return event;
+        };
+
+        if (c.take === true) {
+          const held = escape();
+          expect(held.defaultPrevented, `${c.name}: the seat's take claims the first Escape`).toBe(
+            true,
+          );
+          expect(page.sent, `${c.name}: the take on the seat is stopped`).toContainEqual({
+            dictate_stop: { key: SLOT, submit: false },
+          });
+          expect(
+            document.querySelector('.doc-html-compose'),
+            `${c.name}: the composer stays open`,
+          ).not.toBeNull();
+          expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark stays`).toBe(true);
+          // The server ended the stopped take before the next Escape.
+          push(dictateSeat(DICTATE_IDLE));
+          flushSync();
+        }
+
+        const first = escape();
+        expect(first.defaultPrevented, `${c.name}: Escape is claimed`).toBe(true);
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: composer closed`,
+        ).toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: mark cleared`).toBe(false);
+        expect(document.activeElement, `${c.name}: focus returns to the marker`).toBe(door);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open on its list`,
+          ).not.toBeNull();
+          const second = escape();
+          expect(second.defaultPrevented, `${c.name}: the next Escape owns the sheet`).toBe(true);
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: second Escape closes the sheet`,
+          ).toBeNull();
+          expect(back, `${c.name}: the sheet steps back`).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        back.mockRestore();
+      }
+    }
+  });
+
+  it("keeps the wide composer open while the deck's feedback settings own Escape", () => {
+    mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true, wide: true });
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const target = shadowRoot().querySelector('p');
+    const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+    if (target === null || door === null) throw new Error('no target or marker');
+    door.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'precondition: the wide composer is open',
+    ).not.toBeNull();
+
+    const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (deckMic === null) throw new Error('the deck drew no mic');
+    deckMic.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Enter',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.hf-ask .pop'),
+      'precondition: deck settings open',
+    ).not.toBeNull();
+
+    const first = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(first);
+    flushSync();
+    expect(first.defaultPrevented, 'the feedback settings panel claims Escape').toBe(true);
+    expect(document.querySelector('.hf-ask .pop'), 'the settings panel closed').toBeNull();
+    expect(
+      document.activeElement,
+      'the caret returns to the feedback box, not the block composer',
+    ).toBe(document.querySelector('.hf-ask textarea'));
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the wide composer stays open',
+    ).not.toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'the target stays marked').toBe(true);
+
+    const second = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(second);
+    flushSync();
+    expect(second.defaultPrevented, 'the next Escape closes the composer').toBe(true);
+    expect(
+      document.querySelector('.doc-html-overlay > .doc-html-compose'),
+      'the wide composer closes',
+    ).toBeNull();
+    expect(target.hasAttribute('data-forge-active'), 'the mark clears').toBe(false);
+  });
+
+  it('cancels a take the open composer owns on Escape before closing the composer', async () => {
+    const cases: { name: string; wide: boolean }[] = [
+      { name: 'wide overlay', wide: true },
+      { name: 'narrow sheet', wide: false },
+    ];
+    for (const c of cases) {
+      if (app !== null) {
+        await unmount(app);
+      }
+      app = null;
+      document.body.innerHTML = '';
+      history.replaceState(null, '', location.href);
+      const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+      try {
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          writable: true,
+          value: c.wide ? 1600 : 1024,
+        });
+        const page = mountHtml(SAMPLE_HTML, { dictation: true, wide: c.wide });
+        push(dictateSeat(DICTATE_IDLE));
+        flushSync();
+        const target = shadowRoot().querySelector('p');
+        const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+        if (target === null || door === null) throw new Error(`${c.name}: no target or marker`);
+        door.click();
+        flushSync();
+        const mic = document.querySelector<HTMLButtonElement>('.doc-html-compose .mic');
+        if (mic === null) throw new Error(`${c.name}: the composer drew no mic`);
+        mic.click();
+        await vi.waitFor(
+          () => {
+            expect(
+              document.querySelector('.doc-html-compose .takeline'),
+              `${c.name}: the take's bar takes the composer's line`,
+            ).not.toBeNull();
+          },
+          { timeout: 2000 },
+        );
+        push(dictateSeat(DICTATE_TAKE));
+        flushSync();
+
+        const first = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(first);
+        flushSync();
+        expect(first.defaultPrevented, `${c.name}: the first Escape is claimed`).toBe(true);
+        expect(page.sent, `${c.name}: the open composer's take is cancelled`).toContainEqual({
+          dictate_stop: { key: SLOT, submit: false },
+        });
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: the composer stays open`,
+        ).not.toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark stays`).toBe(true);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open`,
+          ).not.toBeNull();
+        }
+
+        // The server ended the stopped take before the next Escape.
+        push(dictateSeat(DICTATE_IDLE));
+        flushSync();
+        const second = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        window.dispatchEvent(second);
+        flushSync();
+        expect(second.defaultPrevented, `${c.name}: the next Escape claims the composer`).toBe(
+          true,
+        );
+        expect(
+          document.querySelector('.doc-html-compose'),
+          `${c.name}: the composer closed on the second Escape`,
+        ).toBeNull();
+        expect(target.hasAttribute('data-forge-active'), `${c.name}: the mark cleared`).toBe(false);
+        if (!c.wide) {
+          expect(
+            document.querySelector('.doc-html-panel'),
+            `${c.name}: the sheet stays open on its list`,
+          ).not.toBeNull();
+        }
+      } finally {
+        back.mockRestore();
+      }
+    }
+  });
+
+  /** **Escape keys the take to the open composer's own box, not to a
+   *  feedback or edit take that merely shares its target.** A deck feedback
+   *  take started while the narrow HTML sheet composer is open does not
+   *  belong to the composer: Escape closes the composer and leaves the take
+   *  running. */
+  it('closes the narrow sheet composer on Escape while a deck feedback take runs', async () => {
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    try {
+      const page = mountHtml(SAMPLE_HTML, { handoff: 'h-1', dictation: true });
+      push(dictateSeat(DICTATE_IDLE));
+      flushSync();
+      const door = document.querySelector<HTMLButtonElement>('.doc-html-add[data-ordinal="2"]');
+      if (door === null) throw new Error('no marker on the pricing block');
+      door.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-html-panel .doc-html-compose'),
+        'precondition: the sheet composer is open',
+      ).not.toBeNull();
+
+      const deckMic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+      if (deckMic === null) throw new Error('the deck drew no mic');
+      deckMic.click();
+      await vi.waitFor(
+        () => {
+          expect(document.querySelector('.hf-ask .tc'), "the deck's take card").not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      push(dictateSeat(DICTATE_TAKE));
+      flushSync();
+      const before = page.sent.length;
+
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(escape);
+      flushSync();
+      expect(escape.defaultPrevented, 'the sheet composer claims Escape').toBe(true);
+      expect(
+        document.querySelector('.doc-html-panel .doc-html-compose'),
+        'the sheet composer closed',
+      ).toBeNull();
+      expect(page.sent.slice(before), 'the deck take was left running').toEqual([]);
+      expect(
+        document.querySelector('.hf-ask .tc'),
+        "the deck's take card stays drawn",
+      ).not.toBeNull();
+      expect(
+        document.querySelector('.doc-html-panel'),
+        'the sheet stays open on its list',
+      ).not.toBeNull();
+    } finally {
+      back.mockRestore();
+    }
   });
 
   it('strips file prompt keys from the panel history entry', () => {

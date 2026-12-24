@@ -13,12 +13,14 @@ import {
   placeThreads,
   rowsOf,
   type DocDraft,
+  type DocThreadPlacement,
 } from './comments';
 
 function thread(
   id: string,
   line = 2,
   resolution: ReviewResolutionRecord | null = null,
+  context: string[] = ['^ # hi'],
 ): ReviewThreadRecord {
   return {
     id,
@@ -27,7 +29,7 @@ function thread(
       side: 'new',
       line,
       content_hash: '42',
-      context: ['^ # hi'],
+      context,
       base_ref: 'doc:/proj/docs/plan.md',
     },
     comments: [{ author: { kind: 'user' }, text: 'note', at: 'x', review_id: null }],
@@ -128,51 +130,378 @@ describe('the document comment helpers', () => {
   });
 
   /**
-   * **Where the server's landing puts a thread is where it draws.** A moved
-   * thread draws at its new line with the old one named; a thread the
-   * revision left nowhere draws at its captured line, marked stale; and one
-   * whose captured line is past the document has nowhere to draw at all,
-   * with the reason said in words.
+   * **The viewer re-anchors a thread onto the block its content now lives
+   * in.** An agent's edit to the anchored block should keep the thread on
+   * it rather than age it. The server's landing places first when it is in
+   * range; otherwise the content score picks the unique best row, then the
+   * row containing the recorded line, and only a tie or an anchor past the
+   * last line stays outdated.
    */
-  it('draws a thread where its landing places it, or stale at its captured line', () => {
-    const moved = thread('moved', 2, { state: 'placed', line: 5, moved_from: 2 });
-    const gone = thread('gone', 3, {
-      state: 'outdated',
-      reason: 'gone',
-    });
-    const past = thread('past', 42, {
-      state: 'outdated',
-      reason: 'gone',
-    });
-
-    const placements = placeThreads([moved, gone, past], 10);
-
-    expect(placements[0]).toMatchObject({
-      line: 5,
-      movedFrom: 2,
-      stale: false,
-    });
-    expect(placements[1]).toMatchObject({
-      line: 3,
-      movedFrom: null,
-      stale: true,
-      why: null,
-    });
-    expect(placements[2]).toMatchObject({ line: null, stale: true });
-    expect(placements[2]?.why).toContain('42');
-    expect(placements[2]?.why, 'the sentence names what it is past').toContain('10');
+  it('re-anchors markdown and text threads by content score, then position, and leaves ties outdated', () => {
+    type Case = {
+      name: string;
+      document: string;
+      kind?: 'markdown' | 'text';
+      threads: ReviewThreadRecord[];
+      expected: (Pick<DocThreadPlacement, 'line' | 'movedFrom' | 'stale' | 'why'> & {
+        id: string;
+      })[];
+    };
+    const longIdentity = Array.from({ length: 250 }, () => 'x').join(' ');
+    const longParagraph = [longIdentity, ...Array.from({ length: 501 }, () => 'y')].join(' ');
+    const cases: Case[] = [
+      {
+        name: 'server landing in place',
+        document: '# hi\nline two\nline three',
+        threads: [thread('in-place', 1, { state: 'placed', line: 1, moved_from: null }, ['# hi'])],
+        expected: [{ id: 'in-place', line: 1, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'server landing moved',
+        document: '# hi\nline two\nline three',
+        threads: [thread('moved', 3, { state: 'placed', line: 2, moved_from: 3 }, ['line three'])],
+        expected: [{ id: 'moved', line: 2, movedFrom: 3, stale: false, why: null }],
+      },
+      {
+        name: 'server landing past the last line falls to content score',
+        document: '# hi\nline two\nline three',
+        threads: [
+          thread('past-landing', 2, { state: 'placed', line: 42, moved_from: null }, ['line two']),
+        ],
+        expected: [{ id: 'past-landing', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'server landing past the last line falls to position',
+        document: '# hi\nline two\nline three',
+        threads: [
+          thread('past-landing-row', 2, { state: 'placed', line: 42, moved_from: null }, [
+            '^ old line',
+          ]),
+        ],
+        expected: [{ id: 'past-landing-row', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'edited block keeping a captured line',
+        document: '# hi\nline two\nline three\nline four',
+        threads: [
+          thread('edited', 2, { state: 'outdated', reason: 'gone' }, ['line two', 'changed line']),
+        ],
+        expected: [{ id: 'edited', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'normalized match',
+        document: '# hi\n  Line   Two\nline three',
+        threads: [thread('normalized', 2, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'normalized', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'Dice-only match at 0.5',
+        document: '# hi\nalpha gamma',
+        threads: [thread('dice', 1, { state: 'outdated', reason: 'gone' }, ['alpha beta'])],
+        expected: [{ id: 'dice', line: 2, movedFrom: 1, stale: false, why: null }],
+      },
+      {
+        name: 'below threshold falls to the containing row',
+        document: '# hi\nline two\nline three',
+        threads: [thread('below-floor', 2, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [{ id: 'below-floor', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'fully rewritten block placed at the containing row line',
+        document: '# hi\nline two\nline three',
+        threads: [thread('rewritten', 3, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [{ id: 'rewritten', line: 2, movedFrom: 3, stale: false, why: null }],
+      },
+      {
+        name: 'block moved later by content',
+        document: '# hi\nintro paragraph\n\nline two\nline three',
+        threads: [
+          thread('later', 2, { state: 'outdated', reason: 'gone' }, ['line two', 'line three']),
+        ],
+        expected: [{ id: 'later', line: 4, movedFrom: 2, stale: false, why: null }],
+      },
+      {
+        name: 'anchor past the last line whose content moved earlier',
+        document: '# hi\nline two\nline three',
+        threads: [thread('moved-earlier', 42, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'moved-earlier', line: 2, movedFrom: 42, stale: false, why: null }],
+      },
+      {
+        name: 'top tie stays stale at the captured line',
+        document: '# hi\nline two\nline three\n\nline two\nline three',
+        threads: [thread('tied', 2, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [{ id: 'tied', line: 2, movedFrom: null, stale: true, why: null }],
+      },
+      {
+        name: 'non-exact equal-dice top tie stays stale at the captured line',
+        document: '# hi\nalpha gamma\n\nalpha delta',
+        threads: [thread('dice-tied', 2, { state: 'outdated', reason: 'gone' }, ['alpha beta'])],
+        expected: [{ id: 'dice-tied', line: 2, movedFrom: null, stale: true, why: null }],
+      },
+      {
+        name: 'tie with anchor past the last line is unplaceable',
+        document: '# hi\nline two\nline three\n\nline two\nline three',
+        threads: [thread('tied-past', 42, { state: 'outdated', reason: 'gone' }, ['line two'])],
+        expected: [
+          {
+            id: 'tied-past',
+            line: null,
+            movedFrom: null,
+            stale: true,
+            why: "line 42 is past this version's 6 lines",
+          },
+        ],
+      },
+      {
+        name: 'text line edited placed at its line',
+        kind: 'text',
+        document: 'alpha\nbeta edited\ngamma',
+        threads: [thread('text', 2, { state: 'outdated', reason: 'gone' }, ['beta'])],
+        expected: [{ id: 'text', line: 2, movedFrom: null, stale: false, why: null }],
+      },
+      {
+        name: 'anchor past the last line with no match stays unplaceable',
+        document: '# hi\nline two\nline three',
+        threads: [thread('gone', 42, { state: 'outdated', reason: 'gone' }, ['^ old line'])],
+        expected: [
+          {
+            id: 'gone',
+            line: null,
+            movedFrom: null,
+            stale: true,
+            why: "line 42 is past this version's 3 lines",
+          },
+        ],
+      },
+      {
+        name: 'dice just below 0.5 does not round up to qualify',
+        document: `# hi\n\n${longParagraph}`,
+        threads: [thread('below-round', 1, { state: 'outdated', reason: 'gone' }, [longIdentity])],
+        expected: [{ id: 'below-round', line: 1, movedFrom: null, stale: false, why: null }],
+      },
+    ];
+    for (const c of cases) {
+      const lines = linesOf(c.document);
+      const rows = rowsOf(c.document, c.kind ?? 'markdown');
+      const got = placeThreads(c.threads, rows, lines, c.kind ?? 'markdown').map((spot) => ({
+        id: spot.thread.id,
+        line: spot.line,
+        movedFrom: spot.movedFrom,
+        stale: spot.stale,
+        why: spot.why,
+      }));
+      expect(got, c.name).toEqual(c.expected);
+    }
   });
 
-  /** **A landing the document cannot reach still draws somewhere.** A
-   *  server's placed line outside this version's lines is treated like no
-   *  landing: the captured line holds if it exists, else the bottom. A
-   *  placed line trusted blindly would draw under no row and vanish. */
-  it('does not vanish a landing past the document', () => {
-    const beyond = thread('beyond', 2, { state: 'placed', line: 42, moved_from: null });
+  /**
+   * **A line comment is re-anchored by its own line, not the lines captured
+   * after it for display.** Trailing context can sit on another row, or
+   * past a blank line in another block; scoring it would steal the thread
+   * from the edited block the reader actually commented on.
+   */
+  it('keeps a line thread on its edited row when only trailing context matches another row', () => {
+    type Case = {
+      name: string;
+      before: string;
+      anchorLine: number;
+      kind?: 'markdown' | 'text';
+      after: string;
+      expected: { line: number; movedFrom: number | null; stale: boolean };
+    };
+    const cases: Case[] = [
+      {
+        name: 'text line edited with real trailing context',
+        before: 'alpha beta\ngamma delta',
+        anchorLine: 1,
+        kind: 'text',
+        after: 'alpha beta revised\ngamma delta',
+        expected: { line: 1, movedFrom: null, stale: false },
+      },
+      {
+        name: 'markdown line edited with trailing context across a blank line',
+        before: '# alpha\nline two\n\nbeta line',
+        anchorLine: 2,
+        after: '# alpha\nline two edited\n\nbeta line',
+        expected: { line: 2, movedFrom: null, stale: false },
+      },
+      {
+        name: 'empty first fence stays on its fence row without tying a later fence',
+        before: '```ts\n```\n\nprose\n\n```py\nprint(1)\n```\n',
+        anchorLine: 1,
+        after: '```ts\n```\n\nprose\n\n```py\nprint(1)\n```\n',
+        expected: { line: 1, movedFrom: null, stale: false },
+      },
+    ];
+    for (const c of cases) {
+      const before = linesOf(c.before);
+      const captured = lineContext(before, c.anchorLine);
+      const anchored = thread(
+        'line-anchor',
+        c.anchorLine,
+        { state: 'outdated', reason: 'gone' },
+        captured,
+      );
+      const placed = placeThreads(
+        [anchored],
+        rowsOf(c.after, c.kind ?? 'markdown'),
+        linesOf(c.after),
+        c.kind ?? 'markdown',
+      );
+      expect(placed[0], c.name).toMatchObject(c.expected);
+    }
+  });
 
-    const [placement] = placeThreads([beyond], 10);
-
-    expect(placement).toMatchObject({ line: 2, stale: true, why: null });
+  /**
+   * **A code fence or a table header is a delimiter every block of that
+   * shape shares, so the anchored identity is the block's first content
+   * line.** Two fences of the same language or two tables of the same header
+   * would otherwise tie on their opening line and let row length pick the
+   * block. Identical content lines still tie and stay stale rather than
+   * letting a shorter block win.
+   */
+  it('scores fence and table blocks on their first content line', () => {
+    type Case = {
+      name: string;
+      before: string;
+      anchorLine: number;
+      after: string;
+      expected: { line: number; movedFrom: number | null; stale: boolean };
+    };
+    const twoFencesBefore =
+      '# alpha\n\n```ts\nconst a = 1;\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const twoFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\nconst a = 1;\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const sameFirstBefore =
+      '# alpha\n\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
+    const sameFirstMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\nlet x = 1;\nconst first = 1;\n```\n\nprose\n\n```ts\nlet x = 1;\nconst second = 2; // longer trailing words\n```\n';
+    const blankFirstBefore =
+      '# alpha\n\n```ts\n\nconst a = 1;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const blankFirstMoved =
+      '# alpha\n\nnew intro line\nanother new line\n```ts\n\nconst a = 1;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n';
+    const twoTablesBefore =
+      '| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
+    const twoTablesMoved =
+      'new intro line\nanother new line\n| Field | Value |\n| --- | --- |\n| alpha | one |\n\ntext\n\n| Field | Value |\n| --- | --- |\n| beta | two |\n';
+    const quotedFencesBefore =
+      '# alpha\n\n> ```ts\n> const a = 1;\n> const a2 = 2;\n> ```\n\nprose\n\n> ```ts\n> let b = 1;\n> ```\n';
+    const quotedFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n> ```ts\n> const a = 1;\n> const a2 = 2;\n> ```\n\nprose\n\n> ```ts\n> let b = 1;\n> ```\n';
+    const quotedTablesBefore =
+      '> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
+    const quotedTablesMoved =
+      'new intro line\nanother new line\n> | Field | Value |\n> | --- | --- |\n> | alpha | one |\n\ntext\n\n> | Field | Value |\n> | --- | --- |\n> | beta | two |\n';
+    const quotedNestedFenceBefore = '> ```text\n> >\n> alpha\n> ```\n\n> alpha\n\nprose\n';
+    const quotedNestedFenceMoved =
+      'new intro line\nanother new line\n> ```text\n> >\n> alpha\n> ```\n\n> alpha\n\nprose\n';
+    const quotedFenceContentBefore =
+      '> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
+    const quotedFenceContentMoved =
+      'new intro line\nanother new line\n> ```text\n> > ```\n> ```\n> next\n\n> ```text\n> other\n> ```\n';
+    const nestedQuotedFencesBefore =
+      '# alpha\n\n> > ```ts\n> > const a = 1;\n> > const a2 = 2;\n> > ```\n\nprose\n\n> > ```ts\n> > let b = 1;\n> > ```\n';
+    const nestedQuotedFencesMoved =
+      '# alpha\n\nnew intro line\nanother new line\n> > ```ts\n> > const a = 1;\n> > const a2 = 2;\n> > ```\n\nprose\n\n> > ```ts\n> > let b = 1;\n> > ```\n';
+    const cases: Case[] = [
+      {
+        name: 'the moved first same-language fence',
+        before: twoFencesBefore,
+        anchorLine: 3,
+        after: twoFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'the moved first table sharing its header',
+        before: twoTablesBefore,
+        anchorLine: 1,
+        after: twoTablesMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'the moved first blockquote-quoted fence',
+        before: quotedFencesBefore,
+        anchorLine: 3,
+        after: quotedFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'the moved first blockquote-quoted table',
+        before: quotedTablesBefore,
+        anchorLine: 1,
+        after: quotedTablesMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'a quoted fence whose first code line is a nested quote scores that line',
+        before: quotedNestedFenceBefore,
+        anchorLine: 1,
+        after: quotedNestedFenceMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'a nested-quote fence line does not close the fence',
+        before: quotedFenceContentBefore,
+        anchorLine: 1,
+        after: quotedFenceContentMoved,
+        expected: { line: 3, movedFrom: 1, stale: false },
+      },
+      {
+        name: 'the moved first nested blockquote-quoted fence',
+        before: nestedQuotedFencesBefore,
+        anchorLine: 3,
+        after: nestedQuotedFencesMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'a fence with a blank first code line scores its first non-blank line',
+        before: blankFirstBefore,
+        anchorLine: 3,
+        after: blankFirstMoved,
+        expected: { line: 5, movedFrom: 3, stale: false },
+      },
+      {
+        name: 'identical first fence content lines tie as stale',
+        before: sameFirstBefore,
+        anchorLine: 3,
+        after: sameFirstMoved,
+        expected: { line: 3, movedFrom: null, stale: true },
+      },
+      {
+        name: 'an edited first fence content line keeps the block',
+        before: twoFencesBefore,
+        anchorLine: 3,
+        after:
+          '# alpha\n\n```ts\nconst a = 1; // kept\nconst a2 = 2;\n```\n\nprose\n\n```ts\nlet b = 1;\n```\n',
+        expected: { line: 3, movedFrom: null, stale: false },
+      },
+    ];
+    const got = cases.map((c) => {
+      const beforeRows = rowsOf(c.before, 'markdown');
+      const anchor = beforeRows.find((row) => row.line === c.anchorLine);
+      if (anchor === undefined) {
+        throw new Error(`${c.name}: no row at line ${c.anchorLine}`);
+      }
+      const anchored = thread(
+        'delimiter-block',
+        anchor.line,
+        { state: 'outdated', reason: 'gone' },
+        anchor.context,
+      );
+      const placed = placeThreads(
+        [anchored],
+        rowsOf(c.after, 'markdown'),
+        linesOf(c.after),
+        'markdown',
+      )[0];
+      return {
+        name: c.name,
+        line: placed?.line,
+        movedFrom: placed?.movedFrom,
+        stale: placed?.stale,
+      };
+    });
+    expect(got).toEqual(cases.map((c) => ({ name: c.name, ...c.expected })));
   });
 
   it('drafts survive the viewer leaving the document and coming back', () => {

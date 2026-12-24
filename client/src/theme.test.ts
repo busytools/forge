@@ -79,6 +79,10 @@ describe('the palette', () => {
       // The HTML document body's marker gutter, declared on the view's own
       // body rule and widened for coarse pointers.
       '--doc-marker-gutter',
+      // The Markdown/text composer and comment-card inset the sheet declares
+      // on `.doc-blocks` and widens at the phone and coarse-phone rules; the
+      // HTML composer is positioned by composerBox instead.
+      '--doc-text-inset',
     ];
     // The stacks arrive beside the palette rather than inside it, from
     // `[client] font` through `fontStack`.

@@ -166,6 +166,9 @@ describe('the document sheet', () => {
     expect(wide, 'the track owns its padding').toMatch(
       /\.doc-html-track\s*\{[^}]*padding:\s*30px 16px 40px 20px/,
     );
+    expect(wide, 'the track stretches to the layout row so its divider spans the document').toMatch(
+      /\.doc-html-track\s*\{[^}]*align-self:\s*stretch/,
+    );
     expect(wide, 'no-rail collapses to one column').toMatch(
       /\.doc-html-layout\.no-rail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
     );
@@ -194,9 +197,9 @@ describe('the document sheet', () => {
     expect(host, 'the shadow host occupies its column').toBeDefined();
   });
 
-  /** New viewer classes: selection pill, composer overlay, inline layer,
-   *  track and inline cards, and the bottom slot. */
-  it('draws the pill, anchor composer, inline layer, cards and bottom slot', () => {
+  /** New viewer classes: selection pill, floating composer, sheet composer,
+   *  track cards and the bottom slot. */
+  it('draws the pill, floating composer, cards and bottom slot', () => {
     const pill = rulesFor('.doc-page .doc-html-pill').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-html-pill',
     );
@@ -207,21 +210,26 @@ describe('the document sheet', () => {
     const compose = rulesFor('.doc-page .doc-html-compose').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-html-compose',
     );
-    expect(compose, 'the composer overlay is drawn').toBeDefined();
-    expect(compose?.body, 'it spans the main column').toMatch(/left:\s*38px;[^}]*right:\s*38px/);
-    expect(compose?.body, 'and sits above the document content').toMatch(/z-index:\s*6/);
+    expect(compose, 'the floating composer is drawn').toBeDefined();
+    expect(compose?.body, 'it floats in body coordinates').toMatch(/position:\s*absolute/);
+    expect(compose?.body, 'above the document content').toMatch(/z-index:\s*6/);
+    expect(compose?.body, 'taking its own pointer events').toMatch(/pointer-events:\s*auto/);
+    expect(compose?.body, 'with no fixed left inset').not.toMatch(/(?<![\w-])left:\s*/);
+    expect(compose?.body, 'with no fixed right inset').not.toMatch(/(?<![\w-])right:\s*/);
     const inner = rulesFor('.doc-page .doc-html-compose .doc-compose').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-html-compose .doc-compose',
     );
     expect(inner?.body, 'the inner composer has no flow margin').toMatch(/margin:\s*0/);
+    const sheetCompose = rulesFor('.doc-page .doc-html-panel .doc-html-compose').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-panel .doc-html-compose',
+    );
+    expect(sheetCompose, 'the sheet composer rule exists').toBeDefined();
+    expect(sheetCompose?.body, 'the sheet composer flows with its list').toMatch(
+      /position:\s*static/,
+    );
 
-    const layer = rulesFor('.doc-page .doc-inline-layer').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-inline-layer',
-    );
-    expect(layer?.body, 'the inline layer covers the main column').toMatch(/inset:\s*0/);
-    expect(layer?.body, 'and lets clicks through to the document').toMatch(
-      /pointer-events:\s*none/,
-    );
+    expect(rulesFor('.doc-inline-layer'), 'no inline layer rule remains').toHaveLength(0);
+    expect(rulesFor('.doc-inline-card'), 'no inline card rule remains').toHaveLength(0);
     const trackCard = rulesFor('.doc-page .doc-track-card').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-track-card',
     );
@@ -230,13 +238,6 @@ describe('the document sheet', () => {
     );
     expect(trackCard?.body).toMatch(/left:\s*20px/);
     expect(trackCard?.body).toMatch(/right:\s*16px/);
-    const inlineCard = rulesFor('.doc-page .doc-inline-card').find(
-      (rule) => rule.selector.trim() === '.doc-page .doc-inline-card',
-    );
-    expect(inlineCard?.body, 'inline cards sit in the main column').toMatch(/position:\s*absolute/);
-    expect(inlineCard?.body).toMatch(/left:\s*38px/);
-    expect(inlineCard?.body).toMatch(/right:\s*38px/);
-    expect(inlineCard?.body, 'and take their own pointers').toMatch(/pointer-events:\s*auto/);
     const bottom = rulesFor('.doc-page .doc-bottom').find(
       (rule) => rule.selector.trim() === '.doc-page .doc-bottom',
     );
@@ -289,9 +290,10 @@ describe('the document sheet', () => {
     expect(phone, 'the phone body padding is widened to the narrower inset').toMatch(
       /\.doc-page \.doc-canvas \.doc-body\s*\{[^}]*padding:\s*28px 20px 30px/,
     );
-    expect(phone, 'the main column keeps the marker gutter').toMatch(
-      /\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding-right:\s*56px/,
-    );
+    expect(
+      phone,
+      'the main column takes the 20px phone gutter and keeps the marker gutter',
+    ).toMatch(/\.doc-page \.doc-canvas \.doc-html-main\s*\{[^}]*padding:\s*28px 56px 30px 20px/);
     expect(phone, 'the block keeps room for its +').toMatch(
       /\.doc-page \.doc-block\s*\{[^}]*padding-left:\s*2\.1rem/,
     );
@@ -317,20 +319,60 @@ describe('the document sheet', () => {
 
   /** The narrow panel stays the comments list opened from the bar count. */
   it('keeps the narrow comments panel fixed to the bottom', () => {
-    const panel = rulesFor('.doc-page .doc-html-panel').find((rule) =>
-      rule.selector.includes('.doc-page'),
+    const panel = rulesFor('.doc-page .doc-html-panel').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-html-panel',
     );
+    expect(panel, 'the narrow panel rule exists').toBeDefined();
     expect(panel?.body, 'the narrow panel is fixed to the bottom').toMatch(/position:\s*fixed/);
     expect(panel?.body, 'and pins to the bottom edge').toMatch(/bottom:\s*0/);
     expect(panel?.body, 'above the document').toMatch(/z-index:\s*40/);
+    const head = rulesFor('.doc-page .doc-sheet-head').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-sheet-head',
+    );
+    expect(head, 'the sheet head rule exists').toBeDefined();
+    expect(head?.body, 'the head is a flex row').toMatch(/display:\s*flex/);
+    expect(head?.body, 'centred vertically').toMatch(/align-items:\s*center/);
+    expect(head?.body, 'count and close at opposite ends').toMatch(
+      /justify-content:\s*space-between/,
+    );
     const cards = rulesFor('.doc-html-track .doc-note').find(
       (rule) =>
         rule.selector.includes('.doc-html-track .doc-note') &&
-        rule.selector.includes('.doc-inline-layer .doc-note') &&
         rule.selector.includes('.doc-html-panel .doc-note'),
     );
-    expect(cards?.body, 'cards in the track, inline layer and panel carry no flow margins').toMatch(
+    expect(cards, 'the track and panel card margin rule exists').toBeDefined();
+    expect(cards?.selector, 'the inline layer is gone from the margin group').not.toContain(
+      '.doc-inline-layer',
+    );
+    expect(cards?.body, 'cards in the track and panel carry no flow margins').toMatch(
       /margin:\s*0/,
+    );
+  });
+
+  /** **One shared text inset** aligns Markdown and text composers and cards
+   *  with the block's text start at every width. */
+  it('shares one text inset between blocks, notes and composers', () => {
+    const base = rulesFor('.doc-page .doc-blocks').find(
+      (rule) => rule.selector.trim() === '.doc-page .doc-blocks',
+    );
+    expect(base, 'the inset property is declared on the blocks').toBeDefined();
+    expect(base?.body, 'the wide fine inset is zero').toMatch(/--doc-text-inset:\s*0px/);
+    const shared = rulesFor('.doc-blocks > .doc-note').find(
+      (rule) =>
+        rule.selector.includes('.doc-page .doc-blocks > .doc-note') &&
+        rule.selector.includes('.doc-page .doc-blocks > .doc-compose'),
+    );
+    expect(shared, 'notes and composers share the inset').toBeDefined();
+    expect(shared?.body, 'both take the block text start').toMatch(
+      /margin-left:\s*var\(--doc-text-inset\)/,
+    );
+    const phone = blocks('@media (max-width: 760px)').join('\n');
+    expect(phone, 'the phone inset matches its block padding').toMatch(
+      /\.doc-page \.doc-blocks\s*\{[^}]*--doc-text-inset:\s*2\.1rem/,
+    );
+    const coarse = blocks('@media (pointer: coarse) and (max-width: 760px)').join('\n');
+    expect(coarse, 'the phone coarse inset matches its block padding').toMatch(
+      /\.doc-page \.doc-blocks\s*\{[^}]*--doc-text-inset:\s*3rem/,
     );
   });
 
