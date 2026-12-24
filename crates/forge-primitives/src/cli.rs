@@ -22,4 +22,5 @@ pub mod options;
 pub mod permission;
 pub mod permissions;
 pub mod public_types;
+pub mod question;
 pub mod runtime;
