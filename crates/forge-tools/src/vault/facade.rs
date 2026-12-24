@@ -3458,6 +3458,7 @@ impl ProdVaultFacade {
         &self,
         approved: Approved,
         mut prepared: PreparedAction,
+        key_source: &mut KeySource<'_>,
     ) -> Result<Value, VaultToolError> {
         let host = prepared.host.take();
         let draft = prepared.draft.clone();
@@ -3611,7 +3612,7 @@ impl ProdVaultFacade {
             PreparedState::Create { input, kind } => {
                 // Wiped when this arm ends, however it ends.
                 let input = WipingCreate::new(input);
-                let sync = self.ensure_keys_current(&approved, None).await.map_err(did_not_run)?;
+                let sync = key_source.current(self, &approved, None).await.map_err(did_not_run)?;
                 let user_id = match account_user_id(&sync.profile) {
                     Ok(user_id) => user_id,
                     Err(error) => return approved.write_failed(error),
@@ -3656,29 +3657,42 @@ impl ProdVaultFacade {
             PreparedState::Update { id, patch, changed: _ } => {
                 // Wiped when this arm ends, however it ends.
                 let patch = WipingPatch::new(patch);
-                let sync =
-                    self.ensure_keys_current(&approved, Some(&id)).await.map_err(did_not_run)?;
-                let user_id = match account_user_id(&sync.profile) {
-                    Ok(user_id) => user_id,
-                    Err(error) => return approved.write_failed(error),
-                };
-                // **The item as it stands after the gate**: a whole-object PUT built
-                // from the copy read before the card parked would clobber whatever
-                // changed while it waited. An item deleted in that window is a
-                // failure, never a re-create from the stale copy.
-                let fresh =
-                    match sync.ciphers.iter().find(|cipher| {
-                        cipher.get("id").and_then(Value::as_str) == Some(id.as_str())
-                    }) {
-                        Some(cipher) => cipher.clone(),
-                        None => {
-                            return approved.write_failed(VaultToolError::Message(format!(
-                                "the item '{id}' no longer exists; the change was not written"
-                            )));
-                        }
+                // 1. The batch's one check, then a targeted re-read if an earlier action
+                //    mutated this item without a cipher reply.
+                key_source.current(self, &approved, Some(&id)).await.map_err(did_not_run)?;
+                if key_source.take_stale(&id) {
+                    let cipher = match approved.session.get_cipher(&id).await {
+                        Ok(cipher) => cipher,
+                        Err(error) => return approved.fail(VaultToolError::Vault(error)),
                     };
+                    key_source.replace(&id, cipher);
+                }
+                // 2. Take owned facts off the snapshot so the borrow ends before the await.
+                let (user_id, fresh) = {
+                    let Some(sync) = key_source.snapshot() else {
+                        return approved.write_failed(VaultToolError::Message(
+                            "the key check produced no sync".to_owned(),
+                        ));
+                    };
+                    let user_id = match account_user_id(&sync.profile) {
+                        Ok(user_id) => user_id,
+                        Err(error) => return approved.write_failed(error),
+                    };
+                    let fresh = sync
+                        .ciphers
+                        .iter()
+                        .find(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
+                        .cloned();
+                    (user_id, fresh)
+                };
+                let Some(fresh) = fresh else {
+                    return approved.write_failed(VaultToolError::Message(format!(
+                        "the item '{id}' no longer exists; the change was not written"
+                    )));
+                };
                 let session = Arc::clone(&approved.session);
                 let keys = Arc::clone(&approved.keys);
+                let refresh_id = id.clone();
                 let result = async move {
                     // **The name as it stands after the gate**: a rename in this
                     // patch answers its new name; anything else answers the item's
@@ -3689,10 +3703,24 @@ impl ProdVaultFacade {
                     };
                     let body = apply_patch(&keys, &user_id, fresh, &patch)?;
                     let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
-                    session.update_cipher(&id, &body).await?;
-                    Ok(json!({ "id": id, "name": name, "updated": true }))
+                    let updated = session.update_cipher(&id, &body).await?;
+                    Ok((json!({ "id": id, "name": name, "updated": true }), updated, body))
                 }
                 .await;
+                let result = match result {
+                    Ok((value, updated, body)) => {
+                        let copy = if updated.get("id").and_then(Value::as_str)
+                            == Some(refresh_id.as_str())
+                        {
+                            updated
+                        } else {
+                            body
+                        };
+                        key_source.replace(&refresh_id, copy);
+                        Ok(value)
+                    }
+                    Err(error) => Err(error),
+                };
                 approved.write_done(result)
             }
             PreparedState::Trash { id } => {
@@ -3707,6 +3735,7 @@ impl ProdVaultFacade {
                     approved.item_name = None;
                 }
                 let session = Arc::clone(&approved.session);
+                let stale_id = id.clone();
                 let result = async move {
                     let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
                     session.trash_cipher(&id).await?;
@@ -3714,6 +3743,9 @@ impl ProdVaultFacade {
                     Ok(json!({ "id": id, "name": name, "trashed": true }))
                 }
                 .await;
+                if result.is_ok() {
+                    key_source.mark_stale(&stale_id);
+                }
                 approved.write_done(result)
             }
             PreparedState::Restore { id } => {
@@ -3726,6 +3758,7 @@ impl ProdVaultFacade {
                     approved.item_name = None;
                 }
                 let session = Arc::clone(&approved.session);
+                let stale_id = id.clone();
                 let result = async move {
                     let _write_fence = WriteFence::begin(&session, WriteScope::Item(id.clone()));
                     session.restore_cipher(&id).await?;
@@ -3733,6 +3766,9 @@ impl ProdVaultFacade {
                     Ok(json!({ "id": id, "name": name, "restored": true }))
                 }
                 .await;
+                if result.is_ok() {
+                    key_source.mark_stale(&stale_id);
+                }
                 approved.write_done(result)
             }
             PreparedState::Fill { item_id, field, target, tab, revision: _, cipher, .. } => {
@@ -3964,7 +4000,7 @@ impl ProdVaultFacade {
                 replace_attachment_id,
                 replaced_name: _,
             } => {
-                self.ensure_keys_current(&approved, Some(&item_id)).await.map_err(did_not_run)?;
+                key_source.current(self, &approved, Some(&item_id)).await.map_err(did_not_run)?;
                 // **The item as it stands after the gate**, never the copy read
                 // before the card parked. This read sends nothing, so its failure is
                 // the read's own - never the write's did-not-run or may-have-landed.
@@ -4055,6 +4091,9 @@ impl ProdVaultFacade {
                     }))
                 }
                 .await;
+                if result.is_ok() {
+                    key_source.mark_stale(&item_id);
+                }
                 approved.done(result)
             }
             PreparedState::FolderList { folders, fingerprint: _ } => {
@@ -4112,7 +4151,7 @@ impl ProdVaultFacade {
                 approved.done(result)
             }
             PreparedState::FolderCreate { name } => {
-                self.ensure_keys_current(&approved, None).await.map_err(did_not_run)?;
+                key_source.current(self, &approved, None).await.map_err(did_not_run)?;
                 let encrypted = match approved.keys.encrypt_user_str(&name) {
                     Ok(encrypted) => encrypted,
                     Err(error) => return approved.write_done(Err(VaultToolError::Crypto(error))),
@@ -4132,7 +4171,7 @@ impl ProdVaultFacade {
                 approved.done(Ok(json!({ "id": id, "name": name })))
             }
             PreparedState::FolderUpdate { id, name } => {
-                self.ensure_keys_current(&approved, Some(&id)).await.map_err(did_not_run)?;
+                key_source.current(self, &approved, Some(&id)).await.map_err(did_not_run)?;
                 let result = async {
                     let encrypted = approved.keys.encrypt_user_str(&name)?;
                     let _write_fence = WriteFence::begin(&approved.session, WriteScope::Folder);
@@ -4876,6 +4915,86 @@ impl Approved {
     }
 }
 
+/// A batch's shared key check: one sync for every write in the batch, with
+/// the items an earlier action mutated without a cipher reply marked stale so
+/// the next Update re-reads them once.
+#[derive(Default)]
+struct BatchKeys {
+    sync: Option<SyncData>,
+    stale: std::collections::HashSet<String>,
+}
+
+/// Where an action's key check comes from: its own for a single call, the
+/// batch's shared one for a batch action.
+enum KeySource<'a> {
+    Single(Option<SyncData>),
+    Batch(&'a mut BatchKeys),
+}
+
+impl KeySource<'_> {
+    async fn current(
+        &mut self,
+        facade: &ProdVaultFacade,
+        approved: &Approved,
+        item: Option<&str>,
+    ) -> Result<&SyncData, VaultToolError> {
+        match self {
+            Self::Single(sync) => {
+                if sync.is_none() {
+                    *sync = Some(facade.ensure_keys_current(approved, item).await?);
+                }
+                let Some(held) = sync.as_ref() else {
+                    return Err(VaultToolError::Message(
+                        "the key check produced no sync".to_owned(),
+                    ));
+                };
+                Ok(held)
+            }
+            Self::Batch(batch) => {
+                if batch.sync.is_none() {
+                    batch.sync = Some(facade.ensure_keys_current(approved, item).await?);
+                }
+                let Some(held) = batch.sync.as_ref() else {
+                    return Err(VaultToolError::Message(
+                        "the key check produced no sync".to_owned(),
+                    ));
+                };
+                Ok(held)
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Option<&SyncData> {
+        match self {
+            Self::Single(sync) => sync.as_ref(),
+            Self::Batch(batch) => batch.sync.as_ref(),
+        }
+    }
+
+    fn take_stale(&mut self, id: &str) -> bool {
+        match self {
+            Self::Batch(batch) => batch.stale.remove(id),
+            Self::Single(_) => false,
+        }
+    }
+
+    fn mark_stale(&mut self, id: &str) {
+        if let Self::Batch(batch) = self {
+            batch.stale.insert(id.to_owned());
+        }
+    }
+
+    fn replace(&mut self, id: &str, cipher: Value) {
+        if let Self::Batch(batch) = self
+            && let Some(sync) = batch.sync.as_mut()
+            && let Some(slot) =
+                sync.ciphers.iter_mut().find(|c| c.get("id").and_then(Value::as_str) == Some(id))
+        {
+            *slot = cipher;
+        }
+    }
+}
+
 #[async_trait]
 impl VaultFacade for ProdVaultFacade {
     async fn search(
@@ -4891,7 +5010,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn get(
@@ -4911,7 +5030,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn create(
@@ -4925,7 +5044,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn update(
@@ -4942,7 +5061,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn trash(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
@@ -4952,7 +5071,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn restore(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
@@ -4962,7 +5081,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn fill(
@@ -4985,7 +5104,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn attachment_get(
@@ -5005,7 +5124,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn attachment_put(
@@ -5027,7 +5146,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn folder_list(&self, caller: &SessionSlot) -> Result<Value, VaultToolError> {
@@ -5037,7 +5156,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn folder_create(
@@ -5051,7 +5170,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn folder_update(
@@ -5066,7 +5185,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn folder_delete(&self, caller: &SessionSlot, id: &str) -> Result<Value, VaultToolError> {
@@ -5076,7 +5195,7 @@ impl VaultFacade for ProdVaultFacade {
         let mut prepared =
             self.prepare_action(&session, caller, action, RevealSlot::Root, None).await?;
         let approved = self.gate_prepared(caller, &intent, &mut prepared).await?;
-        self.run_action(approved, prepared).await
+        self.run_action(approved, prepared, &mut KeySource::Single(None)).await
     }
 
     async fn batch(
@@ -5137,6 +5256,7 @@ impl ProdVaultFacade {
         }
         let approval = self.gate_batch(caller, &intent, &session, &mut prepared).await?;
         let mut results = Vec::with_capacity(prepared.len());
+        let mut batch_keys = BatchKeys::default();
         for item in prepared {
             let tool = item.tool;
             let summary = item.draft.summary.clone();
@@ -5172,7 +5292,9 @@ impl ProdVaultFacade {
                     .fail::<Value>(VaultToolError::Message(SESSION_CHANGED.to_owned()))
                     .map_err(|error| error.to_string())
             } else {
-                self.run_action(approved, item).await.map_err(|error| error.to_string())
+                self.run_action(approved, item, &mut KeySource::Batch(&mut batch_keys))
+                    .await
+                    .map_err(|error| error.to_string())
             };
             results.push(BatchItemOutcome { tool, summary, result });
         }
@@ -13484,7 +13606,6 @@ mod tests {
             step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
             step("/api/sync", Reply::Json(sync.clone())),
             step("/api/ciphers", Reply::Json(r#"{"id":"new-1"}"#.to_owned())),
-            step("/api/sync", Reply::Json(sync)),
             step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
             step("/api/ciphers/item-1", Reply::Json(cipher)),
             step("/api/ciphers/item-1/delete", Reply::Json("{}".to_owned())),
@@ -13548,6 +13669,516 @@ mod tests {
         assert_eq!(trashed["id"], "item-1");
         assert_eq!(trashed["name"], "bank");
         assert_eq!(trashed["trashed"], true);
+    }
+
+    /// AC 1: a batch of writes verifies the account key once and then issues
+    /// every write against that same snapshot.
+    #[tokio::test]
+    async fn a_batch_checks_keys_once_for_all_its_writes() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |id: &str, name: &str| {
+            serde_json::json!({
+                "id": id,
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let ciphers = [
+            cipher_with("item-1", "bank-1"),
+            cipher_with("item-2", "bank-2"),
+            cipher_with("item-3", "bank-3"),
+        ];
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": ciphers.clone(),
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(ciphers[0].to_string())),
+            step("/api/ciphers/item-2", Reply::Json(ciphers[1].to_string())),
+            step("/api/ciphers/item-3", Reply::Json(ciphers[2].to_string())),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
+            step("/api/ciphers/item-2", Reply::Json("{}".to_owned())),
+            step("/api/ciphers/item-3", Reply::Json("{}".to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-2".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-2".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-3".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-3".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 3);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 3);
+        for (index, entry) in outcome.results.iter().enumerate() {
+            assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
+        }
+    }
+
+    /// AC 2: two Updates of the same item in one batch verify the key once and
+    /// the second PUT builds on the cipher the first returned.
+    #[tokio::test]
+    async fn a_batch_update_builds_on_the_cipher_the_prior_update_returned() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn reply(socket: &mut tokio::net::TcpStream, body: &str) {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let cipher = cipher.to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut put_bodies = Vec::new();
+            for (method, path) in [
+                ("GET", "/api/ciphers/item-1"),
+                ("GET", "/api/ciphers/item-1"),
+                ("GET", "/api/sync"),
+                ("PUT", "/api/ciphers/item-1"),
+                ("PUT", "/api/ciphers/item-1"),
+            ] {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(got_path.to_owned());
+                let body = match method {
+                    "PUT" => {
+                        put_bodies.push(
+                            request
+                                .split_once("\r\n\r\n")
+                                .map(|(_, body)| body.to_owned())
+                                .unwrap_or_default(),
+                        );
+                        "{}".to_owned()
+                    }
+                    _ if path == "/api/sync" => sync.clone(),
+                    _ => cipher.clone(),
+                };
+                reply(&mut socket, &body).await;
+            }
+            (seen, put_bodies)
+        });
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    username: Some("alice".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        for (index, entry) in outcome.results.iter().enumerate() {
+            assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
+        }
+        let (seen, put_bodies) = server.await.expect("the server finishes");
+        assert_eq!(
+            seen.iter().filter(|path| path.as_str() == "/api/sync").count(),
+            1,
+            "one key check for both updates: {seen:?}",
+        );
+        assert_eq!(put_bodies.len(), 2);
+        let second = serde_json::from_str::<Value>(&put_bodies[1]).expect("the second PUT body");
+        let name = second.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(decrypt_str(name, &user_key).expect("the name decrypts"), "renamed");
+        let username =
+            second.pointer("/login/username").and_then(Value::as_str).expect("the username field");
+        assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "alice");
+    }
+
+    /// AC 3: a batch whose single key check sees a rotated key reports a
+    /// failure for each write, sends no PUT and locks the session.
+    #[tokio::test]
+    async fn a_rotated_key_fails_each_write_in_a_batch_without_putting() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "wrapped-key-two", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let cipher = cipher.to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let (address, paths) = serve_recorded_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/sync", Reply::Json(sync)),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-2".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        let first = outcome.results[0].result.as_ref().expect_err("the first write failed");
+        assert!(first.contains("changed while unlocked"), "{first}");
+        let second = outcome.results[1].result.as_ref().expect_err("the second write failed");
+        assert!(second.contains("locked"), "{second}");
+        assert!(session.is_locked(), "the rotated key locks the session");
+        assert_eq!(
+            paths.lock().clone(),
+            vec![
+                "/api/ciphers/item-1".to_owned(),
+                "/api/ciphers/item-1".to_owned(),
+                "/api/sync".to_owned(),
+            ],
+            "two prepare reads and one sync, no PUT",
+        );
+    }
+
+    /// AC 5: an AttachmentPut marks the item stale in the batch, so the next
+    /// Update on it re-reads the post-mutation cipher once before its PUT.
+    #[tokio::test]
+    async fn a_batch_update_after_attachment_put_reads_the_mutated_item_once() {
+        use crate::vault::crypto::{
+            decrypt_str, encrypt_attachment_blob, encrypt_str, make_symmetric_key, sha256_hex,
+        };
+        use tokio::io::AsyncWriteExt;
+
+        let user_key = make_symmetric_key();
+        let original = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let mutated = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank-mutated", &user_key).expect("the mutated name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [original.clone()],
+        })
+        .to_string();
+        let original = original.to_string();
+        let mutated = mutated.to_string();
+        let blob_len = encrypt_attachment_blob(b"content", &user_key).expect("the blob").len();
+        let meta = serde_json::json!({
+            "id": "att-new",
+            "fileName": "blob",
+            "size": blob_len,
+        })
+        .to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let steps: Vec<(&'static str, String)> = vec![
+            ("/api/ciphers/item-1", original.clone()),
+            ("/api/ciphers/item-1", original.clone()),
+            ("/api/sync", sync),
+            ("/api/ciphers/item-1", original),
+            ("/api/ciphers/item-1/attachment/v2", r#"{"attachmentId":"att-new"}"#.to_owned()),
+            ("/api/ciphers/item-1/attachment/att-new", "{}".to_owned()),
+            ("/api/ciphers/item-1/attachment/att-new", meta),
+            ("/api/ciphers/item-1", mutated),
+            ("/api/ciphers/item-1", "{}".to_owned()),
+        ];
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut last_body = String::new();
+            for (expected, reply_body) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let method = request.split_whitespace().next().unwrap_or_default().to_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                assert_eq!(
+                    path,
+                    expected,
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(format!("{method} {path}"));
+                last_body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_owned())
+                    .unwrap_or_default();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{reply_body}",
+                    reply_body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+            (seen, last_body)
+        });
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::AttachmentPut {
+                                item_id: "item-1".to_owned(),
+                                path: "upload.txt".to_owned(),
+                                name: None,
+                                replace_attachment_id: None,
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    username: Some("alice".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        for (index, entry) in outcome.results.iter().enumerate() {
+            assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
+        }
+        let (seen, last_body) = server.await.expect("the server finishes");
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/sync",
+                "GET /api/ciphers/item-1",
+                "POST /api/ciphers/item-1/attachment/v2",
+                "POST /api/ciphers/item-1/attachment/att-new",
+                "GET /api/ciphers/item-1/attachment/att-new",
+                "GET /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+            ],
+        );
+        assert_eq!(
+            seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+            1,
+            "one key check: {seen:?}",
+        );
+        let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
+        let name = body.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "bank-mutated",
+            "the PUT built on the re-read mutated cipher",
+        );
+    }
+
+    /// AC 6: reads in a batch keep their own sync; the writes share one check.
+    #[tokio::test]
+    async fn a_mixed_batch_checks_the_key_once_for_writes_and_once_for_the_read() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher_with = |id: &str, name: &str| {
+            serde_json::json!({
+                "id": id,
+                "type": 1,
+                "name": encrypt_str(name, &user_key).expect("the name"),
+                "login": {},
+            })
+        };
+        let ciphers = [cipher_with("item-1", "bank-1"), cipher_with("item-2", "bank-2")];
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": ciphers.clone(),
+        })
+        .to_string();
+        let folders = r#"{"data":[],"object":"list","continuationToken":null}"#.to_owned();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(ciphers[0].to_string())),
+            step("/api/ciphers/item-2", Reply::Json(ciphers[1].to_string())),
+            step("/api/sync", Reply::Json(sync.clone())),
+            step("/api/folders", Reply::Json(folders)),
+            step("/api/sync", Reply::Json(sync)),
+            step("/api/ciphers/item-1", Reply::Json("{}".to_owned())),
+            step("/api/ciphers/item-2", Reply::Json("{}".to_owned())),
+        ])
+        .await;
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::FolderList,
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-2".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-2".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 3);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 3);
+        for (index, entry) in outcome.results.iter().enumerate() {
+            assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
+        }
     }
 
     /// **One decline or send-back runs nothing and audits every action `not
@@ -25174,8 +25805,10 @@ mod tests {
         // reveal from the revalidated snapshot.
         seed();
         let (prepared, approved, _root) = build();
-        let result =
-            facade.run_action(approved, prepared).await.expect("the partly cached reveal runs");
+        let result = facade
+            .run_action(approved, prepared, &mut KeySource::Single(None))
+            .await
+            .expect("the partly cached reveal runs");
         let values = result["values"].as_array().expect("values");
         assert_eq!(values.len(), 2);
         assert_eq!(
@@ -25194,7 +25827,7 @@ mod tests {
         let (prepared, approved, root) = build();
         session.invalidate_item_write("item-1");
         let error = facade
-            .run_action(approved, prepared)
+            .run_action(approved, prepared, &mut KeySource::Single(None))
             .await
             .expect_err("the invalidated cached fields refuse the reveal");
         match error {
@@ -25213,7 +25846,7 @@ mod tests {
         session.invalidate_item_write("item-1");
         seed();
         let error = facade
-            .run_action(approved, prepared)
+            .run_action(approved, prepared, &mut KeySource::Single(None))
             .await
             .expect_err("the pre-write epoch refuses the re-seeded approval");
         match error {
