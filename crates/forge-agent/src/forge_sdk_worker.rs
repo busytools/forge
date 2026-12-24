@@ -2989,6 +2989,7 @@ mod tests {
                         name: format!("tool-{index}"),
                         description: None,
                         annotations: None,
+                        meta: None,
                     })
                     .collect()
             }),

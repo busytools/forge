@@ -1154,6 +1154,11 @@ mod tests {
                     "Authorization".to_owned(),
                     "Bearer sentinel-http-header-must-never-be-logged".to_owned(),
                 )]),
+                headers_helper: None,
+                oauth: None,
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         options.external_mcp_servers.insert(
@@ -1164,6 +1169,11 @@ mod tests {
                     "Authorization".to_owned(),
                     "Bearer sentinel-sse-header-must-never-be-logged".to_owned(),
                 )]),
+                headers_helper: None,
+                oauth: None,
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         options.external_mcp_servers.insert(
@@ -1175,6 +1185,9 @@ mod tests {
                     "STDIO_MCP_TOKEN".to_owned(),
                     "sentinel-stdio-env-must-never-be-logged".to_owned(),
                 )]),
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         options
@@ -1192,9 +1205,11 @@ mod tests {
                     secrets.extend(env.values().cloned());
                 }
                 forge_primitives::McpServerConfig::Sse { headers, .. }
-                | forge_primitives::McpServerConfig::Http { headers, .. } => {
+                | forge_primitives::McpServerConfig::Http { headers, .. }
+                | forge_primitives::McpServerConfig::Ws { headers, .. } => {
                     secrets.extend(headers.values().cloned());
                 }
+                forge_primitives::McpServerConfig::Sdk { .. } => {}
             }
         }
         if let Some(crate::SystemPromptKind::Preset { append: Some(text), .. }) =
