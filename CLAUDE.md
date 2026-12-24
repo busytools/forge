@@ -307,7 +307,9 @@ guess; a new key owes the book's `configuration.md` in the same PR.
 
 ## Crate placement guide (where does my new code go?)
 
-Work top-down; first match wins.
+Work top-down; first match wins, except that item 19 (the durable store)
+decides a key's redb table, its store row type and store migrations ahead
+of the domain items below.
 
 1. **Audio, speech recognition, or turning either into text?** (model
    fetch, transcription, transcript normalization)
@@ -342,7 +344,9 @@ Work top-down; first match wins.
    bytes, the client draws them.
 5. **A type that crosses a crate boundary?** (envelope, snapshot
    struct, hook payload, anything sent over a channel or touched by
-   more than one crate) -> `forge-primitives`. Data shapes only. The ask
+   more than one crate) -> `forge-primitives`. Data shapes only. A store
+   table's own row type is the exception: it lives beside its table module
+   in `forge-store` (item 19). The ask
    seam's two traits (`AskSource`, `AskSink`) are the recorded exception:
    signatures with no state, no I/O and no async, kept there because the
    host and every ask source must both name them.
@@ -356,8 +360,9 @@ Work top-down; first match wins.
    the workspace's account loader.
 7. **I/O for an integration, inbound or outbound?** (its stream client,
    REST lookups, subscription matching, reconnecting subsystem pump, a
-   provider's client and crypto), **or the cron scheduler's own state,
-   policy and fire pass** -> `forge-tools`, one module per integration.
+   provider's client and crypto), **or the cron scheduler's policy and fire
+   pass** -> `forge-tools`, one module per integration (its durable
+   schedules live in `forge-store`).
    The family owns its own state, its MCP tools and its held asks -
    Gotify is the exception: its tools and in-memory subscription state still
    live in the workspace (the durable subscription rows live in
@@ -435,15 +440,13 @@ Work top-down; first match wins.
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
 19. **A durable redb table, its row shape, or a store migration?**
-    -> `forge-store`. This item decides durable state ahead of the domain
-    items above, which cover the logic, host ports and read-side scans.
-    One database per config dir; a table-owning
+    -> `forge-store`. One database per config dir; a table-owning
     feature's module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
     `crates/forge-store/src/` beside `lib.rs` and may own several tables.
-    A store row type lives beside its module and other crates import or
-    re-export it there. A domain type shared beyond the store's tables
-    (tasks, cron, Slack, review, handoff, usage) or one already owned by
-    an upstream crate stays where it lives (`forge-primitives`, `forge-env`,
+    A type the store defines for its tables lives beside its module even
+    when other crates import it (`SessionRecord`); a type already owned
+    by `forge-primitives` (tasks, cron, Slack, review, handoff, usage) or
+    another upstream crate stays where it lives (`forge-env`,
     `forge-userdata`, `forge-dictate`, `forge-agent`). `forge-workspace`
     re-exports the crate as `store`.
 

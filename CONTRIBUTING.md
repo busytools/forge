@@ -254,9 +254,10 @@ cross-crate types go in `forge-primitives`, machine-local path helpers go in
 provider credentials, probes, account selection and account
 health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
-and the cron scheduler's own state and policy, go in `forge-tools` (Gotify's
-tools are the exception and still live in the workspace; the moved families'
-tool descriptions are written against `forge-mcp`),
+and the cron scheduler's policy and fire pass, go in `forge-tools` (its
+durable schedules live in `forge-store`; Gotify's tools are the exception
+and still live in the workspace; the moved families' tool descriptions are
+written against `forge-mcp`),
 anything speaking stream-json goes in `forge-sdk`, OAuth and Anthropic
 API talk go in `forge-agent::cloud` (the rest of environment and I/O is
 split above between `forge-env` and `forge-userdata`), multi-session
