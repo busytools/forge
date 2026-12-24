@@ -1,6 +1,7 @@
 //! The shipped assets: every skill and agent definition forge installs, the
 //! wizard's template, and the orchestrator charter, with the tables that name
-//! them - and the skill runtime machinery the bundled engine calls (see
+//! them - and the skill runtime machinery the claude-headless port consumes
+//! (the port pins this crate; the consumer lands with the port round; see
 //! [`runtime`]).
 //!
 //! **The embedded asset is the source of truth** (hard rule 28): the
@@ -18,7 +19,8 @@ mod skills;
 
 /// The skill machinery: catalogue, prompt derivation, materialisation, the
 /// listing renderer, the slash-command rows, `skillOverrides` and suggestions.
-/// Self-contained: callers pass their own settings view and shell runner.
+/// Callers pass their own settings view and shell runner; materialisation
+/// reads the temp base and runs `git` for its repository check.
 pub mod runtime;
 
 pub use agents::{ShippedAgent, shipped_agents};

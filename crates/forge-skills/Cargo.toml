@@ -18,6 +18,7 @@ workspace = true
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# The wizard tests drive the shipped bash library in a scratch directory.
-# Test-only: the crate itself has no dependencies.
+# The wizard tests drive the shipped bash library in a scratch directory, and
+# the runtime tests materialise into a scratch base.
+# Test-only: besides serde_json the crate itself has no dependencies.
 tempfile = { workspace = true }

@@ -73,8 +73,12 @@ pub fn override_state(
         let Some(value) = tier else {
             continue;
         };
-        // A tier that names the entry outright ends the search.
-        if own_override(Some(value), subject.name).is_some() {
+        // A tier that names the entry outright applies its value (tightening
+        // like the alias branch) and ends the search.
+        if let Some(outright) = own_override(Some(value), subject.name) {
+            if state.is_none_or(|current| outright.severity() > current.severity()) {
+                state = Some(outright);
+            }
             break;
         }
         if let Some(ranked) = names
@@ -193,6 +197,66 @@ mod tests {
             override_state(&overrides, &subject),
             OverrideState::On,
             "an unknown spelling is no override"
+        );
+    }
+
+    #[test]
+    fn a_policy_naming_the_entry_outright_applies_its_value() {
+        let policy = json!({"mine": "off"});
+        let overrides = SkillOverrides { policy: Some(&policy), ..SkillOverrides::default() };
+        let subject = OverrideSubject { name: "mine", aliases: &[] };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "an outright policy value applies, not just ending the search"
+        );
+    }
+
+    #[test]
+    fn an_outright_tier_value_only_tightens() {
+        let merged = json!({"mine": "off"});
+        let policy = json!({"mine": "on"});
+        let overrides = SkillOverrides {
+            merged: Some(&merged),
+            policy: Some(&policy),
+            ..SkillOverrides::default()
+        };
+        let subject = OverrideSubject { name: "mine", aliases: &[] };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "a looser outright policy value cannot undo the merged off"
+        );
+    }
+
+    #[test]
+    fn a_flag_alias_can_tighten_the_merged_state() {
+        let merged = json!({"mine": "name-only"});
+        let flag = json!({"alias": "off"});
+        let overrides = SkillOverrides {
+            merged: Some(&merged),
+            flag: Some(&flag),
+            ..SkillOverrides::default()
+        };
+        let aliases = vec!["alias".to_owned()];
+        let subject = OverrideSubject { name: "mine", aliases: &aliases };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "the more restrictive flag alias wins"
+        );
+    }
+
+    #[test]
+    fn a_policy_alias_applies_when_the_merged_state_is_absent() {
+        let policy = json!({"alias": "name-only"});
+        let overrides = SkillOverrides { policy: Some(&policy), ..SkillOverrides::default() };
+        let aliases = vec!["alias".to_owned()];
+        let subject = OverrideSubject { name: "mine", aliases: &aliases };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::NameOnly,
+            "an absent merged state merges the policy alias"
         );
     }
 }

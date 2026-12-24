@@ -395,63 +395,9 @@ mod tests {
     }
 
     #[test]
-    fn flow_indicators_and_anchors_match_the_measured_cells() {
-        // Measured 2026-11-25 on the pinned reference (plugin agent and
-        // command listings). A valid multi-line or quoted-bracket flow
-        // collection is an object, so the description is absent; a value led
-        // by `-` or `?` throws and the rewrite cannot rescue it, so it is
-        // absent too; `,` and `:` led values, an extra closer, and an
-        // undefined alias are rescued and keep their raw text.
-        let cells: &[(&str, Option<&str>)] = &[
-            ("{a: b,\n  c: d}\n", None),
-            ("{\"k\": \"{\"}\n", None),
-            ("- item\n", None),
-            ("? foo\n", None),
-            (", foo\n", Some(", foo")),
-            (": foo\n", Some(": foo")),
-            (",foo\n", Some(",foo")),
-            ("-item\n", Some("-item")),
-            ("{a: b}}\n", Some("{a: b}}")),
-            // The flow scanner: a comment ends the scan, a mismatched
-            // closer, trailing text, two collections and a comment-opened
-            // collection all throw, and an apostrophe inside a plain scalar
-            // is text.
-            ("{a: b} # uses {curly}\n", None),
-            ("{a: b]\n", Some("{a: b]")),
-            ("{a]\n", Some("{a]")),
-            ("{a: b} junk\n", Some("{a: b} junk")),
-            ("[a][b]\n", Some("[a][b]")),
-            ("{note: don't}\n", None),
-            ("{a: b # } tail\n", Some("{a: b # } tail")),
-        ];
-        for (value, expected) in cells {
-            let text = format!("---\nname: probe\ndescription: {value}---\nBody\n");
-            assert_eq!(declared_description(&text).as_deref(), *expected, "{value:?}");
-        }
-        // An anchor on a comment line is not defined, and a forward anchor is
-        // not either; a backward anchor resolves.
-        assert_eq!(
-            declared_description("---\n# note: &a hello\ndescription: *a\n---\n").as_deref(),
-            Some("*a"),
-            "a comment-line anchor is undefined"
-        );
-        assert_eq!(
-            declared_description("---\ndescription: *a\nother: &a hello\n---\n").as_deref(),
-            Some("*a"),
-            "a forward anchor is undefined"
-        );
-        assert_eq!(
-            declared_description("---\nbase: &b The anchored text\ndescription: *b\n---\n")
-                .as_deref(),
-            Some("The anchored text"),
-            "a backward anchor resolves"
-        );
-        // A non-lossy failing sibling voids the description too (measured
-        // 2026-11-25: `other: - item` beside a valid description leaves it
-        // absent).
-        assert_eq!(declared_description("---\ndescription: Hello\nother: - item\n---\n"), None);
+    fn a_multiline_flow_sequence_joins_its_elements() {
         // A flow sequence that spans continuation lines collects before its
-        // elements are parsed.
+        // elements are parsed; the measured shape cells live in the corpus.
         assert_eq!(
             typed_when_to_use("---\nwhen_to_use: [a,\n  b]\n---\nBody\n").as_deref(),
             Some("a,b")
@@ -656,6 +602,21 @@ mod tests {
             vec!["target"],
             "a BOM does not hide the block list"
         );
+    }
+
+    #[test]
+    fn the_fork_agent_reader_takes_a_non_empty_trimmed_string() {
+        assert_eq!(
+            declared_fork_agent("---\nagent: Explore\n---\nBody\n").as_deref(),
+            Some("Explore")
+        );
+        assert_eq!(
+            declared_fork_agent("---\nagent: \" general-purpose \"\n---\nBody\n").as_deref(),
+            Some("general-purpose")
+        );
+        assert_eq!(declared_fork_agent("---\nagent: \"\"\n---\nBody\n"), None);
+        assert_eq!(declared_fork_agent("---\nagent: [Explore]\n---\nBody\n"), None);
+        assert_eq!(declared_fork_agent("---\nname: x\n---\nBody\n"), None);
     }
 
     #[test]

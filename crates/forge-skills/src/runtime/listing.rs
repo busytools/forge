@@ -296,10 +296,51 @@ mod tests {
     }
 
     #[test]
+    fn a_non_ascii_description_truncates_on_utf16_units() {
+        let catalogue = &[BuiltinSkill {
+            name: "alpha",
+            files: &[("SKILL.md", "---\nname: alpha\ndescription: ab\u{1f600}cd\n---\nBody\n")],
+        }];
+        let mut listing = options();
+        listing.cap = 5;
+        let lines = skill_listing_lines(catalogue, &listing);
+        assert_eq!(lines[0].text, "- alpha: ab\u{1f600}\u{2026}");
+    }
+
+    #[test]
+    fn the_budget_walk_orders_contenders_by_usage() {
+        let usage = |name: &str| if name == "beta" { 1.0 } else { 0.0 };
+        let mut listing = options();
+        listing.usage = Some(&usage);
+        // The bare listing is 14 units and each description room is 19
+        // (alpha) and 18 (beta): 33 fits beta's room first only when the
+        // usage comparator runs before registration order.
+        listing.budget = 33;
+        let lines = skill_listing_lines(CATALOGUE, &listing);
+        assert_eq!(lines[0].text, "- alpha");
+        assert_eq!(lines[1].text, "- beta: Beta description");
+    }
+
+    #[test]
+    fn a_budget_equal_to_the_listing_keeps_every_description() {
+        let mut listing = options();
+        // 26 (alpha full) + 24 (beta full) + 1 separator = 51.
+        listing.budget = 51;
+        let lines = skill_listing_lines(CATALOGUE, &listing);
+        assert_eq!(lines[0].text, "- alpha: Alpha description");
+        assert_eq!(lines[1].text, "- beta: Beta description");
+    }
+
+    #[test]
     fn the_listing_budget_prefers_the_override_and_defaults_the_fraction() {
         assert_eq!(listing_budget(200_000, 3, 0.01, None), 6000);
         assert_eq!(listing_budget(200_000, 3, 0.01, Some(42)), 42);
         assert_eq!(listing_budget(200_000, 3, 0.01, Some(0)), 6000);
+        assert_eq!(
+            listing_budget(200_000, 3, 0.01, Some(-5)),
+            0,
+            "a negative override clamps to zero"
+        );
         assert_eq!(listing_budget(1, 1, 0.01, None), 1, "the budget is at least one");
         assert_eq!(
             listing_budget(200_000, 3, 2.0, None),

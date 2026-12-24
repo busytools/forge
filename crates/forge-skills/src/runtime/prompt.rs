@@ -431,16 +431,15 @@ mod tests {
     #[test]
     fn a_file_skill_args_value_never_opens_a_shell_block() {
         let dir = std::env::temp_dir();
-        let marker = dir.join(format!("skill-args-{}", std::process::id()));
-        let args = format!("!`touch {}`", marker.display());
-        let prompt = file_prompt("$ARGUMENTS\n", None, &args, &plain_context(&dir))
+        let args = "!`touch /tmp/skill-args-escape` and `!x";
+        let prompt = file_prompt("$ARGUMENTS\n", None, args, &plain_context(&dir))
             .expect("the prompt composes");
         assert!(
-            prompt.contains(&format!("touch {}", marker.display())),
+            prompt.contains("touch /tmp/skill-args-escape"),
             "the args text stays in the prompt, got {prompt}"
         );
         assert!(!prompt.contains("!`"), "the args value cannot form a shell block: {prompt}");
-        assert!(!marker.exists(), "the args value was executed");
+        assert!(!prompt.contains("`!"), "the closing pair is broken too: {prompt}");
     }
 
     #[test]
@@ -459,6 +458,42 @@ mod tests {
         )
         .expect("the block expands");
         assert_eq!(prompt, "value= [printf x]\n");
+    }
+
+    #[test]
+    fn a_fenced_shell_block_runs_through_the_runner() {
+        let runner: &ShellBlockRunner<'_> = &|_pattern, command| Ok(format!("<{command}>"));
+        let prompt = file_prompt(
+            "Status:\n\n```!\nprintf one\n```\n\nDone\n",
+            None,
+            "",
+            &PromptContext {
+                cwd: &std::env::temp_dir(),
+                session_id: "",
+                shell_disabled: false,
+                runner: Some(runner),
+            },
+        )
+        .expect("the fenced block expands");
+        assert_eq!(prompt, "Status:\n\n<printf one>\n\nDone\n");
+    }
+
+    #[test]
+    fn a_failing_shell_block_propagates_the_runner_error() {
+        let runner: &ShellBlockRunner<'_> = &|_pattern, _command| Err("boom".to_owned());
+        let message = file_prompt(
+            "```!\nprintf one\n```\n",
+            None,
+            "",
+            &PromptContext {
+                cwd: &std::env::temp_dir(),
+                session_id: "",
+                shell_disabled: false,
+                runner: Some(runner),
+            },
+        )
+        .expect_err("the runner error propagates");
+        assert_eq!(message, "boom");
     }
 
     #[test]
@@ -485,5 +520,55 @@ mod tests {
             message.contains("no shell runner was supplied") && message.contains("!`printf x`"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn an_escaped_arguments_placeholder_stays_literal() {
+        let prompt = file_prompt(
+            "\\$ARGUMENTS and $ARGUMENTS",
+            None,
+            "x",
+            &plain_context(&std::env::temp_dir()),
+        )
+        .expect("composes");
+        assert_eq!(prompt, "$ARGUMENTS and x");
+    }
+
+    #[test]
+    fn quoted_arguments_group_into_words() {
+        let prompt = file_prompt(
+            "$0|$1|$ARGUMENTS[0]|$ARGUMENTS[1]",
+            None,
+            "\"a b\" 'c d'",
+            &plain_context(&std::env::temp_dir()),
+        )
+        .expect("composes");
+        assert_eq!(prompt, "a b|c d|a b|c d");
+    }
+
+    #[test]
+    fn an_out_of_range_or_unknown_argument_stays_literal() {
+        let prompt = file_prompt(
+            "---\nname: mine\narguments: target\n---\n$ARGUMENTS[5] $missing $target",
+            None,
+            "one two",
+            &plain_context(&std::env::temp_dir()),
+        )
+        .expect("composes");
+        assert_eq!(prompt, "$ARGUMENTS[5] $missing one");
+    }
+
+    #[test]
+    fn is_git_repository_recognises_a_work_tree() {
+        let plain = tempfile::tempdir().expect("a scratch directory");
+        assert!(!is_git_repository(plain.path()), "a plain tempdir is no repository");
+        let repo = tempfile::tempdir().expect("a scratch repository");
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(repo.path())
+            .status()
+            .expect("git init runs");
+        assert!(status.success(), "git init succeeds");
+        assert!(is_git_repository(repo.path()));
     }
 }

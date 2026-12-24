@@ -2,9 +2,11 @@
 //! prompt derivation, materialisation, the listing renderer, the slash-command
 //! rows, the `skillOverrides` resolver and the unknown-skill suggestions.
 //!
-//! The module is self-contained: it reads no settings file, environment
-//! variable, clock or directory beyond what its caller passes in, so another
-//! crate can drive it with its own settings view and shell runner.
+//! It reads no settings file or project state beyond what its caller passes
+//! in. The ambient reads are narrow: materialisation uses the temp base
+//! (`CLAUDE_CODE_TMPDIR`, else `/tmp`) and probes it for the current uid,
+//! materialisation's unique segments fold in the clock, and
+//! `is_git_repository` runs `git` against the directory it is given.
 //!
 //! [`shipped_skills`]: crate::shipped_skills
 
@@ -250,15 +252,21 @@ mod tests {
 
     #[test]
     fn every_shipped_skill_resolves_by_name() {
+        let mut names = std::collections::HashSet::new();
         for skill in skills() {
-            assert!(find(skill.name).is_some(), "{} resolves", skill.name);
-            assert!(skill.skill_md().is_some(), "{} carries a SKILL.md", skill.name);
+            assert!(names.insert(skill.name), "duplicate skill name {}", skill.name);
+            assert!(
+                !skill.body().trim().is_empty(),
+                "{} carries a non-empty SKILL.md body",
+                skill.name
+            );
         }
+        assert_eq!(find("forge-handoff").map(|skill| skill.name), Some("forge-handoff"));
         assert!(find("not-a-skill").is_none());
     }
 
     #[test]
-    fn a_builtin_prompt_applies_the_body_args_and_redaction() {
+    fn a_builtin_prompt_substitutes_its_declared_argument_and_strips_frontmatter() {
         let unshipped = BuiltinSkill {
             name: "probe",
             files: &[

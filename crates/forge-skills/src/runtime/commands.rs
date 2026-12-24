@@ -101,4 +101,11 @@ mod tests {
         assert!(!handoff.argument_hint.is_empty(), "forge-handoff declares an argument hint");
         assert!(!handoff.description.is_empty());
     }
+
+    #[test]
+    fn the_shipped_forge_loop_row_carries_its_proactive_alias() {
+        let rows = skill_command_rows();
+        let loop_row = rows.iter().find(|row| row.name == "forge-loop").expect("forge-loop");
+        assert_eq!(loop_row.aliases, &["proactive"]);
+    }
 }

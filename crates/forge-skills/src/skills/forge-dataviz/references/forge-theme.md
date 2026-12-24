@@ -56,8 +56,9 @@ Validated on the dark chart surface `--s1` (`#0d111a`) with
   families rather than inventing new ones, and re-run the validator.
 
 **Cap at three series.** `--violet` (`#b79ae0`) is the theme's fourth accent, but
-in every ordering it sits inside the normal-vision floor against one of the first
-three (worst adjacent 12.9 in the best order; CVD 5.8 in another), so it is not a
+it fails the floors against the first three: adjacent only to teal it is
+normal-vision 17.4 while CVD 5.8; adjacent to blue it is normal-vision 10.9 and
+CVD 1.3; the 12.9 figure is the blue-teal all-pairs floor. So it is not a
 validated categorical slot. A fourth series folds into "Other," small multiples,
 or composite encoding instead.
 

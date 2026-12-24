@@ -13,6 +13,20 @@ use serde_json::{Map, Value};
 /// must not recurse the stack to death.
 const MAX_YAML_DEPTH: usize = 64;
 
+/// Cumulative limit on the nodes and string bytes anchor storage and alias
+/// expansion may copy: a small frontmatter whose aliases double repeatedly
+/// must not blow memory.
+const MAX_YAML_EXPANSION: usize = 262_144;
+
+/// The longest a single flow collection or quoted scalar may grow while it
+/// collects continuation lines.
+const MAX_YAML_EXTENSION_BYTES: usize = 256 * 1024;
+
+/// The most characters one flow collection or quoted scalar may rescan while
+/// re-checking whether it is complete; without it the per-line rescan is
+/// quadratic in the input size.
+const MAX_YAML_SCAN_WORK: usize = 4 * 1024 * 1024;
+
 #[derive(Clone, Debug)]
 struct Line {
     indent: usize,
@@ -49,6 +63,7 @@ struct Yaml<'a> {
     pos: usize,
     raw: Vec<&'a str>,
     anchors: HashMap<String, Value>,
+    expansion_budget: usize,
 }
 
 impl<'a> Yaml<'a> {
@@ -73,7 +88,7 @@ impl<'a> Yaml<'a> {
             let text = yaml_trim_end(&source[first..]).to_owned();
             lines.push(Line { indent, text });
         }
-        Self { lines, pos: 0, raw, anchors: HashMap::new() }
+        Self { lines, pos: 0, raw, anchors: HashMap::new(), expansion_budget: MAX_YAML_EXPANSION }
     }
 
     fn ignorable(line: &Line) -> bool {
@@ -168,7 +183,9 @@ impl<'a> Yaml<'a> {
             return None;
         }
         let value = plain_scalar_value(yaml_trim(&folded), props.tag.as_deref())?;
-        self.store_anchor(props.anchor, &value);
+        if !self.store_anchor(props.anchor, &value) {
+            return None;
+        }
         Some(value)
     }
 
@@ -296,7 +313,9 @@ impl<'a> Yaml<'a> {
         }
         let folded = self.fold_plain_scalar(yaml_trim_end(uncommented), key_indent, true);
         let value = plain_scalar_value(yaml_trim(&folded), props.tag.as_deref())?;
-        self.store_anchor(props.anchor, &value);
+        if !self.store_anchor(props.anchor, &value) {
+            return None;
+        }
         Some(value)
     }
 
@@ -318,40 +337,65 @@ impl<'a> Yaml<'a> {
 
     fn finish_props(&mut self, props: Properties, value: Value) -> Option<Value> {
         let value = apply_tag(props.tag.as_deref(), value)?;
-        self.store_anchor(props.anchor, &value);
+        if !self.store_anchor(props.anchor, &value) {
+            return None;
+        }
         Some(value)
     }
 
-    fn store_anchor(&mut self, anchor: Option<String>, value: &Value) {
+    /// Stores an anchor's value only if its node and byte cost fits the
+    /// expansion budget; `false` means the budget is spent and the parse fails.
+    fn store_anchor(&mut self, anchor: Option<String>, value: &Value) -> bool {
         if let Some(anchor) = anchor {
+            let cost = value_cost(value);
+            if cost > self.expansion_budget {
+                return false;
+            }
+            self.expansion_budget -= cost;
             self.anchors.insert(anchor, value.clone());
         }
+        true
     }
 
-    fn resolve_alias_block(&self, after: &str) -> Option<Value> {
+    fn resolve_alias_block(&mut self, after: &str) -> Option<Value> {
         let (name, rest) = read_alias_name(after)?;
         let trailing = yaml_trim_start(rest);
         if !trailing.is_empty() && !trailing.starts_with('#') {
             return None;
         }
-        self.anchors.get(name).cloned()
+        let cost = value_cost(self.anchors.get(name)?);
+        if cost > self.expansion_budget {
+            return None;
+        }
+        self.expansion_budget -= cost;
+        Some(self.anchors.get(name)?.clone())
     }
 
     fn parse_flow_from_lines(&mut self, first: &str, depth: usize) -> Option<Value> {
         let mut combined = yaml_trim(first).to_owned();
+        let mut work = 0usize;
         loop {
+            work = work.saturating_add(combined.chars().count());
+            if work > MAX_YAML_SCAN_WORK || combined.len() > MAX_YAML_EXTENSION_BYTES {
+                return None;
+            }
             match flow_status(&combined) {
                 FlowState::Open => {
                     let text = self.lines.get(self.pos)?.text.clone();
                     self.pos += 1;
+                    let trimmed = yaml_trim_start(&text);
+                    if combined.len() + 1 + trimmed.len() > MAX_YAML_EXTENSION_BYTES {
+                        return None;
+                    }
                     combined.push('\n');
-                    combined.push_str(yaml_trim_start(&text));
+                    combined.push_str(trimmed);
                 }
                 FlowState::Closed => {
                     let mut parser = FlowParser {
                         chars: combined.chars().collect(),
                         pos: 0,
                         anchors: &mut self.anchors,
+                        budget: &mut self.expansion_budget,
                     };
                     return parser.parse_complete(depth);
                 }
@@ -419,7 +463,12 @@ impl<'a> Yaml<'a> {
     ) -> Option<String> {
         let mut folded = first.to_owned();
         let mut pending_blanks = 0usize;
+        let mut work = 0usize;
         while quoted_scalar_open(&folded, quote) {
+            work = work.saturating_add(folded.chars().count());
+            if work > MAX_YAML_SCAN_WORK || folded.len() > MAX_YAML_EXTENSION_BYTES {
+                return None;
+            }
             let line = self.lines.get(self.pos).cloned()?;
             if yaml_trim(&line.text).is_empty() {
                 pending_blanks += 1;
@@ -444,6 +493,9 @@ impl<'a> Yaml<'a> {
                 folded.push(' ');
             }
             folded.push_str(text);
+            if folded.len() > MAX_YAML_EXTENSION_BYTES {
+                return None;
+            }
         }
         Some(folded)
     }
@@ -636,8 +688,23 @@ impl<'a> Yaml<'a> {
         }
         let folded = self.fold_plain_scalar(yaml_trim_end(uncommented), indent, true);
         let value = plain_scalar_value(yaml_trim(&folded), props.tag.as_deref())?;
-        self.store_anchor(props.anchor, &value);
+        if !self.store_anchor(props.anchor, &value) {
+            return None;
+        }
         Some(value)
+    }
+}
+
+/// The node and string-byte cost of a value, for the anchor expansion budget.
+fn value_cost(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 1,
+        Value::String(text) => 1 + text.len(),
+        Value::Array(items) => items.iter().map(value_cost).fold(1usize, usize::saturating_add),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| key.len().saturating_add(value_cost(item)))
+            .fold(1usize, usize::saturating_add),
     }
 }
 
@@ -1256,7 +1323,13 @@ fn is_float_form(text: &str) -> bool {
 #[cfg(test)]
 fn parse_flow(text: &str) -> Option<Value> {
     let mut anchors = HashMap::new();
-    let mut parser = FlowParser { chars: text.chars().collect(), pos: 0, anchors: &mut anchors };
+    let mut budget = MAX_YAML_EXPANSION;
+    let mut parser = FlowParser {
+        chars: text.chars().collect(),
+        pos: 0,
+        anchors: &mut anchors,
+        budget: &mut budget,
+    };
     parser.parse_complete(0)
 }
 
@@ -1264,6 +1337,7 @@ struct FlowParser<'a> {
     chars: Vec<char>,
     pos: usize,
     anchors: &'a mut HashMap<String, Value>,
+    budget: &'a mut usize,
 }
 
 impl FlowParser<'_> {
@@ -1334,7 +1408,7 @@ impl FlowParser<'_> {
                 let (name, _) = read_alias_name(&rest_text)?;
                 let name = name.to_owned();
                 self.pos += name.chars().count();
-                let value = self.anchors.get(&name).cloned()?;
+                let value = self.clone_anchor(&name)?;
                 self.finish_flow_props(props, value)
             }
             Some(',' | ']' | '}') | None => self.finish_flow_props(props, Value::Null),
@@ -1342,7 +1416,7 @@ impl FlowParser<'_> {
                 let text = self.scan_plain()?;
                 let value = plain_scalar_value(&text, props.tag.as_deref())?;
                 if let Some(anchor) = props.anchor {
-                    self.anchors.insert(anchor, value.clone());
+                    self.store_anchor(anchor, &value)?;
                 }
                 Some(value)
             }
@@ -1398,9 +1472,28 @@ impl FlowParser<'_> {
     fn finish_flow_props(&mut self, props: Properties, value: Value) -> Option<Value> {
         let value = apply_tag(props.tag.as_deref(), value)?;
         if let Some(anchor) = props.anchor {
-            self.anchors.insert(anchor, value.clone());
+            self.store_anchor(anchor, &value)?;
         }
         Some(value)
+    }
+
+    fn clone_anchor(&mut self, name: &str) -> Option<Value> {
+        let cost = value_cost(self.anchors.get(name)?);
+        if cost > *self.budget {
+            return None;
+        }
+        *self.budget -= cost;
+        Some(self.anchors.get(name)?.clone())
+    }
+
+    fn store_anchor(&mut self, anchor: String, value: &Value) -> Option<()> {
+        let cost = value_cost(value);
+        if cost > *self.budget {
+            return None;
+        }
+        *self.budget -= cost;
+        self.anchors.insert(anchor, value.clone());
+        Some(())
     }
 
     fn parse_array(&mut self, depth: usize) -> Option<Value> {
@@ -1892,5 +1985,43 @@ mod tests {
             parse_document_with_rewrite("description: \"First line\n  second line\nother: 1\n"),
             None
         );
+    }
+
+    #[test]
+    fn an_alias_expansion_bomb_fails_the_parse() {
+        use std::fmt::Write as _;
+        let small = "a0: &a0 [x, x]\na1: &a1 [*a0, *a0]\n";
+        assert!(parse_document_strict(small).is_some(), "a small anchored flow still parses");
+        let mut block = String::from("a0: &a0 [x, x, x, x]\n");
+        for level in 1..30 {
+            let previous = level - 1;
+            let _ = writeln!(
+                block,
+                "a{level}: &a{level} [*a{previous}, *a{previous}, *a{previous}, *a{previous}]"
+            );
+        }
+        assert_eq!(
+            parse_document_strict(&block),
+            None,
+            "the expansion budget stops the doubling aliases"
+        );
+    }
+
+    #[test]
+    fn a_long_unclosed_flow_fails_in_bounded_work() {
+        let mut block = String::from("flow: [\n");
+        for _ in 0..40_000 {
+            block.push_str("  item,\n");
+        }
+        assert_eq!(parse_document_strict(&block), None);
+    }
+
+    #[test]
+    fn a_long_unclosed_quoted_scalar_fails_in_bounded_work() {
+        let mut block = String::from("description: \"\n");
+        for _ in 0..40_000 {
+            block.push_str("  text\n");
+        }
+        assert_eq!(parse_document_strict(&block), None);
     }
 }
