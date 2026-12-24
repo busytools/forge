@@ -115,9 +115,8 @@ describe('the controls that draw a boundary nothing else carries', () => {
   /**
    * One assertion per rule, because one can be restyled without the others:
    * the fields, the drawer's buttons and the dock's buttons,
-   * the copy button and its handoff twin, the models page's search, the tab
-   * bar's pick and buttons, a fleet link, a retry, a take, and the header's
-   * way back.
+   * the copy button and its handoff twin, the tab bar's pick and buttons, a
+   * fleet link, a retry, a take, and the header's way back.
    */
   it('draws the sheet controls in the control mark rather than the hairline', () => {
     expect(boundaryOf('.b-in', SHEET), 'the board field').toBe(INSET);
@@ -125,7 +124,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.dr-btn', SHEET), "the drawer's buttons").toBe(CONTROL);
     expect(boundaryOf('.dock .btn', SHEET), "the dock's permission buttons").toBe(CONTROL);
     expect(boundaryOf('.cp', SHEET), 'the copy button').toBe(CONTROL);
-    expect(boundaryOf('.models-page .find', SHEET), "the models page's search").toBe(CONTROL);
     expect(boundaryOf('.hf-btn', SHEET), 'the hand-off bar and deck buttons').toBe(LIFTED);
     expect(boundaryOf('.mine .retry', SHEET), "the refused echo's retry").toBe(CONTROL);
     expect(boundaryOf('.fleet-open', SHEET), "the fleet row's way to the board").toBe(CONTROL);
@@ -144,9 +142,6 @@ describe('the controls that draw a boundary nothing else carries', () => {
     expect(boundaryOf('.rv-a', SHEET), "the review's action button").toBe(CONTROL);
     expect(boundaryOf('.rv-txarea', SHEET), "the review's comment box").toBe(CONTROL);
     expect(boundaryOf('.files-sheetbtn', SHEET), "the files rail's sheet button").toBe(CONTROL);
-    expect(boundaryOf('.models-page button.chip', SHEET), 'a chip that is a button').toBe(
-      'var(--ctl)',
-    );
     expect(boundaryOf('.doc-page .doc-compose textarea', SHEET), 'the document comment box').toBe(
       CONTROL,
     );
@@ -158,6 +153,20 @@ describe('the controls that draw a boundary nothing else carries', () => {
       ),
       "the document page's actions and its two answers",
     ).toBe(CONTROL);
+  });
+
+  /**
+   * **The shared chip hover rule keeps its boundary and ink.** The panel's
+   * chips are scoped under `.pop`; the global `button.chip:hover` is what
+   * gives every interactive chip its control-mark boundary and text-mark ink
+   * on hover, so a restyle that dropped or re-tokened it would regress them.
+   */
+  it('keeps the global chip hover boundary and ink', () => {
+    expect(boundaryOf('button.chip:hover', SHEET), 'the shared chip hover boundary').toBe(
+      'var(--ctl)',
+    );
+    const bodies = rulesIn(SHEET, 'button.chip:hover');
+    expect(bodies.at(-1), 'the shared chip hover ink').toContain('color: var(--text)');
   });
 
   it('draws the review controls in the control mark rather than the hairline', () => {

@@ -750,7 +750,7 @@ Optional. Absent means dictation is off, which is also what an explicit
 | --------------------- | ------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`             | boolean | `false`            | Off unless asked for. Turning it on costs a 3.07 GB model download the first time and holds about 1.8 GB of resident memory for the run.                                                                                                        |
 | `models_dir`          | string  | platform cache dir | Where the model files live. `~` is expanded.                                                                                                                                                                                                    |
-| `transcribe_model`    | string  | none               | The model the transcribing role runs, by the runtime's own variant name. Set, it wins over every runtime pick and refuses an activation for that role; absent leaves the role to the last pick made on this machine, else the compiled default. |
+| `transcribe_model`    | string  | none               | The model the transcribing role runs, by the runtime's own variant name. Absent runs the compiled default.                                                                                                                                      |
 | `cleanup_model`       | string  | none               | The same for the cleanup role. Inert while `normalizer = false`.                                                                                                                                                                                |
 | `language`            | string  | autodetect         | Spoken language hint.                                                                                                                                                                                                                           |
 | `normalizer`          | boolean | `true`             | Rewrite recognition output into clean text. Off halves the download and skips a pass per utterance.                                                                                                                                             |
@@ -781,12 +781,10 @@ second for the pair, and checks an unchanged one with a stat. Then the
 weights load. Pressing `esc` during a download keeps what has landed
 and quits.
 
-**A role's model is resolved fresh each boot, in this order**: the
-`transcribe_model` / `cleanup_model` key when set, else the last runtime
-pick made on this machine (kept in the state store beside forge's other
-machine-local state, not here), else the compiled default for this binary.
-Setting a key never clears the pick, so removing the key returns the role
-to the last runtime choice rather than to the compiled model.
+**A role's model is resolved fresh each boot**: the
+`transcribe_model` / `cleanup_model` key when set, else the compiled default
+for this binary. Nothing on this machine overrides either: removing the key
+returns the role to the compiled default.
 
 **A key names a variant, not a path** (`granite-speech-5.0-470m-turboctc`):
 this file syncs across machines and a path is per-machine. The variant
@@ -801,21 +799,31 @@ A variant that resolves but is not on disk yet is fetched by the boot
 preflight, the way the compiled defaults already are, and records as
 installed.
 
-**A key pins the role**: the runtime cannot change it, and the models page
-refuses an activation for it, naming the key:
+**A key pins the role**: the runtime cannot change it, and no client can
+switch it - changing what a role runs means editing this file, then
+restarting forge. In this repository the monthly `model-portfolio-review`
+skill (the repository's maintainer workflow, not shipped in an install)
+writes the key on the maintainer's word. The models page is a read-only
+status view and offers no install or activation for any role.
 
-    [dictate] transcribe_model pins this model in forge.toml; remove the key to change it here
-
-Downloads and benchmarks stay allowed on a pinned role - a pinned role can
-still pull candidates down and bench them; only the running model cannot
-change without editing this file.
+**The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
+variants with their sizes, licences, and measured speed and error; the
+cleanup feed is the Hugging Face cleanup listing - the llama.cpp normalizer
+quants and their download counts. "The feed" on its own means the transcribe
+feed. The server holds both listings together as its catalogue, and a model
+joins it when an entry in either listing names the same file; one neither
+carries is not in it. A cleanup entry carries no speed measurement, so a
+joined cleanup row draws languages only.
 
 The compiled model files themselves are not configurable. Each carries a
 URL, a byte length and a digest, and a hand-edited one is a file nothing
-can verify. A model named by the keys above, or downloaded from the models
-page, is checked against the feed's own byte length and the engine's own
-load instead: those files publish no digest, and nothing forge prints calls
-one verified.
+can verify. A model named by the keys above is checked instead by its resolved spec's
+declared byte length and, where that spec carries one, its declared sha256 -
+the cleanup feed's published digest when the boot resolves the model from
+that feed on the first fetch - and by the engine's own load after that; a
+role resolved from its installed record (the store's row recording the
+download) has no digest to check, and the transcribe feed's files publish
+none. Nothing forge prints calls one verified.
 
 ## `[tts]`
 
@@ -825,9 +833,9 @@ area `[dictate]` opens: a take becomes text, and a reply becomes speech.
 
 | Key                     | Type    | Default            | Notes                                                                                                                                                                                                                                                |
 | ----------------------- | ------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`               | boolean | `false`            | Off unless asked for. Turning it on makes the speaking role available; the active model installs at boot when it is missing, as `[dictate]`'s does, as well as from the models page.                                            |
+| `enabled`               | boolean | `false`            | Off unless asked for. Turning it on makes the speaking role available; the active model installs at boot when it is missing, as `[dictate]`'s does.                                                                                                    |
 | `models_dir`            | string  | platform cache dir | Where the installed files live. `~` is expanded.                                                                                                                                                                                                       |
-| `speaking_model`        | string  | `hexgrad/Kokoro-82M` | The model the role runs, or one of its ONNX variants (`kokoro-82m-fp32`, `kokoro-82m-fp16`, `kokoro-82m-int8`). An unknown name fails the load: `[tts] speaking_model names <name>, which is not a known model`.                                        |
+| `speaking_model`        | string  | `hexgrad/Kokoro-82M` | The model the speaking role runs: `hexgrad/Kokoro-82M` or one of its ONNX variants (`kokoro-82m-fp32`, `kokoro-82m-fp16`, `kokoro-82m-int8`). Absent runs the compiled default, `kokoro-82m-int8`. An unknown name fails the load: `[tts] speaking_model names <name>, which is not a known model`. |
 | `voice`                 | string  | `af_heart`         | The voice every reply renders in. An id that is not installed is refused by name: `voice <id> is not installed`.                                                                                                                                      |
 | `max_utterance_seconds` | integer | `120`              | Upper bound on one `voice__say`'s text, not on one sentence.                                                                                                                                                                                           |
 
@@ -841,10 +849,13 @@ The speaking model is Kokoro-82M, published by hexgrad as
 `onnx-community/Kokoro-82M-v1.0-ONNX` publishes, pinned to the revision the
 install reads: one ONNX file plus the style files for the model's 54 named
 voices. The weights are Apache-2.0. The compiled default is the int8
-export (`kokoro-82m-int8`). The local benchmark scores a model over the
-bundled public corpus for round-trip word error, first audio, real time
-factor and the peak resident set above its own baseline; the models page
-draws the figures a run leaves.
+export (`kokoro-82m-int8`). The dev-only speaking-loop bench (`just
+voice-sweep`, run by the monthly `model-portfolio-review` skill) scores a
+candidate variant over the bundled public corpus against the live dictation
+pair for round-trip word error, first audio, real time factor and the peak
+resident set above its own baseline; its results land in
+`voice-results.json` under the bench cache, and the models page draws only
+the model in use.
 
 Rendering is in process: forge runs the ONNX session through `ort` and the
 G2P pipeline through Misaki with its bundled espeak-ng. Kokoro renders a
@@ -854,15 +865,14 @@ output is 24 kHz mono 16-bit, Kokoro's own rate, and a model whose rate
 differed would be resampled once in the engine.
 
 **The model installs at boot when the active variant is missing**, the
-same way `[dictate]`'s preflight fetches its own, and can also be installed
-from the models page. A boot install
-never blocks the start: a failed fetch or digest mismatch is warned and
-left for the page to retry. Every file is fetched at one
-pinned revision and checked against the LFS sha256 the Hub publishes; a
-digest that disagrees leaves nothing behind. The engine checks the whole
-set again before it loads it, so a truncated or substituted file is refused
-by name. The engine loads once at boot when `[tts]` is on and stays resident
-for the process's life; a failed load is retried by the first `say`.
+same way `[dictate]`'s preflight fetches its own. A boot install never
+blocks the start: a failed fetch or digest mismatch is warned and left for
+the next boot, and a failed load is retried by the first `say`. Every file
+is fetched at one pinned revision and checked against the LFS sha256 the Hub
+publishes; a digest that disagrees leaves nothing behind. The engine checks
+the whole set again before it loads it, so a truncated or substituted file
+is refused by name. The engine loads once at boot when `[tts]` is on and
+stays resident for the process's life.
 
 ## `[huggingface]`
 
@@ -1755,7 +1765,7 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[dictate]` `styling`, `structure`, `context` | Next session: applies to the next connection, which is when a client takes its capture axes. |
 | `[dictate]` `enabled`, `models_dir`, `language`, `normalizer`, `max_capture_minutes`, `chunk_tokens`, `transcribe_model`, `cleanup_model` | Restart-only. The preflight and the engine's own configuration are built once at boot; the log names it. |
 | `[tts]` `enabled`, `models_dir`, `speaking_model`, `voice`, `max_utterance_seconds` | Restart-only. The voice service and the settings it renders with are built once at boot; the log names it. |
-| `[huggingface]` `token` | Live. Read at each install, so a save applies on the next press. |
+| `[huggingface]` `token` | Live. Read at each install; a saved token applies to the next install, which happens at boot (a restart with the token saved). |
 | `[[slack]]` `workspace`, `token`, `poll_seconds`, `dm_poll_seconds` | Restart-only. The client and its pump captured these when the subsystem started; the log names them. |
 | `[[slack]]` `thread_idle_days`, `stale_after_hours` | Live. `thread_idle_days` is read by each sweep and `stale_after_hours` when a block is drawn. |
 | `[gotify]` `url`, `client_token` | Restart-only. The `gotify__*` tools read the section on every call, so a new url or token reaches the tools at once; the stream pump captured its connection when it started and keeps it until a restart. A change is stored and the log names it. |
@@ -1845,13 +1855,15 @@ per-file token summaries.
 Dictation keeps four things outside the database, all machine-local
 and never synced: each take's audio and transcripts, as plain files
 under `<app-support>/dictate-diagnostics/` - voice recordings outside
-the database - the read-aloud set the models page records under
-`<app-support>/dictate-read-aloud/`, which is the one corpus a bench can
-score on words that are known, the record of verified model digests under
-`<app-support>/dictate-digests/`, which is what lets a boot over
-unchanged models skip re-hashing them, and the last fetched model
-catalogue under `<app-support>/dictate-catalogue/`, which is what lets
-the models page read the feed when the network is gone.
+the database - the existing read-aloud recordings under
+`<app-support>/dictate-read-aloud/`, the one corpus a bench can score on
+words that are known (they stay and the dictate sweep still scores them;
+nothing records new ones through the client), the record of verified model
+digests under `<app-support>/dictate-digests/`, which is what lets a boot
+over unchanged models skip re-hashing them, and the last fetched model
+catalogue under `<app-support>/dictate-catalogue/`, which is what lets the
+boot resolve a config-keyed model through the feed without fetching it
+again.
 
 `<app-support>` is `~/Library/Application Support/forge` on macOS
 and `$XDG_DATA_HOME/forge` on Linux.

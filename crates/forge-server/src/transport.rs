@@ -630,10 +630,30 @@ pub mod wire;
 /// editing the v62 record in place. `baselines/socket/63/` is the record a
 /// v63 server emits.
 ///
+/// **v64 removes the client-driven model lifecycle.** The models read is a
+/// status view only: `dictate_models` carries `enabled`, `models_dir`,
+/// `in_use` (each row without `at`) and `speaking` (`enabled`, `models_dir`,
+/// `voices`, `voice`), and `dictate_models_changed` patches carry the same
+/// four fields. The `check`, `updates`, `rows`, `install`, `activate`,
+/// `installed`, `bench`, `results`, `speaking_bench`, `speaking_results` and
+/// `read_aloud` fields, the thirteen lifecycle commands
+/// (`dictate_catalogue_check`, `dictate_install`, `dictate_activate`,
+/// `dictate_deactivate`, `dictate_uninstall`, `dictate_bench`,
+/// `dictate_bench_stop`, `dictate_bench_delete`, `voice_bench_start`,
+/// `voice_bench_stop`, `dictate_read_aloud_start`,
+/// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) and the
+/// runtime-pick record are gone, and `in_use[].from` carries the config key
+/// (`[dictate]`/`[tts]`) and the model variant the key names, or the
+/// compiled default (the compiled pin) - the runtime-pick value (`installed`
+/// with its `variant`) is gone alongside `at`. A v63 client reading the v64
+/// record draws the removed fields as absent, and its lifecycle frames are
+/// refused as unknown commands.
+/// `baselines/socket/64/` is the record a v64 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 63;
+pub const PROTOCOL_VERSION: u32 = 64;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

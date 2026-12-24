@@ -4470,19 +4470,6 @@ pub(crate) fn execute_command_via_handle(
         | Command::RespondBrowserHandOff { .. }
         | Command::RespondTerminalHandOff { .. }
         | Command::AnswerDocumentHandOff { .. }
-        | Command::DictateCatalogueCheck
-        | Command::DictateInstall { .. }
-        | Command::DictateActivate { .. }
-        | Command::DictateDeactivate { .. }
-        | Command::DictateBench { .. }
-        | Command::DictateBenchStop
-        | Command::VoiceBenchStart
-        | Command::VoiceBenchStop
-        | Command::DictateReadAloudStart { .. }
-        | Command::DictateReadAloudStop { .. }
-        | Command::DictateReadAloudDelete { .. }
-        | Command::DictateBenchDelete { .. }
-        | Command::DictateUninstall { .. }
         | Command::SetReviewThreadStatus { .. }
         | Command::CloseSession { .. }
         | Command::FileUploadBegin { .. }

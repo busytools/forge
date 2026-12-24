@@ -6,8 +6,6 @@ import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { BandCard } from '../home/view';
-import ModelsBody from '../models/ModelsBody.svelte';
-import { modelsWire } from '../models/testing';
 import Card from './Card.svelte';
 
 const drawn: ReturnType<typeof mount>[] = [];
@@ -65,15 +63,15 @@ describe('the band card', () => {
   });
 
   /**
-   * **The band's marks stay flat discs, and the page's keep the triangle.**
-   * The shared mark block gained `.dot.warn`'s clip-path for the models page,
-   * and the band's reset has to clear it: without that line every warn card in
-   * the home - the gateway binding, dictation loading, accounts probing - grows
-   * a shape the band never drew, which is a models-scoped change showing on a
-   * sibling surface. The cascade is read from the shipped sheet, because the
-   * collision is between two selectors, not inside either component.
+   * **The band's marks stay flat discs where the shared `.dot.warn` block
+   * draws a verdict triangle.** The band's reset has to clear that shape:
+   * without it every warn card in the home - the gateway binding, dictation
+   * loading, accounts probing - grows a shape the band never drew, which is a
+   * shared-block change showing on a sibling surface. The cascade is read
+   * from the shipped sheet, because the collision is between two selectors,
+   * not inside either component.
    */
-  it('keeps the band flat while the models page keeps its triangle', () => {
+  it('keeps the band warn mark a flat disc', () => {
     const band = document.createElement('div');
     band.className = 'band';
     document.body.append(band);
@@ -85,46 +83,12 @@ describe('the band card', () => {
       }),
     );
 
-    const page = document.createElement('div');
-    document.body.append(page);
-    hosts.push(page);
-    drawn.push(
-      mount(ModelsBody, {
-        target: page,
-        props: {
-          wire: modelsWire,
-          oncheck: () => {},
-          oninstall: () => {},
-          onactivate: () => {},
-          ondeactivate: () => {},
-          onbench: () => {},
-          onbenchstop: () => {},
-          onspeakbench: () => {},
-          onspeakbenchstop: () => {},
-          onrecord: () => {},
-          onrecordstop: () => {},
-          onrecorddelete: () => {},
-          onbenchdelete: () => {},
-          onupdate: () => {},
-          onsweep: () => {},
-          onsweepcancel: () => {},
-          onadopt: () => {},
-          onuninstall: () => {},
-        },
-      }),
-    );
-
     const sheet = readFileSync('src/assets/web.css', 'utf8');
-    const dom = new JSDOM(`<style>${sheet}</style>${band.outerHTML}${page.outerHTML}`);
-    const read = (selector: string): string => {
-      const el = dom.window.document.querySelector(selector);
-      if (el === null) throw new Error(`${selector} drew nothing`);
-      return dom.window.getComputedStyle(el).clipPath;
-    };
-
-    expect(read('.band .dot.warn'), 'the band drew the verdict triangle').toBe('none');
-    expect(read('.models-page .dot.warn'), 'the page lost its verdict triangle').toContain(
-      'polygon',
+    const dom = new JSDOM(`<style>${sheet}</style>${band.outerHTML}`);
+    const el = dom.window.document.querySelector('.band .dot.warn');
+    if (el === null) throw new Error('.band .dot.warn drew nothing');
+    expect(dom.window.getComputedStyle(el).clipPath, 'the band drew the verdict triangle').toBe(
+      'none',
     );
   });
 });

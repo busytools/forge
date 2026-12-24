@@ -1729,21 +1729,6 @@ async fn finish(
             "the connection that was listening went away; its seats drop it",
         );
     }
-    // A recording this connection was feeding dies with it: dropping it is
-    // the same answer as the page's cancel, and keeping it would leave a
-    // recording no connection can stop.
-    if dictate.read_aloud {
-        let stopped = state
-            .surface
-            .dispatch(Command::DictateReadAloudStop { keep: false, initiator: Some(me) });
-        tracing::debug!(
-            target: "forge_server::transport",
-            event_name = "read_aloud_recording_dropped",
-            ending = ended,
-            stopped = stopped.is_ok(),
-            "the connection that was recording the read-aloud set went away",
-        );
-    }
 
     // Every way out of the loop runs this, a failed read included.
     // **A connection that goes away shows nothing, and the seats it was
@@ -1789,13 +1774,11 @@ async fn finish(
 /// What this connection is streaming: the seats it has claimed takes for -
 /// a start's seat is claimed as soon as its dispatch answers, so a refused
 /// one keeps its entry, and a frame that follows a start always finds the
-/// seat - and whether it is recording the read-aloud set. A dictation frame
-/// carries no seat of its own - and the recording carries none at all - so
-/// these are what address one.
+/// seat. A dictation frame carries no seat of its own, so these are what
+/// address one.
 #[derive(Default)]
 struct Streaming {
     seats: Vec<Claim>,
-    read_aloud: bool,
 }
 
 /// One seat's claim: the seat, and the generation of the take that holds it.
@@ -1813,7 +1796,7 @@ struct Claim {
 impl Streaming {
     /// Whether a frame from this connection has anything to land in.
     fn any(&self) -> bool {
-        !self.seats.is_empty() || self.read_aloud
+        !self.seats.is_empty()
     }
 
     /// Claim a seat for a start that is on its way, generation unknown: the
@@ -4461,12 +4444,6 @@ fn stamp(command: Command, me: u64) -> Command {
         Command::DictateStop { key, submit, .. } => {
             Command::DictateStop { key, submit, initiator: Some(me) }
         }
-        Command::DictateReadAloudStart { .. } => {
-            Command::DictateReadAloudStart { initiator: Some(me) }
-        }
-        Command::DictateReadAloudStop { keep, .. } => {
-            Command::DictateReadAloudStop { keep, initiator: Some(me) }
-        }
         // The listener set is per connection, so the switch has to say which
         // one.
         Command::VoiceMode { key, on, explicit, .. } => {
@@ -6409,15 +6386,9 @@ where
             // The seat a stream start names is this connection's to
             // remember: the dictation frames that follow carry no seat of
             // their own, and this is the one message that says which take
-            // they belong to. A read-aloud recording is the same promise
-            // with no seat at all.
+            // they belong to.
             let streamed = match &command {
                 Command::DictateStream { key, .. } => Some(key.clone()),
-                _ => None,
-            };
-            let recording = match &command {
-                Command::DictateReadAloudStart { .. } => Some(true),
-                Command::DictateReadAloudStop { .. } => Some(false),
                 _ => None,
             };
             // Where a command's answer goes, decided before anything acts.
@@ -6539,9 +6510,6 @@ where
                             // that generation retires it.
                             if let Some(seat) = streamed {
                                 dictate.claim(&seat);
-                            }
-                            if let Some(recording) = recording {
-                                dictate.read_aloud = recording;
                             }
                             Ok(())
                         }
@@ -8283,12 +8251,11 @@ enum FrameRoute {
 /// Decide one binary message's destination.
 ///
 /// **The frame carries no seat of its own**: it belongs to whatever take the
-/// connection that sent it started - or to the read-aloud recording it is
-/// feeding - and its messages are ordered, so a frame can only arrive between
-/// a start of its own and that take's end. It is offered to every seat the
-/// connection has claimed - a refused start's seat stays among them, holding
-/// nothing - and the push below keeps it only where the live take is THAT
-/// connection's.
+/// connection that sent it started, and its messages are ordered, so a frame
+/// can only arrive between a start of its own and that take's end. It is
+/// offered to every seat the connection has claimed - a refused start's seat
+/// stays among them, holding nothing - and the push below keeps it only where
+/// the live take is THAT connection's.
 fn frame_route(bytes: &[u8], dictate: &Streaming) -> FrameRoute {
     let decoded = match super::frame::decode(bytes) {
         Ok(decoded) => decoded,
@@ -8429,8 +8396,7 @@ fn take_frame(
             let kept = dictate
                 .seats
                 .iter()
-                .any(|claim| surface.dictate_push(&claim.seat, &samples, Some(me)))
-                || (dictate.read_aloud && surface.dictate_read_aloud_push(&samples, Some(me)));
+                .any(|claim| surface.dictate_push(&claim.seat, &samples, Some(me)));
             if !kept {
                 tracing::debug!(
                     event_name = "dictate_frame_dropped",
@@ -24484,29 +24450,16 @@ mod tests {
     #[test]
     fn a_frame_is_the_samples_its_own_connection_sent() {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }], read_aloud: false };
+        let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }] };
         assert_eq!(
             frame_route(&payload(&[16384]), &streaming),
             FrameRoute::Audio(vec![0.5]),
             "the samples the bytes carry"
         );
-    }
-
-    /// The read-aloud recording is a destination with no seat at all: a
-    /// frame lands while one is running and nowhere when it is not.
-    #[test]
-    fn a_frame_lands_in_the_read_aloud_recording_with_no_seat() {
-        let recording = Streaming { seats: Vec::new(), read_aloud: true };
-
-        assert_eq!(
-            frame_route(&payload(&[16384]), &recording),
-            FrameRoute::Audio(vec![0.5]),
-            "a recording is a destination for a frame with no seat behind it"
-        );
         assert_eq!(
             frame_route(&payload(&[16384]), &Streaming::default()),
             FrameRoute::NoTake,
-            "a connection that is not recording has no destination for one"
+            "a connection that has started no take has no destination for one"
         );
     }
 
@@ -24515,7 +24468,7 @@ mod tests {
     #[test]
     fn a_binary_message_that_is_not_a_frame_is_refused_by_its_reason() {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }], read_aloud: false };
+        let streaming = Streaming { seats: vec![Claim { seat, generation: 0 }] };
         assert_eq!(
             frame_route(&[], &streaming),
             FrameRoute::Refused(super::super::frame::Refusal::ShortHeader)

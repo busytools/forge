@@ -389,9 +389,9 @@ button.upd { border: 0; background: none; padding: 0; font: inherit; cursor: poi
   clip-path: polygon(16% 0,50% 34%,84% 0,100% 16%,66% 50%,100% 84%,84% 100%,50% 66%,16% 100%,0 84%,34% 50%,0 16%); }
 /* The verdict pair: how a service or a model is, rather than what state a
    session is in. The triangle is the shape `.dot.needs` draws, without the
-   pulse - the vocabulary is four shapes - and the rules live here rather than
-   on a page because the band and the models page draw the same two, each
-   resetting the size it wants. */
+   pulse - the vocabulary is four shapes. The rules sit in the shared mark
+   block for the band and the surfaces that draw these state marks; the band
+   resets size and clip-path in its own block. */
 .dot.ok { width: 9px; height: 9px; flex: 0 0 9px; border: 0; border-radius: 50%;
   background: var(--ok); box-shadow: 0 0 7px rgba(130,199,107,.55); }
 .dot.warn { width: 9px; height: 9px; flex: 0 0 9px; border: 0;
@@ -4499,11 +4499,11 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .fam-item .fam-when { margin-left: auto; color: var(--dim); flex: none; }
 
 /* ---------- the models page ----------
-   Everything under `.models-page`, for the reason the `.pop` block gives: `.model`,
-   `.status`, `.col` and `.note` are short names another surface already uses,
-   and a bare rule here would reach it by coming later. The pieces it shares -
-   the header, the band card's gradient, the chip, the empty box and the four
-   state shapes - are the shipped ones; these are the page's own layout. */
+   Everything under `.models-page`, for the reason the `.pop` block gives: `.model`
+   and `.note` are short names another surface already uses, and a bare rule
+   here would reach it by coming later. The pieces it shares - the header,
+   the band card's gradient, the empty box and the four state shapes - are
+   the shipped ones; these are the page's own layout. */
 
 /* The page's title and back chrome is the shared `header.top.pagetop`
    block's, up with `header.top` itself. */
@@ -4511,6 +4511,12 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
    subscription draws: the session page's own pending treatment. */
 .models-page .pending { color: var(--muted); font-size: var(--fs-base); margin-top: 12vh;
   text-align: center; }
+/* A catch-up or held-update notice sits at the top of the page root, not
+   under the lone pending states' 12vh drop. */
+.models-page .pending.notice { margin-top: 0; margin-bottom: 12px; }
+/* A refused line following a held-update notice stacks 12px under it rather
+   than taking the lone pending line's 12vh drop. */
+.models-page .pending.notice + .pending { margin-top: 0; }
 
 .models-page .block { margin-bottom: 30px; }
 /* The section heading and its mono tail, at the home's own weights: the tail
@@ -4523,27 +4529,12 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
   text-transform: none; color: var(--dim); font-weight: 400; }
 
 /* the model rows: the band card's own ground, grown to a full-width row */
-.models-page .model { display: flex; align-items: center; gap: 14px; position: relative;
+.models-page .model { display: flex; align-items: center; gap: 14px;
   background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
   border: 1px solid var(--line); border-radius: var(--r);
   padding: 13px 15px; margin-bottom: 10px; }
-/* The row is the selector, so the whole card takes the press: the hit target
-   is an overlay behind the content, the card answers under the pointer like
-   any button, and the pressed one is ringed and named in the accent - a
-   colour AND an edge, never colour alone. The row's own controls sit above
-   the overlay, so they stay pressable. */
-.models-page .model .pick { position: absolute; inset: 0; z-index: 1; background: none; border: 0;
-  padding: 0; cursor: pointer; border-radius: var(--r); }
-.models-page .model:hover { background: linear-gradient(180deg, rgba(27,33,48,.9), rgba(17,22,33,.9)); }
-.models-page .model.shown { border-color: rgba(244,118,0,.45); }
-.models-page .model .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .models-page .model .role { font-size: var(--fs-label); letter-spacing: .1em; text-transform: uppercase;
   color: var(--dim); flex: 0 0 118px; }
-.models-page .model.shown .role { color: var(--accent); font-weight: 500; }
-/* The row's own controls sit ABOVE the overlay so they stay pressable, and a
-   state chip is a label rather than a control: it lets the press through. */
-.models-page .model .side { position: relative; z-index: 2; }
-.models-page .model .side span.chip { pointer-events: none; }
 /* The row's middle column. Not `.body`: that name is the chat turn's own
    drawing, and the sheet's sweeps read a rule by its class name wherever it
    sits. */
@@ -4557,185 +4548,31 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .models-page .side { display: flex; align-items: center; gap: 8px; flex: none; }
 
 /* the chip: the dictation panel's own chip, at this page's scale - a state
-   when it is a span, an action when it is a button. */
+   chip is a label, never a control. */
 .models-page .chip { display: inline-flex; align-items: center; gap: 7px;
   font-family: var(--mono); font-size: var(--fs-label); padding: 4px 10px;
   border: 1px solid var(--line); border-radius: 9px; color: var(--muted);
   background: none; white-space: nowrap; }
-.models-page button.chip { cursor: pointer; }
-/* A chip that is a BUTTON is an action: its pill boundary is the only mark,
-   so it takes the control mark. A chip that is a span is a state and keeps
-   the hairline. */
-.models-page button.chip { border-color: var(--ctl); }
-.models-page button.chip:hover { border-color: var(--text); color: var(--text); }
-/* One download and one activation run at a time, so a second control is
-   disabled rather than offered and then refused; a disabled one still says
-   what it would do. */
-.models-page button.chip:disabled { opacity: .5; cursor: default; }
-.models-page button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
 
-/* the check line and an update line: one shape, toned by what it says */
-.models-page .status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  border: 1px solid var(--line); border-radius: var(--r); background: rgba(13,17,26,.6);
-  padding: 12px 15px; margin-bottom: 10px; }
-.models-page .status .t {
-  font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
-.models-page .status .when {
-  font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-.models-page .status .spacer { margin-left: auto; }
-.models-page .status.warn { border-color: rgba(201,161,59,.35); }
-.models-page .status.warn .t { color: var(--warn); }
-.models-page .status.failed { border-color: rgba(224,104,62,.4); }
-.models-page .status.failed .t { color: var(--bad); }
-.models-page .status .detail { flex: 1 1 100%; font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); padding-left: 19px; }
-.models-page .status .detail b { color: var(--muted); font-weight: 500; }
-/* The download's bar: the figure the words beside it carry, drawn the way the
-   platform draws it rather than as a div sized by a style attribute. */
-.models-page .status progress {
-  flex: none; width: 140px; height: 7px;
-  accent-color: var(--accent); }
-/* A line this side's own failure - a refused microphone, a keep that never
-   reached the socket - or the core's, drawn in the error tone. */
-.models-page .status .detail.bad, .models-page .empty .d.bad { color: var(--bad); }
-/* The passage is prose somebody reads aloud, so its lines read left to
-   right at a measure a voice can hold, not the full width of the card. */
-.models-page .status .detail.passage { max-width: 84ch; }
-
-/* The add control sits between the recordings list and the results below it,
-   so it carries the space on both sides: a bare chip there touches both. */
-.models-page .chip.add { margin: 10px 0 12px; }
-
-/* One recording's row: the length as its own column, the facts beside it
-   left-aligned rather than pushed to the far edge - a two-word row stretched
-   across the card reads as a table nobody claimed. */
-.models-page .rec { display: flex; align-items: center; gap: 14px; padding: 9px 0 9px 12px;
-  flex: 1 1 auto; min-width: 0; }
-.models-page .rec .nm { font-family: var(--mono); font-size: var(--fs-data); color: var(--text);
-  flex: 0 0 42px; }
-.models-page .rec .facts { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-  flex: 1 1 auto; min-width: 0; }
-.models-page .rec .facts b { color: var(--muted); font-weight: 500; }
-/* A candidate's own runs: one line each, hung under the candidate rather
-   than between two of them - a left rule and an indent say whose they are.
-   The hairline goes after the group's LAST run, never after the name: a
-   line under the name separates it from its own numbers. */
-.models-page .list li.run { display: block; margin-left: 16px; padding: 0 12px 9px 10px;
-  border-left: 2px solid var(--line); border-bottom: 0;
-  font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-.models-page .list li.run:not(:has(+ li.run)) { border-bottom: 1px solid var(--line); }
-.models-page .list li:has(+ li.run) { border-bottom: 0; }
-.models-page .list li.run b { color: var(--muted); font-weight: 500; }
-
-/* The recording's meter: the same readings the take card's graph draws, at
-   this card's own pitch - one bar per past reading, newest last, held at a
-   fixed length so the pitch stays still while the heights move. Capped at the
-   take card's own order of width, so it reads as a meter rather than as a
-   progress bar running under the words. */
-.models-page .status .bars.meter { display: flex; align-items: flex-end; gap: 1px;
-   height: 16px; flex: 0 0 200px; }
-.models-page .status .bars.meter i { flex: 1 0 1px; border-radius: 1px;
-  min-height: 2px; background: linear-gradient(180deg, var(--hot), var(--accent));
-  transition: height 90ms linear; }
-.models-page .status .bars.meter i.mid { background: linear-gradient(180deg, #ffc98f, #ab6100); }
-.models-page .status .bars.meter i.hot { background: var(--hot); }
-
-/* the search the page does on this side: the feed is already here, and the
-   box filters as it is typed - a button over data this side already holds
-   would be a second step for nothing */
-.models-page .find { display: block; width: 100%; min-width: 0; font-family: var(--mono);
-  font-size: var(--fs-data); color: var(--text); background: var(--s1);
-  border: 1px solid var(--ctl); border-radius: 9px; padding: 8px 11px; }
-.models-page .find::placeholder { color: var(--dim); }
-/* What can be searched before a reader knows a name: the feed's families as
-   chips, and its fastest rows as links in the note under them. */
-.models-page .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-.models-page .chip b { color: var(--dim); font-weight: 400; }
-/* A named row, as a control rather than a chip: it reads as part of the
-   note it sits in, and its underline is drawn at rest. */
-.models-page .link { border: 0; background: none; padding: 0; font: inherit; cursor: pointer;
-  color: var(--muted); text-decoration: underline; }
-.models-page .link:hover { color: var(--text); }
 .models-page .note {
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
   margin-top: 10px; }
-
-/* a candidate row: the home's row shape, shrunk to a list item, and a LINK -
-   it opens the entry's own document, so it carries the chrome a way in has:
-   a hover ground and a marker drawn at rest rather than on the pointer. */
-.models-page .list {
-  margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r);
-  overflow: hidden; background: rgba(13,17,26,.4); }
-/* The hairline is the LI's, which is the home's own pattern: the row inside
-   it is an anchor, and an anchor is always its li's only child - a
-   `:last-child` on the row would match every one of them and the separator
-   would be dead in the whole list. */
-.models-page .list li {
-  display: flex; align-items: center; gap: 10px; padding-right: 12px;
-  border-bottom: 1px solid var(--line); }
-.models-page .list li:last-child { border-bottom: 0; }
-/* A row's control sits beside its link, never inside it: an anchor holding a
-   button is markup no browser will run. */
-.models-page .list li > .chip { flex: none; }
-/* The bench list's own row: a name and its role, with the controls beside
-   it - the same li shape the candidate list uses. */
-.models-page .bench-row { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
-  padding: 9px 0 9px 12px; }
-.models-page .bench-row .nm { flex: 1 1 auto; }
-.models-page .bench-row .col { font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); white-space: nowrap; }
-.models-page .cand { display: flex; align-items: center; gap: 12px; padding: 9px 12px;
-  color: inherit; text-decoration: none; }
-.models-page .cand:hover { background: var(--s2); }
-.models-page .cand .nm { flex: 1 1 auto; min-width: 0; }
-.models-page .cand .col { flex: 0 1 auto; font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.models-page .cand .col b { color: var(--muted); font-weight: 500; }
-.models-page .cand .go { margin-left: auto; flex: none; color: var(--dim); }
-.models-page .cand:hover .go { color: var(--accent); }
-
-/* The comparison table: the rule's own working, drawn as a table because
-   that is what it is - one row per model, one column per axis. The columns
-   are fixed so the geometry holds still when a cell's content changes - the
-   in-use row's file name, the pick row's control - rather than the table
-   re-laying itself out under the reader each time the model changes. */
-.models-page .cmp-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-  margin: 20px 0 8px; }
-.models-page .cmp-head .t { font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
-.models-page .cmp-head .when { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-.models-page .cmp-wrap { border: 1px solid var(--line); border-radius: var(--r);
-  background: rgba(13,17,26,.4); }
-.models-page table.cmp { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.models-page .cmp thead th:nth-child(1) { width: 24%; }
-.models-page .cmp thead th:nth-child(2) { width: 11%; }
-.models-page .cmp thead th:nth-child(3) { width: 11%; }
-.models-page .cmp thead th:nth-child(4) { width: 19%; }
-.models-page .cmp thead th:nth-child(5) { width: 35%; }
-.models-page .cmp td.rule .chip { margin-left: 10px; white-space: normal; }
-.models-page .cmp caption { text-align: left; font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); padding: 10px 13px; border-bottom: 1px solid var(--line); }
-.models-page .cmp th, .models-page .cmp td { text-align: left; font-family: var(--mono);
-  font-size: var(--fs-label); color: var(--dim); padding: 9px 13px;
-  border-bottom: 1px solid var(--line); vertical-align: top; }
-.models-page .cmp tbody tr:last-child th, .models-page .cmp tbody tr:last-child td { border-bottom: 0; }
-.models-page .cmp thead th { color: var(--muted); text-transform: uppercase; letter-spacing: .08em;
-  font-size: 11px; }
-.models-page .cmp th[scope="row"] { color: var(--text); font-size: var(--fs-data); font-weight: 400; }
-.models-page .cmp tr.base { background: rgba(27,33,48,.35); }
-.models-page .cmp tr.pick { background: rgba(130,199,107,.06); }
+.models-page .note code { font-family: var(--mono); font-size: 11.5px;
+  color: var(--muted); }
 
 @media (pointer: coarse) {
-  /* A button and an input already take the 44 from the shared rule; these are
-     the two targets it cannot reach: the way back, and a candidate row. */
-  .models-page .back, .models-page .cand { min-height: 44px; }
-  .models-page .back { display: inline-flex; align-items: center; }
+  /* A button and an input already take the 44 from the shared rule; the way
+     back is the one target it cannot reach. */
+  .models-page .back { min-height: 44px; display: inline-flex; align-items: center; }
 }
 
 @media (max-width: 760px) {
   .models-page .model { flex-wrap: wrap; gap: 8px; }
-  .models-page .role, .models-page .side { flex-basis: 100%; }
-  .models-page .cand { flex-wrap: wrap; }
-  .models-page .cand .col { flex-basis: 100%; }
+  .models-page .model .role, .models-page .side { flex-basis: 100%; }
+  /* The chip takes its line right under the role, so the facts read last and
+     the full file name has the row's width. */
+  .models-page .side { order: 2; }
+  .models-page .facts { order: 3; }
 }
 
 /* ---------- the review page ----------

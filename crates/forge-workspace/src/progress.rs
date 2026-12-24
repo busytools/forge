@@ -160,19 +160,6 @@ fn carried_seat(command: &Command) -> Option<&crate::SessionSlot> {
         | Command::RespondQuestion { .. }
         | Command::SetDictateOverride { .. }
         | Command::ResetDictateOverrides { .. }
-        | Command::DictateCatalogueCheck
-        | Command::DictateInstall { .. }
-        | Command::DictateActivate { .. }
-        | Command::DictateDeactivate { .. }
-        | Command::DictateBench { .. }
-        | Command::DictateBenchStop
-        | Command::VoiceBenchStart
-        | Command::VoiceBenchStop
-        | Command::DictateReadAloudStart { .. }
-        | Command::DictateReadAloudStop { .. }
-        | Command::DictateReadAloudDelete { .. }
-        | Command::DictateBenchDelete { .. }
-        | Command::DictateUninstall { .. }
         | Command::SpawnProject { .. }
         | Command::TaskVerdict { .. }
         | Command::TaskAnswer { .. }
@@ -508,8 +495,8 @@ mod tests {
             "a routed op names its seat",
         );
         assert_eq!(
-            super::subject_for(&Command::DictateBenchStop),
-            "DictateBenchStop",
+            super::subject_for(&Command::VaultLock),
+            "VaultLock",
             "an op that carries no seat at all is still named",
         );
     }

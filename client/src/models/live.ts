@@ -2,12 +2,12 @@
  * The models page over a live connection: the record its subscribe answer
  * carries, and every patch the socket applies into it after that.
  *
- * **One path, because the server sends one.** A catalogue check landed and a
- * model finished loading both move the server's own record, and the patch
- * that answers either carries what moved - so the page draws the store and
- * never asks for a catalogue encode. A check's frame already carried the
- * whole read; a load's signal carried nothing, which is why it used to cost a
- * read. Neither does now.
+ * **One path, because the server sends one.** The server's record moves when
+ * the boot's resolution lands, the catalogue lands or the speaking install
+ * moves, and the patch that answers it carries what moved - so the page draws
+ * the store and never asks for a re-read. A dictation model's per-state move
+ * sends nothing and draws on the next read or patch. A patch's frame carries
+ * its own data; a signal alone would cost a read, and none is needed.
  */
 
 import { writable, type Readable, type Writable } from 'svelte/store';

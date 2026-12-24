@@ -136,7 +136,7 @@ describe('the weights the client asks of its vendored face', () => {
     expect(
       sheetWeightsRead.length,
       "the sheet's own declarations were read",
-    ).toBeGreaterThanOrEqual(90);
+    ).toBeGreaterThanOrEqual(80);
     const componentWeightsRead = declarations.filter((entry) => entry.path.endsWith('.svelte'));
     expect(
       componentWeightsRead.length,

@@ -55,7 +55,6 @@ mod account_cache;
 mod account_loader;
 mod agents;
 mod ask_sources;
-pub mod bench;
 mod biometric;
 pub mod board;
 pub mod browser;

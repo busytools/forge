@@ -31,6 +31,12 @@
 //! was deleted (2026-12-20). It is deliberately left orphaned and unread in
 //! existing stores with no boot drop, and its name stays reserved: a future
 //! tenant must pick another name rather than reuse it.
+//!
+//! The model-lifecycle removal retired three more tables - the runtime-pick
+//! table and the two result tables the server-side benches wrote - and they
+//! have their own migration key and deletion pass
+//! (`drop_retired_dictate_tables`), because a store already marked by the
+//! first retirement skips a name added to that list.
 
 use std::path::Path;
 
@@ -38,7 +44,6 @@ use anyhow::Context;
 use redb::{ReadableTable, ReadableTableMetadata, TableDefinition};
 
 pub mod ack_named;
-pub mod bench_results;
 pub mod biometric;
 pub mod board_seen;
 pub mod cron;
@@ -54,7 +59,6 @@ pub mod session_tags;
 pub mod sessions;
 pub mod slack;
 pub mod speaking_models;
-pub mod speaking_results;
 pub mod state;
 pub mod task_archive;
 pub mod task_chases;
@@ -163,8 +167,9 @@ pub(crate) const RETIRED_TABLES_AWAITING_COMPACTION: &str = "dropped";
 const RETIRED_TABLES_SETTLED: &str = "settled";
 
 /// The version table the stamped one-time migrations share
-/// (`reserved_label_v1`, `reserved_label_v2`, `retired_store_tables`); the
-/// engine-spelling and seat-state migrations run without a stamp.
+/// (`reserved_label_v1`, `reserved_label_v2`, `retired_store_tables`,
+/// `retired_dictate_tables`); the engine-spelling and seat-state migrations
+/// run without a stamp.
 pub(crate) const MIGRATION_VERSIONS: TableDefinition<&str, &str> =
     TableDefinition::new("migration_versions");
 
@@ -179,16 +184,17 @@ pub(crate) enum RetiredTables {
     CompactionOwed,
     /// This boot dropped the tables. Each entry in `tables` is the table's
     /// name and the rows it held before the delete; the count is `None`
-    /// when the table could not be opened: a type mismatch, a multimap
-    /// under the name or a changed type definition proves the table
-    /// existed and this record simply carries no count, while a storage
-    /// fault may strike before the lookup resolves, leaving whether it
-    /// existed unknown; and
+    /// when the table could not be opened: a type mismatch or a changed
+    /// type definition proves the table existed and this record simply
+    /// carries no count, while a storage fault may strike before the lookup
+    /// resolves, leaving whether it existed unknown; and
     /// `Some(0)` for an empty table such as the one a fresh store's first
     /// boot creates. `threads` lists the `(project key, label)` keys the
     /// retired thread table held when it could be opened; a table this
     /// build cannot open records no keys, so the record then names none of
-    /// the seats it lost.
+    /// the seats it lost. A multimap table under a retired name is not
+    /// handled: redb refuses the delete with `TableIsMultimap`, the drop
+    /// errors before its marker commit and the next boot retries it.
     Dropped { tables: Vec<(&'static str, Option<u64>)>, threads: Vec<(String, String)> },
 }
 
@@ -244,7 +250,7 @@ pub(crate) enum RetiredTables {
 /// compaction is retried on the next boot. A store the marker has already
 /// settled is not probed at all.
 pub(crate) fn drop_retired_tables(db: &Db) -> anyhow::Result<RetiredTables> {
-    match marker_state(db)?.as_deref() {
+    match marker_state(db, RETIRED_TABLES_MIGRATION)?.as_deref() {
         Some(RETIRED_TABLES_SETTLED) => return Ok(RetiredTables::Settled),
         Some(RETIRED_TABLES_AWAITING_COMPACTION) => return Ok(RetiredTables::CompactionOwed),
         _ => {}
@@ -309,14 +315,116 @@ pub(crate) fn mark_retired_tables_compacted(db: &Db) -> anyhow::Result<()> {
 }
 
 /// The retirement marker's value, or `None` when the store has no marker.
-fn marker_state(db: &Db) -> anyhow::Result<Option<String>> {
+fn marker_state(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(MIGRATION_VERSIONS) {
         Ok(table) => table,
         Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    Ok(table.get(RETIRED_TABLES_MIGRATION)?.map(|value| value.value().to_owned()))
+    Ok(table.get(key)?.map(|value| value.value().to_owned()))
+}
+
+/// The tables the model-lifecycle removal retired. **The names stay
+/// retired**: a store that has not yet written
+/// [`RETIRED_DICTATE_TABLES_MIGRATION`] has any table under them dropped,
+/// so a future tenant must pick another name rather than reuse one.
+const RETIRED_DICTATE_ACTIVE: TableDefinition<&str, &[u8]> = TableDefinition::new("dictate_active");
+const RETIRED_BENCH_RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("bench_results");
+const RETIRED_SPEAKING_BENCH_RESULTS: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("speaking_bench_results");
+
+/// The `migration_versions` key recording this store's dictate-table
+/// retirement. Its value is [`RETIRED_DICTATE_TABLES_AWAITING_COMPACTION`]
+/// while the store still owes the reclaim, and
+/// [`RETIRED_DICTATE_TABLES_SETTLED`] once that is recorded.
+pub(crate) const RETIRED_DICTATE_TABLES_MIGRATION: &str = "retired_dictate_tables";
+pub(crate) const RETIRED_DICTATE_TABLES_AWAITING_COMPACTION: &str = "dropped";
+const RETIRED_DICTATE_TABLES_SETTLED: &str = "settled";
+
+/// What one run of [`drop_retired_dictate_tables`] found.
+pub(crate) enum RetiredDictateTables {
+    /// The retirement is done: nothing to do this boot.
+    Settled,
+    /// The tables are gone and the reclaim was never recorded - the
+    /// caller compacts and records it.
+    CompactionOwed,
+    /// This boot dropped the tables. Each entry in `tables` is the table's
+    /// name and the rows it held before the delete; the count is `None`
+    /// when the table could not be opened (a type mismatch or a changed
+    /// type definition proves the table existed and this record simply
+    /// carries no count). A multimap table under a retired name is not
+    /// handled: redb refuses the delete with `TableIsMultimap`, the drop
+    /// errors before its marker commit and the next boot retries it.
+    Dropped { tables: Vec<(&'static str, Option<u64>)> },
+}
+
+/// Drop the three tables the model-lifecycle removal retired: the
+/// runtime-pick table (`dictate_active`) and the two result tables the
+/// server-side benches wrote (`bench_results` and `speaking_bench_results`).
+///
+/// Their own migration key and deletion pass, separate from
+/// [`drop_retired_tables`], because a store already marked settled by that
+/// pass would skip a name added to its list. Nothing reads these tables any
+/// more, so the drop copies nothing out.
+pub(crate) fn drop_retired_dictate_tables(db: &Db) -> anyhow::Result<RetiredDictateTables> {
+    match marker_state(db, RETIRED_DICTATE_TABLES_MIGRATION)?.as_deref() {
+        Some(RETIRED_DICTATE_TABLES_SETTLED) => {
+            return Ok(RetiredDictateTables::Settled);
+        }
+        Some(RETIRED_DICTATE_TABLES_AWAITING_COMPACTION) => {
+            return Ok(RetiredDictateTables::CompactionOwed);
+        }
+        _ => {}
+    }
+    let present = {
+        let txn = db.database().begin_read()?;
+        let mut present: Vec<(&'static str, Option<u64>)> = Vec::new();
+        match txn.open_table(RETIRED_DICTATE_ACTIVE) {
+            Ok(table) => present.push(("dictate_active", Some(table.len()?))),
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("dictate_active", None)),
+        }
+        match txn.open_table(RETIRED_BENCH_RESULTS) {
+            Ok(table) => present.push(("bench_results", Some(table.len()?))),
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("bench_results", None)),
+        }
+        match txn.open_table(RETIRED_SPEAKING_BENCH_RESULTS) {
+            Ok(table) => present.push(("speaking_bench_results", Some(table.len()?))),
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(_) => present.push(("speaking_bench_results", None)),
+        }
+        present
+    };
+    let txn = db.database().begin_write()?;
+    txn.delete_table(RETIRED_DICTATE_ACTIVE).context("delete the retired dictate_active table")?;
+    txn.delete_table(RETIRED_BENCH_RESULTS).context("delete the retired bench_results table")?;
+    txn.delete_table(RETIRED_SPEAKING_BENCH_RESULTS)
+        .context("delete the retired speaking_bench_results table")?;
+    let marker = if present.is_empty() {
+        RETIRED_DICTATE_TABLES_SETTLED
+    } else {
+        RETIRED_DICTATE_TABLES_AWAITING_COMPACTION
+    };
+    txn.open_table(MIGRATION_VERSIONS)?.insert(RETIRED_DICTATE_TABLES_MIGRATION, marker)?;
+    txn.commit()?;
+    if present.is_empty() {
+        return Ok(RetiredDictateTables::Settled);
+    }
+    Ok(RetiredDictateTables::Dropped { tables: present })
+}
+
+/// Record that the caller finished compacting after a
+/// [`RetiredDictateTables::Dropped`] or [`RetiredDictateTables::CompactionOwed`]
+/// run. Until this lands the marker reads awaiting-compaction, so a boot
+/// that dies before or during the compaction retries it.
+pub(crate) fn mark_retired_dictate_tables_compacted(db: &Db) -> anyhow::Result<()> {
+    let txn = db.database().begin_write()?;
+    txn.open_table(MIGRATION_VERSIONS)?
+        .insert(RETIRED_DICTATE_TABLES_MIGRATION, RETIRED_DICTATE_TABLES_SETTLED)?;
+    txn.commit()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -483,6 +591,215 @@ mod tests {
                 Some(redb::TableError::TableDoesNotExist(_))
             ),
             "the unopenable table is still dropped by name",
+        );
+    }
+
+    /// A fresh store carried none of the model-lifecycle tables, so its
+    /// first drop settles them without creating any, and the marker makes
+    /// every later run a no-op - a table a future tenant creates under a
+    /// retired name is left alone.
+    #[test]
+    fn a_fresh_store_settles_the_retired_dictate_tables_and_the_marker_stops_later_runs() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+
+        assert!(
+            matches!(
+                drop_retired_dictate_tables(&db).expect("drop a fresh store"),
+                RetiredDictateTables::Settled
+            ),
+            "a store that never carried the tables drops nothing",
+        );
+        {
+            let txn = db.database().begin_read().expect("read");
+            for (name, opened) in [
+                ("dictate_active", txn.open_table(RETIRED_DICTATE_ACTIVE).err()),
+                ("bench_results", txn.open_table(RETIRED_BENCH_RESULTS).err()),
+                ("speaking_bench_results", txn.open_table(RETIRED_SPEAKING_BENCH_RESULTS).err()),
+            ] {
+                assert!(
+                    matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                    "the run must not create `{name}`: {opened:?}",
+                );
+            }
+        }
+
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(RETIRED_BENCH_RESULTS)
+                .expect("create a table under a retired name")
+                .insert("later", b"row".as_slice())
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+        assert!(
+            matches!(
+                drop_retired_dictate_tables(&db).expect("second run"),
+                RetiredDictateTables::Settled
+            ),
+            "the marker makes a later run a no-op",
+        );
+        let txn = db.database().begin_read().expect("read");
+        assert!(
+            txn.open_table(RETIRED_BENCH_RESULTS).is_ok(),
+            "a table created after the marker survives",
+        );
+    }
+
+    /// The drop reports each table it removed with the rows it held, and
+    /// redb deletes by name: a table written under another value type
+    /// still goes, with no count.
+    #[test]
+    fn the_dictate_table_drop_reports_row_counts_and_deletes_by_name() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut active = txn.open_table(RETIRED_DICTATE_ACTIVE).expect("pick table");
+                active.insert("transcribing", b"one".as_slice()).expect("insert");
+                active.insert("normalization", b"two".as_slice()).expect("insert");
+            }
+            txn.open_table(RETIRED_BENCH_RESULTS)
+                .expect("results table")
+                .insert("asr|consensus|aaaa", b"result".as_slice())
+                .expect("insert");
+            txn.open_table(redb::TableDefinition::<&str, u64>::new("speaking_bench_results"))
+                .expect("speaking results under another value type")
+                .insert("row", 1)
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+
+        let RetiredDictateTables::Dropped { tables } =
+            drop_retired_dictate_tables(&db).expect("drop")
+        else {
+            panic!("a store carrying the tables reports the drop");
+        };
+        assert_eq!(
+            tables,
+            vec![
+                ("dictate_active", Some(2)),
+                ("bench_results", Some(1)),
+                ("speaking_bench_results", None),
+            ],
+            "each table reports the rows it held; another value type has no count",
+        );
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            ("dictate_active", txn.open_table(RETIRED_DICTATE_ACTIVE).err()),
+            ("bench_results", txn.open_table(RETIRED_BENCH_RESULTS).err()),
+            ("speaking_bench_results", txn.open_table(RETIRED_SPEAKING_BENCH_RESULTS).err()),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "`{name}` is gone: {opened:?}",
+            );
+        }
+    }
+
+    /// A boot that dies before or during the compaction retries it: the
+    /// marker stays awaiting until the reclaim is recorded, a second run
+    /// reports the debt, and recording it settles the store.
+    #[test]
+    fn an_unrecorded_dictate_compaction_is_reported_and_retried_until_recorded() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            txn.open_table(RETIRED_DICTATE_ACTIVE)
+                .expect("pick table")
+                .insert("transcribing", b"one".as_slice())
+                .expect("insert");
+            txn.commit().expect("commit");
+        }
+        assert!(matches!(
+            drop_retired_dictate_tables(&db).expect("drop"),
+            RetiredDictateTables::Dropped { .. }
+        ));
+        assert!(
+            matches!(
+                drop_retired_dictate_tables(&db).expect("second boot"),
+                RetiredDictateTables::CompactionOwed
+            ),
+            "a drop whose compaction was never recorded reports the debt",
+        );
+        mark_retired_dictate_tables_compacted(&db).expect("record the compaction");
+        assert!(matches!(
+            drop_retired_dictate_tables(&db).expect("third boot"),
+            RetiredDictateTables::Settled
+        ));
+    }
+
+    /// A store the first retirement already settled still drops the
+    /// model-lifecycle tables: the second pass has its own key, so the older
+    /// settlement cannot skip them. Both marker keys stand after it.
+    #[test]
+    fn a_store_settled_by_the_older_pass_still_drops_the_retired_dictate_tables() {
+        let dir = tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("db.redb")).expect("open db");
+        {
+            let txn = db.database().begin_write().expect("begin");
+            {
+                let mut active = txn.open_table(RETIRED_DICTATE_ACTIVE).expect("pick table");
+                active.insert("transcribing", b"one".as_slice()).expect("insert");
+                active.insert("normalization", b"two".as_slice()).expect("insert");
+            }
+            txn.open_table(RETIRED_BENCH_RESULTS)
+                .expect("results table")
+                .insert("asr|consensus|aaaa", b"result".as_slice())
+                .expect("insert");
+            txn.open_table(RETIRED_SPEAKING_BENCH_RESULTS)
+                .expect("speaking results table")
+                .insert("row", b"result".as_slice())
+                .expect("insert");
+            txn.open_table(MIGRATION_VERSIONS)
+                .expect("version table")
+                .insert(RETIRED_TABLES_MIGRATION, RETIRED_TABLES_SETTLED)
+                .expect("mark the older pass settled");
+            txn.commit().expect("commit");
+        }
+
+        let RetiredDictateTables::Dropped { tables } =
+            drop_retired_dictate_tables(&db).expect("drop")
+        else {
+            panic!("the older pass's marker must not skip the dictate drop");
+        };
+        assert_eq!(
+            tables,
+            vec![
+                ("dictate_active", Some(2)),
+                ("bench_results", Some(1)),
+                ("speaking_bench_results", Some(1)),
+            ],
+        );
+        let txn = db.database().begin_read().expect("read");
+        for (name, opened) in [
+            ("dictate_active", txn.open_table(RETIRED_DICTATE_ACTIVE).err()),
+            ("bench_results", txn.open_table(RETIRED_BENCH_RESULTS).err()),
+            ("speaking_bench_results", txn.open_table(RETIRED_SPEAKING_BENCH_RESULTS).err()),
+        ] {
+            assert!(
+                matches!(opened, Some(redb::TableError::TableDoesNotExist(_))),
+                "`{name}` is gone: {opened:?}",
+            );
+        }
+        let markers = txn.open_table(MIGRATION_VERSIONS).expect("version table");
+        assert_eq!(
+            markers
+                .get(RETIRED_TABLES_MIGRATION)
+                .expect("read")
+                .map(|value| value.value().to_owned()),
+            Some(RETIRED_TABLES_SETTLED.to_owned()),
+            "the older pass's marker stays settled",
+        );
+        assert_eq!(
+            markers
+                .get(RETIRED_DICTATE_TABLES_MIGRATION)
+                .expect("read")
+                .map(|value| value.value().to_owned()),
+            Some(RETIRED_DICTATE_TABLES_AWAITING_COMPACTION.to_owned()),
+            "the dictate pass records its own awaiting-compaction marker",
         );
     }
 }

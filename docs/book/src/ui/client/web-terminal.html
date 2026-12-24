@@ -123,22 +123,41 @@
     border: 1px solid var(--line); border-radius: 8px; background: var(--s2);
     font-family: var(--mono); font-size: var(--fs-label); }
 
-  /* The dictation panel the deck's mic holds open. */
-  .dpanel { border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
-    padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
-  .dpanel .hd { display: flex; align-items: baseline; gap: 8px; }
-  .dpanel .hd b { color: var(--text); font-weight: 500; }
-  .dpanel .hd .x { margin-left: auto; color: var(--dim); }
-  .dpanel .ax { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .dpanel .ax .lbl { color: var(--dim); min-width: 72px; }
-  .dpanel .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px;
-    background: var(--s2); color: var(--muted); }
-  .dpanel .chip.on { border-color: var(--accent); background: var(--s3); color: var(--text);
-    box-shadow: inset 0 0 0 1px var(--accent); }
-  .dpanel .row { display: flex; gap: 8px; align-items: center; }
-  .dpanel .row .btn { border: 1px solid var(--line); border-radius: 8px; padding: 3px 9px;
-    background: var(--s2); color: var(--text); }
+  /* The dictation panel the deck's mic holds open: the composer's own
+     DictationPanel, in the sheet's `.pop` form. It opens above the deck (its
+     reason line included), capped to the room above, so the specimen draws it
+     above the whole ask. */
+  .dpanel { border: 1px solid var(--line); border-radius: 14px; background: var(--s1);
+    padding: 12px 15px 14px; display: flex; flex-direction: column;
+    font-size: var(--fs-label); color: var(--dim);
+    box-shadow: 0 20px 48px rgba(0,0,0,.55); }
+  .dpanel .hd { display: flex; align-items: center; gap: 9px; }
+  .dpanel .hd .t { margin-right: auto; font-size: var(--fs-data); font-weight: 500;
+    color: var(--text); }
+  .dpanel .hd .k { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
+  .dpanel .hd .k b { color: var(--hot); font-weight: 400; }
+  .dpanel .hd .x { color: var(--dim); }
+  .dpanel .scope { padding-top: 3px; font-size: var(--fs-label); color: var(--dim); }
+  .dpanel .ax { padding-top: 13px; }
+  .dpanel .lbl { display: flex; align-items: baseline; gap: 8px;
+    font-size: var(--fs-label); letter-spacing: .12em; color: var(--dim); }
+  .dpanel .lbl .src { letter-spacing: 0; color: var(--hot); }
+  .dpanel .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .dpanel .chip { font-family: var(--mono); font-size: var(--fs-label); padding: 4px 10px;
+    border: 1px solid var(--ctl); border-radius: 9px; color: var(--muted);
+    background: none; white-space: nowrap; }
+  .dpanel .chip.on { border-color: rgba(244,118,0,.5); background: var(--s3); color: var(--text);
+    box-shadow: inset 0 0 0 1px rgba(244,118,0,.22); }
+  .dpanel .note { font-size: var(--fs-label); color: var(--dim); margin-top: 8px; }
+  .dpanel .note code { font-family: var(--mono); font-size: var(--fs-label); color: inherit; }
+  .dpanel .dev { margin-top: 9px; width: 100%; display: flex; align-items: center; gap: 9px;
+    padding: 8px 10px; border: 1px solid var(--ctl); border-radius: 11px;
+    background: var(--s2); color: var(--text); font-size: var(--fs-prose); }
+  .dpanel .dev .ic { width: 15px; height: 15px; flex: none; display: block; }
+  .dpanel .dev .arw { margin-left: auto; color: var(--dim); }
+  .dpanel .ft { padding-top: 13px; }
+  .dpanel .rst { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    background: none; border: 0; padding: 0; }
 
   /* The strip row and the shared hand-off card. */
   .strip { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
@@ -415,9 +434,63 @@
   </div>
 
   <div class="tile">
-    <div class="tcap"><b>the deck's mic held open</b> · the dictation settings panel hangs under the row</div>
+    <div class="tcap"><b>the deck's mic held open</b> · the dictation settings panel opens above the deck (its reason line included), capped to the room above</div>
     <div class="tn">
       <div class="hf-ask" style="border-top:0">
+        <div class="dpanel">
+          <div class="hd">
+            <span class="t">Dictation</span>
+            <span class="k"><b>&#8984; right to talk</b></span>
+            <span class="x">&#10005;</span>
+          </div>
+          <div class="scope">axes this session &middot; input on this machine</div>
+          <div class="ax">
+            <div class="lbl">VOICE</div>
+            <div class="chips">
+              <span class="chip">casual</span>
+              <span class="chip">semi-casual</span>
+              <span class="chip on">semi-formal</span>
+              <span class="chip">formal</span>
+            </div>
+          </div>
+          <div class="ax">
+            <div class="lbl">STRUCTURE</div>
+            <div class="chips">
+              <span class="chip on">prose</span>
+              <span class="chip">may bullet a list</span>
+            </div>
+          </div>
+          <div class="ax">
+            <div class="lbl">DESTINATION</div>
+            <div class="chips">
+              <span class="chip on">plain text</span>
+              <span class="chip">email layout</span>
+            </div>
+          </div>
+          <div class="ax">
+            <div class="lbl">MODE <span class="src">&middot; from forge.toml</span></div>
+            <div class="chips">
+              <span class="chip on">auto</span>
+              <span class="chip">toggle</span>
+              <span class="chip">hold</span>
+            </div>
+            <div class="note">a quick tap toggles &middot; a hold transcribes on release</div>
+          </div>
+          <div class="ax">
+            <div class="lbl">TRANSCRIBING <span class="src">&middot; from forge.toml</span></div>
+            <div class="chips"><span class="chip on">cohere-transcribe-03-2026-Q4_K_M.gguf</span></div>
+            <div class="note">set by <code>[dictate] transcribe_model</code></div>
+          </div>
+          <div class="ax">
+            <div class="lbl">CLEANUP</div>
+            <div class="chips"><span class="chip on">s1-mini-f16.gguf</span></div>
+          </div>
+          <div class="ax">
+            <div class="lbl">INPUT DEVICE</div>
+            <div class="dev"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg><span>System default</span><span class="arw">&rsaquo;</span></div>
+          </div>
+          <div class="ft"><span class="rst">Reset all to defaults</span></div>
+        </div>
         <div class="hf-reason"><span class="tag">ask</span><span>sudo needs the account password before the reinstall can run</span></div>
         <div class="hf-row">
           <input class="hf-field" value="" placeholder="an optional note for the agent" aria-label="an optional note for the agent">
@@ -427,22 +500,19 @@
             <span class="hf-btn d">Not now</span>
           </span>
         </div>
-        <div class="dpanel">
-          <div class="hd"><b>Dictation</b><span>what a take is set to</span><span class="x">close</span></div>
-          <div class="ax"><span class="lbl">prompt</span><span class="chip on">as written</span><span class="chip">polished</span><span class="chip">verbatim</span></div>
-          <div class="ax"><span class="lbl">take ends</span><span class="chip on">on release</span><span class="chip">on a pause</span></div>
-          <div class="row"><span class="lbl">device</span><span class="chip on">system default</span></div>
-          <div class="row"><span class="lbl">models</span><span class="chip on">the role's model</span><span class="btn">change</span></div>
-        </div>
       </div>
     </div>
     <div class="tnote">a press on the deck's mic starts or ends a take; a hold opens the dictation settings panel, the
-      composer's own <b>DictationPanel</b>, under the row. Each axis is a short exclusive row of chips, the in-force
-      chip filled and outlined as well as coloured; the input device and the models each role runs sit below, and
-      Escape or close closes it, returning focus to the note field (or, while a take card owns the row, to the
-      card's ✕ that abandons the take, else to the deck itself). The terminal component binds no push-to-talk key: the
-      deck's mic is its own way into dictation. The composer stays mounted behind the raised surface, so its
-      push-to-talk binding can still start a take behind it.</div>
+      composer's own <b>DictationPanel</b>, above the deck (its reason line included), capped to the room above. Each axis is a short
+      exclusive row of chips, the in-force chip filled and outlined as well as coloured; the MODE row states the
+      push-to-talk rule for the mode in force, and the TRANSCRIBING and CLEANUP rows state each dictation role's
+      model read-only - the file it runs and, when <span class="mono">forge.toml</span> pins the role, the key that
+      sets it - with no chooser, because a switch is a config edit and a restart. The input device row sits
+      below, with Reset all to defaults in the footer, and Escape or close closes the panel, returning focus to the
+      note field (or, while a take card owns the row, to the card's ✕ that abandons the take, else to the deck
+      itself). The terminal component binds no push-to-talk key: the deck's mic is its own way into dictation. The
+      composer stays mounted behind the raised surface, so its push-to-talk binding can still start a take behind
+      it.</div>
   </div>
 
   <div class="tile">

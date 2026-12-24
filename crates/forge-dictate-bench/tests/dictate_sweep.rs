@@ -1,4 +1,4 @@
-//! The weekly dictate exploration bench, headless.
+//! The dictate exploration bench, headless.
 //!
 //! `#[ignore]`d because it needs the live models on disk, and the full run
 //! needs the network and the run's download budget. `just dictate-sweep`
@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 
 use forge_dictate::Config;
 use forge_dictate::bench::{Corpus, Tier};
-use forge_dictate_bench::live::{LiveRoles, installed_records, resolved_live_roles};
+use forge_dictate_bench::live::{
+    BenchRole, BenchTarget, LiveRoles, config_for, installed_records, resolved_live_roles,
+};
 use forge_dictate_bench::sweep::{
     Candidate, DownloadReport, ModelReport, SweepReport, TestedPair, TestedState, answer_a,
     answer_c, bench_cache_dir, clean_download, divergence, download_candidate,
@@ -32,6 +34,8 @@ use forge_dictate_bench::sweep::{
     retain_file, save_tested, search_hugging_face, select_candidates, select_direct, smoke_gate,
     tier_report, write_live_report, write_report,
 };
+use forge_workspace::DictateRole;
+use forge_workspace::install::ActiveFrom;
 
 /// `$CLAUDE_CONFIG_DIR`, else `~/.claude`: the config dir a running forge
 /// boots from, which is where the roles' resolution lives.
@@ -54,6 +58,27 @@ fn live_roles() -> LiveRoles {
     resolved_live_roles(&config_dir(), &app_support()).unwrap_or_else(|error| {
         panic!("the live dictate roles must resolve before a sweep can measure them: {error}")
     })
+}
+
+/// Where one role's model came from, in the words a stdout reader needs.
+fn source_of(live: &LiveRoles, role: DictateRole) -> String {
+    match live.models.iter().find(|(runner, _)| *runner == role).map(|(_, model)| &model.from) {
+        Some(ActiveFrom::Config { key, variant }) => {
+            format!("pinned by [dictate] {key} = \"{variant}\"")
+        }
+        Some(ActiveFrom::Pin) => "the compiled pin".to_owned(),
+        None => "no role".to_owned(),
+    }
+}
+
+/// The live roles a sweep measures, with where each came from.
+fn print_live_roles(live: &LiveRoles) {
+    let asr = &live.config.asr_model.file;
+    let asr_source = source_of(live, DictateRole::Transcribing);
+    println!("live transcribing: {asr}  ({asr_source})");
+    let cleanup = live.config.normalizer.as_ref().map_or("none", |model| model.file.as_str());
+    let cleanup_source = source_of(live, DictateRole::Normalization);
+    println!("live cleanup: {cleanup}  ({cleanup_source})");
 }
 
 /// The language dictation runs, from `[dictate] language`.
@@ -88,13 +113,8 @@ fn candidate_config(
     with_normalizer: bool,
 ) -> Result<Config, String> {
     let base = live_pair_config(live);
-    let target = forge_workspace::bench::BenchTarget {
-        file: file.to_owned(),
-        role: forge_workspace::bench::BenchRole::Transcribing,
-        pinned: false,
-    };
-    let mut cfg = forge_workspace::bench::config_for(&base, cache, &target)
-        .map_err(|error| error.to_string())?;
+    let target = BenchTarget { file: file.to_owned(), role: BenchRole::Transcribing };
+    let mut cfg = config_for(&base, cache, &target).map_err(|error| error.to_string())?;
     cfg.models_dir = Some(cache.to_path_buf());
     if !with_normalizer {
         cfg.normalizer = None;
@@ -349,9 +369,10 @@ fn print_model(model: &ModelReport) {
     }
 }
 
-fn print_report(report: &SweepReport) {
+fn print_report(report: &SweepReport, live: &LiveRoles) {
     let at = &report.at;
     println!("\n=== dictate sweep {at} ===");
+    print_live_roles(live);
     if let Some(release) = &report.feed_release {
         let unreadable = report.feed_skipped;
         println!("feed release {release}; {unreadable} unreadable documents");
@@ -407,7 +428,7 @@ fn print_report(report: &SweepReport) {
         }
     }
     if !report.installed_not_in_use.is_empty() {
-        println!("\ninstalled but not in use (remove via the models page):");
+        println!("\ninstalled but not in use:");
         for file in &report.installed_not_in_use {
             println!("  {file}");
         }
@@ -433,7 +454,7 @@ fn direct_selection(
 
 /// The real sweep over the installed live models: the pair and the ASR
 /// alone over the saved takes and the known-word tiers, with no feed and no
-/// download. Its report is `live-results.json`, apart from the weekly run's.
+/// download. Its report is `live-results.json`, apart from the full run's.
 #[test]
 #[ignore = "needs the live models on disk; run via just dictate-sweep-live"]
 fn dictate_sweep_live() {
@@ -472,7 +493,7 @@ fn dictate_sweep_live() {
         proposed: Vec::new(),
         installed_not_in_use: prunable_or_stated(&live),
     };
-    print_report(&report);
+    print_report(&report, &live);
     write_live_report(&cache, &report).expect("the report must write");
     let path = cache.join(forge_dictate_bench::sweep::LIVE_RESULTS_FILE);
     println!("\nwrote {}", path.display());
@@ -502,6 +523,7 @@ fn dictate_sweep_discovery() {
     );
 
     println!("\n=== dictate sweep discovery (no download) ===");
+    print_live_roles(&live);
     let release = catalogue.release.as_deref().unwrap_or("unknown");
     let entries = catalogue.entries.len();
     let unreadable = catalogue.skipped;
@@ -530,7 +552,7 @@ fn dictate_sweep_discovery() {
     }
     let stale = prunable_or_stated(&live);
     if !stale.is_empty() {
-        println!("installed but not in use (remove via the models page):");
+        println!("installed but not in use:");
         for file in &stale {
             println!("  {file}");
         }
@@ -548,7 +570,7 @@ fn dictate_sweep_discovery() {
     }
 }
 
-/// The weekly run: refresh the feed, take at most two candidates within the
+/// The full run: refresh the feed, take at most two candidates within the
 /// budget, download them into the bench cache, smoke each one, bench what
 /// loads over the takes and the known-word tiers, answer the plan's three
 /// questions, and delete what did not clear either bar.
@@ -726,7 +748,7 @@ fn dictate_sweep() {
         report.models.push(without);
     }
 
-    print_report(&report);
+    print_report(&report, &live);
     save_tested(&cache, &tested).expect("the tested state must write");
     write_report(&cache, &report).expect("the report must write");
     let path = cache.join(forge_dictate_bench::sweep::RESULTS_FILE);

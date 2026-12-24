@@ -460,9 +460,9 @@
   {/if}
 {:else if route.name === 'models'}
   {#if connection !== null}
-    <!-- The page subscribes the catalogue itself and reads the connection
-         directly: its own state (loading, refused, the four sections) is the
-         page's, and nothing outside it draws any of it. -->
+    <!-- The page subscribes the models read itself: its own state (loading,
+         refused, catching up and held updates) is the page's, and nothing
+         outside it draws any of it. It draws one section, In use. -->
     <Models {connection} mark={settings.mark} />
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />

@@ -149,8 +149,7 @@ pub(crate) fn take_stamp() -> u128 {
 /// [`starts_take`]) - and the order the names sort in.
 ///
 /// **The parent has to exist.** `create_dir` makes one directory, so a caller
-/// whose store may not exist yet creates it first: `capture_take` and
-/// `store_read_aloud_at` both do.
+/// whose store may not exist yet creates it first: `capture_take` does.
 pub(crate) fn claim_take_dir(dir: &Path, stamp: u128) -> std::io::Result<(String, PathBuf)> {
     let mut stamp = stamp;
     loop {
@@ -356,15 +355,6 @@ fn write_take(take_dir: &Path, take: &TakeRecord<'_>) -> bool {
 /// it declares where it declares one, and the size.
 fn model_identity(spec: &ModelSpec) -> serde_json::Value {
     json!({ "file": spec.file, "sha256": spec.sha256, "size": spec.size })
-}
-
-/// A file's sha256, lowercase hex; empty when it cannot be read.
-pub(crate) fn sha256_file(path: &Path) -> String {
-    use sha2::Digest as _;
-    let Ok(bytes) = std::fs::read(path) else {
-        return String::new();
-    };
-    hex::encode(sha2::Sha256::digest(&bytes))
 }
 
 /// Encode `audio` as a canonical 16-bit PCM wav at the one rate every

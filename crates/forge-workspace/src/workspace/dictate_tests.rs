@@ -1223,9 +1223,8 @@ async fn a_dispatch_of_a_submit_outranks_the_connections_close() {
 /// registration honours) while the reader's submit is recorded; a close in
 /// that window moves the take to the finishing list, and the runner then
 /// reads the buffered abandon and takes its cancel branch. That branch must
-/// drop the finishing entry its close created, or `live_holder` reports the
-/// seat dictating for the process's lifetime and every model install and
-/// bench is refused.
+/// drop the finishing entry its close created, which the
+/// `finishing.is_empty()` assertion below checks.
 #[tokio::test]
 async fn a_cancel_that_outruns_a_submitting_close_leaves_no_finishing_entry() {
     let (ws, mut updates) = crate::Workspace::testing_stub();

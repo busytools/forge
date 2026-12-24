@@ -2,7 +2,12 @@
   import { DEFAULT_ADDRESS } from '../connect/attempt';
   import Home from '../home/Home.svelte';
   import ChatFixture from './ChatFixture.svelte';
-  import { loadBoardStates, loadComposerStates, loadFixtureHome } from './fixture';
+  import {
+    loadBoardStates,
+    loadComposerStates,
+    loadFixtureHome,
+    loadModelsStates,
+  } from './fixture';
 
   /**
    * The home drawn from the server's own fixture, reached only in a
@@ -17,6 +22,8 @@
   const states = loadComposerStates();
   /** The board's window from the fixture, in every region it draws. */
   const board = loadBoardStates();
+  /** The models page in every state it draws. */
+  const models = loadModelsStates();
 </script>
 
 {#await loaded then wire}
@@ -42,5 +49,13 @@
 {#await board then BoardStates}
   {#if BoardStates}
     <BoardStates />
+  {/if}
+{/await}
+
+<!-- The models page's states, so the by-width check reads the shipped page
+     rather than a lookalike. A harness rather than a page: nothing ships it. -->
+{#await models then ModelsStates}
+  {#if ModelsStates}
+    <ModelsStates />
   {/if}
 {/await}

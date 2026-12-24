@@ -15,12 +15,21 @@
      token; the page's own rules are `client/src/assets/web.css`'s
      `.models-page` block, and the frame around them is this drawing's.
 
-     Reconciling the two: compare rule for rule, and expect exactly
-     ONE spelling difference - the empty box's rules are scoped here
-     (`.models-page .empty`, `.models-page .empty .t`, `.models-page .empty .d`,
-     `.models-page .empty code`) and unscoped in the sheet (`.empty`, ...)
-     because there they sit inside the page's own root. Values are
-     equal; nothing else differs.
+     Reconciling the two: compare rule for rule. The sheet's shared
+     header rules (`header.top`, `header.top.pagetop`, `.brand`) and its
+     shared state marks (`.dot` and its shapes) are copied here because
+     the page draws them; the empty box's rules are the sheet's global
+     `.empty` rules, written here scoped to `.models-page` (values equal,
+     spelling only) so the drawing's frame stays untouched; the pending
+     and pending-notice stacking rules (`.models-page .pending`,
+     `.pending.notice` and `.pending.notice + .pending`) are copied too,
+     with the route-state tile overriding the lone-line 12vh drop inline
+     so four route states fit one tile; the shared page root's padding
+     (`main.wrap` in the sheet) is dropped here (`.wrap { padding: 0 }`)
+     because a tile frames the page; and the sheet's
+     `@media (max-width: 760px)` row and narrow-header rules are keyed
+     here on the phone shot's own width (`@container`) so the 430 shot
+     wraps on a wide screen too. Nothing else differs.
      ============================================================ */
 
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -65,8 +74,9 @@
   .tcap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); margin-bottom: 12px; }
   .tcap b { color: var(--text); font-weight: 400; }
   .tnote { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 10px; }
+  .phone { width: 430px; max-width: 100%; container-type: inline-size; }
 
-  /* ---------- the page's own rules (web.css, `.models-page`) ---------- */
+  /* ---------- the shared page header (web.css, `header.top`) ---------- */
 
   .wrap { padding: 0; }
   header.top {
@@ -83,222 +93,147 @@
   .brand .word { font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
   header.top.pagetop .title { display: flex; flex-direction: column; }
   header.top.pagetop .title .t { font-size: var(--fs-title); font-weight: 500;
-    letter-spacing: -.01em; color: var(--text); }
+    letter-spacing: -.01em; color: var(--text); margin: 0; }
   header.top.pagetop .title .s { font-family: var(--mono); font-size: var(--fs-label);
     color: var(--dim); }
   header.top.pagetop .back { margin-left: auto; font-family: var(--mono);
     font-size: var(--fs-label); color: var(--muted); text-decoration: none;
     border: 1px solid var(--ctl); border-radius: 9px; padding: 6px 11px; }
   header.top.pagetop .back:hover { border-color: var(--ctl); color: var(--text); }
-  /* The two one-line states the route draws before a read: the loading line,
-     and the server's own words for a refused subscription. */
+
+  /* ---------- the page's own rules (web.css, `.models-page`) ---------- */
+
+  /* The one line a page with no read yet draws, and the one a refused
+     subscription draws: the session page's own pending treatment. */
   .models-page .pending { color: var(--muted); font-size: var(--fs-base); margin-top: 12vh;
     text-align: center; }
+  /* A catch-up or held-update notice sits at the top of the page root, not
+     under the lone pending states' 12vh drop. */
+  .models-page .pending.notice { margin-top: 0; margin-bottom: 12px; }
+  /* A refused line following a held-update notice stacks 12px under it rather
+     than taking the lone pending line's 12vh drop. */
+  .models-page .pending.notice + .pending { margin-top: 0; }
 
   .models-page .block { margin-bottom: 30px; }
+  /* The section heading and its mono tail, at the home's own weights: the tail
+     is what a reader skims for, so it says the rule rather than repeating the
+     heading. */
   .models-page .hd4 { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap;
     font-size: var(--fs-label); font-weight: 500; letter-spacing: .11em;
     text-transform: uppercase; color: var(--muted); padding: 0 0 9px; }
   .models-page .hd4 .why { font-family: var(--mono); font-size: 11px; letter-spacing: 0;
     text-transform: none; color: var(--dim); font-weight: 400; }
 
+  /* the model rows: the band card's own ground, grown to a full-width row */
   .models-page .model { display: flex; align-items: center; gap: 14px;
     background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
     border: 1px solid var(--line); border-radius: var(--r);
     padding: 13px 15px; margin-bottom: 10px; }
-  .models-page .role { font-size: var(--fs-label); letter-spacing: .1em; text-transform: uppercase;
+  .models-page .model .role { font-size: var(--fs-label); letter-spacing: .1em; text-transform: uppercase;
     color: var(--dim); flex: 0 0 118px; }
+  /* The row's middle column. Not `.body`: that name is the chat turn's own
+     drawing, and the sheet's sweeps read a rule by its class name wherever it
+     sits. */
   .models-page .facts { min-width: 0; flex: 1; }
-  .models-page .nm { font-family: var(--mono); font-size: var(--fs-data); color: var(--text);
+  .models-page .nm { font-family: var(--mono);
+    font-size: var(--fs-data); color: var(--text);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .models-page .meta { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 3px; }
+  .models-page .meta { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    margin-top: 3px; }
   .models-page .meta b { color: var(--muted); font-weight: 500; }
   .models-page .side { display: flex; align-items: center; gap: 8px; flex: none; }
 
+  /* the chip: the dictation panel's own chip, at this page's scale - a state
+     chip is a label, never a control. */
   .models-page .chip { display: inline-flex; align-items: center; gap: 7px;
     font-family: var(--mono); font-size: var(--fs-label); padding: 4px 10px;
     border: 1px solid var(--line); border-radius: 9px; color: var(--muted);
     background: none; white-space: nowrap; }
-  /* A chip is a state when it is a span and an action when it is a button:
-     only the button form carries the control mark on its pill. */
-  .models-page button.chip { cursor: pointer; border-color: var(--ctl); }
-  .models-page button.chip:hover { border-color: var(--text); color: var(--text); }
-  /* One download and one activation run at a time, so a second control is
-     disabled rather than offered and then refused; a disabled one still says
-     what it would do. */
-  .models-page button.chip:disabled { opacity: .5; cursor: default; }
-  .models-page button.chip:disabled:hover { border-color: var(--line); color: var(--muted); }
 
-  .models-page .status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-    border: 1px solid var(--line); border-radius: var(--r); background: rgba(13,17,26,.6);
-    padding: 12px 15px; margin-bottom: 10px; }
-  .models-page .status .t { font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
-  .models-page .status .when { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  .models-page .status .spacer { margin-left: auto; }
-  .models-page .status.warn { border-color: rgba(201,161,59,.35); }
-  .models-page .status.warn .t { color: var(--warn); }
-  .models-page .status.failed { border-color: rgba(224,104,62,.4); }
-  .models-page .status.failed .t { color: var(--bad); }
-  .models-page .status .detail { flex: 1 1 100%; font-family: var(--mono); font-size: var(--fs-label);
-    color: var(--dim); padding-left: 19px; }
-  .models-page .status .detail b { color: var(--muted); font-weight: 500; }
-  .models-page .status .detail.passage { max-width: 84ch; }
-  /* The recording's own meter: one bar per level reading, bottom-aligned. */
-  .models-page .status .bars.meter { display: flex; align-items: flex-end; gap: 1px;
-    height: 16px; flex: 0 0 200px; }
-  .models-page .status .bars.meter i { flex: 1 0 1px; border-radius: 1px;
-    min-height: 2px; background: linear-gradient(180deg, var(--hot), var(--accent)); }
-  .models-page .status .bars.meter i.mid { background: linear-gradient(180deg, #ffc98f, #ab6100); }
-  .models-page .status .bars.meter i.hot { background: var(--hot); }
-  /* The download's bar: the figure the words beside it carry, drawn the way
-     the platform draws it rather than as a div sized by a style attribute. */
-  .models-page .status progress { flex: none; width: 140px; height: 7px;
-    accent-color: var(--accent); }
-
-  .models-page .find { display: block; width: 100%; min-width: 0; font-family: var(--mono);
-    font-size: var(--fs-data); color: var(--text); background: var(--s1);
-    border: 1px solid var(--ctl); border-radius: 9px; padding: 8px 11px; }
-  .models-page .find::placeholder { color: var(--dim); }
-  .models-page .note { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 10px; }
-  /* What can be searched before a reader knows a name: the feed's families as
-     chips, and its fastest rows as links in the note under them. */
-  .models-page .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  .models-page .chip b { color: var(--dim); font-weight: 400; }
-  .models-page .link { border: 0; background: none; padding: 0; font: inherit; cursor: pointer;
-    color: var(--muted); text-decoration: underline; }
-  .models-page .link:hover { color: var(--text); }
-
-  .models-page .list { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r);
-    overflow: hidden; background: rgba(13,17,26,.4); }
-  /* The hairline is the li's: the row inside it is an anchor with its control
-     beside it, so a `:last-child` on the row would match none of them and the
-     separator would die in the whole list. */
-  .models-page .list li { display: flex; align-items: center; gap: 10px; padding-right: 12px;
-    border-bottom: 1px solid var(--line); }
-  .models-page .list li:last-child { border-bottom: 0; }
-  /* A row's control sits beside its link, never inside it: an anchor holding a
-     button is markup no browser will run. */
-  .models-page .list li > .chip { flex: none; }
-  .models-page .cand { display: flex; align-items: center; gap: 12px; padding: 9px 12px;
-    color: inherit; text-decoration: none; }
-  .models-page .cand:hover { background: var(--s2); }
-  .models-page .cand .nm { flex: 1 1 auto; min-width: 0; }
-  .models-page .cand .col { flex: 0 1 auto; font-family: var(--mono); font-size: var(--fs-label);
-    color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .models-page .cand .col b { color: var(--muted); font-weight: 500; }
-  .models-page .cand .go { margin-left: auto; flex: none; color: var(--dim); }
-  .models-page .cand:hover .go { color: var(--accent); }
-  /* The app sheet's own rule, unscoped there and here: the candidate list is
-     a ul, and its markers are the sheet's business rather than the page's. */
-  .list { list-style: none; }
-
-  .models-page .empty { border: 1px dashed var(--line); border-radius: var(--r);
-    padding: 46px 24px; text-align: center; }
-  .models-page .empty .t { font-size: 15px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
-  .models-page .empty .d { font-size: 12.5px; color: var(--dim); max-width: 46ch; margin: 0 auto; }
-  /* The empty box's code is the shipped one; a code inside a NOTE has no
-     shipped rule and renders as plain text, so neither does one here. */
-  .models-page .empty code {
-    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
-    background: var(--s2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; }
-
-  /* the state marks, the shared vocabulary: shape carries it. The pair the
-     page added is at the verdict size; the cross and the ring are the shared
-     marks at their base size, which is how the sheet draws them inside a
-     chip (no page-scoped reset reaches them). */
-  .dot { width: 11px; height: 11px; flex: 0 0 11px; display: inline-block; }
-  .dot.ok { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%;
-    background: var(--ok); box-shadow: 0 0 7px rgba(130,199,107,.55); }
-  .dot.warn { width: 9px; height: 9px; flex: 0 0 9px;
-    background: var(--warn); clip-path: polygon(50% 3%, 97% 95%, 3% 95%); }
-  .dot.failed { background: var(--bad);
-    clip-path: polygon(16% 0,50% 34%,84% 0,100% 16%,66% 50%,100% 84%,84% 100%,50% 66%,16% 100%,0 84%,34% 50%,0 16%); }
-  .dot.off { width: 9px; height: 9px; flex: 0 0 9px; border: 1.4px solid var(--dim); border-radius: 50%; }
-  .dot.live { border-radius: 50%; border: 1.6px solid rgba(244,118,0,.3);
-    border-top-color: var(--accent); animation: spin 900ms linear infinite; }
-  .dot.ok, .dot.warn, .dot.failed, .dot.off, .dot.live { display: inline-block; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @media (prefers-reduced-motion: reduce) {
-    /* The sheet's own rule, verbatim: the ring stops and takes the accent as
-       a solid border - not the mock's half-lit arc. */
-    .dot.live { animation: none; border-color: var(--accent); }
-  }
+  .models-page .note {
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    margin-top: 10px; }
+  .models-page .note code { font-family: var(--mono); font-size: 11.5px;
+    color: var(--muted); }
 
   @media (pointer: coarse) {
-    .models-page .back, .models-page .cand { min-height: 44px; }
-    .models-page .back { display: inline-flex; align-items: center; }
+    /* A button and an input already take the 44 from the shared rule; the way
+       back is the one target it cannot reach. */
+    .models-page .back { min-height: 44px; display: inline-flex; align-items: center; }
   }
 
-  @media (max-width: 760px) {
+  /* The sheet's `@media (max-width: 760px)` block, keyed on the shot's own
+     width so the 430 shot wraps on a wide screen too. */
+  @container (max-width: 760px) {
+    header.top { flex-wrap: wrap; gap: 8px 12px; }
     .models-page .model { flex-wrap: wrap; gap: 8px; }
-    .models-page .role, .models-page .side { flex-basis: 100%; }
-    .models-page .cand { flex-wrap: wrap; }
-    .models-page .cand .col { flex-basis: 100%; }
+    .models-page .model .role, .models-page .side { flex-basis: 100%; }
+    /* The chip takes its line right under the role, so the facts read last and
+       the full file name has the row's width. */
+    .models-page .side { order: 2; }
+    .models-page .facts { order: 3; }
   }
 
-  /* **The whole row is the selector.** The hit target is an overlay rather
-     than the card itself, because the card carries controls of its own and a
-     button inside a button is not HTML; the row's own controls sit above it. */
-  .models-page .model { position: relative; }
-  .models-page .pick { position: absolute; inset: 0; width: 100%; border: 0; padding: 0;
-    background: none; border-radius: var(--r); cursor: pointer; }
-  .models-page .pick:hover { background: rgba(27,33,48,.45); }
-  .models-page .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .models-page .model.shown { border-color: rgba(244,118,0,.45); }
-  .models-page .side { position: relative; z-index: 2; }
+  /* ---------- the empty box (web.css, global `.empty`) ---------- */
 
-  /* One recording's row: the length as its own column, the facts beside it. */
-  .models-page .rec { display: flex; align-items: center; gap: 14px; padding: 9px 0 9px 12px;
-    flex: 1 1 auto; min-width: 0; }
-  .models-page .rec .nm { font-family: var(--mono); font-size: var(--fs-data); color: var(--text);
-    flex: 0 0 42px; }
-  .models-page .rec .facts { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
-    flex: 1 1 auto; min-width: 0; }
-  .models-page .rec .facts b { color: var(--muted); font-weight: 500; }
-  /* A candidate's own runs hang under it, and the group's hairline comes
-     after its last run rather than between a name and its own numbers. */
-  .models-page .list li.run { display: block; margin-left: 16px; padding: 0 12px 9px 10px;
-    border-left: 2px solid var(--line); border-bottom: 0;
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  .models-page .list li.run:not(:has(+ li.run)) { border-bottom: 1px solid var(--line); }
-  .models-page .list li:has(+ li.run) { border-bottom: 0; }
-  /* The bench list's own row: a name and its role, controls beside it. */
-  .models-page .bench-row { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
-    padding: 9px 0 9px 12px; }
-  .models-page .bench-row .nm { flex: 1 1 auto; }
-  .models-page .bench-row .col { font-family: var(--mono); font-size: var(--fs-label);
-    color: var(--dim); white-space: nowrap; }
-  /* The doors: a heading that carries its count, so a shut one is never an
-     empty one. */
-  details.gfold { margin-top: 10px; }
-  details.gfold > summary { list-style: none; cursor: pointer; display: flex;
-    align-items: center; gap: 8px; padding: 12px 8px 4px; }
-  details.gfold > summary::-webkit-details-marker { display: none; }
-  details.gfold > summary .gh { font-size: var(--fs-label); font-weight: 500;
-    letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
-  details.gfold > summary .cn { margin-left: auto; font-family: var(--mono);
-    font-size: var(--fs-data); letter-spacing: 0; color: var(--dim); }
-  details.gfold > summary .arw { color: var(--dim); font-size: var(--fs-data); }
-  details.gfold[open] > summary .arw { color: var(--accent); }
+  .models-page .empty {
+    border: 1px dashed var(--line); border-radius: var(--r);
+    padding: 46px 24px; text-align: center;
+  }
+  .models-page .empty .mark {
+    display: inline-block; width: 34px; height: 34px;
+    margin-bottom: 14px; color: rgba(244,118,0,.55);
+  }
+  .models-page .empty .mark svg { display: block; width: 100%; height: 100%; }
+  .models-page .empty .t { font-size: 15px; font-weight: 500; color: var(--muted); margin-bottom: 6px; }
+  .models-page .empty .d { font-size: 12.5px; color: var(--dim); max-width: 46ch; margin: 0 auto; }
+  .models-page .empty code {
+    font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+    background: var(--s2); border: 1px solid var(--line);
+    border-radius: 5px; padding: 1px 5px;
+  }
+
+  /* the state marks, the shared vocabulary: shape carries it */
+  .dot { width: 11px; height: 11px; flex: 0 0 11px; }
+  .dot.live { border: 1.6px solid rgba(244,118,0,.3); border-top-color: var(--accent);
+    border-radius: 50%; animation: spin 900ms linear infinite; }
+  .dot.off { width: 9px; height: 9px; flex: 0 0 9px; border: 1.4px solid var(--dim); border-radius: 50%; }
+  .dot.failed { background: var(--bad);
+    clip-path: polygon(16% 0,50% 34%,84% 0,100% 16%,66% 50%,100% 84%,84% 100%,50% 66%,16% 100%,0 84%,34% 50%,0 16%); }
+  .dot.ok { width: 9px; height: 9px; flex: 0 0 9px; border: 0; border-radius: 50%;
+    background: var(--ok); box-shadow: 0 0 7px rgba(130,199,107,.55); }
+  .dot.warn { width: 9px; height: 9px; flex: 0 0 9px; border: 0;
+    background: var(--warn); clip-path: polygon(50% 3%, 97% 95%, 3% 95%); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    /* The sheet's own rule for the live ring: it stops and takes the accent
+       as a solid border. */
+    .dot.live { animation: none; border-color: var(--accent); }
+  }
 </style>
 </head>
 <body>
 <div class="page">
 
   <h1>Models</h1>
-  <p class="sub">The page at <span class="mono">/models</span>, as the client draws it: what is
-  pinned, what the transcribe.cpp catalogue proposes, the feed's rows the search reads, and the
-  controls that bring a candidate onto the machine and make it the one a role runs. The three
-  roles are the transcribing and cleanup models and the speaking model the speech-out half is
-  drawn from. One read of <span class="mono">Subject::DictateModels</span> fills all of it; a check
-  landing, the models finishing their load, and a download or activation landing are the updates
-  that move it. The benchmark section's own runs - the takes, the read-aloud set, the bundled
-  public slice, the one press that scores the picks and the speaking loop's own card - are on
-  the same read.</p>
+  <p class="sub">The page at <span class="mono">/models</span>, as the client draws it: the three
+  models forge runs on this machine - transcribing, cleanup and speaking - with the facts their
+  specs declare, the feed's measurement where it has one, where the choice came from and the live
+  state chip, and nothing to press. It is a read-only status view: one read of
+  <span class="mono">Subject::DictateModels</span> fills it (enabled, models_dir, in_use and
+  speaking), and <span class="mono">dictate_models_changed</span> and
+  <span class="mono">dictate_availability</span> are the updates that move it. Model lifecycle
+  lives in the monthly <span class="mono">model-portfolio-review</span> skill.</p>
+  <p class="sub">The transcribe feed is the transcribe.cpp catalogue - the ASR variants with their
+  sizes, licences, and measured speed and error; the cleanup feed is the Hugging Face cleanup
+  listing - the llama.cpp normalizer quants and their download counts. "The feed" alone means the
+  transcribe feed. The catalogue the server holds is both listings together, so a row joins the
+  catalogue when an entry in either listing names the same file, and a model neither listing
+  carries reads <span class="mono">not in the feed</span>.</p>
 
   <h2>The page</h2>
   <div class="tile">
-    <div class="tcap">the ordinary case, with the feed proposing one model - the candidate already installed here, so its control is the activation</div>
+    <div class="tcap">the ordinary case: three rows, one note pair, and the only control on the page is <b>the way back to the home</b></div>
     <main class="wrap models-page">
       <header class="top pagetop">
         <div class="brand">
@@ -307,7 +242,7 @@
         </div>
         <div class="title">
           <h1 class="t">Models</h1>
-          <span class="s">transcribing &middot; cleanup &middot; speaking &middot; updates &middot; benchmarks</span>
+          <span class="s">transcribing &middot; cleanup &middot; speaking</span>
         </div>
         <a class="back" href="#">&larr; home</a>
       </header>
@@ -315,12 +250,7 @@
       <section class="block">
         <h2 class="hd4">In use <span class="why">what forge runs on this machine today</span></h2>
 
-        <!-- **The whole row is the selector**: the overlay button takes the
-             press anywhere on the card, and the row's own control sits above
-             it rather than inside it, because a button inside a button is
-             not HTML. -->
-        <div class="model shown">
-          <button class="pick" type="button" aria-pressed="true" aria-label="show the transcribing updates" title="show the transcribing updates"></button>
+        <div class="model">
           <span class="role">transcribing</span>
           <div class="facts">
             <div class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</div>
@@ -332,7 +262,6 @@
         </div>
 
         <div class="model">
-          <button class="pick" type="button" aria-pressed="false" aria-label="show the cleanup updates" title="show the cleanup updates"></button>
           <span class="role">cleanup</span>
           <div class="facts">
             <div class="nm">s1-mini-f16.gguf</div>
@@ -343,426 +272,203 @@
           <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
         </div>
 
-        <!-- The speaking model comes from the Hugging Face Hub rather than the
-             speech feed: its role view carries the ONNX variants and the
-             voices the installed model carries. -->
+        <!-- The speaking row names the key that pins it when [tts]
+             speaking_model is set; with no key it reads `compiled default`. -->
         <div class="model">
-          <button class="pick" type="button" aria-pressed="false" aria-label="show the speaking updates" title="show the speaking updates"></button>
           <span class="role">speaking</span>
           <div class="facts">
             <div class="nm">model_quantized.onnx</div>
             <div class="meta"><b>92 MB</b> &middot; int8 &middot; 82M params &middot; sha fbae9257 &middot; Apache-2.0</div>
             <div class="meta">onnx &middot; not in the feed</div>
-            <div class="meta src">installed here</div>
+            <div class="meta">voices the model carries &middot; reply voice <b>af_heart</b> &middot; <code>[tts] voice</code> sets it</div>
+            <div class="meta src">compiled default</div>
           </div>
           <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
         </div>
 
-        <p class="note">dictation files live in <code>~/Library/Caches/forge-dictate</code> &middot; a download is checked against what its entry declares: the byte length always, and the sha256 a cleanup feed's blobs publish - the speech feed's files publish none, so those are checked by length and by the load</p>
+        <p class="note">dictation files live in <code>~/Library/Caches/forge-dictate</code> &middot; a download is checked by its declared byte length and, where the resolved spec carries one, its declared sha256 - a compiled default's own digest, or the sha256 a cleanup feed's blobs publish when the boot resolves a config-named model from the feed - and by the engine's own load; a dictation role resolved from its installed record (the store's row recording the download) has no digest to check, and the transcribe feed's files publish none</p>
         <p class="note">speaking files live in <code>~/Library/Caches/forge-tts</code> &middot; the model installs from the Hub, and the engine checks every file against the digest its entry declares before it loads it</p>
       </section>
-
-      <section class="block">
-        <h2 class="hd4">Updates <span class="why">whether a better model is on the feed</span></h2>
-
-        <div class="status warn" role="status">
-          <span class="dot warn"></span>
-          <span class="t">update available</span>
-          <span class="when">checked 11:42 &middot; catalogue v0.3.1</span>
-          <span class="spacer"></span>
-          <button class="chip" type="button">Check now</button>
-        </div>
-
-        <p class="note">a check reads the catalogue the transcribe.cpp runtime publishes - every variant with its sizes, licences, and the speeds and error rates its maintainers measured - and compares it with the two models pinned here. It measures nothing on this machine.</p>
-
-        <div class="status warn">
-          <span class="dot warn"></span>
-          <span class="t">Granite Speech 5.0 470M TurboCTC</span>
-          <span class="when">replaces the transcribing model</span>
-          <span class="spacer"></span>
-          <button class="chip" type="button">Update to this model</button>
-          <span class="detail">473M &middot; Q4_K_M 279 MB &middot; <b>388.8&times; vs 72.9&times;</b> &middot; FLEURS-en 4.61 vs 5.08 &middot; Apache-2.0 &middot; English only, offline</span>
-          <span class="detail">Proposed because it beats the model in use on both of the feed's own measurements - fewer errors on its English test set, and a faster realtime factor on an m4-max. Taking it downloads it here if it is not already, and loads it as the transcribing model. Its licence is a fact on the row above rather than a filter: what runs here is this machine's own.</span>
-        </div>
-      </section>
-
-      <section class="block">
-        <h2 class="hd4">Find a model <span class="why">search the catalogue the runtime publishes</span></h2>
-
-        <input class="find" type="search" aria-label="Search the model catalogue" placeholder="search 74 variants - parakeet, granite, whisper, moonshine...">
-        <p class="note">type a name, or pick a family below &middot; the feed's whole catalogue is already here, so this reads nothing off the network</p>
-        <!-- An excerpt: the live page draws all of them and they wrap. Each
-             count is what the click will show, so moonshine's 17 includes the
-             three moonshine-streaming rows its name also matches. -->
-        <div class="chips">
-          <button class="chip" type="button">parakeet<b>16</b></button>
-          <button class="chip" type="button">moonshine<b>17</b></button>
-          <button class="chip" type="button">whisper<b>13</b></button>
-          <button class="chip" type="button">canary<b>5</b></button>
-          <button class="chip" type="button">gigaam<b>4</b></button>
-          <span class="chip" aria-hidden="true">&hellip;</span>
-        </div>
-        <p class="note">fastest on the feed:
-          <button class="link" type="button">medasr 881.5&times;</button> &middot;
-          <button class="link" type="button">gigaam-v3-ctc 526.3&times;</button> &middot;
-          <button class="link" type="button">gigaam-v3-e2e-ctc 511.4&times;</button>
-        </p>
-      </section>
-
-      <section class="block">
-        <h2 class="hd4">Benchmark <span class="why">score a model on this machine's own recordings</span></h2>
-
-        <p class="note">fixtures &middot; the last run scored 42 takes &middot; 1 read-aloud recording</p>
-
-        <p class="note">the read-aloud set &middot; every recording is scored against the one passage on 6 known terms &middot; a run over them reads term accuracy and word error, where the takes read agreement</p>
-
-        <p class="note">the public corpus &middot; a fixed LibriSpeech test-clean slice embedded in the binary with its transcripts, installed beside the models the first time a bench reads the public tier &middot; the installer restores any clip whose bytes differ from the bundled slice before a bench scores it, and a machine with no recordings still has something to score</p>
-        <ul class="list" aria-label="Read-aloud recordings">
-          <li>
-            <span class="rec"><span class="nm">0:41</span><span class="facts"><b>1 MB</b> &middot; sha 980227df &middot; recorded 06:04:23</span></span>
-            <button class="chip" type="button">delete</button>
-          </li>
-        </ul>
-        <button class="chip add" type="button">record another</button>
-
-        <!-- One press, priced before it spends: what the sweep will run, what
-             it costs, and which corpus it scores on. -->
-        <div class="status" style="margin-top:12px">
-          <span class="dot off"></span>
-          <span class="t">select the best models, and score them here</span>
-          <span class="spacer"></span>
-          <button class="chip" type="button">run the benchmark</button>
-          <span class="detail">the feed's transcribing pick + the 3 most-downloaded cleanup candidates of 18</span>
-          <span class="detail">up to 5 runs over your read-aloud set &middot; about 528 MB to download &middot; the last run over your read-aloud set took 2m 40s &middot; a run already measured on that corpus is kept, not repeated</span>
-        </div>
-
-        <!-- The verdicts, one per role: what read best, whether it is what
-             runs, the scope in the same words, and the switch. -->
-        <div class="status">
-          <span class="dot ok"></span>
-          <span class="t">the transcribing model you run read best of the 2 scored</span>
-          <span class="when">transcribing</span>
-          <span class="detail">the feed's own pick, scored on your read-aloud set, 2 clips</span>
-          <span class="detail"><b>69.2&times; realtime</b> &middot; term accuracy 88% &middot; WER 6.1% &middot; 2 clips &middot; 41s of audio</span>
-        </div>
-        <div class="status warn">
-          <span class="dot warn"></span>
-          <span class="t">CeluneNorm-0.6B-v2.0-ctx2048 read better than the cleanup model you run</span>
-          <span class="when">cleanup</span>
-          <span class="spacer"></span>
-          <button class="chip" type="button">switch to it</button>
-          <span class="detail">best of the 3 most-downloaded cleanup candidates, scored on your read-aloud set, 2 clips &middot; 6 more candidates were not tried</span>
-          <span class="detail"><b>74.3&times; realtime</b> &middot; term accuracy 94% &middot; WER 4.2% &middot; 2 clips &middot; 41s of audio</span>
-          <span class="detail">what you run, s1-mini-f16.gguf: 69.2&times; realtime &middot; term accuracy 88% &middot; WER 6.1% &middot; 2 clips &middot; 41s of audio</span>
-          <span class="detail">switching downloads 396 MB again - the sweep took the file back when the verdict came in</span>
-        </div>
-
-        <!-- The other direction: the speaking model, the pair that
-             transcribes, and the round trip's own figures. -->
-        <div class="status">
-          <span class="dot off"></span>
-          <span class="t">score the speaking loop</span>
-          <span class="spacer"></span>
-          <button class="chip" type="button">score the loop</button>
-          <span class="detail">the speaking model says each public transcript &middot; the transcribing pair hears it back and the words are scored again &middot; it scores the bundled public corpus</span>
-          <span class="detail">last run, model_quantized.onnx &middot; measured 01:42: <b>round-trip WER 1.9%</b> &middot; <b>first audio 0.3s</b> &middot; 8.84&times; realtime &middot; 437 MB peak &middot; 32 clips</span>
-        </div>
-
-        <!-- The doors: what a run measured, and what can be run by hand.
-             Both carry their count, so a shut one is never an empty one. -->
-        <details class="gfold" open>
-          <summary><span class="gh">every run scored here</span><span class="cn">5</span><span class="arw">&#8250;</span></summary>
-          <div class="status">
-            <span class="dot ok"></span>
-            <span class="t">CeluneNorm-0.6B-v2.0-ctx2048.Q4_K_M.gguf</span>
-            <span class="when">the read-aloud passage</span>
-            <span class="spacer"></span>
-            <span class="when">measured 06:08</span>
-            <button class="chip" type="button">delete</button>
-            <span class="detail"><b>74.3&times; realtime</b> &middot; term accuracy 94% &middot; WER 4.2% &middot; 2 clips &middot; 41s of audio</span>
-            <span class="detail">ahead of the model in use, which read 88% of the passage's terms at 69.2&times;</span>
-          </div>
-        </details>
-
-        <details class="gfold">
-          <summary><span class="gh">models a bench can run</span><span class="cn">4</span><span class="arw">&#8250;</span></summary>
-          <ul class="list" aria-label="Models a bench can run">
-            <li>
-              <span class="bench-row"><span class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</span><span class="col">transcribing</span><span class="chip">in use</span></span>
-              <button class="chip" type="button">bench it</button>
-              <button class="chip" type="button">score the read-aloud</button>
-              <button class="chip" type="button">score the public corpus</button>
-            </li>
-            <li>
-              <span class="bench-row"><span class="nm">CeluneNorm-0.6B-v2.0-ctx2048.Q4_K_M.gguf</span><span class="col">cleanup</span></span>
-              <button class="chip" type="button">bench it</button>
-              <button class="chip" type="button">remove</button>
-            </li>
-          </ul>
-        </details>
-      </section>
     </main>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">430: the same page on a phone - the role and the chip take a line of their own above the facts, as the live page does below 760</div>
+    <div class="phone">
+      <main class="wrap models-page">
+        <header class="top pagetop">
+          <div class="brand">
+            <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+            <span class="word">forge</span>
+          </div>
+          <div class="title">
+            <h1 class="t">Models</h1>
+            <span class="s">transcribing &middot; cleanup &middot; speaking</span>
+          </div>
+          <a class="back" href="#">&larr; home</a>
+        </header>
+
+        <section class="block">
+          <h2 class="hd4">In use <span class="why">what forge runs on this machine today</span></h2>
+
+          <!-- The DOM keeps the row's own order (role, facts, side); the narrow
+               rules order the chip above the facts, which is what the shot
+               shows. -->
+          <div class="model">
+            <span class="role">transcribing</span>
+            <div class="facts">
+              <div class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</div>
+              <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; sha 0ea56826 &middot; Apache-2.0</div>
+              <div class="meta">metal &middot; <b>72.9&times; realtime on m4-max</b> &middot; 14 languages</div>
+              <div class="meta src">compiled default</div>
+            </div>
+            <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
+          </div>
+
+          <div class="model">
+            <span class="role">cleanup</span>
+            <div class="facts">
+              <div class="nm">s1-mini-f16.gguf</div>
+              <div class="meta"><b>1.51 GB</b> &middot; F16 &middot; 596M params &middot; sha 0370da4f &middot; Apache-2.0 + naming clause</div>
+              <div class="meta">llama.cpp &middot; not in the feed</div>
+              <div class="meta src">compiled default</div>
+            </div>
+            <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
+          </div>
+
+          <div class="model">
+            <span class="role">speaking</span>
+            <div class="facts">
+              <div class="nm">model_quantized.onnx</div>
+              <div class="meta"><b>92 MB</b> &middot; int8 &middot; 82M params &middot; sha fbae9257 &middot; Apache-2.0</div>
+              <div class="meta">onnx &middot; not in the feed</div>
+              <div class="meta">voices the model carries &middot; reply voice <b>af_heart</b> &middot; <code>[tts] voice</code> sets it</div>
+              <div class="meta src">compiled default</div>
+            </div>
+            <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
+          </div>
+
+          <p class="note">dictation files live in <code>~/Library/Caches/forge-dictate</code> &middot; a download is checked by its declared byte length and, where the resolved spec carries one, its declared sha256 - a compiled default's own digest, or the sha256 a cleanup feed's blobs publish when the boot resolves a config-named model from the feed - and by the engine's own load; a dictation role resolved from its installed record (the store's row recording the download) has no digest to check, and the transcribe feed's files publish none</p>
+          <p class="note">speaking files live in <code>~/Library/Caches/forge-tts</code> &middot; the model installs from the Hub, and the engine checks every file against the digest its entry declares before it loads it</p>
+        </section>
+      </main>
+    </div>
+    <div class="tnote">The narrow rules are the sheet's 760 breakpoint's: the narrow header wraps as the sheet's does, the row wraps, the role and the chip take a line of their own, and the facts read last. No horizontal overflow at 430; the way back to the home takes the 44px target under a coarse pointer.</div>
   </div>
 
   <h2>The states it can be in</h2>
 
   <div class="tile">
-    <div class="tcap">the two one-line states before a read lands: <b>reading</b>, and a <b>refused</b> subscription in the server's own words</div>
+    <div class="tcap">nothing enabled: <b>[dictate] and [tts] both off</b> - the empty box, naming the key, and no notes beside it</div>
     <div class="models-page">
-      <p class="pending" style="margin-top:0">Reading the models...</p>
+      <section class="block">
+        <h2 class="hd4">In use <span class="why">what forge runs on this machine today</span></h2>
+        <div class="empty">
+          <p class="t">no model is in use</p>
+          <p class="d"><code>[dictate] enabled</code> is not set in <code>forge.toml</code>, so no dictation models are loaded and a take has nothing to run through. Add it and restart forge.</p>
+        </div>
+      </section>
+    </div>
+    <div class="tnote">With nothing in use the block draws the empty box alone: no note sits beside it, because a directory line would read as configured. With [dictate] off and [tts] on the speaking row is still in use, so the ordinary page draws that row and the speaking note and the dictation note stays off.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">dictation only: <b>[tts] off</b> - two rows and the dictation note alone; the transcribing row here is shown pinned by its key, which changes its source line from compiled default and leaves it no digest</div>
+    <div class="models-page">
+      <section class="block">
+        <h2 class="hd4">In use <span class="why">what forge runs on this machine today</span></h2>
+        <div class="model">
+          <span class="role">transcribing</span>
+          <div class="facts">
+            <div class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</div>
+            <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; Apache-2.0</div>
+            <div class="meta">metal &middot; <b>72.9&times; realtime on m4-max</b> &middot; 14 languages</div>
+            <div class="meta src">pinned by [dictate] transcribe_model</div>
+          </div>
+          <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
+        </div>
+        <div class="model">
+          <span class="role">cleanup</span>
+          <div class="facts">
+            <div class="nm">s1-mini-f16.gguf</div>
+            <div class="meta"><b>1.51 GB</b> &middot; F16 &middot; 596M params &middot; sha 0370da4f &middot; Apache-2.0 + naming clause</div>
+            <div class="meta">llama.cpp &middot; not in the feed</div>
+            <div class="meta src">compiled default</div>
+          </div>
+          <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
+        </div>
+        <p class="note">dictation files live in <code>~/Library/Caches/forge-dictate</code> &middot; a download is checked by its declared byte length and, where the resolved spec carries one, its declared sha256 - a compiled default's own digest, or the sha256 a cleanup feed's blobs publish when the boot resolves a config-named model from the feed - and by the engine's own load; a dictation role resolved from its installed record (the store's row recording the download) has no digest to check, and the transcribe feed's files publish none</p>
+      </section>
+    </div>
+    <div class="tnote">A source line reads <code>compiled default</code>, <code>pinned by [dictate] &lt;key&gt;</code>, <code>pinned by [tts] speaking_model</code>, or <code>set by a newer forge</code> for a source this client is older than. The model a role runs is the config key else the compiled pin; nothing on this machine sits between them. With <code>[dictate] normalizer = false</code> dictation draws the transcribing row alone: the cleanup role is not loaded and <code>[dictate] cleanup_model</code> is inert.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">mid-load and failed: the same chips the home's dictate card uses - <b>verifying</b>, <b>fetching with the whole percent</b>, <b>fetched</b>, <b>loading</b>, <b>loaded</b>, <b>failed</b></div>
+    <div class="models-page">
+      <section class="block">
+        <h2 class="hd4">In use <span class="why">what forge runs on this machine today</span></h2>
+        <div class="model">
+          <span class="role">transcribing</span>
+          <div class="facts">
+            <div class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</div>
+            <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; sha 0ea56826 &middot; Apache-2.0</div>
+            <div class="meta">metal &middot; <b>72.9&times; realtime on m4-max</b> &middot; 14 languages</div>
+            <div class="meta src">compiled default</div>
+          </div>
+          <div class="side"><span class="chip"><span class="dot live"></span>verifying</span></div>
+        </div>
+        <div class="model">
+          <span class="role">cleanup</span>
+          <div class="facts">
+            <div class="nm">s1-mini-f16.gguf</div>
+            <div class="meta"><b>1.51 GB</b> &middot; F16 &middot; 596M params &middot; sha 0370da4f &middot; Apache-2.0 + naming clause</div>
+            <div class="meta">llama.cpp &middot; not in the feed</div>
+            <div class="meta src">compiled default</div>
+          </div>
+          <div class="side"><span class="chip"><span class="dot live"></span>fetching 42%</span></div>
+        </div>
+        <div class="model">
+          <span class="role">speaking</span>
+          <div class="facts">
+            <div class="nm">model_quantized.onnx</div>
+            <div class="meta"><b>92 MB</b> &middot; int8 &middot; 82M params &middot; sha fbae9257 &middot; Apache-2.0</div>
+            <div class="meta">onnx &middot; not in the feed</div>
+            <div class="meta src">pinned by [tts] speaking_model</div>
+          </div>
+          <div class="side"><span class="chip"><span class="dot failed"></span>failed</span></div>
+        </div>
+      </section>
+    </div>
+    <div class="tnote">The record moves through <span class="mono">dictate_models_changed</span>, which carries the whole snapshot when the boot's model resolution lands, the catalogue lands or the speaking install moves, and through <span class="mono">dictate_availability</span>, sent once when the boot preflight finishes loading the dictation models, on success only. A dictation model's per-state move and a preflight that fails while loading send nothing, so any snapshot or patch read landing mid-move draws these mid-load chips, and a dictation row's failed chip only on a fresh read until another push lands; a speaking install's failure is pushed with <span class="mono">dictate_models_changed</span>. The rest of each row - facts and source line - still draws. The chip is a span, never a control: <span class="mono">waiting</span> is the off ring, <span class="mono">verifying</span>, <span class="mono">fetching N%</span>, <span class="mono">fetched</span> and <span class="mono">loading</span> the live ring, <span class="mono">loaded</span> the ok disc and <span class="mono">failed</span> the failed cross.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the route's own states: <b>reading</b> and a <b>refused</b> subscription before a record arrives, and <b>catching up</b> after a skipped version / an <b>update this client cannot read</b> drawn above the record kept</div>
+    <div class="models-page">
+      <p class="pending" style="margin-top:0;margin-bottom:12px">Reading the models...</p>
+      <p class="pending notice">Catching up with the server...</p>
+      <p class="pending notice">2 server updates for the models could not be read and were kept</p>
       <p class="pending" style="margin-top:12px">This forge would not answer for the models: no models on this forge</p>
     </div>
-    <div class="tnote">Both are the route's, not the body's: a page that drew the four sections here would read as an empty catalogue rather than as one that has not arrived, and a refusal is the server's answer rather than an address that is wrong.</div>
+    <div class="tnote">All four are the route's, not the body's: a page that drew the empty box for a read that has not landed would read as a machine with no model rather than as one still reading. A refusal is the server's own words and draws no way back to the home, because the address is not what is wrong. Catching up and the held line carry <span class="mono">pending notice</span> and draw at the top of the page's single <span class="mono">&lt;main&gt;</span> above the record they keep, which may be a beat behind; a refused line under a held notice sits 12px under it rather than taking the lone line's 12vh drop; the held line is rule 25's - a frame this client cannot read is kept and said rather than dropped - and it still draws above a refused read's line when any are held.</div>
   </div>
 
   <div class="tile">
-    <div class="tcap">the check line, in the states the feed can be in - <b>not checked yet</b>, <b>checking</b>, <b>unreachable</b>, and a state this client cannot read</div>
-    <div class="models-page">
-      <div class="status">
-        <span class="dot off"></span>
-        <span class="t">not checked yet</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">Check now</button>
-        <span class="detail">the feed refreshes at the next boot, or when you check it</span>
-      </div>
-      <div class="status">
-        <span class="dot live"></span>
-        <span class="t">checking the catalogue</span>
-        <span class="spacer"></span>
-      </div>
-      <div class="status failed">
-        <span class="dot failed"></span>
-        <span class="t">the catalogue could not be reached</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">Check now</button>
-        <span class="detail">github.com/handy-computer/transcribe.cpp answered 502; the last-known feed stands and nothing in use changed</span>
-      </div>
-      <div class="status">
-        <span class="dot off"></span>
-        <span class="t">the check state is one this client cannot read</span>
-        <span class="detail">this client is older than the forge serving it</span>
-      </div>
-    </div>
-    <div class="tnote">A check in flight offers no second Check now: a second check is refused, and a control that reports nothing when pressed reads as broken. The unknown line is the boundary's own statement - the value was narrowed once where the read entered, never drawn as a fresh check.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">dictation off: <b>[dictate] enabled</b> unset, so no dictation model is in use, nothing is proposed, and the catalogue has not been read at all &middot; the speaking row still draws when <b>[tts]</b> is on</div>
-    <div class="models-page">
-      <div class="empty">
-        <p class="t">no model is in use</p>
-        <p class="d"><code>[dictate] enabled</code> is not set in <code>forge.toml</code>, so no dictation models are loaded and a take has nothing to run through. Add it and restart forge.</p>
-      </div>
-      <div class="status" style="margin-top:12px">
-        <span class="dot off"></span>
-        <span class="t">not checked yet</span>
-        <span class="detail">the feed is read only with [dictate] enabled set</span>
-      </div>
-      <p class="note">the feed is read only with <code>[dictate] enabled</code> set &middot; switch it on and restart forge, and the catalogue loads here</p>
-    </div>
-    <div class="tnote">The catalogue is loaded only for an enabled section, so the off forge's read answers no rows: a search box here would answer every query with "no entry matches", which reads as a feed that found nothing rather than one that was never fetched. The speaking role is <code>[tts]</code>'s own row, so it stays in use when that section is on even though dictation is off.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">the speaking role's own view: the Hub's ONNX variants, each installed or run, and the voices the model in use carries</div>
-    <div class="models-page">
-      <p class="note">the speaking role installs <b>hexgrad/Kokoro-82M</b> from the Hugging Face Hub: one ONNX export and the style files for its named voices &middot; the engine checks every digest before it loads them</p>
-      <div class="status"><span class="dot"></span><span class="t">kokoro-82m-fp32</span><span class="when">fp32 &middot; 326 MB</span><span class="spacer"></span><button class="chip" type="button">install fp32</button></div>
-      <div class="status"><span class="dot"></span><span class="t">kokoro-82m-fp16</span><span class="when">fp16 &middot; 163 MB</span><span class="spacer"></span><button class="chip" type="button">use for speaking</button></div>
-      <div class="status"><span class="dot ok"></span><span class="t">kokoro-82m-int8</span><span class="when">int8 &middot; 92 MB</span><span class="spacer"></span><span class="chip"><span class="dot ok"></span>active</span></div>
-      <button class="chip" type="button">use the default</button>
-      <p class="note">54 voices come with the model &middot; the default is <code>af_heart</code>, and <code>[tts] voice</code> sets the voice every reply renders in</p>
-    </div>
-    <div class="tnote">The variants are the Hub's ONNX exports of one model; every install fetches the chosen model file and the voice set beside it. A switch builds the new engine before it swaps, so a load that fails leaves the previous one serving.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">the pin mid-load: the chip carries the preflight state, and the download carries its fraction</div>
+    <div class="tcap">a source this client is older than, and a role or state it is older than: <b>set by a newer forge</b>, the role word <b>model</b>, and an unknown state narrowed to <b>pending</b> and drawn as <b>waiting</b></div>
     <div class="models-page">
       <div class="model">
-        <span class="role">transcribing</span>
+        <span class="role">model</span>
         <div class="facts">
-          <div class="nm">cohere-transcribe-03-2026-Q4_K_M.gguf</div>
-          <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; sha 0ea56826 &middot; Apache-2.0</div>
-          <div class="meta">transcribe.cpp &middot; not in the feed</div>
-          <div class="meta src">compiled default</div>
-        </div>
-        <div class="side"><span class="chip"><span class="dot live"></span>fetching 38%</span></div>
-      </div>
-      <div class="model">
-        <span class="role">cleanup</span>
-        <div class="facts">
-          <div class="nm">s1-mini-f16.gguf</div>
-          <div class="meta"><b>1.51 GB</b> &middot; F16 &middot; 596M params &middot; sha 0370da4f &middot; Apache-2.0 + naming clause</div>
-          <div class="meta">llama.cpp &middot; not in the feed</div>
-          <div class="meta src">compiled default</div>
+          <div class="nm">a-model-from-a-newer-forge.gguf</div>
+          <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; Apache-2.0</div>
+          <div class="meta">metal &middot; <b>72.9&times; realtime on m4-max</b> &middot; 14 languages</div>
+          <div class="meta src">set by a newer forge</div>
         </div>
         <div class="side"><span class="chip"><span class="dot off"></span>waiting</span></div>
       </div>
     </div>
-    <div class="tnote">A page open through a first download is patched when the models finish loading, so the chips do not stay on <span class="mono">waiting</span> until the next check.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">the page's own state, under the header: a <b>download in flight</b> with its bar, a <b>download that did not finish</b>, an <b>activation in flight</b>, and a <b>refused action</b> in the core's words</div>
-    <div class="models-page">
-      <div class="status" role="status">
-        <span class="dot live"></span>
-        <span class="t">downloading granite-speech-5.0-470m-turboctc-Q4_K_M.gguf</span>
-        <progress max="100" value="38" aria-label="download progress"></progress>
-        <span class="spacer"></span>
-        <span class="when">38% &middot; 106 MB of 279 MB</span>
-      </div>
-      <div class="status failed" role="status">
-        <span class="dot failed"></span>
-        <span class="t">the download did not finish</span>
-        <span class="spacer"></span>
-        <span class="when">granite-speech-5.0-470m-turboctc-Q4_K_M.gguf &middot; granite-speech-5.0-470m-turboctc-Q4_K_M.gguf is 5 bytes, expected 6</span>
-      </div>
-      <div class="status" role="status">
-        <span class="dot live"></span>
-        <span class="t">loading granite-speech-5.0-470m-turboctc-Q4_K_M.gguf</span>
-        <span class="spacer"></span>
-        <span class="when">transcribing &middot; dictation keeps running the current model until this one is up</span>
-      </div>
-      <div class="status failed" role="alert">
-        <span class="dot failed"></span>
-        <span class="t">[dictate] transcribe_model pins this model in forge.toml; remove the key to change it here</span>
-      </div>
-      <div class="tnote">One download and one activation run at a time, so every install and activation control is disabled while either is out - a second press is not offered and then refused. The refusal is the core's own sentence, arriving as an <span class="mono">error</span> frame the connection answered the dispatch with.</div>
-    </div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">a role <span class="mono">forge.toml</span> pins: the row names the key, the installed model draws as a state, and the download stays</div>
-    <div class="models-page">
-      <div class="model">
-        <span class="role">transcribing</span>
-        <div class="facts">
-          <div class="nm">granite-speech-5.0-470m-turboctc-Q4_K_M.gguf</div>
-          <div class="meta"><b>279 MB</b> &middot; Q4_K_M &middot; 470M params &middot; Apache-2.0</div>
-          <div class="meta">metal &middot; <b>388.8&times; realtime on m4-max</b> &middot; English only</div>
-          <div class="meta src">pinned by [dictate] transcribe_model</div>
-        </div>
-        <div class="side"><span class="chip"><span class="dot ok"></span>loaded</span></div>
-      </div>
-      <ul class="list" aria-label="Catalogue results" style="margin-top:0">
-        <li>
-          <a class="cand" href="#">
-            <span class="nm">granite-speech-5.0-470m-turboctc</span>
-            <span class="col">Q4_K_M 279 MB &middot; <b>388.8&times; realtime</b> &middot; FLEURS-en 4.61 &middot; Apache-2.0</span>
-            <span class="col">English only &middot; offline</span>
-            <span class="go" aria-hidden="true">&#8599;</span>
-          </a>
-          <span class="chip">active</span>
-        </li>
-        <li>
-          <a class="cand" href="#">
-            <span class="nm">parakeet-unified-en-0.6b</span>
-            <span class="col">Q4_K_M 477 MB &middot; <b>218.8&times; realtime</b> &middot; FLEURS-en 3.99 &middot; CC-BY-4.0</span>
-            <span class="col">English only &middot; streaming</span>
-            <span class="go" aria-hidden="true">&#8599;</span>
-          </a>
-          <button class="chip" type="button">install Q4_K_M</button>
-        </li>
-      </ul>
-      <div class="tnote">A pinned role refuses the activation dispatch by name, so no row draws an activation control for it - a control that is always refused reads as broken. The download stays: a pinned role can still pull candidates down and bench them. The active model draws as a state, never as a control.</div>
-    </div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">the <b>benchmark</b>'s other states: <b>off</b>, the <b>read-aloud set empty</b>, a set <b>this client cannot read</b>, a <b>recording</b> in flight, a <b>sweep running</b>, the <b>consensus note</b> with <b>benchmark again</b>, a <b>sweep that ended on a corpus move</b>, a <b>speaking loop running and failed</b>, and a <b>run that did not finish</b> with its close</div>
-    <div class="models-page">
-      <p class="note" style="margin-top:0">the bench runs only with <code>[dictate] enabled</code> set &middot; it scores a model on the takes forge has recorded here</p>
-      <div class="status" role="status">
-        <span class="dot off"></span>
-        <span class="t">the read-aloud set is not recorded yet</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">record the passage</button>
-        <span class="detail">Read the passage below aloud once and save the recording &middot; a bench over the takes compares two models' words, and this is the one corpus a bench can score on words that are known:</span>
-        <span class="detail passage">I want the forge session to pick up where it left off.</span>
-      </div>
-      <p class="note">the read-aloud set is one this client cannot read &middot; this client is older than the forge serving it</p>
-      <div class="status" role="status">
-        <span class="dot live"></span>
-        <span class="t">recording the passage</span>
-        <span class="when">0:06 &middot; 300 frames</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">stop and save</button>
-        <button class="chip" type="button">cancel</button>
-        <span class="bars meter" aria-hidden="true">
-          <i style="height:24%"></i><i style="height:52%"></i><i style="height:78%"></i><i class="mid" style="height:44%"></i><i style="height:18%"></i><i class="hot" style="height:88%"></i><i style="height:36%"></i><i style="height:62%"></i>
-        </span>
-        <span class="detail">Read the passage below aloud - the recording becomes the read-aloud set, the one corpus a bench can score on words that are known.</span>
-        <span class="detail passage">I want the forge session to pick up where it left off.</span>
-      </div>
-      <div class="status" role="status">
-        <span class="dot live"></span>
-        <span class="t">scoring CeluneNorm-0.6B-v2.0-ctx2048.Q4_K_M.gguf</span>
-        <span class="when">your own takes &middot; 5 runs</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">stop the sweep</button>
-        <span class="detail">each run loads one model and scores it on the same corpus &middot; what the sweep downloaded and nobody kept goes back off the disk when the verdict is in</span>
-      </div>
-      <p class="note">scored on your takes, where a run reads as agreement with the words the model in use recorded beside each one, not as correctness &middot; record the read-aloud passage above and press again to score against known words</p>
-      <button class="chip add" type="button" style="margin-top:6px">benchmark again</button>
-      <p class="note bad">a take landed while the sweep ran, so its runs no longer share one corpus - press again to score on what is here now</p>
-      <div class="status" role="status">
-        <span class="dot live"></span>
-        <span class="t">scoring the speaking loop</span>
-        <span class="when">clip 3 of 12 &middot; spoken, heard back and scored</span>
-        <progress class="bar" max="100" value="25" aria-label="speaking bench progress"></progress>
-        <span class="spacer"></span>
-        <button class="chip" type="button">stop</button>
-        <span class="detail">the speaking model says each public transcript &middot; the transcribing pair hears it back and the words are scored again &middot; it scores the bundled public corpus</span>
-      </div>
-      <div class="status failed" role="status">
-        <span class="dot failed"></span>
-        <span class="t">the speaking bench did not finish</span>
-        <span class="when">the model would not load</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button">score the loop</button>
-        <span class="detail">the speaking model says each public transcript &middot; the transcribing pair hears it back and the words are scored again &middot; it scores the bundled public corpus</span>
-      </div>
-      <div class="status failed" role="status" style="margin-top:12px">
-        <span class="dot failed"></span>
-        <span class="t">the bench did not finish</span>
-        <span class="spacer"></span>
-        <button class="chip" type="button" aria-label="close this">close</button>
-        <span class="when">CeluneNorm-0.6B-v2.0-ctx2048.Q4_K_M.gguf &middot; the model would not load</span>
-      </div>
-    </div>
-    <div class="tnote">The recording card is the passage itself, so the empty, running and recorded states share one edge; the meter is this side's own levels, one bar per frame reading. A set this client cannot read draws no record control over it - the offer would make a second set on a machine that may hold many. The failed run carries its own close: a reader who has read it puts it away, and a NEW failure draws rather than hiding behind that dismissal. The note over the failed card is a sweep that ended by name, not a failure.</div>
-  </div>
-
-  <div class="tile">
-    <div class="tcap">a search that matches a family, and one that matches nothing</div>
-    <div class="models-page">
-      <p class="note" style="margin-top:0">2 of 74 entries &middot; each opens its catalogue entry</p>
-      <ul class="list" aria-label="Catalogue results">
-        <li>
-          <a class="cand" href="#">
-            <span class="nm">granite-speech-5.0-470m-turboctc</span>
-            <span class="col">Q4_K_M 279 MB &middot; <b>388.8&times; realtime</b> &middot; FLEURS-en 4.61 &middot; Apache-2.0</span>
-            <span class="col">English only &middot; offline</span>
-            <span class="go" aria-hidden="true">&#8599;</span>
-          </a>
-          <button class="chip" type="button">use for transcribing</button>
-        </li>
-        <li>
-          <a class="cand" href="#">
-            <span class="nm">granite-speech-5.0-470m-turboctc-nc</span>
-            <span class="col">Q4_K_M 279 MB &middot; FLEURS-en 4.61 &middot; CC-BY-NC-SA-4.0</span>
-            <span class="col">English only &middot; offline</span>
-            <span class="go" aria-hidden="true">&#8599;</span>
-          </a>
-          <button class="chip" type="button">install Q4_K_M</button>
-        </li>
-      </ul>
-      <p class="note">size, speed and error are the catalogue's own m4-max measurements</p>
-      <p class="note">no entry matches <code>wav2vec</code> &middot; try a family name</p>
-    </div>
-    <div class="tnote">The search is the client's and follows the box: the whole feed arrives with the read, so a query filters what is here and nothing is asked of the server. Each row is a link to the entry's own document, in the tree the server fetches from, with its marker drawn at rest - and its control beside the link, never inside it. Nothing is filtered out for the reader - a non-commercial variant is listed and proposed like any other, with its licence drawn on the row, because what runs here is this machine's own.</div>
+    <div class="tnote">Every union is narrowed once where the snapshot enters: <span class="mono">stateFrom</span> in <span class="mono">wire/models.ts</span> narrows an object state (<span class="mono">downloading</span>, <span class="mono">failed</span>) and falls back to <span class="mono">pending</span>; <span class="mono">modelStateFrom</span> in <span class="mono">wire/types.ts</span> narrows a bare-string state outside the five (<span class="mono">pending</span>, <span class="mono">verifying</span>, <span class="mono">fetched</span>, <span class="mono">loading</span>, <span class="mono">ready</span>) to <span class="mono">pending</span>, which the chip draws as <span class="mono">waiting</span> - the least-alarming answer, so a newer state never draws as a load the machine may not be doing; a role outside the three reads <span class="mono">model</span>, and a source outside config and pin reads <span class="mono">set by a newer forge</span>. The page never hides a row it cannot name.</div>
   </div>
 
 </div>

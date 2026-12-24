@@ -23,7 +23,7 @@ forge-workspace   ->  primitives + agent + env + userdata + sdk + dictate + tts 
 forge-browser     ->  primitives + paths + supervise + mcp
 forge-server      ->  primitives + workspace + browser + supervise
 forge-test-harness->  primitives + sdk
-forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends on it)
+forge-dictate-bench -> dictate + tts + workspace   (dev-only; nothing runtime depends on it)
 ```
 
 | Crate                | What it owns                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
@@ -48,7 +48,7 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | `forge-browser`      | The server's browser. One CEF host process per org profile, shipped as its own signed `Forge Browser.app` so the server never links CEF; the host owns that profile's tabs and paints each one into a WebP stream on the profile's own local socket, multiplexed by tab; a vendored Playwright driver per session holding a tab, each scoped to that tab's page, speaking MCP to the server and CDP to the host's DevTools endpoint; the org profile store under `profiles/<org>/<name>` and its one-time legacy-tree deletion; the idle release; and the service that keeps each session's current tab and answers the tool surface and every viewer call. Its `tools` module is the browser MCP family - the 32-spec Playwright surface and the facade trait the workspace implements over the fleet. Depends on primitives, paths, supervise and mcp, and nothing above it knows CEF exists. |
 | `forge-server`       | The server: what a client reads of the core, and no view of its own. The read surface a client uses, the session records as a view sees them, the transcript fold that says where a conversation's turns sit and the task endings it carries, the sub-agent instance list the session task's own fold keeps and pushes, the call-output read the socket answers from its held conversation (with the workspace's tail reader re-exported for views), and the socket that carries all of it. It also ships the `forge` binary - the whole core booted through the one boot function (`forge_server::boot`). Nothing here draws, so another client attaches beside the one that exists rather than duplicating it. The name is this crate; forge's in-process MCP server is unrelated and is named as the `forge` MCP server. |
 | `forge-test-harness` | The wire-conformance harness for the session socket's recorded contract and the opt-in engine parity matrix. Dev tooling, not in the runtime path.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `forge-dictate-bench` | The offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it, `just bench` and the `dictate-sweep*` recipes run it; its tested-state and results files live under the bench cache, and it reads the workspace's gated `testing` surface rather than owning a forge store. |
+| `forge-dictate-bench` | The dev-only model-exploration tooling the monthly `model-portfolio-review` skill runs: live-role resolution, the STT exploration sweep (the feed's candidates, the download budget, the load smoke and the three comparison questions), the speaking-loop bench (the Kokoro ONNX variants the engine loads, scored over the bundled public corpus), and the fixture-corpus bench that writes the committed trend file. Dev-only: nothing in the runtime path depends on it, `just bench`, the `dictate-sweep*` and `voice-sweep*` recipes run it; its tested-state and results files live under the bench cache, and it reads the workspace's gated `testing` surface rather than owning a forge store. |
 
 The client lives in `client/`, its own workspace root, out of process
 entirely: a Svelte page (`client/src/`) that holds the socket on every
@@ -191,9 +191,11 @@ Work top-down; the first match wins.
     A leaf: it depends on no forge-* crate, and nothing there may read the
     launch directory (hard rule 14). A crate that needs no other sdk
     surface depends on this rather than on `forge-sdk`.
-18. **Offline dictation tooling** (the exploration sweep, the
-    fixture-corpus bench, the live-role resolution they share) goes in
-    `forge-dictate-bench`, a dev-only crate nothing runtime depends on.
+18. **Dev-only model-exploration tooling** (the STT exploration sweep, the
+    speaking-loop bench, the fixture-corpus drift bench, and the live-role
+    resolution they share) goes in `forge-dictate-bench`, a dev-only crate
+    nothing runtime depends on; the monthly `model-portfolio-review` skill
+    runs it.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,

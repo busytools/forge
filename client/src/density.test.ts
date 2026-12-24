@@ -417,6 +417,52 @@ describe("the conversation draws at the terminal's density", () => {
   });
 });
 
+describe('the models page targets', () => {
+  /**
+   * **A refused line under a held-update notice stacks 12px under the notice**
+   * rather than taking the lone pending state's 12vh drop.
+   */
+  it('stacks a refused line under a held-update notice', () => {
+    expect(declared('.models-page .pending.notice + .pending', 'margin-top')).toBe('0');
+    // One whole selector's declarations, matched exactly: the fragment reader
+    // takes the last match, which is the stacked rule below and declares a
+    // `margin-top: 0` of its own, so the notice's could be dropped and read
+    // green here.
+    const notice = ruleOf('.models-page .pending.notice');
+    expect(notice).toContain('margin-top: 0');
+    expect(notice).toContain('margin-bottom: 12px');
+  });
+
+  /**
+   * **The way back is the one target the shared coarse rule cannot reach.**
+   * The page's own coarse block gives it the 44px target a finger needs; a
+   * restyle that dropped the rule would leave it on the line height alone.
+   */
+  it('gives the models page way back a 44px target under a coarse pointer', () => {
+    const bodies = [
+      ...SHEET.matchAll(/@media \(([^{}]*pointer: coarse[^{}]*)\) \{((?:[^{}]|\{[^{}]*\})*)\}/g),
+    ].map((hit) => hit[2] ?? '');
+    expect(bodies.length, 'the sheet carries no coarse-pointer block').toBeGreaterThan(0);
+
+    const rules = bodies.flatMap((text) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((hit) => ({
+        selectors: (hit[1] ?? '')
+          .split(',')
+          .map((selector) => selector.trim())
+          .filter((selector) => selector !== ''),
+        declarations: hit[2] ?? '',
+      })),
+    );
+    const back = rules.filter((rule) => rule.selectors.includes('.models-page .back'));
+    expect(back.length, 'no coarse rule gives the models page way back a target').toBeGreaterThan(
+      0,
+    );
+    for (const rule of back) {
+      expect(rule.declarations, 'the way back keeps its 44px target').toContain('min-height: 44px');
+    }
+  });
+});
+
 describe("an icon's optical alignment", () => {
   it('carries the one-pixel lift in the shared .ic rule, so every site inherits it', () => {
     // An icon centered against a text line box reads low, because the box

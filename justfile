@@ -206,9 +206,9 @@ conformance-record-socket:
 # the file is the trend, and its diff is the signal.
 #
 # It measures the models the LIVE roles resolve to on this machine - the
-# config key, the runtime pick, else the compiled pin - not the pins directly,
-# and it fails rather than falling back when that resolution cannot be read.
-# The store is read off a copy, because a running forge holds the live one.
+# config key else the compiled pin - not the pins directly, and it fails
+# rather than falling back when that resolution cannot be read. The store is
+# read off a copy, because a running forge holds the live one.
 #
 # NEVER FETCHES. Absent weights fail with a message rather than pulling 3 GB,
 # because a benchmark - or a cron - that quietly downloads that much is a
@@ -231,12 +231,13 @@ conformance-record-socket:
 bench:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test bench --run-ignored all --no-capture -E 'test(=bench_corpus)'
 
-# The weekly dictation exploration sweep. Refreshes the transcribe.cpp
-# catalogue feed, diffs `(variant, quant)` against the tested state under
-# the bench cache, takes at most two ASR candidates within the budget
-# (`DICTATE_SWEEP_BUDGET_BYTES`, default 2 GiB), downloads each into
-# `<app-support>/forge/dictate-bench/` - never the models directory - and
-# benches it over the saved takes and the known-word tiers.
+# The dictation exploration sweep, run by the monthly model-portfolio-review
+# skill. Refreshes the transcribe.cpp catalogue feed, diffs `(variant, quant)`
+# against the tested state under the bench cache, takes at most two ASR
+# candidates within the budget (`DICTATE_SWEEP_BUDGET_BYTES`, default 2 GiB),
+# downloads each into `<app-support>/dictate-bench/` (on macOS,
+# `~/Library/Application Support/forge/dictate-bench/`) - never the models
+# directory - and benches it over the saved takes and the known-word tiers.
 #
 # The table prints one row per model: tier, clips, audio seconds, WER where
 # the words are known, term accuracy where the corpus has it, mean
@@ -255,9 +256,9 @@ bench:
 # the results land in `results.json` under the bench cache.
 #
 # The direct Hugging Face search is a fallback, not the primary. It runs
-# only when `DICTATE_SWEEP_DIRECT=1` is set and the feed has nothing new;
-# every direct hit is marked unverified and must pass the load smoke before
-# it is benched.
+# only when `DICTATE_SWEEP_DIRECT` is set to any value and the feed has
+# nothing new; every direct hit is marked unverified and must pass the load
+# smoke before it is benched.
 #
 # Ignored by CI, like `just bench`: it needs the live models on disk and the
 # network. A run that finds nothing new downloads nothing and says so.
@@ -266,17 +267,51 @@ dictate-sweep:
 
 # The sweep's discovery dry run: refresh the feed, diff it against the
 # tested state, and print the candidates and the reasons for what was left
-# out. Downloads nothing. `DICTATE_SWEEP_DIRECT=1` also prints the direct
-# Hub fallback's hits, each marked unverified.
+# out. Downloads nothing. `DICTATE_SWEEP_DIRECT` set to any value also
+# prints the direct Hub fallback's hits, each marked unverified.
 dictate-sweep-dry:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_discovery)'
 
 # The live-model bench alone: the installed ASR+normalizer pair and the ASR
 # without its normalizer, over the saved takes and the known-word tiers.
 # No feed refresh and no download; its report is `live-results.json`, so a
-# live run never overwrites the weekly run's `results.json`.
+# live run never overwrites the full run's `results.json`.
 dictate-sweep-live:
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test dictate_sweep --run-ignored all --no-capture -E 'test(=dictate_sweep_live)'
+
+# The speaking-loop sweep's discovery dry run: prints the live speaking
+# variant and its source (`config` or `pin`), the Kokoro ONNX variants the
+# engine loads, whether each is already measured on the current public
+# corpus, and what a run would fetch and score. Downloads nothing. The bench
+# cache is `<app-support>/dictate-bench/` (on macOS,
+# `~/Library/Application Support/forge/dictate-bench/`).
+#
+# Ignored by CI, like `just bench` and the `dictate-sweep*` recipes: it reads
+# the live config and a copy of the store and makes no network call (it
+# installs the bundled public corpus under the bench cache and only formats
+# the URLs a run would fetch).
+#
+# Dry-run the speaking-loop sweep: print the live speaking variant and what a run would fetch.
+voice-sweep-dry:
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test voice_sweep --run-ignored all --no-capture -E 'test(=voice_sweep_discovery)'
+
+# The speaking-loop sweep: fetches each Kokoro ONNX variant the engine loads
+# that is not yet measured on the current public corpus into the bench cache
+# under `voice/` (on macOS,
+# `~/Library/Application Support/forge/dictate-bench/voice/`), verifies its
+# declared sha256, installs the bundled public corpus under the bench cache
+# and benches the speaking loop over it against the live dictation pair.
+# Writes `voice-results.json` in the same bench cache, keyed by variant and
+# corpus digest; a variant already measured on the current corpus is kept,
+# not re-run. Nothing writes the live store or the models directory, and
+# nothing switches a role.
+#
+# Ignored by CI, like `just bench` and the `dictate-sweep*` recipes: it needs
+# the live speaking install, the network and the bench cache.
+#
+# Bench the unmeasured Kokoro speaking variants over the public corpus and write voice-results.json.
+voice-sweep:
+    RUSTFLAGS="-D warnings" cargo nextest run -p forge-dictate-bench --test voice_sweep --run-ignored all --no-capture -E 'test(=voice_sweep)'
 
 # Mutation-test the client with Stryker: break each line the tests claim to
 # cover and see whether anything fails. `vitest` reports what ran and never

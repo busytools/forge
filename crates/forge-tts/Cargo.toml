@@ -56,7 +56,7 @@ kokoro-en = { workspace = true }
 ort = { workspace = true }
 # The bench samples the process's resident set while it runs.
 sysinfo = { workspace = true }
-# The bench's result crosses the wire to the models page.
+# The bench result is written to voice-results.json under the bench cache.
 serde = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }

@@ -125,28 +125,25 @@ pub trait DictateHost: Send + Sync {
 
 /// The model one role runs, and where that choice came from.
 ///
-/// The catalogue and the install page build these; the preflight consumes
-/// them. Kept here because `DictateState::active` is the module's own
-/// state, and a workspace type in that field would put the crate's state
-/// behind the workspace again.
+/// The boot's resolution (`resolve_role`/`resolve_active` in
+/// `forge-workspace`) and `DictateSettings::pin_active` build these; the
+/// preflight consumes them. Kept here because `DictateState::active` is the
+/// module's own state, and a workspace type in that field would put the
+/// crate's state behind the workspace again.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveModel {
     pub role: DictateRole,
     pub spec: ModelSpec,
     pub from: ActiveFrom,
-    /// RFC 3339, when a runtime pick chose it.
-    pub at: Option<String>,
 }
 
 /// Where a role's model came from.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum ActiveFrom {
-    /// `forge.toml` names this role's model, so the runtime cannot change
-    /// it; `key` is the `[dictate]` key that does.
+    /// `forge.toml` names this role's model; `key` is the `[dictate]` key
+    /// that does, and `variant` is the feed's own name for it.
     Config { key: String, variant: String },
-    /// The last pick made on this machine.
-    Installed { variant: String },
     /// The compiled default for this binary.
     Pin,
 }
@@ -347,8 +344,7 @@ pub struct DictateSettings {
     #[serde(default)]
     pub models_dir: Option<String>,
     /// The model the transcribing role runs, as the feed's own variant
-    /// name. Set, it wins over every runtime pick and refuses Activate
-    /// for the role; absent leaves the role to the last pick or the
+    /// name. Set, it names the model the role runs; absent runs the
     /// compiled pin.
     #[serde(default)]
     pub transcribe_model: Option<String>,
@@ -485,7 +481,7 @@ impl DictateSettings {
 
     /// The model each role runs, in role order: the pins plus the roles
     /// they run as. The one place the pair is spelled, so preflight's
-    /// rows and the models page's IN USE rows cannot disagree about which
+    /// rows and the models read's in-use rows cannot disagree about which
     /// models forge runs.
     pub fn model_specs(&self) -> Vec<(DictateRole, crate::ModelSpec)> {
         let cfg = self.to_config();
@@ -495,12 +491,12 @@ impl DictateSettings {
     }
 
     /// The compiled pins as active models: what every role runs before any
-    /// resolution has landed, and what a role with no key and no runtime
-    /// pick keeps running.
+    /// resolution has landed, and what a role with no config key keeps
+    /// running.
     pub fn pin_active(&self) -> Vec<(DictateRole, ActiveModel)> {
         self.model_specs()
             .into_iter()
-            .map(|(role, spec)| (role, ActiveModel { role, spec, from: ActiveFrom::Pin, at: None }))
+            .map(|(role, spec)| (role, ActiveModel { role, spec, from: ActiveFrom::Pin }))
             .collect()
     }
 
@@ -634,8 +630,7 @@ pub struct DictateState {
     /// weights, which is the one thing preflight exists to avoid.
     pub engine: Mutex<Option<Arc<crate::Engine>>>,
     /// Which model each role runs: the compiled pins until the preflight
-    /// resolves, then whatever the config, the runtime pick or the pin
-    /// answered.
+    /// resolves, then whatever the config key or the compiled pin answered.
     pub active: Mutex<Vec<(DictateRole, ActiveModel)>>,
 }
 
@@ -962,19 +957,6 @@ pub struct FinishingTake {
     pub generation: u64,
 }
 
-/// The read-aloud set being recorded, when one is: the audio a client's
-/// own frames have fed so far, held until the stop that keeps or drops
-/// it. It belongs to no session - the words are known, so nothing is
-/// transcribed and nothing is routed - but it is a live capture like any
-/// other, and the guards that wait on captures count it.
-///
-/// The connection that started it is the only one that can feed or stop
-/// it, the same rule every framed take follows.
-pub struct SetRecording {
-    pub initiator: Option<u64>,
-    pub samples: Vec<f32>,
-}
-
 /// Dictation state across every session. Every take is fed by a client's
 /// own frames and holds no device, so several seats can dictate at once;
 /// several takes can also be finishing, because a new recording never
@@ -982,7 +964,6 @@ pub struct SetRecording {
 pub struct DictateRuntime {
     pub recordings: HashMap<SessionSlot, LiveRecording>,
     pub finishing: Vec<FinishingTake>,
-    pub set_recording: Option<SetRecording>,
     /// Handed out with every take's `DictateStarted` and echoed on its
     /// `DictateEnded`, so a resolver arriving after a newer take on the
     /// same key is recognisably stale. Starts at 1; 0 is the "matches
@@ -1009,7 +990,6 @@ impl Default for DictateRuntime {
         Self {
             recordings: HashMap::new(),
             finishing: Vec::new(),
-            set_recording: None,
             next_generation: 1,
             stop_pending: None,
         }
@@ -1085,20 +1065,6 @@ impl DictateRuntime {
             });
         }
         true
-    }
-
-    /// The seat holding a live capture, when one is: a recording still
-    /// capturing, a submitted take still transcribing, or the read-aloud
-    /// set being recorded. A model swap and a bench are refused while one
-    /// is, and the refusal names this holder.
-    pub fn live_holder(&self) -> Option<String> {
-        let slot =
-            self.recordings.keys().next().or_else(|| self.finishing.first().map(|take| &take.key));
-        match slot {
-            Some(slot) => Some(slot.display()),
-            None if self.set_recording.is_some() => Some("the read-aloud recording".to_owned()),
-            None => None,
-        }
     }
 
     /// The live take a socket's frame belongs to, if `key` has one that
@@ -1382,8 +1348,8 @@ async fn run_recording(
         // **The abandon the runner read leaves no transcript to wait for.**
         // A close that saw the recorded submit may already have moved this
         // take to the finishing list; the entry would then outlive the take
-        // and hold the seat for the process's lifetime, refusing every
-        // model install and bench. Idempotent when no entry exists.
+        // and hold the seat for the process's lifetime. Idempotent when no
+        // entry exists.
         remove_finishing(&dictate, &key, generation);
         record_take_ended(
             &key,

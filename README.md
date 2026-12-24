@@ -49,7 +49,7 @@ forge-workspace   ->  primitives + agent + env + userdata + sdk + dictate + tts 
 forge-browser     ->  primitives + paths + supervise + mcp
 forge-server      ->  primitives + workspace + browser + supervise
 forge-test-harness->  primitives + sdk
-forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends on it)
+forge-dictate-bench -> dictate + tts + workspace   (dev-only; nothing runtime depends on it)
 ```
 
 | Crate | Description |
@@ -74,7 +74,7 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 | [`forge-browser`](crates/forge-browser) | The server's browser: a CEF host process per org profile (shipped as its own signed `Forge Browser.app`) that owns its profile's tabs, a vendored Playwright driver per session holding a tab (each scoped to that tab's page), WebP frame encoding per tab, the org profile store and its one-time legacy-tree deletion, the idle release, and the service the tool surface and the viewers call. Its `tools` module is the browser MCP family - the Playwright tool surface and the facade the workspace implements over the fleet. |
 | [`forge-server`](crates/forge-server) | The server: what a client reads of the core, and no view of its own. The read surface a client uses, the session records as a view sees them, the transcript fold that says where a conversation's turns sit and the task endings it carries, the sub-agent instance list the session task's own fold keeps and pushes, the call-output read the socket answers from its held conversation (with the workspace's tail reader re-exported for views), the boot path the `forge` binary runs, and the socket that carries all of it. Sits between the workspace and whatever draws. The name is this crate; forge's in-process MCP server is unrelated and is named as the `forge` MCP server. This crate ships the `forge` binary. |
 | [`forge-test-harness`](crates/forge-test-harness) | Wire-conformance harness for the session socket's recorded contract and the opt-in engine parity matrix. |
-| [`forge-dictate-bench`](crates/forge-dictate-bench) | Offline dictation tooling: the weekly exploration sweep, the fixture-corpus bench that writes the committed trend file, and the live-role resolution both run on. Dev-only: nothing in the runtime path depends on it; `just bench` and the `dictate-sweep*` recipes run it. |
+| [`forge-dictate-bench`](crates/forge-dictate-bench) | Dev-only model-exploration tooling the monthly `model-portfolio-review` skill runs: live-role resolution, the STT exploration sweep, the speaking-loop bench over the Kokoro ONNX variants, and the fixture-corpus bench that writes the committed trend file. Dev-only: nothing in the runtime path depends on it; `just bench`, the `dictate-sweep*` and `voice-sweep*` recipes run it. |
 
 The client lives in `client/`, its own workspace root: a Svelte page that
 holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`)

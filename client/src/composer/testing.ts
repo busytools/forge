@@ -370,7 +370,6 @@ export interface Wire {
     | 'settings'
     | 'subscribe'
     | 'unsubscribe'
-    | 'refresh'
     | 'claimVaultEnrolment'
   >;
   /** Say something to every composer attached, as the server would. */
@@ -461,7 +460,6 @@ export function wire(settings: ClientSettings = DEFAULT_SETTINGS): Wire {
       // catalogue, so the subject answers with the empty store's own read.
       subscribe: (what) => stores.open(what),
       unsubscribe: () => {},
-      refresh: () => true,
     },
     say(message) {
       // **A record lands in its store through the transport's own rule**, so a

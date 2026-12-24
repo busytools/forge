@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 63;
+export const PROTOCOL_VERSION = 64;
 
 /**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
@@ -141,8 +141,8 @@ export function skewMessage(skew: Skew): string {
  *
  * `board` is ONE project's read: its rows, schedules and connector sets, and
  * nothing of any other project (#2517, scoped per project by #3384).
- * `dictate_models` is the models page's own read: the pins and catalogue only
- * the models page draws.
+ * `dictate_models` carries the models in use and the speaking status; the
+ * models page and the dictation panel both draw it.
  *
  * `dictate` is the connection's own rather than a seat's: one subscription per
  * client, taken when it opens, carrying the take frames of that connection and
@@ -217,9 +217,8 @@ export function subjectFromKey(key: string): Subject | null {
  * A core command: the variant's name around its own fields.
  *
  * A struct variant crosses as its name around a field bag - `{cancel:
- * {key}}` - and the core's one unit variant a page sends,
- * `DictateCatalogueCheck`, as its name alone, which is the shape serde writes
- * for a unit variant.
+ * {key}}` - and the core's one unit variant a page sends, `vault_lock`,
+ * as its name alone, which is the shape serde writes for a unit variant.
  *
  * Left unenumerated rather than written out here: every surface dispatches a
  * handful of the variants, and a union naming them would be a second copy of

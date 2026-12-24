@@ -47,7 +47,7 @@ use std::time::Duration;
 use forge_dictate::{Engine, ModelSpec, Normalizer, Outcome, SAMPLE_RATE, Samples, Stages};
 use forge_dictate_bench::live::{LiveRoles, resolved_live_roles};
 use forge_workspace::DictateRole;
-use forge_workspace::install::{ActiveChoice, ActiveFrom, InstalledModel};
+use forge_workspace::install::{ActiveFrom, InstalledModel};
 use forge_workspace::store::{self, Db, dictate_models};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
@@ -134,7 +134,6 @@ fn source_of(live: &LiveRoles, role: DictateRole) -> String {
         Some(ActiveFrom::Config { key, variant }) => {
             format!("pinned by [dictate] {key} = \"{variant}\"")
         }
-        Some(ActiveFrom::Installed { variant }) => format!("the runtime pick, \"{variant}\""),
         Some(ActiveFrom::Pin) => "the compiled pin".to_owned(),
         None => "no role".to_owned(),
     }
@@ -158,9 +157,9 @@ fn committed_str(file: Option<&str>, section: &str, key: &str) -> Result<Option<
 /// Any change re-anchors every figure: keeping a deadband anchor recorded for
 /// another model, corpus or machine would attribute that run's numbers to
 /// this one, and the anchor would then never self-correct. The identity is
-/// what the header writes, not the source - a pick becoming a config key that
-/// names the same installed record keeps the anchor, while a compiled-pin
-/// takeover changes the identity (a digest rather than a size).
+/// what the header writes, not the source - a config key that names the same
+/// installed record keeps the anchor, while a compiled-pin takeover changes
+/// the identity (a digest rather than a size).
 fn same_run(
     existing: Option<&str>,
     machine: (&str, &str, &str),
@@ -312,8 +311,8 @@ fn the_committed_pipeline_figure_excludes_the_asr_model_load() {
 }
 
 /// A machine laid out the way forge leaves it: a config dir carrying
-/// `forge.toml`, and the app-support store holding what has been installed
-/// and picked, so the resolution runs without the live ones.
+/// `forge.toml`, and the app-support store holding what has been installed,
+/// so the resolution runs without the live ones.
 struct Machine {
     _root: tempfile::TempDir,
     /// Held open for the lifetime of the fixture: the store is locked exactly
@@ -326,17 +325,15 @@ struct Machine {
 
 impl Machine {
     /// `dictate` is the rest of the `[dictate]` section; `installed` is one
-    /// record the store carries and `pick` the runtime pick for the
-    /// transcribing role.
-    fn with_store(dictate: &str, installed: Option<(&str, &str, u64)>, pick: Option<&str>) -> Self {
-        Self::with_dictate_enabled(true, dictate, installed, pick)
+    /// record the store carries.
+    fn with_store(dictate: &str, installed: Option<(&str, &str, u64)>) -> Self {
+        Self::with_dictate_enabled(true, dictate, installed)
     }
 
     fn with_dictate_enabled(
         enabled: bool,
         dictate: &str,
         installed: Option<(&str, &str, u64)>,
-        pick: Option<&str>,
     ) -> Self {
         let root = tempfile::tempdir().expect("a temp dir");
         let config_dir = root.path().join("claude");
@@ -373,17 +370,6 @@ impl Machine {
             )
             .expect("the record lands");
         }
-        if let Some(variant) = pick {
-            dictate_models::record_active(
-                &db,
-                DictateRole::Transcribing,
-                &ActiveChoice {
-                    variant: variant.to_owned(),
-                    at: "2026-11-01T00:00:00Z".to_owned(),
-                },
-            )
-            .expect("the pick lands");
-        }
 
         Self { _root: root, _db: db, config_dir, app_support, models_dir }
     }
@@ -393,50 +379,44 @@ impl Machine {
     }
 }
 
-/// **The bench measures the model the live role resolves to, not the
-/// compiled pin.** Measuring the pin while the user runs an installed pick is
-/// the defect this reads for: every committed trend named a model nobody was
-/// running, so a quality gap between the two was invisible.
+/// **An installed record with no config key does not move the role.** The
+/// bench resolves what the boot resolves: the config key names the model,
+/// and an absent key runs the compiled pin.
 #[test]
-fn the_bench_takes_the_transcribing_model_from_the_live_pick() {
+fn an_installed_record_without_a_key_leaves_the_compiled_pin() {
     let granite = "granite-speech-5.0-470m-turboctc-nc-Q4_K_M.gguf";
-    let machine = Machine::with_store("", Some(("granite", granite, 279_393_440)), Some("granite"));
+    let machine = Machine::with_store("", Some(("granite", granite, 279_393_440)));
 
     let live = machine.resolve().expect("the live roles resolve");
 
-    assert_eq!(live.config.asr_model.file, granite, "the transcribing role runs the pick");
-    assert_eq!(live.config.asr_model.size, 279_393_440, "with the size its record carries");
+    assert_eq!(
+        live.config.asr_model.file,
+        ModelSpec::cohere_transcribe_q4_k_m().file,
+        "no config key names the installed record, so the transcribing role runs its pin"
+    );
+    assert!(
+        live.models.iter().all(|(_, model)| matches!(model.from, ActiveFrom::Pin)),
+        "and every role names the compiled pin as its source"
+    );
     assert_eq!(
         live.models_dir, machine.models_dir,
         "the models dir is [dictate] models_dir, not a cache default"
     );
-    assert!(
-        live.models.iter().any(|(role, model)| *role == DictateRole::Transcribing
-            && matches!(&model.from, ActiveFrom::Installed { .. })),
-        "and the resolution carries where the model came from, which the bench prints"
-    );
-    assert_eq!(
-        live.config.normalizer.map(|spec| spec.file),
-        Some(ModelSpec::s1_mini_f16().file),
-        "the cleanup role has no key and no pick, so it falls to the compiled pin"
-    );
 }
 
-/// **A config key decides before the pick is read.** The bench resolves a
-/// keyed role from the key, as the boot does; the pick row must not change
-/// the answer.
+/// **A config key resolves the installed record in the bench too.** The
+/// bench resolves a keyed role from the key, as the boot does, and the
+/// resolution carries the source the bench prints.
 #[test]
-fn a_config_key_beats_the_pick_in_the_bench_resolution() {
+fn a_config_key_resolves_the_transcribing_model_in_the_bench() {
     let keyed = "keyed-speech.gguf";
-    let machine = Machine::with_store(
-        "transcribe_model = \"keyed\"\n",
-        Some(("keyed", keyed, 100)),
-        Some("picked"),
-    );
+    let machine =
+        Machine::with_store("transcribe_model = \"keyed\"\n", Some(("keyed", keyed, 100)));
 
     let live = machine.resolve().expect("the key resolves");
 
-    assert_eq!(live.config.asr_model.file, keyed, "the key's model runs, not the pick");
+    assert_eq!(live.config.asr_model.file, keyed, "the key's model runs");
+    assert_eq!(live.config.asr_model.size, 100, "with the size its record carries");
     assert!(
         live.models.iter().any(|(role, model)| *role == DictateRole::Transcribing
             && matches!(&model.from, ActiveFrom::Config { .. })),
@@ -455,8 +435,7 @@ fn a_config_key_beats_the_pick_in_the_bench_resolution() {
 #[test]
 fn a_cleanup_key_resolves_the_normalizer_in_the_bench() {
     let clean = "cleanup-model.gguf";
-    let machine =
-        Machine::with_store("cleanup_model = \"clean\"\n", Some(("clean", clean, 200)), None);
+    let machine = Machine::with_store("cleanup_model = \"clean\"\n", Some(("clean", clean, 200)));
 
     let live = machine.resolve().expect("the cleanup key resolves");
 
@@ -470,10 +449,10 @@ fn a_cleanup_key_resolves_the_normalizer_in_the_bench() {
 }
 
 /// **A fresh machine resolves the compiled pins.** The bench must succeed
-/// with nothing installed or picked, naming each role's pin.
+/// with nothing installed or keyed, naming each role's pin.
 #[test]
 fn an_empty_store_resolves_the_compiled_pins() {
-    let machine = Machine::with_store("", None, None);
+    let machine = Machine::with_store("", None);
 
     let live = machine.resolve().expect("a fresh machine resolves the pins");
 
@@ -493,7 +472,7 @@ fn an_empty_store_resolves_the_compiled_pins() {
 /// is not running, and says nothing about it.
 #[test]
 fn a_machine_with_no_store_fails_rather_than_measuring_the_pin() {
-    let machine = Machine::with_store("", None, None);
+    let machine = Machine::with_store("", None);
     let store = store::path_for(&machine.app_support, &machine.config_dir);
     std::fs::remove_file(&store).expect("the store was written");
 
@@ -511,7 +490,7 @@ fn a_machine_with_no_store_fails_rather_than_measuring_the_pin() {
 /// never starts.
 #[test]
 fn a_machine_with_dictation_off_fails_by_name() {
-    let machine = Machine::with_dictate_enabled(false, "", None, None);
+    let machine = Machine::with_dictate_enabled(false, "", None);
     // No store either: the gate must speak before anything is read, so a
     // store error here would mean the check moved below the read.
     std::fs::remove_file(store::path_for(&machine.app_support, &machine.config_dir))
@@ -657,7 +636,7 @@ fn the_header_round_trips_the_run_identity() {
 /// measure a model nobody chose.
 #[test]
 fn a_config_key_with_no_installed_record_fails_rather_than_fetching() {
-    let machine = Machine::with_store("transcribe_model = \"lfm3\"\n", None, None);
+    let machine = Machine::with_store("transcribe_model = \"lfm3\"\n", None);
 
     let error = machine.resolve().expect_err("nothing resolves that key");
 

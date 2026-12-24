@@ -17,34 +17,8 @@ import { Stores } from '../stores';
 import { modelsFrom, type DictateModelsWire } from '../wire/models';
 import { SubjectStreams } from '../wire/apply';
 
-/** One catalogue row, from the feed's own published figures. */
-function row(
-  variant: string,
-  display: string,
-  family: string,
-  params: number,
-  license: string,
-  size: number,
-  speed: number,
-  wer: number,
-  languages: string[],
-  streaming: boolean,
-) {
-  return {
-    variant,
-    display_name: display,
-    family,
-    params,
-    license,
-    languages,
-    streaming,
-    download: { quant: 'Q4_K_M', size_bytes: size },
-    speed: { machine: 'm4-max', backend: 'metal', quant: 'Q8_0', xrt_wall: speed },
-    wer: { dataset: 'fleurs', split: 'test', language: 'en', err_pct: wer },
-  };
-}
-
-/** What a forge with both pins ready, a fresh feed and one proposal answers. */
+/** What a forge with both roles enabled, three models loaded and the
+ * speaking role carrying two voices answers. */
 export const modelsWire: DictateModelsWire = modelsFrom({
   enabled: true,
   models_dir: '/Users/you/Library/Caches/forge-dictate',
@@ -70,7 +44,6 @@ export const modelsWire: DictateModelsWire = modelsFrom({
         speed: { machine: 'm4-max', backend: 'metal', quant: 'Q8_0', xrt_wall: 72.9 },
       },
       from: { from: 'pin' },
-      at: null,
     },
     {
       role: 'normalization',
@@ -86,7 +59,6 @@ export const modelsWire: DictateModelsWire = modelsFrom({
       },
       catalogue: null,
       from: { from: 'pin' },
-      at: null,
     },
     {
       role: 'speaking',
@@ -101,201 +73,15 @@ export const modelsWire: DictateModelsWire = modelsFrom({
         runtime: 'onnx',
       },
       catalogue: null,
-      from: { from: 'installed', variant: 'kokoro-82m-int8' },
-      at: '2026-11-02T10:00:00Z',
+      from: { from: 'pin' },
     },
   ],
-  // The recommended candidate is already on this machine, so the update row
-  // draws the activation control rather than a download.
-  installed: [
-    {
-      variant: 'granite-speech-5.0-470m-turboctc-nc',
-      file: 'granite-speech-5.0-470m-turboctc-nc-Q4_K_M.gguf',
-      url: 'https://huggingface.co/handy-computer/granite-speech-5.0-470m-turboctc-nc-gguf/resolve/main/granite-speech-5.0-470m-turboctc-nc-Q4_K_M.gguf',
-      size: 279_000_000,
-      facts: {
-        quant: 'Q4_K_M',
-        params: 473_014_752,
-        license: 'CC-BY-NC-SA-4.0',
-        runtime: 'transcribe.cpp',
-      },
-      at: '2026-10-07T09:00:00Z',
-    },
-    {
-      variant: 'granite-speech-5.0-470m-turboctc',
-      file: 'granite-speech-5.0-470m-turboctc-Q4_K_M.gguf',
-      url: 'https://huggingface.co/handy-computer/granite-speech-5.0-470m-turboctc-gguf/resolve/main/granite-speech-5.0-470m-turboctc-Q4_K_M.gguf',
-      size: 279_000_000,
-      facts: {
-        quant: 'Q4_K_M',
-        params: 470_000_000,
-        license: 'Apache-2.0',
-        runtime: 'transcribe.cpp',
-      },
-      at: '2026-10-06T09:00:00Z',
-    },
-  ],
-  install: { state: 'idle' },
-  activate: { state: 'idle' },
-  bench: { state: 'idle' },
-  results: [],
-  speaking_bench: { state: 'idle' },
-  speaking_results: [],
-  read_aloud: {
-    recordings: [],
-    recording: false,
-    error: null,
-    passage: 'I want the forge session to pick up where it left off.',
-  },
   speaking: {
     enabled: true,
     models_dir: '/Users/you/Library/Caches/forge-tts',
-    speaking_model: 'hexgrad/Kokoro-82M',
-    active: {
-      variant: 'kokoro-82m-int8',
-      file: 'model_quantized.onnx',
-      quant: 'int8',
-      size: 92_361_116,
-      installed: true,
-      active: true,
-    },
-    from: 'installed',
-    variants: [
-      {
-        variant: 'kokoro-82m-fp32',
-        file: 'model.onnx',
-        quant: 'fp32',
-        size: 325_532_232,
-        installed: false,
-        active: false,
-      },
-      {
-        variant: 'kokoro-82m-fp16',
-        file: 'model_fp16.onnx',
-        quant: 'fp16',
-        size: 163_234_740,
-        installed: false,
-        active: false,
-      },
-      {
-        variant: 'kokoro-82m-int8',
-        file: 'model_quantized.onnx',
-        quant: 'int8',
-        size: 92_361_116,
-        installed: true,
-        active: true,
-      },
-    ],
     voices: ['af_heart', 'bf_emma'],
-    voice: 'bf_emma',
+    voice: 'af_heart',
   },
-  check: { state: 'fresh', at: '2026-10-06T06:12:00Z', release: 'v0.3.1', skipped: 0 },
-  updates: [
-    {
-      role: 'transcribing',
-      file: 'cohere-transcribe-03-2026-Q4_K_M.gguf',
-      current: { speed_x: 72.9, fleurs_en_wer: 5.08 },
-      candidates: [
-        {
-          row: row(
-            'granite-speech-5.0-470m-turboctc-nc',
-            'Granite Speech 5.0 470M TurboCTC NC',
-            'granite',
-            473_014_752,
-            'CC-BY-NC-SA-4.0',
-            279_000_000,
-            401.6,
-            4.3,
-            ['en'],
-            false,
-          ),
-          verdict: 'recommended',
-        },
-        {
-          row: row(
-            'granite-speech-5.0-470m-turboctc',
-            'Granite Speech 5.0 470M TurboCTC',
-            'granite',
-            470_000_000,
-            'Apache-2.0',
-            279_000_000,
-            388.8,
-            4.61,
-            ['en'],
-            false,
-          ),
-          verdict: 'beats_both',
-        },
-        {
-          row: row(
-            'qwen3-asr-1.7b',
-            'Qwen3 ASR',
-            'qwen',
-            1_700_000_000,
-            'Apache-2.0',
-            1_320_000_000,
-            51.3,
-            3.23,
-            ['en', 'zh', 'fr'],
-            false,
-          ),
-          verdict: 'slower',
-        },
-      ],
-    },
-  ],
-  rows: [
-    row(
-      'granite-speech-5.0-470m-turboctc',
-      'Granite Speech 5.0 470M TurboCTC',
-      'granite',
-      470_000_000,
-      'Apache-2.0',
-      279_000_000,
-      388.8,
-      4.61,
-      ['en'],
-      false,
-    ),
-    // The feed carries the non-commercial twin too, and the page lists it:
-    // only a PROPOSAL excludes one, which is the server's rule.
-    row(
-      'granite-speech-5.0-470m-turboctc-nc',
-      'Granite Speech 5.0 470M TurboCTC NC',
-      'granite',
-      473_014_752,
-      'CC-BY-NC-SA-4.0',
-      279_000_000,
-      401.6,
-      4.3,
-      ['en'],
-      false,
-    ),
-    row(
-      'parakeet-unified-en-0.6b',
-      'Parakeet Unified EN',
-      'parakeet',
-      600_000_000,
-      'CC-BY-4.0',
-      477_000_000,
-      218.8,
-      3.99,
-      ['en'],
-      true,
-    ),
-    row(
-      'qwen3-asr-1.7b',
-      'Qwen3 ASR',
-      'qwen',
-      1_700_000_000,
-      'Apache-2.0',
-      1_320_000_000,
-      51.3,
-      3.23,
-      ['en', 'zh', 'fr'],
-      false,
-    ),
-  ],
 } as unknown as DictateModelsWire);
 
 /**

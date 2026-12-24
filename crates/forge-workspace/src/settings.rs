@@ -845,7 +845,7 @@ const CONNECTOR_KEYS: &[ConfigKey] = &[
     ConfigKey {
         path: "huggingface.token",
         area: "connectors",
-        // Read at each install, so a save applies on the next press.
+        // Read at each install, so a save applies on the next install.
         class: EffectClass::Live,
         rows: |config| {
             vec![text(

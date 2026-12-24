@@ -166,7 +166,7 @@ function chatNews(payload: Record<string, unknown>): FleetNews {
  *
  * A variant belongs here by what the home's ANSWER holds, not by what its
  * name suggests: `DictateModelsChanged` is here because the band's dictation
- * card counts `HomeWire.dictate.snapshot.models`, while the catalogue the
+ * card counts `HomeWire.dictate.snapshot.models`, while the models record the
  * update carries is the models page's own read.
  *
  * **`AccountsChanged` is the one of these that carries its state**, so the

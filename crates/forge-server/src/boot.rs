@@ -849,8 +849,8 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
 
     // Load the model catalogue's cache and refresh a stale feed in the
     // background. No-op unless `[dictate] enabled` is set, and never on
-    // the boot path: the fetch is what the models page's freshness line
-    // reports on.
+    // the boot path: the fetch lands the feed and pushes the re-read
+    // models update when it answers.
     workspace.start_dictate_catalogue();
 
     // Fetch, verify and load the dictation models, on the same screen the
@@ -2483,7 +2483,7 @@ port = 49201
     /// The wave's voice prewarm installs the active speaking model when the
     /// role is on and the model is absent: a fresh `[tts] enabled` boot has
     /// nothing installed, so the prewarm fetches the set through the same
-    /// Hub seam the models page's install uses. With the role off the
+    /// Hub seam the speaking install uses. With the role off the
     /// prewarm starts but installs nothing, which
     /// `the_boot_does_neither_when_tts_is_off` in
     /// `forge-workspace/src/voice.rs` reads.
