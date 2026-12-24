@@ -2830,6 +2830,8 @@ describe('the vault ask fact', () => {
     expect(vaultAskPending([{ kind: 'vault', request: {} }])).toBe(true);
     expect(vaultAskPending([{ kind: 'vault_batch', request: {} }])).toBe(true);
     expect(vaultAskPending([{ kind: 'permission', request: {} }])).toBe(false);
+    expect(vaultAskPending([null])).toBe(false);
+    expect(vaultAskPending(['vault', 7])).toBe(false);
     expect(vaultAskPending([])).toBe(false);
   });
 });
