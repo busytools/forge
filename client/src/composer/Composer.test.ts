@@ -1434,6 +1434,119 @@ describe('the box', () => {
     }
   });
 
+  /**
+   * A conversation leaf with the load-earlier control under its summary, the
+   * shape an expanded agent row draws: a disclosure the keyboard reaches, and
+   * a native button inside it that the next Tab must land on.
+   */
+  const leafLoadEarlier = (): {
+    summary: HTMLElement;
+    older: HTMLButtonElement;
+    outside: HTMLButtonElement;
+  } => {
+    const shell = document.createElement('div');
+    shell.className = 'session-page';
+    const column = document.createElement('div');
+    column.className = 'chat';
+    const conv = document.createElement('div');
+    conv.className = 'conv';
+    const details = document.createElement('details');
+    details.className = 'leaf';
+    details.open = true;
+    const summary = document.createElement('summary');
+    const title = document.createElement('span');
+    title.className = 'tn';
+    title.textContent = 'review the fold';
+    summary.append(title);
+    const body = document.createElement('div');
+    body.className = 'body';
+    const row = document.createElement('div');
+    row.className = 'sg-older-row';
+    const older = document.createElement('button');
+    older.className = 'sg-older';
+    older.type = 'button';
+    older.textContent = 'Load earlier';
+    row.append(older);
+    body.append(row);
+    details.append(summary, body);
+    conv.append(details);
+    column.append(conv);
+    const outside = document.createElement('button');
+    outside.type = 'button';
+    outside.textContent = 'outside the leaf';
+    column.append(outside);
+    shell.append(column);
+    const bar = document.createElement('div');
+    bar.className = 'composer';
+    const target = document.createElement('div');
+    bar.append(target);
+    column.append(bar);
+    document.body.append(shell);
+
+    app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
+    flushSync();
+    return { summary, older, outside };
+  };
+
+  it('leaves Tab to the conversation leaf disclosures and their controls', () => {
+    const { summary, older, outside } = leafLoadEarlier();
+    withLayout(() => {
+      field().focus();
+      const inBox = pressWith('Tab', {});
+      expect(
+        inBox.defaultPrevented,
+        'precondition: the box trap still takes Tab from the field',
+      ).toBe(true);
+
+      outside.focus();
+      const fromOutside = pressWith('Tab', {});
+      expect(
+        fromOutside.defaultPrevented,
+        'a control outside the leaf still hands Tab to the box',
+      ).toBe(true);
+      expect(document.activeElement, 'the box took the key from outside the leaf').toBe(field());
+
+      summary.focus();
+      expect(document.activeElement, 'precondition: the summary holds the keyboard').toBe(summary);
+      const fromSummary = pressWith('Tab', {});
+      expect(
+        fromSummary.defaultPrevented,
+        'Tab from the leaf summary is not taken by the box, so it reaches the load-earlier button',
+      ).toBe(false);
+      expect(document.activeElement, 'Tab from the summary did not jump into the box').toBe(
+        summary,
+      );
+
+      older.focus();
+      const fromButton = pressWith('Tab', {});
+      expect(
+        fromButton.defaultPrevented,
+        'Tab from the button inside the leaf is left to the browser',
+      ).toBe(false);
+      expect(document.activeElement, 'focus stayed on the button outside the box trap').toBe(older);
+    });
+    resetCase();
+  });
+
+  it('leaves Space to a focused button inside a conversation leaf', () => {
+    const { older } = leafLoadEarlier();
+    older.focus();
+    let reached = 0;
+    older.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space is left to the focused load-earlier button').toBe(false);
+    expect(reached, 'the keydown reached the load-earlier button').toBe(1);
+    expect(document.activeElement, 'focus stayed on the load-earlier button').toBe(older);
+    expect(field().value, 'no space was typed into the box').toBe('');
+
+    const letter = pressWith('a', {});
+    expect(letter.defaultPrevented, 'a printable key is still taken for the box').toBe(true);
+    expect(field().value, 'the letter landed in the box').toBe('a');
+    resetCase();
+  });
+
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
     const chip = refusedRetryStop(true);
     field().focus();

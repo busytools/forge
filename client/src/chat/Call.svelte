@@ -657,14 +657,18 @@
            (#2764). -->
       <span class="fam-chip bad">{call.denied.mark}</span>
     {/if}
-    {#if card !== undefined && card.agent_type !== null}
-      <span class="sg-ty">{card.agent_type}</span>
-    {/if}
-    {#if card !== undefined && card.backgrounded}
-      <span class="sg-chip">background</span>
-    {/if}
-    {#if figures !== null}
-      <span class="sg-fig">{figures}</span>
+    {#if card !== undefined && (card.agent_type !== null || card.backgrounded || figures !== null)}
+      <span class="sg-fields">
+        {#if card.agent_type !== null}
+          <span class="sg-ty">{card.agent_type}</span>
+        {/if}
+        {#if card.backgrounded}
+          <span class="sg-chip">background</span>
+        {/if}
+        {#if figures !== null}
+          <span class="sg-fig">{figures}</span>
+        {/if}
+      </span>
     {/if}
     {#if meter !== null}
       <!-- The one proportion a card can carry, drawn where the number it is

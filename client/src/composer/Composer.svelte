@@ -2011,12 +2011,14 @@
       if (event.key === 'Tab') {
         // A field outside this box keeps its own Tab; inside it - and from
         // anywhere else on the page - the keyboard cycles the box. The pile's
-        // ending stop and the hold box's Retry chip keep their own Tab so the
-        // ending retry controls are reachable.
+        // ending stop, the hold box's Retry chip and a conversation leaf's
+        // disclosures and controls keep their own Tab so those are reachable.
         if (typing && (at === null || !at.contains(active))) return;
         if (
           active instanceof Element &&
-          (active.closest('.pile') !== null || active.closest('.conv .hold') !== null)
+          (active.closest('.pile') !== null ||
+            active.closest('.conv .hold') !== null ||
+            active.closest('details.leaf') !== null)
         )
           return;
         const list = tabbables();
@@ -2040,14 +2042,14 @@
         field?.focus({ preventScroll: true });
         return;
       }
-      // **A keyboard-reached retry control keeps its own Space.** Space
-      // activates a focused button natively, so the printable-key landing
-      // leaves that one key to the pile's ending stop and the refused
-      // conversation's Retry chip; every other printable key still lands in
-      // the box.
+      // **A keyboard-reached control keeps its own Space.** Space activates a
+      // focused button natively, so the printable-key landing leaves that one
+      // key to the pile's ending stop, the refused conversation's Retry chip,
+      // and a button inside a conversation leaf (the load-earlier control);
+      // every other printable key still lands in the box.
       if (
         active instanceof HTMLButtonElement &&
-        active.closest('.pile, .conv .hold') !== null &&
+        active.closest('.pile, .conv .hold, details.leaf') !== null &&
         event.key === ' '
       )
         return;
