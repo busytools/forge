@@ -2086,7 +2086,7 @@ impl Workspace {
         self.expire_ask_guarded(project_name, id, now, reason, None)
     }
 
-    /// [`Workspace::expire_ask`] for the drive's snapshot: the row is expired
+    /// `expire_ask` for the drive's snapshot: the row is expired
     /// only when it is still at `expected_version`, still waiting on the
     /// person, and still carries an unspent due at or before `now`. A
     /// concurrent answer that cancelled or moved the row, or a retimed due,
