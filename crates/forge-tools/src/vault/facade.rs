@@ -3713,7 +3713,7 @@ impl ProdVaultFacade {
                         let copy = if updated.get("id").and_then(Value::as_str)
                             == Some(refresh_id.as_str())
                         {
-                            updated
+                            merge_put_reply(body, &updated)
                         } else {
                             body
                         };
@@ -4560,6 +4560,24 @@ fn did_not_run(error: VaultToolError) -> VaultToolError {
         VaultToolError::DidNotRun(_) => error,
         other => VaultToolError::DidNotRun(Box::new(other)),
     }
+}
+
+/// A PUT reply is only trusted for the fields it actually carries: the
+/// snapshot copy starts from the cipher this call sent and overlays the
+/// reply's own object fields, so a partial reply cannot shrink it.
+fn merge_put_reply(mut body: Value, reply: &Value) -> Value {
+    let Some(target) = body.as_object_mut() else {
+        return body;
+    };
+    let Some(overlay) = reply.as_object() else {
+        return body;
+    };
+    for (key, value) in overlay {
+        if target.contains_key(key) {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    body
 }
 
 /// Classify a write's failure by what it can prove. **A reply the client
