@@ -3579,7 +3579,7 @@
     // (a newest page holding only zero-row turns), ask for it directly rather
     // than stranding the column on its hold line.
     if (rows.length === 0) {
-      loadOlder(pageTurns());
+      fillOlder(pageTurns());
       return;
     }
     if (viewport === null || viewport.scrollHeight === 0) return;
@@ -3599,7 +3599,7 @@
       if (!listed.has(turn.key)) continue;
       if (rowSizes.sizeOf(turn.key) === undefined) return;
     }
-    loadOlder(pageTurns());
+    fillOlder(pageTurns());
   }
 
   /**
@@ -4153,6 +4153,21 @@
   function loadOlder(turns: number): boolean {
     const chat = working;
     if (chat === null || chat.older(turns) !== true) return false;
+    // **The ask is the column's own**, marked before any answer can land so
+    // its settlement is the one that drains `outstanding`.
+    chat.markColumnAsk();
+    outstanding += 1;
+    return true;
+  }
+
+  /**
+   * Ask for the turns above from the automatic fill, which stops on a page
+   * the trim just dropped (`Chat#automaticOlder`). The column ask is marked
+   * only when the fill actually asked.
+   */
+  function fillOlder(turns: number): boolean {
+    const chat = working;
+    if (chat === null || chat.automaticOlder(turns) !== true) return false;
     // **The ask is the column's own**, marked before any answer can land so
     // its settlement is the one that drains `outstanding`.
     chat.markColumnAsk();

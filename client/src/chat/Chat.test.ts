@@ -400,6 +400,27 @@ const subAgentOnlyTurn = (): unknown[] => {
 };
 
 /**
+ * A zero-row turn whose JSON still counts against the held window: one
+ * dispatched assistant frame, parented so the chat fold draws no row for it.
+ */
+const bigZeroRowTurn = (name: string, chars: number): unknown => ({
+  key: name,
+  messages: [
+    {
+      type: 'assistant',
+      uuid: `a-${name}`,
+      parent_tool_use_id: 'call-dispatch',
+      message: {
+        id: `m-${name}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'x'.repeat(chars) }],
+      },
+    },
+  ],
+});
+
+/**
  * The parity event list, shared with the read fold: one background story.
  *
  * **The twin lives in `crates/forge-server/src/transcript.rs`**
@@ -2223,6 +2244,84 @@ describe('the chat column as it draws', () => {
       'empty',
       undefined,
     );
+  });
+
+  it('stops the zero-row fill re-asking a page the trim dropped', async () => {
+    // AC1, the page/trim storm. Three zero-row pages of 3 MiB cross the 8 MiB
+    // window, so the third landing's trim drops the oldest run. The fill must
+    // stop on the cursor whose page the trim just dropped rather than ask the
+    // kept top page and the trimmed page again.
+    const server = stub();
+    // An empty seat record makes the mount ask its newest page, so the first
+    // landing answers that ask and one fill follows each landing.
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    draw({}, server);
+    server.answer([bigZeroRowTurn('n0', 3 << 20)], 'c1');
+    await painted();
+    server.answer([bigZeroRowTurn('n1', 3 << 20)], 'c2');
+    await painted();
+    server.answer([bigZeroRowTurn('n2', 3 << 20)], 'c3');
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(
+      value.bytes,
+      'precondition: the trim brought the window back inside 8 MiB',
+    ).toBeLessThanOrEqual(HISTORY_WINDOW_BYTES);
+    expect(value.turns.length, 'precondition: the trim dropped the oldest page').toBe(2);
+
+    const more = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(more[0], 'precondition: the mount asked the newest page').toMatchObject({
+      kind: 'more',
+      before: null,
+    });
+    const asked = more
+      .map((ask) => ask.before)
+      .filter((before): before is string => before !== null);
+    expect(asked, 'every cursor the fill asked for is distinct').toEqual([...new Set(asked)]);
+    expect(
+      more.length,
+      'the asks are the newest page plus one fill per pre-trim landing',
+    ).toBeLessThanOrEqual(3);
+  });
+
+  it('does not auto-ask a standing pageCut while the reader can still re-fetch it', () => {
+    // AC3: a trim inside the newest page arms pageCut; the automatic fill
+    // stops, while the reader's own pull still asks for the newest page.
+    const server = stub();
+    const chat = new HandedChat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // A newest page whose floor (n0) is not its newest row (n1): the floor is
+    // over the window, so the trim cuts it and arms pageCut.
+    server.answer([bigZeroRowTurn('n0', 9 << 20), bigZeroRowTurn('n1', 1024)], 'c1');
+    chat.trim();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    const before = more().length;
+    expect(chat.automaticOlder(), 'the automatic fill stops on a standing cut').toBe(false);
+    expect(more().length, 'and asks nothing').toBe(before);
+    expect(chat.older(), 'the reader can still re-fetch the cut page').toBe(true);
+    expect(more().length, 'one ask went out').toBe(before + 1);
+    expect(more().at(-1), 'for the newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
   });
 
   it('draws no item for a zero-row newest turn, and pins no row for it', async () => {

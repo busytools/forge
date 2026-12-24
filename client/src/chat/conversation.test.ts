@@ -2263,7 +2263,7 @@ describe('the conversation the chat draws', () => {
       't1',
       't0',
     ]);
-    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-0');
+    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-1');
     // **A trim moves the head, and the list has to be told.** The row list
     // keys its measured heights by position, so rows dropped from the front
     // would otherwise leave every kept row on its dropped neighbour's size.
@@ -2308,9 +2308,9 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A trimmed stretch is still reachable.** The oldest kept turn carries the
-   * cursor its page was asked with, so the next `more` asks for the page above
-   * it and the trimmed rows come back.
+   * **A trimmed stretch is still reachable.** The oldest kept turn carries its
+   * landing page's own response cursor - the ask for the page above it - so the
+   * next `more` asks for the trimmed page and the trimmed rows come back.
    */
   it('re-fetches the trimmed rows from the kept cursor', () => {
     const { server, chat, stop } = startedChat();
@@ -2328,33 +2328,31 @@ describe('the conversation the chat draws', () => {
     chat.following(false);
     const kept = get(chat.value);
     const cursor = kept.cursor;
-    // The kept top turn came from the page asked with the cursor one below
-    // its own: asking for it is the ask that walks back into the trimmed
-    // stretch rather than one that skips it.
+    // The kept top turn's own response cursor names the page above it: the
+    // first trimmed page, not the ask that fetched the kept top page itself.
     const top = Number((kept.turns[0]?.key ?? 't0').slice(1));
-    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(
-      `cursor-${Math.max(0, top - 1)}`,
-    );
+    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(`cursor-${top}`);
 
+    const asked = server.more().length;
     expect(chat.older(), 'the trimmed stretch is askable').toBe(true);
+    expect(server.more().length - asked, 'the pull sends one ask').toBe(1);
     expect(server.more().at(-1), 'from the cursor the oldest kept turn carries').toEqual({
       kind: 'more',
       conversation: ORCHESTRATOR,
-      before: cursor,
+      before: `cursor-${top}`,
       turns: 20,
     });
-    server.send(
-      page([turn('t0', big('t0', 1)), turn('restored', big('restored', 1))], 'older-than-t0'),
-    );
+    expect(
+      server.more().at(-1)?.before,
+      'the ask names the trimmed page, not the kept top page that fetched it',
+    ).not.toBe(`cursor-${top - 1}`);
+    // The page that cursor names carries the first trimmed row; the kept top
+    // page is not repeated.
+    server.send(page([turn(`t${top + 1}`, big(`trimmed-${top + 1}`, 1))], `cursor-${top + 1}`));
 
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the trimmed rows land back above the kept ones',
-    ).toContain('restored');
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'and the held window stays',
-    ).toContain(kept.turns[0]?.key);
+    const restored = get(chat.value).turns.map((row) => row.key);
+    expect(restored, 'the trimmed rows land back above the kept ones').toContain(`t${top + 1}`);
+    expect(restored, 'and the held window stays').toContain(kept.turns[0]?.key);
     stop();
   });
 
@@ -5932,8 +5930,8 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).cursor, 'the late older answer took its handle').toBe('c1');
     expect(
       get(chat.value).turns.find((row) => row.key === 't1')?.before,
-      'the crossing older row carries the superseded ask cursor',
-    ).toBe('c2');
+      "the crossing older row carries its landing page's response cursor",
+    ).toBe('c1');
 
     // The newer ask's own answer pairs with its own token and folds normally.
     server.send(page([turn('t0', 'newer older')], 'c2'));
