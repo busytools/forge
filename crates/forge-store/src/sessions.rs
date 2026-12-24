@@ -156,14 +156,13 @@ pub fn put(db: &Db, record: &SessionRecord) -> anyhow::Result<()> {
 
 /// The bytes a row holds, so a test can assert what the body carries.
 /// Test-only: every production read goes through [`get`] / [`list_all`].
-// A missing row is a test bug that should panic at the read; the helper is
-// gated for cross-crate tests, where clippy's in-tests allowance does not apply.
 #[cfg(any(test, feature = "testing"))]
-#[allow(clippy::expect_used)]
 pub fn raw_for_test(db: &Db, org: &str, project: &str, label: &str) -> anyhow::Result<Vec<u8>> {
     let txn = db.database().begin_read()?;
     let table = txn.open_table(SESSIONS)?;
-    let value = table.get((org, project, label))?.expect("the row is there");
+    let value = table
+        .get((org, project, label))?
+        .ok_or_else(|| anyhow::anyhow!("no sessions row for {org}/{project}/{label}"))?;
     Ok(value.value().to_vec())
 }
 
