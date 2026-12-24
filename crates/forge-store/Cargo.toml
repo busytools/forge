@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The machine-local redb state store: one database per config dir, with a module per table tenant, their row shapes and the retirement migrations."
+description = "The machine-local redb state store: one database per config dir, with a module per table-owning feature, their row shapes and the store migrations."
 publish = false
 
 [lints]

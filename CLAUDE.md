@@ -185,12 +185,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `forge-userdata`.
 - **`forge-store`** - the durable redb store: one database per config dir
   at `<app-support>/stores/<hash-of-config-dir>.redb`, with one module per
-  table tenant (including sessions, tasks, reviews, handoffs, cron and
+  table-owning feature (including sessions, tasks, reviews, handoffs, cron and
   cron-name pairing, Slack, Gotify, biometric enrolments, account-usage
   cache, token usage, pricing, policy notes, board-seen stamps, session-tag
   scans, task history, chases and archive, and the installed dictation and
-  speaking models) and the store migrations (retired-table and
-  reserved-label passes). Depends on primitives, paths, agent, env,
+  speaking models) and the store migrations (retired-table drops, the
+  seat-label rewrite to `orchestrator`, and the engine-spelling and
+  seat-state boot passes). Depends on primitives, paths, agent, env,
   userdata and dictate (table rows carry the upstream types);
   `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
