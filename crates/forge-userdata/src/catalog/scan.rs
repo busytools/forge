@@ -3007,7 +3007,7 @@ mod tests {
         let frames = messages_from_rows(parse_session_messages(jsonl.as_bytes()).messages, "s1");
         assert!(
             matches!(&frames[0], forge_primitives::Message::HookResponse { output, exit_code, .. }
-                if output == "## The PR review gate" && *exit_code == 0),
+                if output == "## The PR review gate" && *exit_code == Some(0)),
             "the row decodes to the typed live response"
         );
         assert!(
