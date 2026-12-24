@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 64;
+export const PROTOCOL_VERSION = 65;
 
 /**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
@@ -596,7 +596,36 @@ export type ClientMessage =
    * A state assertion, not a request: set semantics per `(connection,
    * session, call_id)`. Nothing answers it.
    */
-  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean };
+  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean }
+  /**
+   * Ask for one dispatch's own transcript, newest page or the page above a
+   * cursor, for an agent row that is open.
+   *
+   * `before` is the cursor a page answered with (`u:<uuid>`), or `null` for
+   * the newest page. `turns` is the row-count multiplier the main walk uses:
+   * the server sizes the page to that many turns' worth of rows under the
+   * same byte budget as a `more` page.
+   */
+  | {
+      kind: 'dispatch';
+      conversation: SessionSlot;
+      dispatch: string;
+      before: string | null;
+      turns: number;
+    }
+  /**
+   * Start or stop tailing one dispatch's new frames on this connection.
+   *
+   * A state assertion, not a request: set semantics per `(connection, seat,
+   * dispatch)`. Nothing answers it; new frames arrive as `dispatch_frame`.
+   */
+  | { kind: 'watch_dispatch'; conversation: SessionSlot; dispatch: string; watch: boolean };
+
+/**
+ * What a `dispatch_page` read found: the frames it carries, no frames at all,
+ * or a dispatch that could not be read.
+ */
+export type DispatchPageState = 'frames' | 'empty' | 'unavailable';
 
 /** What the server sends. */
 export type ServerMessage =
@@ -691,6 +720,29 @@ export type ServerMessage =
    * a client stitching half a turn to the other half.
    */
   | { kind: 'page'; conversation: SessionSlot; turns: unknown[]; cursor: string | null }
+  /**
+   * A page of one dispatch's transcript, in answer to `dispatch`.
+   *
+   * `messages` are the dispatch's own frames, oldest first within the page;
+   * `cursor` is the `u:<uuid>` ask for the page above when the server holds
+   * older frames, else `null`. `state` says what the read found: `frames`
+   * when messages are carried, `empty` when the dispatch has none at all,
+   * `unavailable` when the dispatch could not be read.
+   */
+  | {
+      kind: 'dispatch_page';
+      conversation: SessionSlot;
+      dispatch: string;
+      messages: unknown[];
+      cursor: string | null;
+      state: DispatchPageState;
+    }
+  /**
+   * One new frame of an open, watched dispatch, pushed while its row is open.
+   *
+   * `msg` is one of the CLI's frames, the same shape a turn's `messages` hold.
+   */
+  | { kind: 'dispatch_frame'; conversation: SessionSlot; dispatch: string; msg: unknown }
   /**
    * The turns a turn end settled, in the server's own fold: the delta that
    * replaced the newest-page `more` a `turn_complete` or `turn_cancelled`

@@ -6091,6 +6091,37 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A parented frame reaches a seat as a numbered placeholder.** The
+   * `dispatch_elided` frame carries its seq and span and no subagent content;
+   * the seat record has no field for it, so it changes nothing and draws
+   * nothing - and because the number is still counted, the frame after it
+   * lands as its successor rather than opening a hole and a repair ask.
+   */
+  it('advances over a numbered dispatch_elided placeholder with no change and no repair ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one') } }, 1));
+    paint();
+    expect(spoken(page), 'precondition: the first row landed').toEqual(['one']);
+
+    const published = page.publishes();
+    page.land(frameOf({ dispatch_elided: { key: ORCHESTRATOR } }, 2));
+    paint();
+    expect(page.publishes(), 'the placeholder changes no record').toBe(published);
+    expect(connection.ranges, 'and asks for no repair').toHaveLength(0);
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    paint();
+    expect(spoken(page), 'the next frame applies as the placeholder successor').toEqual([
+      'one',
+      'two',
+    ]);
+    expect(connection.ranges, 'with nothing asked for').toHaveLength(0);
+    page.stop();
+  });
+
+  /**
    * **A repaired frame the record already carries is not drawn again**
    * (#2564). The gate and the seat can both ask for a range, and a stale
    * whole-read answer can rewind the gate's count, so a `seat_frames` answer

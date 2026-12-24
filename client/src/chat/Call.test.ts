@@ -4,6 +4,7 @@ import { render } from 'svelte/server';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import Call from './Call.svelte';
+import type { DispatchAccess } from './dispatches.svelte';
 import type { ToolLeaf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
@@ -738,6 +739,21 @@ describe('the dispatch row, joined to its instance', () => {
     ...over,
   });
 
+  /** A dispatch binding whose open row already holds `messages`. */
+  const shown = (messages: unknown[]): DispatchAccess => ({
+    open: () => {},
+    close: () => {},
+    earlier: () => {},
+    view: () => ({
+      messages,
+      cursor: null,
+      state: 'ready',
+      watched: false,
+      earlierInFlight: false,
+      loaded: true,
+    }),
+  });
+
   /** The dispatch itself, as the session's own assistant frame carries it. */
   const dispatchFrame = () => ({
     type: 'assistant',
@@ -793,21 +809,17 @@ describe('the dispatch row, joined to its instance', () => {
         call: dispatch(),
         k: 'task',
         open: true,
-        turns: [
+        dispatch: shown([
+          dispatchFrame(),
           {
-            messages: [
-              dispatchFrame(),
-              {
-                type: 'system',
-                subtype: 'task_started',
-                tool_use_id: 'toolu_task',
-                task_id: 't1',
-                task_type: 'local_agent',
-                spawn_depth: 1,
-              },
-            ],
+            type: 'system',
+            subtype: 'task_started',
+            tool_use_id: 'toolu_task',
+            task_id: 't1',
+            task_type: 'local_agent',
+            spawn_depth: 1,
           },
-        ],
+        ]),
       },
     }).body;
 
@@ -828,29 +840,25 @@ describe('the dispatch row, joined to its instance', () => {
         call: dispatch(),
         k: 'task',
         open: true,
-        turns: [
+        dispatch: shown([
+          dispatchFrame(),
           {
-            messages: [
-              dispatchFrame(),
-              {
-                type: 'assistant',
-                parent_tool_use_id: 'toolu_task',
-                message: {
-                  role: 'assistant',
-                  content: [{ type: 'text', text: 'unique-report-text' }],
-                },
-              },
-              {
-                type: 'system',
-                subtype: 'task_notification',
-                tool_use_id: 'toolu_task',
-                task_id: 't1',
-                status: 'completed',
-                summary: 'unique-report-text',
-              },
-            ],
+            type: 'assistant',
+            parent_tool_use_id: 'toolu_task',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'text', text: 'unique-report-text' }],
+            },
           },
-        ],
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            tool_use_id: 'toolu_task',
+            task_id: 't1',
+            status: 'completed',
+            summary: 'unique-report-text',
+          },
+        ]),
       },
     }).body;
 
@@ -914,7 +922,7 @@ describe('the dispatch row, joined to its instance', () => {
     ];
 
     const drawn = render(Call, {
-      props: { call: dispatch(), k: 'task', open: true, turns: [{ messages }] },
+      props: { call: dispatch(), k: 'task', open: true, dispatch: shown(messages) },
     }).body;
 
     expect(drawn, 'the brief it was given').toContain('do the thing');
@@ -944,22 +952,18 @@ describe('the dispatch row, joined to its instance', () => {
         call: dispatch(),
         k: 'task',
         open: true,
-        turns: [
+        dispatch: shown([
+          dispatchFrame(),
           {
-            messages: [
-              dispatchFrame(),
-              {
-                type: 'system',
-                subtype: 'permission_denied',
-                tool_name: 'Bash',
-                tool_use_id: 'c-gone',
-                decision_reason_type: 'subcommandResults',
-                message: 'Permission to use Bash has been denied.',
-                parent_tool_use_id: 'toolu_task',
-              },
-            ],
+            type: 'system',
+            subtype: 'permission_denied',
+            tool_name: 'Bash',
+            tool_use_id: 'c-gone',
+            decision_reason_type: 'subcommandResults',
+            message: 'Permission to use Bash has been denied.',
+            parent_tool_use_id: 'toolu_task',
           },
-        ],
+        ]),
       },
     }).body;
 

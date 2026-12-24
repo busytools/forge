@@ -3,12 +3,15 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Call from './Call.svelte';
+import { dispatches, type DispatchAccess } from './dispatches.svelte';
 import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import { subagents } from './subagents.svelte';
+import { chatStub } from './testing/chat-stub';
 import Refold from './testing/call-refold.svelte';
 import type { SubagentCard } from '../session/wire';
+import type { SessionSlot } from '../wire/types';
 
 /** A backgrounded call that has ended, as the fold hands it to the row. */
 const backgrounded: ToolLeaf = {
@@ -697,46 +700,55 @@ describe('the call row, mounted', () => {
       backgrounded: false,
       body: [{ kind: 'text', text: 'Report: **closed**.' }],
     };
-    const turns = [
+    const messages = [
       {
-        messages: [
-          {
-            type: 'assistant',
-            parent_tool_use_id: null,
-            message: {
-              role: 'assistant',
-              content: [
-                {
-                  type: 'tool_use',
-                  id: 'toolu_task',
-                  name: 'Task',
-                  input: {
-                    description: 'review the fold',
-                    prompt: 'do the thing',
-                    subagent_type: 'code-reviewer',
-                  },
-                },
-              ],
+        type: 'assistant',
+        parent_tool_use_id: null,
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_task',
+              name: 'Task',
+              input: {
+                description: 'review the fold',
+                prompt: 'do the thing',
+                subagent_type: 'code-reviewer',
+              },
             },
-          },
-          {
-            type: 'assistant',
-            parent_tool_use_id: 'toolu_task',
-            message: {
-              role: 'assistant',
-              content: [
-                {
-                  type: 'tool_use',
-                  id: 'c-vault',
-                  name: 'mcp__forge__vault__batch',
-                  input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
-                },
-              ],
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_task',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'c-vault',
+              name: 'mcp__forge__vault__batch',
+              input: { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] },
             },
-          },
-        ],
+          ],
+        },
       },
     ];
+    const binding: DispatchAccess = {
+      open: () => {},
+      close: () => {},
+      earlier: () => {},
+      view: () => ({
+        messages,
+        cursor: null,
+        state: 'ready',
+        watched: false,
+        earlierInFlight: false,
+        loaded: true,
+      }),
+    };
     const chipsOf = (vaultAskPending: boolean | undefined): string[] => {
       const app = mount(Call, {
         target: document.body,
@@ -744,7 +756,7 @@ describe('the call row, mounted', () => {
           k: 'dispatch',
           call: dispatchLeaf,
           open: true,
-          turns,
+          dispatch: binding,
           ...(vaultAskPending === undefined ? {} : { vaultAskPending }),
         },
       });
@@ -765,5 +777,370 @@ describe('the call row, mounted', () => {
     expect(chipsOf(false), 'once no vault ask is pending the held call runs').toEqual([
       'running info',
     ]);
+  });
+});
+
+describe('the dispatch row, mounted', () => {
+  const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+
+  const card: SubagentCard = {
+    name: 'review the fold',
+    dispatch_id: 'toolu_task',
+    agent_type: 'code-reviewer',
+    running: true,
+    failed: false,
+    backgrounded: false,
+    ended_at: null,
+    calls: 1,
+    tail: [],
+    usage: null,
+  };
+
+  const dispatchLeaf: ToolLeaf = {
+    ...backgrounded,
+    id: 'toolu_task',
+    row: { kind: 'family', family: 'tool' },
+    name: 'Task',
+    title: 'review the fold',
+    command: null,
+    backgrounded: false,
+    body: [{ kind: 'text', text: 'Report: **closed**.' }],
+  };
+
+  /** The dispatch itself, as the session's own assistant frame carries it. */
+  const dispatchFrame = () => ({
+    type: 'assistant',
+    uuid: 'a-dispatch',
+    parent_tool_use_id: null,
+    message: {
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool_use',
+          id: 'toolu_task',
+          name: 'Task',
+          input: {
+            description: 'review the fold',
+            prompt: 'do the thing',
+            subagent_type: 'code-reviewer',
+          },
+        },
+      ],
+    },
+  });
+
+  /** One line the instance wrote, stamped with its own uuid. */
+  const prose = (uuid: string, text: string) => ({
+    type: 'assistant',
+    uuid,
+    parent_tool_use_id: 'toolu_task',
+    message: { role: 'assistant', content: [{ type: 'text', text }] },
+  });
+
+  interface Mounted {
+    stub: ReturnType<typeof chatStub>;
+    app: ReturnType<typeof mount>;
+    row(): HTMLDetailsElement;
+    open(): void;
+    collapse(): void;
+  }
+
+  /** Mount one dispatch row over a stub connection and its dispatch binding. */
+  function mounted(openFirst = false): Mounted {
+    const stub = chatStub(ORCHESTRATOR);
+    subagents.sync([card]);
+    const binding: DispatchAccess = {
+      open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
+      close: (id) => dispatches.close(stub.connection, ORCHESTRATOR, id),
+      earlier: (id) => dispatches.earlier(stub.connection, ORCHESTRATOR, id),
+      view: (id) => dispatches.view(ORCHESTRATOR, id),
+    };
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch', call: dispatchLeaf, open: openFirst, dispatch: binding },
+    });
+    flushSync();
+    const row = (): HTMLDetailsElement => {
+      const found = document.querySelector('details[data-sg="toolu_task"]');
+      if (!(found instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+      return found;
+    };
+    return {
+      stub,
+      app,
+      row,
+      open(): void {
+        row().open = true;
+        row().dispatchEvent(new Event('toggle'));
+        flushSync();
+      },
+      collapse(): void {
+        row().open = false;
+        row().dispatchEvent(new Event('toggle'));
+        flushSync();
+      },
+    };
+  }
+
+  /** Answer the dispatch page ask from the stub. */
+  function answer(
+    m: Mounted,
+    messages: unknown[],
+    cursor: string | null = null,
+    state: 'frames' | 'empty' | 'unavailable' = 'frames',
+  ): void {
+    m.stub.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages,
+      cursor,
+      state,
+    });
+  }
+
+  afterEach(() => {
+    subagents.sync(null);
+    document.body.innerHTML = '';
+  });
+
+  it('sends dispatch_page before null and watch_dispatch true on expand, and nothing while shut', () => {
+    const m = mounted();
+    try {
+      expect(m.stub.asks.dispatchPage, 'a shut row asks for nothing').toEqual([]);
+      expect(m.stub.asks.watchDispatch, 'and watches nothing').toEqual([]);
+      expect(document.body.textContent ?? '', 'nor draws a loading line').not.toContain(
+        'Loading agent transcript',
+      );
+      m.open();
+      expect(m.stub.asks.dispatchPage, 'the expand asks for the newest page').toEqual([
+        { conversation: ORCHESTRATOR, dispatch: 'toolu_task', before: null },
+      ]);
+      expect(m.stub.asks.watchDispatch, 'and starts the watch').toEqual([
+        { conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      ]);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws loading, then the loaded timeline from the dispatch_page answer', () => {
+    const m = mounted();
+    try {
+      m.open();
+      expect(
+        document.querySelector('[role="status"]')?.textContent,
+        'the open row says it is loading',
+      ).toBe('Loading agent transcript...');
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      expect(document.querySelector('[role="status"]'), 'loading gives way').toBeNull();
+      const body = m.row().textContent ?? '';
+      expect(body, 'the brief the frames carry').toContain('do the thing');
+      expect(body, 'the loaded timeline draws').toContain('first-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('joins a live frame already on the page by identity and appends a new one', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      const count = (text: string): number => (m.row().textContent ?? '').split(text).length - 1;
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p1', 'first-line'),
+      });
+      expect(count('first-line'), 'the overlapping frame draws once').toBe(1);
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p2', 'second-line'),
+      });
+      expect(count('second-line'), 'a new frame appends').toBe(1);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('collapse sends watch false and drops the entry; re-expand asks again', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task'),
+        'the open row holds its entry',
+      ).toBeDefined();
+      m.collapse();
+      expect(m.stub.asks.watchDispatch.at(-1), 'collapse stops the watch').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: false,
+      });
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task'),
+        'and drops the fetched frames',
+      ).toBeUndefined();
+      expect(m.row().textContent ?? '', 'the shut row drops the timeline').not.toContain(
+        'first-line',
+      );
+
+      m.open();
+      expect(
+        m.stub.asks.dispatchPage.at(-1),
+        'the re-expand asks for the newest page again',
+      ).toEqual({ conversation: ORCHESTRATOR, dispatch: 'toolu_task', before: null });
+      expect(document.querySelector('[role="status"]')?.textContent, 'and draws loading').toBe(
+        'Loading agent transcript...',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws the empty state', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [], null, 'empty');
+      expect(m.row().textContent ?? '').toContain('No agent transcript yet');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws the unavailable state', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [], null, 'unavailable');
+      expect(m.row().textContent ?? '').toContain('Agent transcript not available');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws failed for an error frame naming the seat', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge cannot place this seat',
+        seat: ORCHESTRATOR,
+      });
+      expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('draws failed when the socket is closed and the page cannot be asked for', () => {
+    const m = mounted();
+    try {
+      m.stub.status('closed');
+      m.open();
+      expect(m.row().textContent ?? '').toContain('Could not load the agent transcript');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('load earlier sends the cursor, draws its in-flight status, and prepends the page', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      expect(button.textContent?.trim(), 'the control names itself').toBe('Load earlier');
+      button.click();
+      flushSync();
+      expect(m.stub.asks.dispatchPage.at(-1), 'the ask carries the page cursor').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: 'u:c1',
+      });
+      expect(button.disabled, 'the control is disabled while the page is in flight').toBe(true);
+      expect(m.row().querySelector('[role="status"]')?.textContent, 'and says it is loading').toBe(
+        'Loading earlier...',
+      );
+
+      answer(m, [prose('p1', 'older-line')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the older page drew').toContain('older-line');
+      expect(
+        text.indexOf('older-line') < text.indexOf('newer-line'),
+        'above the page already held',
+      ).toBe(true);
+      expect(
+        m.row().querySelector('button.sg-older'),
+        'no cursor remains, so the control goes',
+      ).toBeNull();
+      expect(m.row().querySelector('[role="status"]'), 'and the loading line goes').toBeNull();
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('reaches load earlier by keyboard and wears the coarse target class', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      expect(button.type, 'a native button, activated by Enter and Space').toBe('button');
+      expect(
+        button.classList.contains('sg-older'),
+        'the coarse target class rides the control',
+      ).toBe(true);
+      button.focus();
+      expect(document.activeElement, 'it takes keyboard focus').toBe(button);
+      button.click();
+      flushSync();
+      expect(m.stub.asks.dispatchPage.at(-1)?.before, 'the press asks for the earlier page').toBe(
+        'u:c1',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('refetches every watched dispatch when the connection opens again', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'old-line')], 'u:c1');
+      m.stub.status('closed');
+      m.stub.status('open');
+      expect(m.stub.asks.dispatchPage.length, 'the first page and the reconnect refetch').toBe(2);
+      expect(m.stub.asks.dispatchPage.at(-1), 'refetching the newest page').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+      });
+      expect(m.stub.asks.watchDispatch.at(-1), 'and re-arming the watch').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: true,
+      });
+      expect(
+        dispatches.view(ORCHESTRATOR, 'toolu_task')?.loaded,
+        'the next page answers as the first',
+      ).toBe(false);
+      answer(m, [dispatchFrame(), prose('p2', 'new-line')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the fresh page draws').toContain('new-line');
+      expect(text, 'and replaces the old one rather than prepending').not.toContain('old-line');
+    } finally {
+      void unmount(m.app);
+    }
   });
 });

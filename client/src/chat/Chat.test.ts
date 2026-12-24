@@ -11,7 +11,7 @@ import { fold, pageFactsOf } from './units';
 import { echoes } from './echoes.svelte';
 import { git } from './git.svelte';
 import { freeze } from './testing/frozen';
-import { subjectKey } from '../protocol';
+import { MORE_TURNS, subjectKey } from '../protocol';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection } from '../socket';
 import { Stores, type Store } from '../stores';
@@ -126,6 +126,7 @@ function stub() {
   const watchers = new Set<(status: 'closed' | 'open') => void>();
   let open = true;
   const asks: ClientMessage[] = [];
+  const dispatchAsks: ClientMessage[] = [];
   const dispatched: ClientMessage[] = [];
   const stores = new Stores();
   /**
@@ -156,6 +157,16 @@ function stub() {
       asks.push({ kind: 'more', conversation, before, turns });
       return true;
     },
+    dispatchPage: (conversation: SessionSlot, dispatch: string, before: string | null) => {
+      if (!open) return false;
+      dispatchAsks.push({ kind: 'dispatch', conversation, dispatch, before, turns: MORE_TURNS });
+      return true;
+    },
+    watchDispatch: (conversation: SessionSlot, dispatch: string, watch: boolean) => {
+      if (!open) return false;
+      dispatchAsks.push({ kind: 'watch_dispatch', conversation, dispatch, watch });
+      return true;
+    },
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -174,6 +185,7 @@ function stub() {
   return {
     connection,
     asks,
+    dispatchAsks,
     dispatched,
     unsubscribed,
     released,
@@ -1822,12 +1834,10 @@ describe('the chat column as it draws', () => {
     ).toBe(false);
   });
 
-  it("draws a dispatch's own frames from a turn later than its dispatch", async () => {
-    // A backgrounded instance runs on past the turn that dispatched it, so its
-    // calls arrive in LATER turns - the row's timeline reads the page's turns,
-    // never only the turn the dispatch sits in. That is the prop path #2354
-    // moved from one flattened array to the turns themselves; nothing may drop
-    // the frames that made the read worth doing.
+  it('asks its connection for a dispatch transcript when the row expands, and draws it', async () => {
+    // An expanded agent row pays for its own transcript: the chat window
+    // carries main frames only, so the row asks its connection for the
+    // dispatch's newest page and draws the frames that answer carries.
     const dispatch = {
       type: 'assistant',
       uuid: 'a-dispatch',
@@ -1852,7 +1862,7 @@ describe('the chat column as it draws', () => {
         content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'launched' }],
       },
     };
-    /** One call the instance made, in whichever turn its frame landed. */
+    /** One call the instance made. */
     const instanceCall = (id: string, command: string) => ({
       type: 'assistant',
       parent_tool_use_id: 'toolu_task',
@@ -1861,10 +1871,8 @@ describe('the chat column as it draws', () => {
         content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
       },
     });
-    // One in the dispatch's OWN turn and one in a later turn: both have to
-    // draw, which is what rules out newest-only as well as own-turn-only.
-    const inOwnTurn = instanceCall('child-1', 'own-turn-work');
-    const inLaterTurn = instanceCall('child-2', 'later-turn-work');
+    const firstCall = instanceCall('child-1', 'first-call-work');
+    const laterCall = instanceCall('child-2', 'later-call-work');
 
     const between = {
       type: 'user',
@@ -1875,7 +1883,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({}, server);
     server.answer([
-      { key: 't1', messages: [dispatch, inOwnTurn, ack] },
+      { key: 't1', messages: [dispatch, ack] },
       { key: 't2', messages: [between] },
     ]);
     subagents.sync([
@@ -1892,13 +1900,8 @@ describe('the chat column as it draws', () => {
         usage: null,
       },
     ]);
-    // The instance's own frame lands in the newest turn, which is NOT the one
-    // its dispatch drew in.
-    server.send({
-      kind: 'update',
-      update: { chat_appended: { key: ORCHESTRATOR, msg: inLaterTurn } },
-    });
     await painted();
+    expect(server.dispatchAsks, 'a shut dispatch row asks for nothing').toEqual([]);
 
     const row = document.querySelector('details[data-sg="toolu_task"]');
     if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
@@ -1906,13 +1909,40 @@ describe('the chat column as it draws', () => {
     row.dispatchEvent(new Event('toggle'));
     flushSync();
 
-    // Both turns contribute: the dispatch's own and the later one. A read of
-    // the newest turn alone, or of the dispatch's turn alone, loses one. The
-    // assertions read the opened row, so a surface drawing child frames
-    // elsewhere cannot keep them green.
+    expect(server.dispatchAsks, 'the expand asks for the newest page and starts its watch').toEqual(
+      [
+        {
+          kind: 'dispatch',
+          conversation: ORCHESTRATOR,
+          dispatch: 'toolu_task',
+          before: null,
+          turns: MORE_TURNS,
+        },
+        {
+          kind: 'watch_dispatch',
+          conversation: ORCHESTRATOR,
+          dispatch: 'toolu_task',
+          watch: true,
+        },
+      ],
+    );
+    expect(row.textContent ?? '', 'the row loads until the page answers').toContain(
+      'Loading agent transcript...',
+    );
+
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages: [dispatch, firstCall, laterCall],
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+
     const timeline = row.textContent ?? '';
-    expect(timeline, "the dispatch's own turn draws").toContain('own-turn-work');
-    expect(timeline, 'the later turn draws').toContain('later-turn-work');
+    expect(timeline, 'the first call draws').toContain('first-call-work');
+    expect(timeline, 'and the later call draws').toContain('later-call-work');
   });
 
   it('draws a peer message the socket sends live, through the frame the server forges', async () => {
@@ -2375,10 +2405,10 @@ describe('the chat column as it draws', () => {
     ).not.toHaveBeenCalledWith('empty', undefined);
   });
 
-  it('keeps the sub-agent frames of a turn the list does not draw', async () => {
-    // Dropping the item must not drop the frames: the dispatch row's own
-    // timeline and the agents strip read the raw messages of every held
-    // turn, not the list rows.
+  it('draws a dispatch page for a row whose turn draws no list item', async () => {
+    // A newest page whose only frames are a sub-agent's draws no list item;
+    // the dispatch row still exists, and reaches that work through its own
+    // dispatch read rather than through the turns the list does not draw.
     const dispatch = {
       type: 'assistant',
       uuid: 'a-dispatch',
@@ -2460,7 +2490,16 @@ describe('the chat column as it draws', () => {
     row.open = true;
     row.dispatchEvent(new Event('toggle'));
     flushSync();
-    expect(row.textContent ?? '', 'the expansion still reaches the sub-agent work').toContain(
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages: childOnly,
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+    expect(row.textContent ?? '', 'the expansion reaches the sub-agent work').toContain(
       'hidden-work',
     );
   });

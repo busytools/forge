@@ -23,7 +23,8 @@
   import { firstLine, searchHits, stripEscapes, withoutLineNumbers } from './text';
   import Thought from './Thought.svelte';
   import { subagents } from './subagents.svelte';
-  import { dispatchTimeline } from './timeline';
+  import type { DispatchAccess } from './dispatches.svelte';
+  import { dispatchFrames } from './timeline';
 
   /**
    * One call: what it was, whether it came back, and what it came back with.
@@ -42,7 +43,7 @@
     call,
     open = false,
     k,
-    turns = null,
+    dispatch = null,
     vaultAskPending = true,
     onreadoutput = null,
     onwatchoutput = null,
@@ -50,17 +51,14 @@
     call: ToolLeaf;
     open?: boolean;
     /**
-     * The page's turns, as the wire carried them.
+     * The column's dispatch binding: the open row's own transcript read,
+     * watch and drop, over the connection the column holds.
      *
-     * Read only by a dispatch row that is open: the instance's own frames
-     * (its calls, their results, the prose between them) carry the parent id
-     * that names the dispatch, and the row's timeline is read from them here
-     * rather than from the card, whose tail caps at four. Every turn rather
-     * than the row's own, because a backgrounded instance's frames arrive in
-     * LATER turns than the dispatch that opened it - and the turns rather than
-     * one flattened array, so reading them costs no copy of the whole page.
+     * `null` for a row drawn without a column (a fixture, another view): it
+     * draws no dispatch body and asks nothing, the same way a backgrounded
+     * row without a column invents no output ask.
      */
-    turns?: readonly { messages: readonly unknown[] }[] | null;
+    dispatch?: DispatchAccess | null;
     /**
      * Whether the seat holds a vault ask, which decides an in-flight vault
      * call's waiting-versus-running chip, dispatching calls included.
@@ -564,16 +562,42 @@
   );
 
   /**
-   * The dispatch's own frames, read only while the row is open: a shut row
-   * pays nothing for a timeline nobody is looking at. The page is read through
-   * the carried turns, so an arriving frame costs its own worth rather than
-   * the page's (#2354).
+   * The open row's own dispatch transcript, fetched on expand and watched
+   * while the row is open (`dispatches.svelte.ts`). A shut row reads nothing
+   * and holds no entry; the store's frames are the only input the timeline
+   * reads, so an arriving page frame never feeds it.
    */
+  const isDispatch = $derived(card !== undefined);
+  const hasDispatch = $derived(dispatch !== null);
+  /** The call id as a value: a re-fold hands a new leaf object with the same id. */
+  const callId = $derived(call.id);
+  const view = $derived(
+    card !== undefined && opened && dispatch !== null ? dispatch.view(callId) : undefined,
+  );
   const sub = $derived(
-    card !== undefined && opened
-      ? dispatchTimeline(turns ?? [], call.id, running, vaultAskPending)
+    view?.state === 'ready'
+      ? dispatchFrames(view.messages, callId, running, vaultAskPending)
       : null,
   );
+
+  /**
+   * Open the dispatch while the row is open and close it on collapse or
+   * unmount. A closed row holds no entry and sends nothing; a re-expand opens
+   * fresh and asks for the newest page again.
+   *
+   * The binding is read untracked so a parent re-render that hands a new
+   * binding object does not close and refetch a row the reader has open; the
+   * effect tracks whether the row IS a dispatch row, whether it is open, and
+   * the call id (a string, so a re-fold with the same id changes nothing).
+   */
+  $effect(() => {
+    if (!isDispatch || !opened || !hasDispatch) return;
+    const rows = untrack(() => dispatch);
+    if (rows === null) return;
+    const id = callId;
+    untrack(() => rows.open(id));
+    return () => untrack(() => rows.close(id));
+  });
 
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
    * one does. A backgrounded instance's result is the launch ack, so neither
@@ -684,8 +708,24 @@
     <!-- The instance's own expansion: the brief it was given, what it is
          doing now, and every call it has made with what each came back with.
          The frames carry the instance's work in full; the card's tail caps at
-         four, and the record's usage covers the figures. -->
+         four, and the record's usage covers the figures. An earlier page of
+         frames is asked for by the load-earlier control above them. -->
     <div class="body">
+      {#if view !== undefined && view.cursor !== null}
+        <div class="sg-older-row">
+          <button
+            class="sg-older"
+            type="button"
+            disabled={view.earlierInFlight}
+            onclick={() => dispatch?.earlier(call.id)}
+          >
+            Load earlier
+          </button>
+          {#if view.earlierInFlight}
+            <span class="sg-pr" role="status">Loading earlier...</span>
+          {/if}
+        </div>
+      {/if}
       {#if sub.brief !== null}
         <!-- The brief is markdown, as prompts are: rendered, not spooned out
              as raw text with its structure collapsed. -->
@@ -766,6 +806,24 @@
           {@render pieces(rest, true)}
         </div>
       {/if}
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'empty'}
+    <div class="body">
+      <div class="sg-pr">No agent transcript yet</div>
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'unavailable'}
+    <div class="body">
+      <div class="sg-pr">Agent transcript not available</div>
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'failed'}
+    <div class="body">
+      <div class="sg-pr">Could not load the agent transcript</div>
+    </div>
+  {:else if opened && card !== undefined}
+    <!-- The dispatch row is open and its page has not answered yet: the facts
+         the row was opened for are still on their way. -->
+    <div class="body">
+      <div class="sg-pr" role="status">Loading agent transcript...</div>
     </div>
   {:else if opened && call.image !== null}
     <!-- The picture the call read, drawn only while the row is open: decoding
@@ -974,3 +1032,41 @@
     {/if}
   {/each}
 {/snippet}
+
+<style>
+  /* The load-earlier control inside an expanded dispatch: a quiet text button
+     above the timeline, in the row's own tokens. `sg-` namespaced like the
+     row's own fields; global selectors keep the rest of this component's
+     markup unscoped. A finger's target takes the 44 px minimum under a coarse
+     pointer. */
+  :global(.sg-older-row) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  :global(.sg-older) {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-data);
+    cursor: pointer;
+  }
+  :global(.sg-older:hover) {
+    color: var(--text);
+  }
+  :global(.sg-older:disabled) {
+    color: var(--dim);
+    cursor: default;
+  }
+  @media (pointer: coarse) {
+    :global(.sg-older) {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+</style>

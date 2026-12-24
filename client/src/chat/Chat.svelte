@@ -40,6 +40,7 @@
   } from './conversations';
   import { pileExtent } from './pile-extent.svelte';
   import { callOutputWatches, readCallOutput } from './call-read';
+  import { dispatches, type DispatchAccess } from './dispatches.svelte';
   import { followBottom } from './follow-lift';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -385,6 +386,18 @@
    * effect has handed any conversation over).
    */
   const shownSeat = $derived(heldSeat ?? seat);
+
+  /**
+   * The column's dispatch binding: an expanded agent row asks for its own
+   * transcript over this connection and this seat, watches it while open, and
+   * drops it on collapse (`dispatches.svelte.ts`).
+   */
+  const dispatch: DispatchAccess = $derived({
+    open: (id: string) => dispatches.open(connection, slot, id),
+    close: (id: string) => dispatches.close(connection, slot, id),
+    earlier: (id: string) => dispatches.earlier(connection, slot, id),
+    view: (id: string) => dispatches.view(slot, id),
+  });
 
   /**
    * Watches the column's open running call rows hold on its connection.
@@ -4336,7 +4349,7 @@
             turn={row.turn}
             part={row.part}
             {slot}
-            turns={held.turns}
+            {dispatch}
             {facts}
             carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}

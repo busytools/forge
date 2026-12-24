@@ -4,6 +4,20 @@ import type { ServerMessage } from '../../protocol';
 import type { Connection, ConnectionStatus } from '../../socket';
 import type { SessionSlot } from '../../wire/types';
 
+/** One dispatch page ask the stub recorded. */
+export interface DispatchPageAsk {
+  conversation: SessionSlot;
+  dispatch: string;
+  before: string | null;
+}
+
+/** One dispatch watch ask the stub recorded. */
+export interface WatchDispatchAsk {
+  conversation: SessionSlot;
+  dispatch: string;
+  watch: boolean;
+}
+
 /**
  * A connection a Chat mount test drives by hand, answering only what a mount
  * asks, and the page it can be handed.
@@ -11,31 +25,61 @@ import type { SessionSlot } from '../../wire/types';
 export function chatStub(conversation: SessionSlot): {
   connection: Connection;
   page: (turns: unknown[]) => void;
+  send: (message: ServerMessage) => void;
+  status: (next: ConnectionStatus) => void;
+  asks: { dispatchPage: DispatchPageAsk[]; watchDispatch: WatchDispatchAsk[] };
 } {
   const listeners = new Set<(message: ServerMessage) => void>();
+  const watchers = new Set<(status: ConnectionStatus) => void>();
+  const asks = {
+    dispatchPage: [] as DispatchPageAsk[],
+    watchDispatch: [] as WatchDispatchAsk[],
+  };
+  let open = true;
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'ready' as const }) }),
     unsubscribe: () => undefined,
     refresh: () => undefined,
     dispatch: () => null,
     more: () => true,
+    dispatchPage: (at: SessionSlot, dispatch: string, before: string | null) => {
+      if (!open) return false;
+      asks.dispatchPage.push({ conversation: at, dispatch, before });
+      return true;
+    },
+    watchDispatch: (at: SessionSlot, dispatch: string, watch: boolean) => {
+      if (!open) return false;
+      asks.watchDispatch.push({ conversation: at, dispatch, watch });
+      return true;
+    },
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    onStatus: (_fn: (status: ConnectionStatus) => void) => () => undefined,
+    onStatus: (fn: (status: ConnectionStatus) => void) => {
+      watchers.add(fn);
+      return () => watchers.delete(fn);
+    },
     store: () => undefined,
     settings: () => null,
-    status: () => 'open' as const,
+    status: () => (open ? ('open' as const) : ('closed' as const)),
     close: () => undefined,
   } as unknown as Connection;
+  const send = (message: ServerMessage): void => {
+    for (const fn of listeners) fn(message);
+    flushSync();
+  };
   return {
     connection,
-    page(turns: unknown[]): void {
-      for (const fn of listeners) {
-        fn({ kind: 'page', conversation, turns, cursor: null });
-      }
+    asks,
+    send,
+    status(next: ConnectionStatus): void {
+      open = next === 'open';
+      for (const fn of watchers) fn(next);
       flushSync();
+    },
+    page(turns: unknown[]): void {
+      send({ kind: 'page', conversation, turns, cursor: null });
     },
   };
 }
