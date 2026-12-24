@@ -657,6 +657,44 @@ socket's contract is recorded under
    buffer; the build then fails as "failed to run custom build command",
    which reads like a toolchain problem. The tell is the worktree path in
    its `Compiling phoneme data:` line and in the failing file name.
+   In a worktree the cargo recipes seed the worktree's target before
+   building: `scripts/check_cache.sh` clones a content-keyed template -
+   compiled dependencies and native build-script output, keyed on the
+   toolchain, Cargo.lock, manifests, flags and OS - into the worktree's
+   target dir (default `/private/tmp/forge-cache/w/<hash>/target` for the
+   root workspace and `/private/tmp/forge-cache/w/<hash>/shell/target` for
+   the shell crate; set `CARGO_TARGET_DIR` to override). The template
+   carries no workspace-crate or vendor-patch units and no incremental
+   state, so every path package rebuilds from this tree; the first cold
+   build on a machine promotes its target to the template for the next
+   worktree. `eval "$(just shell-env)"` exports the same CARGO_TARGET_DIR
+   and RUSTFLAGS for raw cargo commands; `just seed-target` seeds without
+   building. The cache root is `/private/tmp/forge-cache` (`FORGE_CHECK_CACHE`
+   overrides) and `just check-cache-status` reports it. `just check-cache-gc`
+   is manual - nothing runs it automatically - so run it after worktrees
+   end: it reclaims dead worktree targets, result markers older than 14
+   days, templates no live seed references, stale staging dirs and
+   node_modules templates beyond the newest two, and it never removes live
+   worktree targets or the current-key templates.
+   `FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live
+   worktrees can exceed until they end: when gc finishes over it, it names
+   the live worktree targets and current-key templates holding the space
+   and exits non-zero.
+   `just script-tests` runs the suites in parallel and reuses a green
+   result only while its exact inputs (scripts/**, justfile, Cargo.toml,
+   crates/forge-env/src/git_command.rs, crates/forge-browser/src/host.rs,
+   crates/forge-browser/src/client_application.rs,
+   docs/book/ui-word-count.sh, and the versions of the tools they run) are
+   unchanged; `just client-test` reuses a green result the same way, keyed
+   on the whole tree, HEAD, lockfile, platform and tool versions.
+   `FORGE_NO_CHECK_CACHE=1` forces a run. None of this runs in
+   CI (`GITHUB_ACTIONS=true` or `CI=true`) or on a non-macOS host: CI
+   keeps its own target dir and caches. With several worktrees building at
+   once, share the cores for the compile steps: export
+   `CARGO_BUILD_JOBS=4` and `CMAKE_BUILD_PARALLEL_LEVEL=4` before running
+   checks in parallel (measured at five concurrent worktrees; nextest's
+   test threads can stay at their default because most tests wait rather
+   than compute).
    `just check-delta <crate>...` is the maintainer's review-round slice -
    fmt, the Unicode gate, both clippy feature sets and nextest for the
    named crates, plus the client's steps or the shell crate's when named.

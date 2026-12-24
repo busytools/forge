@@ -24,6 +24,31 @@ if [ "${#packages[@]}" -eq 0 ]; then
     exit 1
 fi
 
+cache_script="$(dirname "$justfile")/scripts/check_cache.sh"
+
+# The cache is per cargo workspace: `client` touches no cargo workspace and
+# seeds or promotes nothing; `client-tauri` uses the shell crate's target; any
+# root crate uses the root target; a mixed list promotes both. The root env
+# does not leak into the shell recipes, because `shell-env shell` ignores an
+# inherited cache target from the other workspace.
+need_root=0
+need_shell=0
+for package in "${packages[@]}"; do
+    case "$package" in
+        client) ;;
+        client-tauri) need_shell=1 ;;
+        *) need_root=1 ;;
+    esac
+done
+
+if [ -x "$cache_script" ]; then
+    if [ "$need_root" -eq 1 ]; then
+        eval "$("$cache_script" shell-env)"
+    elif [ "$need_shell" -eq 1 ]; then
+        eval "$("$cache_script" shell-env shell)"
+    fi
+fi
+
 verdict=""
 
 on_exit() {
@@ -89,6 +114,20 @@ for package in "${packages[@]}"; do
             ;;
     esac
 done
+
+if [ -x "$cache_script" ]; then
+    if [ "$need_root" -eq 1 ]; then
+        "$cache_script" promote "${CARGO_TARGET_DIR:-}" root || true
+    fi
+    if [ "$need_shell" -eq 1 ]; then
+        if [ "$need_root" -eq 1 ]; then
+            shell_target=$("$cache_script" target-dir shell 2>/dev/null || true)
+        else
+            shell_target="${CARGO_TARGET_DIR:-}"
+        fi
+        "$cache_script" promote "$shell_target" shell || true
+    fi
+fi
 
 verdict="[OK] $label: all green (${packages[*]})"
 echo "$verdict"

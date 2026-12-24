@@ -11,6 +11,34 @@ export RUSTC_WRAPPER := sccache
 default:
     @just --list
 
+# The local check cache. `scripts/check_cache.sh` seeds a worktree's cargo
+# target from a content-keyed template, reuses exact-input results and
+# reclaims what is dead; nothing in it runs in CI.
+shell-env:
+    @"{{justfile_directory()}}/scripts/check_cache.sh" shell-env
+
+target-dir:
+    @"{{justfile_directory()}}/scripts/check_cache.sh" target-dir
+
+seed-target:
+    @"{{justfile_directory()}}/scripts/check_cache.sh" seed
+
+check-cache-status:
+    @"{{justfile_directory()}}/scripts/check_cache.sh" status
+
+check-cache-gc *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    set -- {{quote(args)}}
+    case "${1:-}" in
+        "") exec "{{justfile_directory()}}/scripts/check_cache.sh" gc ;;
+        --dry-run) exec "{{justfile_directory()}}/scripts/check_cache.sh" gc --dry-run ;;
+        *)
+            echo "usage: just check-cache-gc [--dry-run]" >&2
+            exit 2
+            ;;
+    esac
+
 # Format check (no writes).
 fmt-check:
     cargo fmt --check
@@ -38,21 +66,16 @@ ui-word-count:
 #
 # Run the scripts' own tests.
 script-tests:
-    python3 scripts/test_update_manifest.py
-    python3 scripts/test_client_deps.py
-    python3 scripts/test_quit_running_client.py
-    python3 scripts/test_require_main.py
-    python3 scripts/test_release_ssh.py
-    python3 scripts/test_check_groups.py
-    python3 scripts/test_ui_word_count.py
-    python3 scripts/test_check_client_wasm.py
-    python3 scripts/test_browser_stack_patch.py
-    python3 scripts/test_browser_host_focus.py
-    python3 scripts/test_check_client_entitlements.py
-    python3 scripts/test_check_updater_signature.py
-    python3 scripts/test_browser_host_signature.py
-    python3 scripts/test_stage_browser_host.py
-    python3 scripts/test_notarize_client.py
+    #!/usr/bin/env bash
+    set -euo pipefail
+    exec "{{justfile_directory()}}/scripts/run_script_tests.sh" \
+        test_update_manifest test_client_deps test_quit_running_client \
+        test_require_main test_release_ssh test_check_groups \
+        test_ui_word_count test_check_client_wasm test_browser_stack_patch \
+        test_browser_host_focus test_check_client_entitlements \
+        test_check_updater_signature test_browser_host_signature \
+        test_stage_browser_host test_notarize_client test_check_cache \
+        test_run_script_tests
 
 # Rewrite files to match rustfmt. The shell is a workspace root of its own,
 # so it takes its own invocation.
@@ -74,8 +97,12 @@ fmt:
 #
 # Lint everything (lib, tests, examples, bins) with warnings as errors.
 clippy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo clippy --all-targets --workspace -- -D warnings
     RUSTFLAGS="-D warnings" cargo clippy --all-targets --workspace --all-features -- -D warnings
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `RUSTFLAGS=-D warnings` mirrors CI; without it the test-target
 # compile is less strict than CI and an unused-import in a test mod
@@ -83,7 +110,11 @@ clippy:
 #
 # Run the forge-sdk test suite via nextest.
 test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-sdk
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Mirrors CI's `cargo nextest run --workspace --all-features` so feature-
 # gated test mods that CI runs aren't silently skipped locally, EXCEPT the
@@ -96,6 +127,9 @@ test:
 #
 # Run tests across the whole workspace (includes forge-test-harness replay).
 test-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run --workspace --all-features \
         -E 'not (binary(veto_live) or binary(input_live) or binary(frame_roundtrip) or binary(record_live) or binary(audio_live) or binary(download_live) or binary(file_live) or binary(click_live) or binary(host_bundle) or binary(reap_live) or binary(tabs_live) or binary(popup_live) or binary(browser_service) or binary(browser_custom_live) or binary(surface_parity_live) or binary(autofill_live) or binary(webauthn_live) or binary(opener_bridge_live) or binary(dialog_live) or binary(focus_live))'
     # One built binary must start beside the staged transcribe libraries: a
@@ -103,11 +137,12 @@ test-all:
     # headless-test failures. The staging is dyld's, so it is macOS-only. The
     # path follows the layout install.sh supports: a target-triple build
     # stages under target/<triple>/<profile>.
-    @if [ "$(uname -s)" = "Darwin" ]; then \
+    if [ "$(uname -s)" = "Darwin" ]; then \
         binary="${CARGO_TARGET_DIR:-target}${CARGO_BUILD_TARGET:+/$CARGO_BUILD_TARGET}/debug/forge"; \
         [ -x "$binary" ] || { echo "test-all: no built forge at $binary to smoke the staged libraries"; exit 1; }; \
         env -u LD_LIBRARY_PATH -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH "$binary" --version > /dev/null; \
     fi
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `cargo nextest run` executes no doctest and `cargo check --all-targets`
 # builds none, so without this step the Rust fences under `crates/*/src/`
@@ -125,13 +160,21 @@ test-all:
 #
 # Compile the workspace's doctests (`no_run` fences compile without running).
 doctest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo test --doc --workspace --all-features
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # `RUSTFLAGS=-D warnings` mirrors CI's workflow-level env (#257).
 #
 # Run the socket-contract record replay and the harness tests.
 conformance:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The orchestrator/thread rename gate (spec 03 section 7). The identifier
 # greps are hard gates; the whole-word remainder prints for review against the
@@ -151,8 +194,12 @@ rename-sweep:
 # diff answers is "which client read follows this", not "does this look
 # plausible".
 conformance-record-socket:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo nextest run -p forge-test-harness --test socket_replay \
         --no-tests=fail --run-ignored ignored-only write_the_socket_records
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Runs the 15-clip fixture corpus through the whole dictation pipeline and
 # rewrites `crates/forge-dictate-bench/bench/<machine>.toml`. Commit the result:
@@ -349,7 +396,11 @@ engine-parity-control *check:
 #
 # Build docs with warnings as errors.
 doc:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTDOCFLAGS="-D warnings" RUSTFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --document-private-items
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Deliberately not part of `check`: the only errors it finds are ones
 # dev cannot see (`cfg(debug_assertions)`, and anything reachable only
@@ -363,7 +414,11 @@ doc:
 #
 # Compile the workspace in release. Mirrors CI's `cargo check --release`.
 check-release:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo check --release --workspace --all-targets --all-features
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The shell's own rustfmt check. client/src-tauri is a workspace root of its
 # own, so neither `fmt-check` above nor CI's root `cargo fmt --check` reaches
@@ -381,15 +436,7 @@ client-tauri-fmt:
 # A Rust-only change pays them too, roughly half a minute on a gate that
 # already runs for minutes.
 client-deps:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # A fresh worktree carries no install, and a lockfile that moved under an
-    # existing one leaves a stale tree; either way the step's own failure reads
-    # as a broken tree. Keyed on the directory's mtime rather than a stamp file.
-    if [ ! -d client/node_modules ] ||
-        [ client/package-lock.json -nt client/node_modules ]; then
-        npm --prefix client ci
-    fi
+    @"{{justfile_directory()}}/scripts/client_deps.sh"
 
 # The install the release recipes build against: `npm ci` unconditionally, so
 # the bundle is always built from the lockfile. The mtime key above can read a
@@ -399,18 +446,18 @@ client-release-deps:
     npm --prefix client ci
 
 client-format: client-deps
-    npm --prefix client run format:check
+    npm --prefix client run format:check -- --cache --cache-location node_modules/.cache/prettier --cache-strategy=content
 
 client-lint: client-deps
-    npm --prefix client run lint
+    npm --prefix client run lint -- --cache --cache-location node_modules/.cache/eslint --cache-strategy=content
 
 # The markup tsc never reads, then the TypeScript tree.
 client-typecheck: client-deps
     npm --prefix client run typecheck:markup
-    npm --prefix client run typecheck
+    npm --prefix client run typecheck -- --incremental --tsBuildInfoFile node_modules/.cache/tsc.tsbuildinfo
 
 client-test: client-deps
-    npm --prefix client run test
+    @"{{justfile_directory()}}/scripts/run_client_test.sh"
 
 # The shell crate's clippy, warnings denied. The crate is a workspace root of
 # its own, so `just clippy`'s two invocations never reach it; this step holds
@@ -425,7 +472,11 @@ client-test: client-deps
 #
 # Lint the shell crate.
 client-tauri-clippy:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo clippy --manifest-path client/src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The shell crate's own tests: the crate is its own workspace root, so the
 # workspace's `test-all` never reaches them, and this is the step that puts
@@ -443,7 +494,11 @@ client-tauri-clippy:
 # compiles on macOS under the test target; the shipping bundle never builds
 # it.
 client-tauri-test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo nextest run --manifest-path client/src-tauri/Cargo.toml --all-features
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # Compile the desktop shell in the configuration that ships. This is the routine
 # gate for anything under client/src-tauri/, and it is quiet.
@@ -537,7 +592,9 @@ client-android-warnings:
     #!/usr/bin/env bash
     set -euo pipefail
     rustup target add aarch64-linux-android
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env shell)"
     RUSTFLAGS="-D warnings" cargo check --manifest-path client/src-tauri/Cargo.toml --target aarch64-linux-android
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The Android half's own gate. The shell crate is its own workspace root
 # and the Kotlin lives in the Gradle project; the WARNINGS half of the
@@ -1186,11 +1243,15 @@ client-preview:
 # Neither this recipe nor `check-release` boots a CEF host, so neither
 # collides with a gate's live suite.
 check-feature-configs:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    eval "$("{{justfile_directory()}}/scripts/check_cache.sh" shell-env)"
     RUSTFLAGS="-D warnings" cargo check --locked --release -p forge-server --bin forge
     # The host executable `install.sh` builds on its own, in the configuration
     # the server's build never reaches.
     RUSTFLAGS="-D warnings" cargo check --locked --release -p forge-browser --bin forge-browser
     RUSTFLAGS="-D warnings" cargo check --locked -p forge-server --features testing
+    "{{justfile_directory()}}/scripts/check_cache.sh" promote "${CARGO_TARGET_DIR:-}"
 
 # The gate's steps, in the order a verdict reports them, and the four
 # independent groups `check` runs concurrently. Every step belongs to
