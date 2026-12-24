@@ -574,24 +574,12 @@ describe('the vault card', () => {
     expect(card?.title, 'the item, not the tool').toBe("creating login 'bank'");
     expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
     expect(JSON.stringify(card), 'the input secret is never drawn').not.toContain('hunter2');
-  });
 
-  it('chips a held single call as running once no vault ask is pending', () => {
     const input = { type: 'login', name: 'bank' };
     expect(forgeCardOf('mcp__forge__vault__create', input, undefined, true)?.chips).toEqual([
       { text: 'waiting for your approval', tone: 'warn' },
     ]);
     expect(forgeCardOf('mcp__forge__vault__create', input, undefined, false)?.chips).toEqual([
-      { text: 'running', tone: 'info' },
-    ]);
-  });
-
-  it('chips a held batch as running once no vault ask is pending', () => {
-    const input = { actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }] };
-    expect(forgeCardOf('mcp__forge__vault__batch', input, undefined, true)?.chips).toEqual([
-      { text: 'waiting for your approval', tone: 'warn' },
-    ]);
-    expect(forgeCardOf('mcp__forge__vault__batch', input, undefined, false)?.chips).toEqual([
       { text: 'running', tone: 'info' },
     ]);
   });
@@ -687,6 +675,12 @@ describe('the vault card', () => {
     const card = forgeCardOf('mcp__forge__vault__batch', { actions }, undefined);
     expect(card?.title, 'the count, not the tool').toBe('batching 3 vault actions');
     expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
+    expect(forgeCardOf('mcp__forge__vault__batch', { actions }, undefined, true)?.chips).toEqual([
+      { text: 'waiting for your approval', tone: 'warn' },
+    ]);
+    expect(forgeCardOf('mcp__forge__vault__batch', { actions }, undefined, false)?.chips).toEqual([
+      { text: 'running', tone: 'info' },
+    ]);
   });
 
   it('draws an applied batch as the per-item results and the applied count', () => {
