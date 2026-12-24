@@ -429,8 +429,10 @@ Work top-down; first match wins.
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
 19. **A durable redb table, its row shape, or a store migration?**
-    -> `forge-store`. One database per config dir; a table's module (and
-    the row types only it reads) lives beside the store root, and
+    -> `forge-store`. One database per config dir; a tenant's module is
+    `crates/forge-store/src/<table>.rs` beside `lib.rs`. A row type shared
+    across crates lives in `forge-primitives` (item 5 above); a row type
+    only a store table and its readers use may live beside its module.
     `forge-workspace` re-exports the crate as `store`.
 
 **The view surface is built, reads and writes.** A view reads the core
