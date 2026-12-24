@@ -1575,7 +1575,7 @@ mod tests {
         let boundary = || Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 68_031,
-            post_tokens: 9_149,
+            post_tokens: Some(9_149),
             uuid: "cb-1".to_owned(),
             session_id: "session".to_owned(),
             metadata_extras: serde_json::Map::new(),
@@ -1832,7 +1832,7 @@ mod tests {
         let boundary = Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 68_031,
-            post_tokens: 9_149,
+            post_tokens: Some(9_149),
             uuid: "cb-1".to_owned(),
             session_id: "session".to_owned(),
             metadata_extras: serde_json::Map::new(),

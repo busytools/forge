@@ -13850,7 +13850,7 @@ mode = \"toggle\"
         Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 10,
-            post_tokens: 4,
+            post_tokens: Some(4),
             uuid: "c1".to_owned(),
             session_id: "s".to_owned(),
             metadata_extras: serde_json::Map::default(),

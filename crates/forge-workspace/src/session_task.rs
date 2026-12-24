@@ -15697,7 +15697,7 @@ provider = "anthropic"
             has_output: false,
             level: "suggestion".to_owned(),
             prevented_continuation: false,
-            stop_reason: String::new(),
+            stop_reason: None,
             tool_use_id: None,
             parent_tool_use_id: parent.map(str::to_owned),
             session_id: "s".to_owned(),
@@ -17341,7 +17341,7 @@ provider = "anthropic"
             msg: forge_primitives::Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 1,
-                post_tokens: 1,
+                post_tokens: Some(1),
                 uuid: "c1".to_owned(),
                 session_id: session_key.display(),
                 metadata_extras: serde_json::Map::new(),

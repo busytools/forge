@@ -1705,7 +1705,7 @@ mod tests {
             msg: Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 10,
-                post_tokens: 4,
+                post_tokens: Some(4),
                 uuid: "c1".to_owned(),
                 session_id: "an-occupant".to_owned(),
                 metadata_extras: Extras::default(),
