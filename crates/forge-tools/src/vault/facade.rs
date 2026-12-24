@@ -4031,6 +4031,10 @@ impl ProdVaultFacade {
                     "fileSize": blob.len() as u64,
                     "adminRequest": false,
                 });
+                // **The slot write can mutate the item on the server even when its
+                // reply cannot be read**, so the batch's snapshot is marked stale
+                // before the request is sent rather than only after a success.
+                key_source.mark_stale(&item_id);
                 let _write_fence =
                     WriteFence::begin(&approved.session, WriteScope::Item(item_id.clone()));
                 let slot = match approved.session.create_attachment_slot(&item_id, &slot_body).await
@@ -4038,9 +4042,6 @@ impl ProdVaultFacade {
                     Ok(slot) => slot,
                     Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
                 };
-                // The slot write already mutated the item on the server, so a
-                // failure below still leaves the batch's snapshot stale.
-                key_source.mark_stale(&item_id);
                 // **From here the slot exists.** A failure below names what landed;
                 // a retry of the whole call would create a second slot, so the copy
                 // must not claim nothing ran.
@@ -14555,6 +14556,151 @@ mod tests {
             seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
             1,
             "one key check: {seen:?}",
+        );
+        let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
+        let name = body.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "bank-mutated",
+            "the PUT built on the re-read mutated cipher",
+        );
+    }
+
+    /// A slot POST that answers a success status with an unreadable body still
+    /// marks the item stale: the batch returns the may-have-landed class and the
+    /// following Update re-reads the item before its PUT.
+    #[tokio::test]
+    async fn a_slot_reply_that_cannot_be_read_marks_the_item_stale_for_the_next_update() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        let user_key = make_symmetric_key();
+        let original = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let mutated = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank-mutated", &user_key).expect("the mutated name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [original.clone()],
+        })
+        .to_string();
+        let original = original.to_string();
+        let mutated = mutated.to_string();
+        let json_reply = |body: &str| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        };
+        // A 2xx whose declared length outruns its body: the slot may have been
+        // created even though the reply could not be read.
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{\"attachmentId\":".to_vec();
+        let steps: Vec<(&'static str, &'static str, Vec<u8>)> = vec![
+            ("GET", "/api/ciphers/item-1", json_reply(&original)),
+            ("GET", "/api/ciphers/item-1", json_reply(&original)),
+            ("GET", "/api/sync", json_reply(&sync)),
+            ("GET", "/api/ciphers/item-1", json_reply(&original)),
+            ("POST", "/api/ciphers/item-1/attachment/v2", truncated),
+            ("GET", "/api/ciphers/item-1", json_reply(&mutated)),
+            ("PUT", "/api/ciphers/item-1", json_reply("{}")),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut last_body = String::new();
+            for (method, path, bytes) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(format!("{method} {path}"));
+                last_body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_owned())
+                    .unwrap_or_default();
+                let _ = socket.write_all(&bytes).await;
+            }
+            (seen, last_body)
+        });
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::AttachmentPut {
+                                item_id: "item-1".to_owned(),
+                                path: "upload.txt".to_owned(),
+                                name: None,
+                                replace_attachment_id: None,
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    username: Some("alice".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        let error = outcome.results[0].result.as_ref().expect_err("the slot reply is unreadable");
+        assert!(
+            error.starts_with(
+                "the server answered but the reply could not be read; check before retrying: "
+            ),
+            "{error}"
+        );
+        assert!(!error.starts_with("the operation did not run"), "{error}");
+        assert!(outcome.results[1].result.is_ok(), "{:?}", outcome.results[1].result);
+        let (seen, last_body) = server.await.expect("the server finishes");
+        assert_eq!(
+            seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+            1,
+            "one key check: {seen:?}",
+        );
+        let slot_at = seen
+            .iter()
+            .position(|entry| entry == "POST /api/ciphers/item-1/attachment/v2")
+            .expect("the slot was posted");
+        let put_at = seen
+            .iter()
+            .position(|entry| entry == "PUT /api/ciphers/item-1")
+            .expect("the update was put");
+        assert!(
+            seen[slot_at + 1..put_at].iter().any(|entry| entry == "GET /api/ciphers/item-1"),
+            "the update re-read the item after the slot: {seen:?}",
         );
         let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
         let name = body.get("name").and_then(Value::as_str).expect("the name field");
