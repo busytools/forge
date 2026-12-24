@@ -110,7 +110,7 @@ fn merge(last: &mut SessionUpdate, update: &SessionUpdate) -> bool {
         return false;
     };
 
-    let summed = held_delta.saturating_add(*estimated_tokens_delta);
+    let summed = *held_delta + *estimated_tokens_delta;
     // The id, the session and the extras are the surviving frame's own -
     // the newest is the one the fold keeps, and a fact it carried must
     // survive the fold rather than being rebuilt away.
@@ -406,7 +406,7 @@ mod tests {
     /// has reached and the growth since the previous event. Both restart at
     /// each thinking block, so a run of them is a turn's estimate only as a
     /// sum of its deltas.
-    fn token(seat: &SessionSlot, running: u64, delta: i64, uuid: &str) -> SessionUpdate {
+    fn token(seat: &SessionSlot, running: f64, delta: f64, uuid: &str) -> SessionUpdate {
         SessionUpdate::ChatAppended {
             key: seat.clone(),
             source: None,
@@ -481,7 +481,7 @@ mod tests {
         // arrival carries an unmodelled fact, because the fold REBUILDS the
         // frame it keeps: the counter is the only field it may change, so a
         // fact riding the surviving arrival has to come through the rebuild.
-        let mut last = token(&seat, 30, 30, "c");
+        let mut last = token(&seat, 30.0, 30.0, "c");
         if let SessionUpdate::ChatAppended {
             msg: forge_primitives::Message::ThinkingTokens { extras, .. },
             ..
@@ -492,8 +492,8 @@ mod tests {
         flush(
             &mut sink,
             vec![
-                frame(token(&seat, 200, 200, "a")),
-                frame(token(&seat, 250, 50, "b")),
+                frame(token(&seat, 200.0, 200.0, "a")),
+                frame(token(&seat, 250.0, 50.0, "b")),
                 frame(last),
             ],
         )
@@ -547,11 +547,11 @@ mod tests {
         flush(
             &mut sink,
             vec![
-                frame(token(&seat, 200, 200, "a")),
+                frame(token(&seat, 200.0, 200.0, "a")),
                 frame(SessionUpdate::TurnCancelled { key: seat.clone() }),
-                frame(token(&seat, 250, 50, "b")),
-                frame(token(&seat, 30, 30, "c")),
-                frame(token(&elsewhere, 10, 10, "d")),
+                frame(token(&seat, 250.0, 50.0, "b")),
+                frame(token(&seat, 30.0, 30.0, "c")),
+                frame(token(&elsewhere, 10.0, 10.0, "d")),
             ],
         )
         .await

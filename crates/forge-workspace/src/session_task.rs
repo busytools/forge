@@ -341,7 +341,7 @@ impl SessionTask {
                     MovedTurnEnd::Complete { terminal_reason } => {
                         self.emit(SessionUpdate::TurnComplete {
                             key: self.key.clone(),
-                            terminal_reason: *terminal_reason,
+                            terminal_reason: terminal_reason.clone(),
                         });
                     }
                     MovedTurnEnd::Cancelled => {
@@ -4788,7 +4788,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         turn_ended = Some(if cancelled {
             MovedTurnEnd::Cancelled
         } else {
-            MovedTurnEnd::Complete { terminal_reason: *terminal_reason }
+            MovedTurnEnd::Complete { terminal_reason: terminal_reason.clone() }
         });
         // A foreground call cannot outlive the turn that ran it, and its own
         // ending frame does not always come: the `TaskStop` tool path sends
@@ -15150,8 +15150,8 @@ provider = "anthropic"
             &AgentEvent::SdkMessage {
                 session_id: "s".to_owned(),
                 msg: forge_primitives::Message::ThinkingTokens {
-                    estimated_tokens: 40,
-                    estimated_tokens_delta: 40,
+                    estimated_tokens: 40.0,
+                    estimated_tokens_delta: 40.0,
                     uuid: "tokens-1".to_owned(),
                     session_id: "s".to_owned(),
                     extras: serde_json::Map::new(),
@@ -17062,7 +17062,7 @@ provider = "anthropic"
                 }
             }
             let handed = handed.expect("a connect crosses as Connected or SessionReplaced");
-            let sum: i64 = handed
+            let sum: f64 = handed
                 .iter()
                 .filter_map(|message| match message {
                     forge_primitives::Message::ThinkingTokens {
@@ -17073,7 +17073,7 @@ provider = "anthropic"
                 .sum();
             assert_eq!(
                 sum,
-                i64::try_from(read).expect("the test's count fits"),
+                f64::from(u32::try_from(read).expect("the test's count fits")),
                 "the handover carries the whole turn, not the suffix (connected_once: \
                  {connected_once})",
             );

@@ -437,10 +437,21 @@ fn cycle(messages: &[Message], turns: usize) -> HandoffCycle {
         let Message::Assistant { message: envelope, .. } = message else { continue };
         let Some(usage) = &envelope.usage else { continue };
         requests += 1;
-        prompt_tokens +=
-            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens;
+        prompt_tokens += token_count(
+            usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens,
+        );
     }
     HandoffCycle { requests, turns: u32::try_from(turns).unwrap_or(u32::MAX), prompt_tokens }
+}
+
+/// A usage counter as the whole token count the handoff cycle reports.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "token counts are non-negative and the cycle reports a whole count"
+)]
+fn token_count(value: f64) -> u64 {
+    value.max(0.0).round() as u64
 }
 
 /// How many real user prompts the transcript holds. A synthetic row is the
@@ -2770,11 +2781,11 @@ mod tests {
         }
     }
 
-    fn usage(input: u64, cache_read: u64) -> Usage {
+    fn usage(input: f64, cache_read: f64) -> Usage {
         Usage {
             input_tokens: input,
-            output_tokens: 10,
-            cache_creation_input_tokens: 0,
+            output_tokens: 10.0,
+            cache_creation_input_tokens: 0.0,
             cache_read_input_tokens: cache_read,
             extras: Extras::new(),
         }
@@ -3223,10 +3234,10 @@ mod tests {
     fn the_cycle_counts_requests_turns_and_the_prompt_tokens_the_model_read() {
         let messages = vec![
             user("go"),
-            assistant(vec![text("working")], Some(usage(100, 1_000))),
+            assistant(vec![text("working")], Some(usage(100.0, 1_000.0))),
             result("g1", "ok", false),
             user("and now this"),
-            assistant(vec![text("done")], Some(usage(200, 2_000))),
+            assistant(vec![text("done")], Some(usage(200.0, 2_000.0))),
         ];
         let cycle = cycle(&messages, user_prompt_count(&messages));
         assert_eq!(cycle.requests, 2, "one request per usage-bearing assistant row");

@@ -257,7 +257,7 @@ impl Window {
         if let Message::ThinkingTokens { estimated_tokens_delta, .. } =
             &mut self.messages[from + at]
         {
-            *estimated_tokens_delta = estimated_tokens_delta.saturating_add(shed.thinking);
+            *estimated_tokens_delta += shed_tokens_as_delta(shed.thinking);
         }
     }
 
@@ -396,7 +396,25 @@ fn turn_counter(message: &Message) -> Option<i64> {
     };
     let dispatched =
         crate::conversation_turns::stamped_parent(extras).is_some_and(|id| !id.trim().is_empty());
-    (!dispatched).then_some(*estimated_tokens_delta)
+    (!dispatched).then_some(delta_as_tokens(*estimated_tokens_delta))
+}
+
+/// The counter delta as the window's integer token debt.
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "the window keeps an integer token debt; a fractional estimate truncates"
+)]
+fn delta_as_tokens(delta: f64) -> i64 {
+    delta as i64
+}
+
+/// The shed token debt as a counter delta.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "token debts are integer counts well inside f64's exact range"
+)]
+fn shed_tokens_as_delta(tokens: i64) -> f64 {
+    tokens as f64
 }
 
 /// What a held frame is charged: its wire bytes plus the fixed per-message
