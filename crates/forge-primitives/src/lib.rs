@@ -30,9 +30,10 @@
 //!     `decode_dispatch`, `encode_user_prompt*`).
 //!   - [`cli::mcp_protocol`] - the JSON-RPC 2.0 MCP types (`JsonRpcRequest`,
 //!     `JsonRpcResponse`, `JsonRpcResult`, `McpError`, `ToolDescription`).
-//!   - [`cli::hooks`] - hook event data (`HookKind`, `HookContext`, all 12
-//!     `*Input` structs, the two `*HookSpecificOutput` wrappers, `HookDecision`
-//!     and the initialize `hooks` payload).
+//!   - [`cli::hooks`] - hook event data (`HookKind`, `HookContext`, 23
+//!     `*Input` structs, 22 `*HookSpecificOutput` wrappers plus
+//!     `PermissionRequestDecisionOutput`, `HookDecision` and the initialize
+//!     `hooks` payload).
 //!   - [`cli::permissions`] - permission decision data (`PermissionDecision`,
 //!     `ToolPermissionContext`, `PermissionUpdate*`, `Permission*`).
 //!   - [`cli::options`] - option-config enums shared between the SDK's

@@ -145,13 +145,13 @@ const WINDOW: Budget = Budget {
 /// its counter frames, and a page of what survives sums to less than the turn
 /// spent - so the share the cut took is carried to the page that serves the
 /// turn, which folds it back into the first counter it carries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Shed {
     /// The frames the cut dropped.
     pub frames: usize,
     /// The `estimated_tokens_delta` of the dropped counters belonging to the
     /// turn open at the window's end.
-    pub thinking: i64,
+    pub thinking: f64,
 }
 
 /// One conversation's newest window, and what each frame in it is charged.
@@ -245,7 +245,7 @@ impl Window {
     /// the first counter the newest turn carries absorbs it, and every reader
     /// of the handover sums the whole turn.
     pub fn carry_thinking(&mut self, shed: Shed) {
-        if shed.thinking == 0 {
+        if shed.thinking == 0.0 {
             return;
         }
         let from = self.newest_open.unwrap_or(0);
@@ -257,7 +257,7 @@ impl Window {
         if let Message::ThinkingTokens { estimated_tokens_delta, .. } =
             &mut self.messages[from + at]
         {
-            *estimated_tokens_delta += shed_tokens_as_delta(shed.thinking);
+            *estimated_tokens_delta += shed.thinking;
         }
     }
 
@@ -313,7 +313,7 @@ impl Window {
         // The debt is only the newest turn's: a cut at or before its opening
         // takes settled turns, whose counters no page owes.
         let thinking = match self.newest_open {
-            Some(at) if front <= at => 0,
+            Some(at) if front <= at => 0.0,
             Some(at) => thinking_in(&self.messages[at..front]),
             None => thinking_in(&self.messages[..front]),
         };
@@ -363,7 +363,7 @@ impl Window {
             }
         }
         let thinking = match newest_open {
-            Some(at) if front <= at => 0,
+            Some(at) if front <= at => 0.0,
             Some(at) => thinking_in(&history[at..front]),
             None => thinking_in(&history[..front]),
         };
@@ -380,7 +380,7 @@ impl Window {
 
 /// The thinking growth a run of frames stands for: the sum of the deltas on
 /// the turn's own counters among them.
-fn thinking_in(messages: &[Message]) -> i64 {
+fn thinking_in(messages: &[Message]) -> f64 {
     messages.iter().filter_map(turn_counter).sum()
 }
 
@@ -390,31 +390,13 @@ fn thinking_in(messages: &[Message]) -> i64 {
 /// **The same guard `compact_counters` keeps**: a sub-agent's counters belong
 /// to the subagents surface, and adding them to the turn's debt would put
 /// them on the parent's figure.
-fn turn_counter(message: &Message) -> Option<i64> {
+fn turn_counter(message: &Message) -> Option<f64> {
     let Message::ThinkingTokens { estimated_tokens_delta, extras, .. } = message else {
         return None;
     };
     let dispatched =
         crate::conversation_turns::stamped_parent(extras).is_some_and(|id| !id.trim().is_empty());
-    (!dispatched).then_some(delta_as_tokens(*estimated_tokens_delta))
-}
-
-/// The counter delta as the window's integer token debt.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "the window keeps an integer token debt; a fractional estimate truncates"
-)]
-fn delta_as_tokens(delta: f64) -> i64 {
-    delta as i64
-}
-
-/// The shed token debt as a counter delta.
-#[allow(
-    clippy::cast_precision_loss,
-    reason = "token debts are integer counts well inside f64's exact range"
-)]
-fn shed_tokens_as_delta(tokens: i64) -> f64 {
-    tokens as f64
+    (!dispatched).then_some(*estimated_tokens_delta)
 }
 
 /// What a held frame is charged: its wire bytes plus the fixed per-message
@@ -746,12 +728,12 @@ mod tests {
         let inside = Budget { count: 5, count_slack: 0, bytes: usize::MAX, byte_slack: 0 };
         let (_, shed) = Window::tail_of_with(&history, inside);
         assert_eq!(shed.frames, 9, "the cut passes the settled turn and the running head");
-        assert_eq!(shed.thinking, 15, "only the running turn's dropped counters count");
+        assert_eq!(shed.thinking, 15.0, "only the running turn's dropped counters count");
 
         let boundary = Budget { count: 11, count_slack: 0, bytes: usize::MAX, byte_slack: 0 };
         let (_, shed) = Window::tail_of_with(&history, boundary);
         assert_eq!(shed.frames, 3, "the cut lands on the running turn's first frame");
-        assert_eq!(shed.thinking, 0, "a cut at a turn's first frame owes nothing");
+        assert_eq!(shed.thinking, 0.0, "a cut at a turn's first frame owes nothing");
     }
 
     /// **An append carries the tail's newest opening onto the head.** The fold

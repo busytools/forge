@@ -9321,8 +9321,17 @@ fn page_of_span(
     cap: Option<(usize, &SessionSlot)>,
 ) -> crate::transport::wire::Page {
     let rendered = crate::transcript::render(&span.messages, live);
-    let mut page =
-        page_within(&span.messages, &rendered, 0, 0, None, turns, budget, "more_page_cap_kb", cap);
+    let mut page = page_within(
+        &span.messages,
+        &rendered,
+        0,
+        0.0,
+        None,
+        turns,
+        budget,
+        "more_page_cap_kb",
+        cap,
+    );
     // The page's oldest row, out of the frames it served: the first one whose
     // id names a row of the span. A frame with no id - a forged ending, an
     // attachment's hoist - is stepped over, which errs toward serving a row
