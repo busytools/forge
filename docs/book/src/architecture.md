@@ -116,7 +116,8 @@ Work top-down; the first match wins.
    **or the cron scheduler's own state, policy and fire pass**, goes in
    `forge-tools`, one module per integration. The family owns its own
    state, its MCP tools and its held asks - Gotify is the exception: its
-   tools and subscription state still live in the workspace, while what it
+   tools and in-memory subscription state still live in the workspace (the
+   durable subscription rows live in `forge-store`), while what it
    needs from the workspace arrives through host ports (Gotify's
    `GotifyHost`, the vault family's `VaultHost` and `VaultEmit`, the
    Slack family's `SlackStore`,
@@ -173,7 +174,8 @@ Work top-down; the first match wins.
     hold it) lives with the crate that owns the integration - that crate's
     own `tools` module, or `forge-tools` where no owning crate exists.
     Gotify is the exception item 6 names: its tools stay in the workspace
-    with its subscription state. The seam (`forge-mcp`) is what a
+    with its in-memory subscription state (the durable subscription rows live
+    in `forge-store`). The seam (`forge-mcp`) is what a
     family-carrying leaf is allowed to depend on beyond primitives. Review
     and voice stay in the workspace until their own crates land. A family
     that registers through the seam is described through `forge-mcp`'s
@@ -202,7 +204,9 @@ Work top-down; the first match wins.
     nothing runtime depends on; the monthly `model-portfolio-review` skill
     runs it.
 19. **A durable redb table, its row shape, or a store migration** goes in
-    `forge-store`. One database per config dir; a table-owning feature's
+    `forge-store`. This item decides durable state ahead of the domain
+    items above, which cover the logic, host ports and read-side scans.
+    One database per config dir; a table-owning feature's
     module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
     `crates/forge-store/src/` beside `lib.rs` and may own several tables.
     A store row type lives beside its module and other crates import or

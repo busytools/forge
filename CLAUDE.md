@@ -358,8 +358,9 @@ Work top-down; first match wins.
    provider's client and crypto), **or the cron scheduler's own state,
    policy and fire pass** -> `forge-tools`, one module per integration.
    The family owns its own state, its MCP tools and its held asks -
-   Gotify is the exception: its tools and subscription state still live in
-   the workspace, while what it needs from the workspace arrives through a
+   Gotify is the exception: its tools and in-memory subscription state still
+   live in the workspace (the durable subscription rows live in
+   `forge-store`), while what it needs from the workspace arrives through a
    host port (Gotify's `GotifyHost`, the Slack family's `SlackStore`,
    `SlackEmit` and
    `SlackFacadeHost`, the cron family's `CronStore`, `CronEmit`,
@@ -433,7 +434,9 @@ Work top-down; first match wins.
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
 19. **A durable redb table, its row shape, or a store migration?**
-    -> `forge-store`. One database per config dir; a table-owning
+    -> `forge-store`. This item decides durable state ahead of the domain
+    items above, which cover the logic, host ports and read-side scans.
+    One database per config dir; a table-owning
     feature's module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
     `crates/forge-store/src/` beside `lib.rs` and may own several tables.
     A store row type lives beside its module and other crates import or
