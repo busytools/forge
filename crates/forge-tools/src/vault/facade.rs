@@ -3720,7 +3720,10 @@ impl ProdVaultFacade {
                         key_source.replace(&refresh_id, copy);
                         Ok(value)
                     }
-                    Err(error) => Err(error),
+                    Err(error) => {
+                        key_source.mark_stale(&refresh_id);
+                        Err(error)
+                    }
                 };
                 approved.write_done(result)
             }
@@ -3744,9 +3747,7 @@ impl ProdVaultFacade {
                     Ok(json!({ "id": id, "name": name, "trashed": true }))
                 }
                 .await;
-                if result.is_ok() {
-                    key_source.mark_stale(&stale_id);
-                }
+                key_source.mark_stale(&stale_id);
                 approved.write_done(result)
             }
             PreparedState::Restore { id } => {
@@ -3767,9 +3768,7 @@ impl ProdVaultFacade {
                     Ok(json!({ "id": id, "name": name, "restored": true }))
                 }
                 .await;
-                if result.is_ok() {
-                    key_source.mark_stale(&stale_id);
-                }
+                key_source.mark_stale(&stale_id);
                 approved.write_done(result)
             }
             PreparedState::Fill { item_id, field, target, tab, revision: _, cipher, .. } => {
@@ -4039,6 +4038,9 @@ impl ProdVaultFacade {
                     Ok(slot) => slot,
                     Err(error) => return approved.write_failed(VaultToolError::Vault(error)),
                 };
+                // The slot write already mutated the item on the server, so a
+                // failure below still leaves the batch's snapshot stale.
+                key_source.mark_stale(&item_id);
                 // **From here the slot exists.** A failure below names what landed;
                 // a retry of the whole call would create a second slot, so the copy
                 // must not claim nothing ran.
@@ -4092,9 +4094,6 @@ impl ProdVaultFacade {
                     }))
                 }
                 .await;
-                if result.is_ok() {
-                    key_source.mark_stale(&item_id);
-                }
                 approved.done(result)
             }
             PreparedState::FolderList { folders, fingerprint: _ } => {
@@ -14054,6 +14053,145 @@ mod tests {
             decrypt_str(name, &user_key).expect("the name decrypts"),
             "bank-mutated",
             "the second update built on the re-read mutated cipher",
+        );
+        let username =
+            body.pointer("/login/username").and_then(Value::as_str).expect("the username field");
+        assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "alice");
+    }
+
+    /// A PUT that may have landed marks the item stale, so the next Update
+    /// re-reads the server's current cipher before its own PUT.
+    #[tokio::test]
+    async fn a_failed_put_marks_the_item_stale_for_the_next_update() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn send(socket: &mut tokio::net::TcpStream, status: &str, body: &str) {
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        let user_key = make_symmetric_key();
+        let original = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let mutated = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("server-current", &user_key).expect("the mutated name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [original.clone()],
+        })
+        .to_string();
+        let original = original.to_string();
+        let mutated = mutated.to_string();
+        let steps: Vec<(&'static str, &'static str, &'static str, String)> = vec![
+            ("GET", "/api/ciphers/item-1", "200 OK", original.clone()),
+            ("GET", "/api/ciphers/item-1", "200 OK", original),
+            ("GET", "/api/sync", "200 OK", sync),
+            ("PUT", "/api/ciphers/item-1", "500 Internal Server Error", "{}".to_owned()),
+            ("GET", "/api/ciphers/item-1", "200 OK", mutated),
+            ("PUT", "/api/ciphers/item-1", "200 OK", "{}".to_owned()),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut last_body = String::new();
+            for (method, path, status, body) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(format!("{method} {path}"));
+                last_body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_owned())
+                    .unwrap_or_default();
+                send(&mut socket, status, &body).await;
+            }
+            (seen, last_body)
+        });
+        let (workspace, facade, caller, _dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    username: Some("alice".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        let failed = outcome.results[0].result.as_ref().expect_err("the first update failed");
+        assert!(failed.contains("500"), "{failed}");
+        assert!(outcome.results[1].result.is_ok(), "{:?}", outcome.results[1].result);
+        let (seen, last_body) = server.await.expect("the server finishes");
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/sync",
+                "PUT /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "PUT /api/ciphers/item-1",
+            ],
+        );
+        assert_eq!(
+            seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+            1,
+            "one key check: {seen:?}",
+        );
+        let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
+        let name = body.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "server-current",
+            "the second update built on the re-read server cipher",
         );
         let username =
             body.pointer("/login/username").and_then(Value::as_str).expect("the username field");
