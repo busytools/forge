@@ -14225,6 +14225,122 @@ mod tests {
         assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "alice");
     }
 
+    /// A failed batch key check is not cached: the next action retries it and
+    /// succeeds, while the session stays unlocked.
+    #[tokio::test]
+    async fn a_batch_key_check_failure_is_retried_by_the_next_action() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn send(socket: &mut tokio::net::TcpStream, status: &str, body: &str) {
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [cipher.clone()],
+        })
+        .to_string();
+        let cipher = cipher.to_string();
+        let steps: Vec<(&'static str, &'static str, &'static str, String)> = vec![
+            ("GET", "/api/ciphers/item-1", "200 OK", cipher.clone()),
+            ("GET", "/api/ciphers/item-1", "200 OK", cipher),
+            ("GET", "/api/sync", "500 Internal Server Error", "{}".to_owned()),
+            ("GET", "/api/sync", "200 OK", sync),
+            ("PUT", "/api/ciphers/item-1", "200 OK", "{}".to_owned()),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for (method, path, status, body) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(format!("{method} {path}"));
+                send(&mut socket, status, &body).await;
+            }
+            seen
+        });
+        let (workspace, facade, caller, _dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-1".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    name: Some("renamed-2".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        let failed = outcome.results[0].result.as_ref().expect_err("the first action failed");
+        assert!(failed.starts_with("the operation did not run"), "{failed}");
+        assert!(outcome.results[1].result.is_ok(), "{:?}", outcome.results[1].result);
+        let seen = server.await.expect("the server finishes");
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/ciphers/item-1",
+                "GET /api/ciphers/item-1",
+                "GET /api/sync",
+                "GET /api/sync",
+                "PUT /api/ciphers/item-1",
+            ],
+        );
+        assert_eq!(
+            seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+            2,
+            "the retried key check: {seen:?}",
+        );
+        assert!(!session.is_locked(), "the failed sync leaves the session unlocked");
+    }
+
     /// AC 3: a batch whose single key check sees a rotated key reports a
     /// failure for each write, sends no PUT and locks the session.
     #[tokio::test]
