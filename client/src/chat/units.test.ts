@@ -4548,6 +4548,7 @@ describe('one turn folded into the units a view draws', () => {
       drawn: new Set(holds.drawn),
       dispatches: new Set(holds.dispatches),
       vaultAskPending: false,
+      vaultCalls: new Set<string>(),
     };
     const [again] = [turnFold(carried, null, false, false, sameContent)];
     expect(again, 'a value-equal stop page keeps the carry').toBe(after);
@@ -6444,6 +6445,7 @@ describe('a page facts object kept across publishes', () => {
       drawn: new Set(),
       dispatches: new Set(),
       vaultAskPending: false,
+      vaultCalls: new Set(),
       ...patch,
     });
     const none = factsOf();
@@ -6523,6 +6525,7 @@ describe('a page facts object kept across publishes', () => {
       drawn: new Set(),
       dispatches: new Set(),
       vaultAskPending,
+      vaultCalls: new Set(['c-vault']),
     });
     const chips = (units: Unit[]): string[] =>
       units.flatMap((unit) =>
@@ -6534,5 +6537,14 @@ describe('a page facts object kept across publishes', () => {
     ]);
     const running = turnFold(turn, null, true, false, facts(false));
     expect(chips(running), 'the same turn re-folds once the ask resolves').toEqual(['running']);
+
+    const plain = {
+      messages: [said([use('c-bash', 'Bash', { command: 'ls' })])],
+    };
+    const plainFold = turnFold(plain, null, true, false, facts(true));
+    expect(
+      turnFold(plain, null, true, false, facts(false)),
+      'a turn with no vault call keeps its memo across a flag flip',
+    ).toBe(plainFold);
   });
 });
