@@ -166,7 +166,7 @@ const RETIRED_SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("set
 pub const RETIRED_TABLES_MIGRATION: &str = "retired_store_tables";
 pub const RETIRED_TABLES_AWAITING_COMPACTION: &str = "dropped";
 /// The episode is over: the tables are gone and nothing is owed.
-const RETIRED_TABLES_SETTLED: &str = "settled";
+pub const RETIRED_TABLES_SETTLED: &str = "settled";
 
 /// The version table the stamped one-time migrations share
 /// (`reserved_label_v1`, `reserved_label_v2`, `retired_store_tables`,
@@ -342,7 +342,7 @@ const RETIRED_SPEAKING_BENCH_RESULTS: TableDefinition<&str, &[u8]> =
 /// [`RETIRED_DICTATE_TABLES_SETTLED`] once that is recorded.
 pub const RETIRED_DICTATE_TABLES_MIGRATION: &str = "retired_dictate_tables";
 pub const RETIRED_DICTATE_TABLES_AWAITING_COMPACTION: &str = "dropped";
-const RETIRED_DICTATE_TABLES_SETTLED: &str = "settled";
+pub const RETIRED_DICTATE_TABLES_SETTLED: &str = "settled";
 
 /// What one run of [`drop_retired_dictate_tables`] found.
 pub enum RetiredDictateTables {
