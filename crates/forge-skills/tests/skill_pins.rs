@@ -271,14 +271,15 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the ninety-nine assets the portfolio registers - and a
+/// bodies and the one hundred and one assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 106] = [
+const GUIDANCE_COMPOUNDS: [&str; 109] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
     "forge-specific",
+    "forge-theme",
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -376,6 +377,8 @@ const GUIDANCE_COMPOUNDS: [&str; 106] = [
     "forge-prototype",
     "forge-pick-ui-library",
     "forge-write-swift",
+    "forge-loop",
+    "forge-init",
     "forge-docx",
     "forge-pdf",
     "forge-pptx",
@@ -384,7 +387,7 @@ const GUIDANCE_COMPOUNDS: [&str; 106] = [
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 102] = [
+const SHIPPED_COMMANDS: [&str; 104] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -482,6 +485,8 @@ const SHIPPED_COMMANDS: [&str; 102] = [
     "forge-prototype",
     "forge-pick-ui-library",
     "forge-write-swift",
+    "forge-loop",
+    "forge-init",
     "forge-docx",
     "forge-pdf",
     "forge-pptx",
@@ -876,7 +881,7 @@ fn every_shipped_agent_resolves_its_forge_tokens() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the ninety-nine registered assets.
+/// contract below covers the one hundred and one registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -999,10 +1004,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 99, "the ninety-nine registered assets are all checked");
+    assert_eq!(checked, 101, "the one hundred and one registered assets are all checked");
 }
 
-/// The ninety-nine registered skill assets that ship in the source tree.
+/// The one hundred and one registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -1036,7 +1041,7 @@ fn unresolved_forge_tokens<S: AsRef<str>>(text: &str, allowed: &[S]) -> Vec<Stri
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred and two shipped assets, every `forge-*` or `forge_` token
+/// one hundred and four shipped assets, every `forge-*` or `forge_` token
 /// resolves to a shipped skill, a skill asset in the tree, or a shipped
 /// agent; a typo'd neighbour is otherwise invisible until a session
 /// reaches for it. The control proves the rule can fire.
@@ -1071,7 +1076,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred and two
+/// from those five over every skill body reaches all one hundred and four
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf

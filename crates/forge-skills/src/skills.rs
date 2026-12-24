@@ -192,6 +192,33 @@ pub(crate) const FORGE_DRAWING_FIRST: &str = include_str!("skills/forge-drawing-
 /// Chart choice, palette, accessibility and export.
 pub(crate) const FORGE_DATAVIZ: &str = include_str!("skills/forge-dataviz/SKILL.md");
 
+const FORGE_DATAVIZ_REFERENCES_ANTI_PATTERNS_MD: &str =
+    include_str!("skills/forge-dataviz/references/anti-patterns.md");
+
+const FORGE_DATAVIZ_REFERENCES_CHOOSING_A_FORM_MD: &str =
+    include_str!("skills/forge-dataviz/references/choosing-a-form.md");
+
+const FORGE_DATAVIZ_REFERENCES_COLOR_FORMULA_MD: &str =
+    include_str!("skills/forge-dataviz/references/color-formula.md");
+
+const FORGE_DATAVIZ_REFERENCES_COMPONENTS_MD: &str =
+    include_str!("skills/forge-dataviz/references/components.md");
+
+const FORGE_DATAVIZ_REFERENCES_FORGE_THEME_MD: &str =
+    include_str!("skills/forge-dataviz/references/forge-theme.md");
+
+const FORGE_DATAVIZ_REFERENCES_INTERACTION_MD: &str =
+    include_str!("skills/forge-dataviz/references/interaction.md");
+
+const FORGE_DATAVIZ_REFERENCES_MARKS_AND_ANATOMY_MD: &str =
+    include_str!("skills/forge-dataviz/references/marks-and-anatomy.md");
+
+const FORGE_DATAVIZ_SCRIPTS_VALIDATE_PALETTE_JS: &str =
+    include_str!("skills/forge-dataviz/scripts/validate_palette.js");
+
+const FORGE_DATAVIZ_SCRIPTS_VALIDATE_PALETTE_PY: &str =
+    include_str!("skills/forge-dataviz/scripts/validate_palette.py");
+
 /// Campaign setup and survivor analysis at the reviewed SHA.
 pub(crate) const FORGE_MUTATION_TESTING: &str =
     include_str!("skills/forge-mutation-testing/SKILL.md");
@@ -358,6 +385,12 @@ pub(crate) const FORGE_PICK_UI_LIBRARY: &str =
 
 /// forge-write-swift/SKILL.md
 pub(crate) const FORGE_WRITE_SWIFT: &str = include_str!("skills/forge-write-swift/SKILL.md");
+
+/// forge-loop/SKILL.md
+pub(crate) const FORGE_LOOP: &str = include_str!("skills/forge-loop/SKILL.md");
+
+/// forge-init/SKILL.md
+pub(crate) const FORGE_INIT: &str = include_str!("skills/forge-init/SKILL.md");
 
 /// forge-docx/SKILL.md
 pub(crate) const FORGE_DOCX: &str = include_str!("skills/forge-docx/SKILL.md");
@@ -614,6 +647,19 @@ const FORGE_PROTOTYPE_FILES: &[(&str, &str)] =
     &[("PICKER.md", FORGE_PROTOTYPE_PICKER_MD), ("SKILL.md", FORGE_PROTOTYPE)];
 const FORGE_PICK_UI_LIBRARY_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_PICK_UI_LIBRARY)];
 const FORGE_WRITE_SWIFT_FILES: &[(&str, &str)] = &[("SKILL.md", FORGE_WRITE_SWIFT)];
+
+const FORGE_DATAVIZ_FILES: &[(&str, &str)] = &[
+    ("SKILL.md", FORGE_DATAVIZ),
+    ("references/anti-patterns.md", FORGE_DATAVIZ_REFERENCES_ANTI_PATTERNS_MD),
+    ("references/choosing-a-form.md", FORGE_DATAVIZ_REFERENCES_CHOOSING_A_FORM_MD),
+    ("references/color-formula.md", FORGE_DATAVIZ_REFERENCES_COLOR_FORMULA_MD),
+    ("references/components.md", FORGE_DATAVIZ_REFERENCES_COMPONENTS_MD),
+    ("references/forge-theme.md", FORGE_DATAVIZ_REFERENCES_FORGE_THEME_MD),
+    ("references/interaction.md", FORGE_DATAVIZ_REFERENCES_INTERACTION_MD),
+    ("references/marks-and-anatomy.md", FORGE_DATAVIZ_REFERENCES_MARKS_AND_ANATOMY_MD),
+    ("scripts/validate_palette.js", FORGE_DATAVIZ_SCRIPTS_VALIDATE_PALETTE_JS),
+    ("scripts/validate_palette.py", FORGE_DATAVIZ_SCRIPTS_VALIDATE_PALETTE_PY),
+];
 
 const FORGE_DOCX_FILES: &[(&str, &str)] = &[
     ("SKILL.md", FORGE_DOCX),
@@ -1349,7 +1395,7 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
         retired: &[],
     },
-    ShippedSkill { name: "forge-dataviz", files: &[("SKILL.md", FORGE_DATAVIZ)], retired: &[] },
+    ShippedSkill { name: "forge-dataviz", files: FORGE_DATAVIZ_FILES, retired: &[] },
     ShippedSkill {
         name: "forge-mutation-testing",
         files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
@@ -1492,6 +1538,8 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
         retired: &[],
     },
     ShippedSkill { name: "forge-write-swift", files: FORGE_WRITE_SWIFT_FILES, retired: &[] },
+    ShippedSkill { name: "forge-loop", files: &[("SKILL.md", FORGE_LOOP)], retired: &[] },
+    ShippedSkill { name: "forge-init", files: &[("SKILL.md", FORGE_INIT)], retired: &[] },
     ShippedSkill { name: "forge-docx", files: FORGE_DOCX_FILES, retired: &[] },
     ShippedSkill { name: "forge-pdf", files: FORGE_PDF_FILES, retired: &[] },
     ShippedSkill { name: "forge-pptx", files: FORGE_PPTX_FILES, retired: &[] },
