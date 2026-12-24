@@ -264,7 +264,7 @@ mod hook_kind_extension_tests {
 
     #[test]
     fn cancelled_hook_response_without_exit_code_round_trips() {
-        use crate::cli::messages::Message;
+        use crate::messages::Message;
 
         let raw = serde_json::json!({
             "type": "system",
@@ -294,7 +294,7 @@ mod hook_kind_extension_tests {
 
     #[test]
     fn stop_hook_summary_round_trips_with_and_without_tool_use_id() {
-        use crate::cli::messages::Message;
+        use crate::messages::Message;
 
         let with_id = serde_json::json!({
             "type": "system",

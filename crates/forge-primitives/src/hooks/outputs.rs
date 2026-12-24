@@ -513,7 +513,7 @@ mod tests_hooks_specific_output {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::hooks::{PreToolUseHookSpecificOutput, UserPromptSubmitHookSpecificOutput};
+    use crate::hooks::{PreToolUseHookSpecificOutput, UserPromptSubmitHookSpecificOutput};
     use serde_json::json;
 
     fn round_trips<T>(case: &str, raw: Value) -> T

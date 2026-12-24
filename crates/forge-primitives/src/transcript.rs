@@ -1,8 +1,8 @@
 //! Forge's transcript reader shapes: a scan's rows and compaction count, the
 //! synthesized conversation, and the byte-anchored page a walk stops at.
 
-use crate::cli::messages::Message;
-use crate::cli::public_types::SessionMessage;
+use crate::messages::Message;
+use crate::public_types::SessionMessage;
 
 /// A session transcript's replayable rows plus the compaction count
 /// recovered from the same pass over the file.

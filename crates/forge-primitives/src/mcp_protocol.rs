@@ -137,7 +137,7 @@ mod tests_mcp_protocol {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::mcp_protocol::{
+    use crate::mcp_protocol::{
         JsonRpcRequest, JsonRpcResponse, JsonRpcResult, ServerInfo, ToolDescription,
     };
     use serde_json::json;

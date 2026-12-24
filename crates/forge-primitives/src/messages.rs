@@ -10,8 +10,8 @@ use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::cli::content::ContentBlock;
-use crate::cli::runtime::TerminalReason;
+use crate::content::ContentBlock;
+use crate::runtime::TerminalReason;
 
 /// Wire fields forge does not model, kept verbatim so a decode is lossless:
 /// what the CLI sent crosses to whoever draws the raw frame even when
@@ -2548,7 +2548,7 @@ mod tests_result_message_fields {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::messages::Message;
+    use crate::messages::Message;
     use serde_json::json;
 
     /// Minimum-viable result frame - only the six required fields.
@@ -2671,7 +2671,7 @@ mod tests_message_extras {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::messages::{AssistantMessageError, Message};
+    use crate::messages::{AssistantMessageError, Message};
     use serde_json::json;
 
     /// `msg` re-encodes with the value at `path` equal to what `raw` arrived
@@ -2750,7 +2750,7 @@ mod tests_message_extras {
             "is_byok": false
         });
 
-        let usage: crate::cli::messages::Usage =
+        let usage: crate::messages::Usage =
             serde_json::from_value(measured).expect("a null cache counter must not fail the frame");
 
         assert_eq!(usage.cache_creation_input_tokens, 0.0, "a null cache counter reads as zero");
@@ -2770,7 +2770,7 @@ mod tests_message_extras {
             "cache_read_input_tokens": "7.25",
             "service_tier": "standard"
         });
-        let usage: crate::cli::messages::Usage =
+        let usage: crate::messages::Usage =
             serde_json::from_value(raw).expect("string, fractional and null counters decode");
         assert_eq!(usage.input_tokens, 13.0);
         assert_eq!(usage.output_tokens, 24.5);
@@ -3070,9 +3070,8 @@ mod tests_message_extras {
             TaskNotificationStatus::Unknown
         );
         assert_eq!(
-            serde_json::from_value::<crate::cli::runtime::TerminalReason>(foreign())
-                .expect("decode"),
-            crate::cli::runtime::TerminalReason::Unknown(foreign_text.to_owned())
+            serde_json::from_value::<crate::runtime::TerminalReason>(foreign()).expect("decode"),
+            crate::runtime::TerminalReason::Unknown(foreign_text.to_owned())
         );
     }
 

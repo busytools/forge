@@ -475,7 +475,7 @@ mod tests_control_types {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::control::{
+    use crate::control::{
         AllowBehavior, ControlRequest, ControlRequestKind, ControlResponse, ControlResponseKind,
         ControlResponseType,
     };

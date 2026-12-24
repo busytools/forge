@@ -3,9 +3,9 @@
 
 use serde_json::Value;
 
-use crate::cli::content::ContentBlock;
-use crate::cli::messages::{Extras, Message, UserEnvelope};
+use crate::content::ContentBlock;
 use crate::cron::CronName;
+use crate::messages::{Extras, Message, UserEnvelope};
 
 impl Message {
     /// A user turn forged rather than read off the wire, for prose the model

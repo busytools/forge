@@ -193,7 +193,7 @@ fn assert_no_split_renames() {
         ("envelope.rs", include_str!("../../forge-server/src/transport/envelope.rs")),
         ("wire.rs", include_str!("../../forge-server/src/transport/wire.rs")),
         ("protocol.rs", include_str!("../../forge-workspace/src/protocol.rs")),
-        ("messages.rs", include_str!("../../forge-primitives/src/cli/messages.rs")),
+        ("messages.rs", include_str!("../../forge-primitives/src/messages.rs")),
         ("document.rs", include_str!("../../forge-primitives/src/document.rs")),
     ] {
         let flat: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -789,7 +789,7 @@ fn external_tag(encoded: &Value) -> String {
 /// owned here rather than captured from an external CLI: the socket
 /// re-sends the decoded `Message` unchanged inside `chat_appended`, so
 /// this pins the key set a fold sees for every documented wire variant of
-/// `Message` in `crates/forge-primitives/src/cli/messages.rs` (only the
+/// `Message` in `crates/forge-primitives/src/messages.rs` (only the
 /// forward-compat `Unknown` fallback is absent, because deserialization
 /// never produces it): the system init, status, commands_changed,
 /// compact_boundary, notification, permission_denied, vcs_state_changed,

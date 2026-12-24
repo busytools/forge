@@ -1,9 +1,9 @@
 //! Attachment validation and display helpers - composer, validation and view
 //! side, not the CLI wire.
 
-use crate::cli::content::ContentBlock;
-use crate::cli::image::ImageAttachment;
-use crate::cli::messages::Extras;
+use crate::content::ContentBlock;
+use crate::image::ImageAttachment;
+use crate::messages::Extras;
 
 /// MIME types the Anthropic Vision API accepts as image attachments.
 pub const SUPPORTED_IMAGE_MIME_TYPES: &[&str] =

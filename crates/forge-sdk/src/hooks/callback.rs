@@ -1,6 +1,6 @@
 //! Hook callback trait + type-erasure plumbing.
 //!
-//! `HookDecision` lives in forge-primitives' CLI subtree and is re-exported
+//! `HookDecision` lives in forge-primitives' `hooks` module and is re-exported
 //! from the SDK's hooks module.
 
 use std::marker::PhantomData;

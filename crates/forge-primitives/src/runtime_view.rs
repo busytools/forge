@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::messages::TaskUsage;
+use crate::messages::TaskUsage;
 
 /// One sub-agent instance as a view draws its card: a `Task`/`Agent`
 /// dispatch joined with the frames that ran under it.

@@ -4,10 +4,10 @@
 //! such as permission checks (`can_use_tool`). The shapes here mirror what
 //! the CLI emits on that channel, observed rather than specified.
 //!
-//! The types live in forge-primitives' CLI subtree; this module re-exports
-//! them so existing `forge_sdk::control::*` paths keep working.
+//! The types live in forge-primitives' `control` module; this module
+//! re-exports them so existing `forge_sdk::control::*` paths keep working.
 
-pub use forge_primitives::cli::control::{
+pub use forge_primitives::control::{
     AllowBehavior, ControlRequest, ControlRequestKind, ControlRequestType, ControlResponse,
     ControlResponseKind, ControlResponseType,
 };

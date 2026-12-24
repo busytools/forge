@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::messages::Extras;
+use crate::messages::Extras;
 
 /// The sentinel answer that means "notes only".
 pub const NOTES_ONLY: &str = "(notes only)";

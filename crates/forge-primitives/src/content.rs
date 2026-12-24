@@ -13,7 +13,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::cli::messages::Extras;
+use crate::messages::Extras;
 
 /// A single block inside an assistant turn's `content` array or a user
 /// message's tool-result envelope.
@@ -481,7 +481,7 @@ mod tests_content_roundtrip {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::cli::content::ContentBlock;
+    use crate::content::ContentBlock;
     use serde_json::json;
 
     #[test]

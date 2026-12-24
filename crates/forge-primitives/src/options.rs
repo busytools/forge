@@ -4,7 +4,7 @@
 //! `Arc<dyn …>` fields - but every wire-shape enum it embeds is data
 //! that the agent + UI also need to reason about.
 
-pub use crate::cli::permission::PermissionMode;
+pub use crate::permission::PermissionMode;
 
 /// System-prompt configuration. Wraps the CLI's discriminated union of
 /// `str | SystemPromptPreset | SystemPromptFile`.

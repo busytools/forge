@@ -1,6 +1,6 @@
 //! Stream-json line encode / decode.
 //!
-//! The decoder and the wire shapes live in forge-primitives' CLI subtree;
+//! The decoder and the wire shapes live in forge-primitives' `codec` module;
 //! this module re-exports the decoder and keeps the SDK's [`Error`] on the
 //! encode entry points so their signatures stay unchanged.
 
@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::Error;
 
-pub use forge_primitives::cli::codec::{CodecError, DecodedLine, decode_dispatch};
+pub use forge_primitives::codec::{CodecError, DecodedLine, decode_dispatch};
 
 /// Encode a user prompt as one line of stream-json input.
 ///
@@ -26,7 +26,7 @@ pub use forge_primitives::cli::codec::{CodecError, DecodedLine, decode_dispatch}
 /// [`Error::MessageParse`] wrapping a JSON serialization failure
 /// (extraordinarily rare for string inputs; included for totality).
 pub fn encode_user_prompt(prompt: &str, session_id: &str, uuid: &str) -> Result<String, Error> {
-    forge_primitives::cli::codec::encode_user_prompt(prompt, session_id, uuid).map_err(Error::from)
+    forge_primitives::codec::encode_user_prompt(prompt, session_id, uuid).map_err(Error::from)
 }
 
 /// Encode a user-turn line with structured content blocks (text +
@@ -49,6 +49,6 @@ pub fn encode_user_prompt_with_content(
     session_id: &str,
     uuid: &str,
 ) -> Result<String, Error> {
-    forge_primitives::cli::codec::encode_user_prompt_with_content(content, session_id, uuid)
+    forge_primitives::codec::encode_user_prompt_with_content(content, session_id, uuid)
         .map_err(Error::from)
 }

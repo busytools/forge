@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 
-use crate::cli::control::ControlRequest;
-use crate::cli::messages::Message;
+use crate::control::ControlRequest;
+use crate::messages::Message;
 
 /// Error from encoding a local stream-json payload.
 ///
