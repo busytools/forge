@@ -14449,6 +14449,158 @@ mod tests {
         );
     }
 
+    /// Trash and Restore mark the item stale, so the next Update re-reads the
+    /// mutated cipher once before its PUT.
+    #[tokio::test]
+    async fn a_batch_update_after_trash_or_restore_reads_the_mutated_item_once() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn send(socket: &mut tokio::net::TcpStream, body: &str) {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        for restore in [false, true] {
+            let user_key = make_symmetric_key();
+            let original = serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str("bank", &user_key).expect("the name"),
+                "login": {},
+            });
+            let mutated = serde_json::json!({
+                "id": "item-1",
+                "type": 1,
+                "name": encrypt_str("server-current", &user_key).expect("the mutated name"),
+                "login": {},
+            });
+            let sync = serde_json::json!({
+                "profile": { "key": "unlocked-key", "id": "user-1" },
+                "ciphers": [original.clone()],
+            })
+            .to_string();
+            let original = original.to_string();
+            let mutated = mutated.to_string();
+            let marker_path: &'static str =
+                if restore { "/api/ciphers/item-1/restore" } else { "/api/ciphers/item-1/delete" };
+            let steps: Vec<(&'static str, &'static str, String)> = vec![
+                ("GET", "/api/ciphers/item-1", original.clone()),
+                ("GET", "/api/ciphers/item-1", original.clone()),
+                ("GET", "/api/ciphers/item-1", original),
+                ("PUT", marker_path, "{}".to_owned()),
+                ("GET", "/api/sync", sync),
+                ("GET", "/api/ciphers/item-1", mutated),
+                ("PUT", "/api/ciphers/item-1", "{}".to_owned()),
+            ];
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut last_body = String::new();
+                for (method, path, body) in steps {
+                    let (mut socket, _) = listener.accept().await.expect("accept");
+                    let request = read_test_request(&mut socket).await;
+                    let got_method = request.split_whitespace().next().unwrap_or_default();
+                    let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                    assert_eq!(
+                        (got_method, got_path),
+                        (method, path),
+                        "unexpected request: {}",
+                        request.lines().next().unwrap_or_default(),
+                    );
+                    seen.push(format!("{method} {path}"));
+                    last_body = request
+                        .split_once("\r\n\r\n")
+                        .map(|(_, body)| body.to_owned())
+                        .unwrap_or_default();
+                    send(&mut socket, &body).await;
+                }
+                (seen, last_body)
+            });
+            let (workspace, facade, caller, _dir, mut rx, _session) =
+                unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+            let asked = caller.clone();
+            let first_action = if restore {
+                VaultAction::Restore { id: "item-1".to_owned() }
+            } else {
+                VaultAction::Trash { id: "item-1".to_owned() }
+            };
+            let call = {
+                let facade = Arc::clone(&facade);
+                tokio::spawn(async move {
+                    facade
+                        .batch(
+                            &asked,
+                            vec![
+                                first_action,
+                                VaultAction::Update {
+                                    id: "item-1".to_owned(),
+                                    patch: PatchInput {
+                                        username: Some("alice".to_owned()),
+                                        ..Default::default()
+                                    },
+                                    files: WriteFiles::default(),
+                                },
+                            ],
+                        )
+                        .await
+                })
+            };
+            let draft = parked_batch(&mut rx).await;
+            assert_eq!(draft.actions.len(), 2);
+            approve(&workspace, &caller, draft.id);
+            let outcome = call
+                .await
+                .expect("the call finishes")
+                .expect("the batch returns per-item outcomes");
+            assert_eq!(outcome.results.len(), 2);
+            for (index, entry) in outcome.results.iter().enumerate() {
+                assert!(
+                    entry.result.is_ok(),
+                    "restore={restore} action {}: {:?}",
+                    index + 1,
+                    entry.result
+                );
+            }
+            let (seen, last_body) = server.await.expect("the server finishes");
+            assert_eq!(
+                seen,
+                vec![
+                    "GET /api/ciphers/item-1".to_owned(),
+                    "GET /api/ciphers/item-1".to_owned(),
+                    "GET /api/ciphers/item-1".to_owned(),
+                    format!("PUT {marker_path}"),
+                    "GET /api/sync".to_owned(),
+                    "GET /api/ciphers/item-1".to_owned(),
+                    "PUT /api/ciphers/item-1".to_owned(),
+                ],
+            );
+            assert_eq!(
+                seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+                1,
+                "restore={restore} one key check: {seen:?}",
+            );
+            let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
+            let name = body.get("name").and_then(Value::as_str).expect("the name field");
+            assert_eq!(
+                decrypt_str(name, &user_key).expect("the name decrypts"),
+                "server-current",
+                "restore={restore} the PUT built on the re-read mutated cipher",
+            );
+            let username = body
+                .pointer("/login/username")
+                .and_then(Value::as_str)
+                .expect("the username field");
+            assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "alice");
+        }
+    }
+
     /// AC 6: reads in a batch keep their own sync; the writes share one check.
     #[tokio::test]
     async fn a_mixed_batch_checks_the_key_once_for_writes_and_once_for_the_read() {
