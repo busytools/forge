@@ -1,8 +1,7 @@
 //! The shipped assets: the 104 skills and 34 agent definitions forge ships,
 //! the wizard's template, and the orchestrator charter, with the tables that
 //! name them - and the skill runtime machinery the claude-headless port
-//! consumes (the port pins this crate; the consumer lands with the port round;
-//! see [`runtime`]).
+//! consumes (the port pins and consumes this crate; see [`runtime`]).
 //!
 //! **The embedded asset is the source of truth** (hard rule 28). The
 //! claude-headless port serves the shipped skills from these bytes,

@@ -1151,19 +1151,24 @@ fn was_ever_installed(name: &str) -> bool {
         || forge_skills::retired_skills().contains(&name)
 }
 
-/// Remove the installed directory of a skill forge ever shipped, now that the
-/// engine serves the catalogue and forge installs no skill directories.
+/// Remove the installed directory at a shipped or retired catalogue name,
+/// now that the engine serves the catalogue and forge installs no skill
+/// directories.
 ///
-/// **Only a name in the shipped or retired catalogue is ever touched.** A
-/// user's own skill directory is on neither list, so this sweep cannot delete
-/// it. The name must also be one safe single path component, checked before
-/// it is joined into a path so a bad entry never reaches the disk. A symlinked
-/// skills root is refused and warned about once naming the root path, and a
-/// root that is not a directory is refused silently; an absent root reports
-/// `Absent`. A symlinked directory is refused and warned about, left alone
-/// rather than removed or followed; an entry that is not a directory is
-/// refused silently and left intact. A removal error is returned for the
-/// caller to log; the directory stays for a later boot.
+/// **Only a directory at a name in the shipped or retired catalogue is ever
+/// swept.** A directory at any other name - a user's own skill, say - is
+/// untouched, while a directory at a catalogue name is removed whole,
+/// including any files a user put inside it. The sweep walks the shipped and
+/// retired catalogues (104 shipped names and 19 retired names); a pre-rename
+/// `handoff` or `wizard` directory is not in either catalogue, so it is left
+/// alone. The name must also be one safe single path component, checked
+/// before it is joined into a path so a bad entry never reaches the disk. A
+/// symlinked skills root is refused and warned about once naming the root
+/// path, and a root that is not a directory is refused silently; an absent
+/// root reports `Absent`. A symlinked directory is refused and warned about,
+/// left alone rather than removed or followed; an entry that is not a
+/// directory is refused silently and left intact. A removal error is returned
+/// for the caller to log; the directory stays for a later boot.
 pub fn sweep_installed_skill(config_dir: &Path, name: &str) -> std::io::Result<SweepOutcome> {
     if !is_safe_single_component(name) || !was_ever_installed(name) {
         return Ok(SweepOutcome::Refused);
@@ -4655,9 +4660,10 @@ fix the parser, then the client row.";
         );
     }
 
-    /// A directory forge installed under a shipped name is removed whole, a
-    /// retired name too, a user's own skill directory and a non-catalogue
-    /// `forge-*` directory are untouched, and the second call is a no-op.
+    /// A directory at a catalogue name is removed whole, including any files
+    /// a user put inside it - a shipped name and a retired name alike. A
+    /// non-catalogue user skill directory and a non-catalogue `forge-*`
+    /// directory are untouched, and the second call is a no-op.
     #[test]
     fn sweep_installed_skill_removes_an_installed_directory_with_nested_files() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4857,9 +4863,9 @@ fix the parser, then the client row.";
         assert!(is_safe_single_component("forge-test-review"), "an ordinary name is accepted");
     }
 
-    /// Only a name forge ever shipped is ever touched: a user's own skill
-    /// name, a non-catalogue `forge-*` name and a traversal-looking name are
-    /// all refused, while a live shipped name is swept.
+    /// Only a catalogue name is swept: a user's own skill name, a
+    /// non-catalogue `forge-*` name and a traversal-looking name are all
+    /// refused, while a live shipped name is swept.
     #[test]
     fn sweep_installed_skill_refuses_a_name_forge_never_shipped() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4878,10 +4884,10 @@ fix the parser, then the client row.";
             assert_eq!(
                 sweep_installed_skill(dir.path(), name).expect("sweep"),
                 SweepOutcome::Refused,
-                "{name} was never shipped by forge",
+                "{name} is outside the shipped and retired catalogues",
             );
         }
-        assert!(user_dir.exists(), "a user's own skill directory is never removed");
+        assert!(user_dir.exists(), "a non-catalogue user skill directory is never removed");
         assert!(stray.exists(), "a non-catalogue forge-* directory is never removed");
 
         assert_eq!(

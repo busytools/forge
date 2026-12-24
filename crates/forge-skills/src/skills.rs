@@ -4,9 +4,10 @@
 //! The body each constant carries is the source of truth hard rule 28 names:
 //! [`shipped_skills`] lists it, the claude-headless port serves it as a
 //! built-in, and forge no longer installs skill directories at boot (the boot
-//! sweep removes the copies earlier versions installed). The three pre-existing
-//! bodies (handoff, wizard and review-loop) are constants here too, beside the
-//! assets the portfolio registers.
+//! sweep removes the earlier versions' installed directories at the shipped
+//! and retired catalogue names). The three pre-existing bodies (handoff,
+//! wizard and review-loop) are constants here too, beside the assets the
+//! portfolio registers.
 
 /// The intake router: classifies an ask and names the workflow.
 pub(crate) const FORGE_ROUTER: &str = include_str!("skills/forge-router/SKILL.md");
@@ -1348,8 +1349,11 @@ pub fn shipped_skills() -> &'static [ShippedSkill] {
     SHIPPED_SKILLS
 }
 
-/// Shipped skills retired from the catalogue: the boot sweep removes their
-/// installed directories. Never a currently shipped name.
+/// Retired skill names: earlier versions' installed directories at these
+/// catalogue names, which the boot sweep removes. Never a currently shipped
+/// name. The sweep removes any directory at a shipped or retired catalogue
+/// name whole, including files a user put inside it; directories at other
+/// names are left alone.
 pub const RETIRED_SKILLS: &[&str] = &[
     "forge-skill-authoring",
     "forge-methodology-curator",
@@ -1372,7 +1376,8 @@ pub const RETIRED_SKILLS: &[&str] = &[
     "forge-design-review",
 ];
 
-/// The shipped skills whose installed directories the boot sweep removes.
+/// The retired skill names: earlier versions' installed directories at these
+/// catalogue names, which the boot sweep removes.
 pub fn retired_skills() -> &'static [&'static str] {
     RETIRED_SKILLS
 }

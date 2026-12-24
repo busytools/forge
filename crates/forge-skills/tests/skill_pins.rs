@@ -67,7 +67,7 @@ fn skill_file(name: &str, file: &str) -> Option<&'static str> {
 }
 
 /// **The wizard is a skill, not a stub.** Its two files are real, its
-/// frontmatter names the directory it installs under, and it keeps every
+/// frontmatter names the directory it is served under, and it keeps every
 /// part this cut merged in: the terminal protocol, the browser step, the
 /// credentials order, the stage-state file and the handoff pointer.
 #[test]
@@ -746,7 +746,7 @@ fn safe_single_component(value: &str) -> bool {
 }
 
 /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
-/// skill forge installs must pass it, so a path (`/tmp`), a shipped
+/// skill forge ships must pass it, so a path (`/tmp`), a shipped
 /// command (`/handoff`) or the ordinary word `logs` in prose cannot be
 /// what the check calls a violation. The personal, local-environment and
 /// banned-name checks run over every shipped file, including code and
@@ -1983,8 +1983,8 @@ fn the_orchestrator_skill_delegates_live_mutations_and_evaluation() {
 }
 
 /// **A shipped skill body stays a procedure a session can hold.** The
-/// bound applies to every prose and shell asset forge installs, so a
-/// skill that grows past it is split rather than shipped. Upstream code
+/// bound applies to every prose and shell asset forge ships, so a skill
+/// that grows past it is split rather than shipped. Upstream code
 /// and schema data (`.py`, `.js`, `.xsd`, `.xml`) are exempt: their
 /// lengths are not instruction prose.
 #[test]
@@ -2007,7 +2007,7 @@ fn every_shipped_skill_body_is_under_500_lines() {
 
 /// **No shipped asset carries upstream attribution.** Imported text ships
 /// as forge's own; the licence record lives in the crate's NOTICE.md
-/// outside every skill body and outside the installed set.
+/// outside every skill body and outside the shipped set.
 #[test]
 fn shipped_assets_carry_no_upstream_attribution() {
     for skill in shipped_skills() {
@@ -2537,14 +2537,14 @@ fn the_hand_off_skills_name_the_required_reason() {
 
 /// **The document template ships beside its skill and the skill names it.**
 /// A session told to start from `references/document-template.html` finds
-/// the installed file at that relative path; the template itself is one
-/// static self-contained page.
+/// the file at that relative path; the template itself is one static
+/// self-contained page.
 #[test]
 fn the_forge_document_skill_names_its_template_asset() {
     let skill = body("forge-document").expect("forge-document ships SKILL.md");
     assert!(
         skill.contains("`references/document-template.html`"),
-        "forge-document names its template at the path the installer writes",
+        "forge-document names its template at the path it ships",
     );
     let template = skill_file("forge-document", "references/document-template.html")
         .expect("forge-document ships its template");

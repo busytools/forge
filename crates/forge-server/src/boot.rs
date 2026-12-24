@@ -182,7 +182,7 @@ fn run_startup_gate(server: &forge_primitives::ServerConfig) -> anyhow::Result<(
 /// project's sessions).
 ///
 /// Not `async`: every step is a spawn, a store write, the startup gate's
-/// child wait or the skill sweep, and the await on
+/// child wait or the skill sweep and the agent install, and the await on
 /// anything that actually does I/O belongs to `serve_socket`. Nothing here
 /// needs a `LocalSet` either - every task in this wave is a plain
 /// `tokio::spawn`, verified by the headless boot test exercising it
@@ -258,12 +258,16 @@ fn install_shipped_assets(config_dir: &Path) {
     install_shipped_agents(config_dir);
 }
 
-/// Remove the installed directories of skills forge ever shipped.
+/// Remove the installed directories at the shipped and retired skill
+/// catalogue names.
 ///
-/// **Only names in the shipped and retired catalogues are ever touched.** A
-/// removed directory logs at info; an absent name or a refused entry adds no
-/// second line (a symlinked directory already warned inside
-/// `sweep_installed_skill`); a removal error warns and the boot carries on.
+/// **The sweep walks the shipped and retired catalogues** - 104 shipped names
+/// and 19 retired names - and only directories at those catalogue names are
+/// touched. A pre-rename `handoff` or `wizard` directory is not in either
+/// catalogue, so it is left alone. A removed directory logs at info; an
+/// absent name or a refused entry adds no second line (a symlinked root or
+/// leaf already warned inside the root check or `sweep_installed_skill`); a
+/// removal error warns and the boot carries on.
 fn sweep_installed_skills(config_dir: &Path) {
     sweep_installed_skills_with(config_dir, forge_workspace::sweep_installed_skill);
 }
@@ -1218,10 +1222,10 @@ mod tests {
     }
 
     /// **A shipped name and a retired name left by an earlier version are
-    /// swept at boot.** Each directory with nested files goes, a user's own
-    /// skill directory and a non-catalogue `forge-*` directory are untouched,
-    /// and each removal logs once at info naming the skill and its path; a
-    /// second boot finds nothing and logs nothing.
+    /// swept at boot.** Each directory with nested files goes, a
+    /// non-catalogue user skill directory and a non-catalogue `forge-*`
+    /// directory are untouched, and each removal logs once at info naming the
+    /// skill and its path; a second boot finds nothing and logs nothing.
     #[test]
     fn the_boot_sweeps_installed_skill_directories_and_logs_each_removal() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1251,7 +1255,7 @@ mod tests {
         assert_eq!(
             std::fs::read(user_dir.join("SKILL.md")).expect("read"),
             b"mine",
-            "a user's own skill directory is untouched",
+            "a non-catalogue user skill directory is untouched",
         );
         assert_eq!(
             std::fs::read(stray_dir.join("SKILL.md")).expect("read"),

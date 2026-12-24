@@ -1,12 +1,12 @@
 //! The installer for the agent definitions forge ships.
 //!
-//! **The embedded asset is the source of truth**, the same discipline the
-//! shipped skills follow (hard rule 28): the installed copy is compared byte
-//! for byte and rewritten only when it differs, and the install test fails
-//! when an installed copy is not the asset's exact bytes. The definitions and
-//! their catalogue live in `forge-skills`. The directory is the person's as
-//! well as forge's, so only a name the catalogue ships or retires, and a temp
-//! file the installer itself left behind, is ever removed.
+//! **The embedded asset is the source of truth** (hard rule 28): the
+//! installed copy is compared byte for byte and rewritten only when it
+//! differs, and the install test fails when an installed copy is not the
+//! asset's exact bytes. The definitions and their catalogue live in
+//! `forge-skills`. The directory is the person's as well as forge's, so only
+//! a name the catalogue ships or retires, and a temp file the installer
+//! itself left behind, is ever removed.
 
 use std::path::{Path, PathBuf};
 
