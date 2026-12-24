@@ -58,7 +58,10 @@ pub enum ControlRequestType {
 /// request is decoded once per ask, so the byte gap between arms is not
 /// paid in any loop; boxing a field would add an allocation per permission
 /// ask.
-#[expect(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the CanUseTool arm models the flat wire request, decoded once per ask"
+)]
 #[derive(Debug, Clone)]
 pub enum ControlRequestKind {
     /// A permission check for a tool call.
