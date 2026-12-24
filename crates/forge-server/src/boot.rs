@@ -1403,7 +1403,7 @@ mod tests {
                     && fields.contains("event_name=\"skill_sweep_failed\"")
             })
             .collect();
-        assert_eq!(failed.len(), 1, "one root warning, not one per catalogue name: {events:?}",);
+        assert_eq!(failed.len(), 1, "one root warning, not one per catalogue name: {events:?}");
         let (_, fields) = failed[0];
         assert!(
             fields.contains(&format!("path={}", root.display())),
@@ -1440,7 +1440,7 @@ mod tests {
                     && fields.contains("event_name=\"skill_sweep_refused\"")
             })
             .collect();
-        assert_eq!(refused.len(), 1, "one root warning, not one per catalogue name: {events:?}",);
+        assert_eq!(refused.len(), 1, "one root warning, not one per catalogue name: {events:?}");
         let (_, fields) = refused[0];
         assert!(
             fields.contains(&format!("path={}", root.display())),
