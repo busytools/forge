@@ -13793,8 +13793,9 @@ mod tests {
         }
     }
 
-    /// AC 2: two Updates of the same item in one batch verify the key once and
-    /// the second PUT builds on the cipher the first returned.
+    /// AC 2: three Updates of the same item in one batch verify the key once,
+    /// the second PUT builds on the cipher the first returned, and the third
+    /// still carries the prior sent change after a no-id reply.
     #[tokio::test]
     async fn a_batch_update_builds_on_the_cipher_the_prior_update_returned() {
         use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
@@ -13820,7 +13821,7 @@ mod tests {
         let put_reply = serde_json::json!({
             "id": "item-1",
             "type": 1,
-            "name": encrypt_str("renamed", &user_key).expect("the renamed name"),
+            "name": encrypt_str("server-renamed", &user_key).expect("the server-chosen name"),
             "login": {},
         })
         .to_string();
@@ -13839,7 +13840,9 @@ mod tests {
             for (method, path) in [
                 ("GET", "/api/ciphers/item-1"),
                 ("GET", "/api/ciphers/item-1"),
+                ("GET", "/api/ciphers/item-1"),
                 ("GET", "/api/sync"),
+                ("PUT", "/api/ciphers/item-1"),
                 ("PUT", "/api/ciphers/item-1"),
                 ("PUT", "/api/ciphers/item-1"),
             ] {
@@ -13898,17 +13901,25 @@ mod tests {
                                 },
                                 files: WriteFiles::default(),
                             },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    notes: Some("a note".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
                         ],
                     )
                     .await
             })
         };
         let draft = parked_batch(&mut rx).await;
-        assert_eq!(draft.actions.len(), 2);
+        assert_eq!(draft.actions.len(), 3);
         approve(&workspace, &caller, draft.id);
         let outcome =
             call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
-        assert_eq!(outcome.results.len(), 2);
+        assert_eq!(outcome.results.len(), 3);
         for (index, entry) in outcome.results.iter().enumerate() {
             assert!(entry.result.is_ok(), "action {}: {:?}", index + 1, entry.result);
         }
@@ -13916,15 +13927,35 @@ mod tests {
         assert_eq!(
             seen.iter().filter(|path| path.as_str() == "/api/sync").count(),
             1,
-            "one key check for both updates: {seen:?}",
+            "one key check for all updates: {seen:?}",
         );
-        assert_eq!(put_bodies.len(), 2);
+        assert_eq!(put_bodies.len(), 3);
         let second = serde_json::from_str::<Value>(&put_bodies[1]).expect("the second PUT body");
         let name = second.get("name").and_then(Value::as_str).expect("the name field");
-        assert_eq!(decrypt_str(name, &user_key).expect("the name decrypts"), "renamed");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "server-renamed",
+            "the second PUT built on the returned cipher, not the sent body",
+        );
         let username =
             second.pointer("/login/username").and_then(Value::as_str).expect("the username field");
         assert_eq!(decrypt_str(username, &user_key).expect("the username decrypts"), "alice");
+        let third = serde_json::from_str::<Value>(&put_bodies[2]).expect("the third PUT body");
+        let name = third.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "server-renamed",
+            "the third PUT kept the returned name after a no-id reply",
+        );
+        let username =
+            third.pointer("/login/username").and_then(Value::as_str).expect("the username field");
+        assert_eq!(
+            decrypt_str(username, &user_key).expect("the username decrypts"),
+            "alice",
+            "the third PUT kept the prior sent username after a no-id reply",
+        );
+        let notes = third.get("notes").and_then(Value::as_str).expect("the notes field");
+        assert_eq!(decrypt_str(notes, &user_key).expect("the notes decrypts"), "a note");
     }
 
     /// A failed stale re-read keeps the item marked, so the next Update
