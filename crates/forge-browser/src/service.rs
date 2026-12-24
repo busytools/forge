@@ -12107,7 +12107,30 @@ mod tests {
             "and its chooser is cancelled rather than left waiting on a callback that cannot run",
         );
 
-        let _ = service.open(&seat).await;
+        // **The first relaunch attempt fails at spawn on purpose**: the retry
+        // below then runs on every test run rather than only when CI is slow
+        // enough to miss the launch bound. A failed launch records itself, so
+        // the next attempt runs under production's doubled bound.
+        crate::spawn::set_test_spawn(Box::new(|_args| {
+            Err("the test's forced relaunch failure".to_owned())
+        }));
+        // **A relaunch that misses its launch bound is retried**: each call
+        // opens again, and a failed launch records itself so the next attempt
+        // runs under production's doubled bound. The deadline bounds when a
+        // new attempt may start; a started attempt runs to its own bound.
+        // The last open error is what a persistent failure reports.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            match service.open(&seat).await {
+                Ok(_) => break,
+                Err(why) if tokio::time::Instant::now() >= deadline => {
+                    panic!("the relaunch did not come up within the deadline: {why}");
+                }
+                Err(_) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
         let (next_pid, next_port) = {
             let state = profile.state.lock().await;
             let host = state.host.as_ref().expect("a fresh host is up");
