@@ -261,7 +261,7 @@ fn install_shipped_assets(config_dir: &Path) {
 /// Remove the installed directories at the shipped and retired skill
 /// catalogue names.
 ///
-/// **The sweep walks the shipped and retired catalogues** - 104 shipped names
+/// **The sweep walks the shipped and retired catalogues** - 105 shipped names
 /// and 19 retired names - and only directories at those catalogue names are
 /// touched. A pre-rename `handoff` or `wizard` directory is not in either
 /// catalogue, so it is left alone. A removed directory logs at info; an

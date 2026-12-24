@@ -1159,7 +1159,7 @@ fn was_ever_installed(name: &str) -> bool {
 /// swept.** A directory at any other name - a user's own skill, say - is
 /// untouched, while a directory at a catalogue name is removed whole,
 /// including any files a user put inside it. The sweep walks the shipped and
-/// retired catalogues (104 shipped names and 19 retired names); a pre-rename
+/// retired catalogues (105 shipped names and 19 retired names); a pre-rename
 /// `handoff` or `wizard` directory is not in either catalogue, so it is left
 /// alone. The name must also be one safe single path component, checked
 /// before it is joined into a path so a bad entry never reaches the disk. A

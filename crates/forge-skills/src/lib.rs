@@ -1,4 +1,4 @@
-//! The shipped assets: the 104 skills and 34 agent definitions forge ships,
+//! The shipped assets: the 105 skills and 34 agent definitions forge ships,
 //! the wizard's template, and the orchestrator charter, with the tables that
 //! name them - and the skill runtime machinery the claude-headless port
 //! consumes (the port pins and consumes this crate; see [`runtime`]).

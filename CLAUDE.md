@@ -75,7 +75,7 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
 - **`forge-skills`** - the shipped assets and the skill runtime machinery:
-  the 104 skills (including the handoff, wizard and review-loop skills),
+  the 105 skills (including the handoff, wizard and review-loop skills),
   the 34 agent definitions, the wizard's template and the orchestrator
   charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
   plus the `runtime` module's skill catalogue, prompt derivation,
@@ -1243,13 +1243,13 @@ socket's contract is recorded under
     what the engine serves byte-identical.** The handoff skill is
     `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!`.
     The claude-headless port pins `forge-skills` at a git rev and serves the
-    104 shipped skills as built-ins, materialising them under its own temp
+    105 shipped skills as built-ins, materialising them under its own temp
     base, so on that built-in engine forge installs no skill directories at
     boot. A session on `engine = "cli"` runs the reference `claude` CLI
     instead and gets no shipped `forge-*` skills on disk: forge writes none,
     and the sweep removes earlier copies. The sweep runs at every boot: it
     removes any directory at `<config_dir>/skills/<name>/` for a name in the
-    shipped and retired catalogues (the 104 shipped names plus the 19
+    shipped and retired catalogues (the 105 shipped names plus the 19
     retired names) whole, including anything inside it, and leaves entries
     at another name and symlinked or non-directory entries at a catalogue
     name alone; if `<config_dir>/skills` itself is a symlink or not a

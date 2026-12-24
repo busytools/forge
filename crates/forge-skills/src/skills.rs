@@ -139,6 +139,10 @@ pub(crate) const FORGE_TIERED_AUDIT: &str = include_str!("skills/forge-tiered-au
 /// Multi-domain review in one pass for a non-forge-shaped project.
 pub(crate) const FORGE_UNIFIED_REVIEW: &str = include_str!("skills/forge-unified-review/SKILL.md");
 
+/// Project-wide survey, goals interview, dispatched reviews and one report-only
+/// recommendations document.
+pub(crate) const FORGE_DEEP_DIVE: &str = include_str!("skills/forge-deep-dive/SKILL.md");
+
 /// Classify a cut into a risk tier that selects the review axes.
 pub(crate) const FORGE_RISK_CLASSIFICATION: &str =
     include_str!("skills/forge-risk-classification/SKILL.md");
@@ -1245,6 +1249,7 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)] },
     ShippedSkill { name: "forge-tiered-audit", files: &[("SKILL.md", FORGE_TIERED_AUDIT)] },
     ShippedSkill { name: "forge-unified-review", files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)] },
+    ShippedSkill { name: "forge-deep-dive", files: &[("SKILL.md", FORGE_DEEP_DIVE)] },
     ShippedSkill {
         name: "forge-risk-classification",
         files: &[("SKILL.md", FORGE_RISK_CLASSIFICATION)],

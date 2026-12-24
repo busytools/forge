@@ -15,7 +15,7 @@ below says what waits for a restart.
 
 Two directories in the config directory have a relationship with forge:
 the skills directory it used to install into, and the agent definitions it
-ships. The 104 shipped skills no longer land at
+ships. The 105 shipped skills no longer land at
 `<config_dir>/skills/<name>/SKILL.md`: the built-in `claude-headless`
 engine serves the catalogue as built-ins, and forge installs no skill
 directories at boot. A session on `engine = "cli"` runs the reference
@@ -23,7 +23,7 @@ directories at boot. A session on `engine = "cli"` runs the reference
 writes none, and the sweep removes earlier copies. The sweep runs at every
 boot, so the first boot after upgrading clears the old copies and later
 boots keep sweeping. Forge removes any directory at `<config_dir>/skills/<name>/`
-for a name in the shipped and retired catalogues (the 104 shipped names
+for a name in the shipped and retired catalogues (the 105 shipped names
 such as `forge-handoff`, `forge-wizard` and `forge-review-loop`, plus the
 19 retired names) whole, including any files put inside it; a symlinked or
 non-directory entry at a catalogue name is left alone, and entries at any

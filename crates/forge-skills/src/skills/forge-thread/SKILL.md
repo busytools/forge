@@ -11,7 +11,7 @@ Board: the cut row's spec link, plan link and ledger.
 
 ## Step 1
 
-Classify with forge-router; pick the full track (a feature, a behaviour change, a debug or a refactor: spec and plan), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs). Every fix runs the full track: the reproduction is the brainstorm input and the failing test is the spec's first criterion.
+Classify with forge-router; pick the full track (a feature, a behaviour change, a debug or a refactor: spec and plan), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs). A project-wide survey with a recommendations report is a research cut that runs forge-deep-dive (Phase 0 to 4) instead of forge-brainstorming: the thread owns the row, runs the skill (its Phase 4 audit is the verification) and writes no spec or plan, skipping Steps 2 to 7 to hand the report over at Step 8; each accepted recommendation becomes its own new cut, opened by the orchestrator. The report's hand-off is the gate and the skill never builds. Every fix runs the full track: the reproduction is the brainstorm input and the failing test is the spec's first criterion.
 
 writes: the track line on the cut's row.
 
