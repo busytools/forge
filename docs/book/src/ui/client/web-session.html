@@ -2775,9 +2775,12 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           </details>
           <!-- A vault call parked on the dock draws its wait: the title
                names the item it would write, and the chip says it has not
-               run. The input's secret values never reach the card. Once the
-               ask resolves approved the chip swaps to `running` (info) until
-               the tool result lands. -->
+               run. The input's secret values never reach the card. The chip
+               stays `waiting for your approval` while a vault ask is parked
+               and swaps to `running` (info) while none is parked, until the
+               tool result lands: a declined or sent-back ask clears the
+               parked ask before its error result, and a cached read that
+               parks no ask draws `running` at once. -->
           <details class="leaf">
             <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">creating login 'bank'</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
