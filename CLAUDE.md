@@ -163,13 +163,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `[[slack]]` binding, project and subscription identity), registered as
   one `ToolProvider`. forge-workspace implements all four seams. The cron
   family - the schedule set, its mutation policy, the due-fire pass and the
-  `cron__*` tools - lives here behind `CronStore` (its durable rows live in
-  `forge-store`; the fired-prompt pairing stays here), `CronEmit` (the
-  schedule announcement and the service notices), `CronHost` (delivery into
-  a session and the shutdown
-  flag) and `CronFacadeHost` (the caller's project and thread label); the
-  workspace keeps the project catalogue, the session pool, the Command bus,
-  the store and the supervisor's tick. The vault family owns its tool
+  `cron__*` tools - lives here behind `CronStore` (its durable rows, the
+  fired-prompt pairing included, live in `forge-store`; the seam and policy
+  stay here), `CronEmit` (the schedule announcement and the service
+  notices), `CronHost` (delivery into a session and the shutdown flag) and
+  `CronFacadeHost` (the caller's project and thread label); the workspace
+  keeps the project catalogue, the session pool, the Command bus, the store
+  and the supervisor's tick. The vault family owns its tool
   descriptions, its ask registry and the policy behind answering one: the
   workspace keeps the machine-wide `[vault]` session and the registry
   handle, implements `VaultHost` (the live session, the caller's cwd) and
