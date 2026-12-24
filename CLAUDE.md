@@ -162,10 +162,11 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   its MCP facade and fifteen tools behind `SlackFacadeHost` (the caller's
   `[[slack]]` binding, project and subscription identity), registered as
   one `ToolProvider`. forge-workspace implements all four seams. The cron
-  family - the durable schedule set, its mutation policy, the due-fire pass
-  and the `cron__*` tools - lives here behind `CronStore` (the rows and the
-  fired-prompt pairing), `CronEmit` (the schedule announcement and the
-  service notices), `CronHost` (delivery into a session and the shutdown
+  family - the schedule set, its mutation policy, the due-fire pass and the
+  `cron__*` tools - lives here behind `CronStore` (its durable rows live in
+  `forge-store`; the fired-prompt pairing stays here), `CronEmit` (the
+  schedule announcement and the service notices), `CronHost` (delivery into
+  a session and the shutdown
   flag) and `CronFacadeHost` (the caller's project and thread label); the
   workspace keeps the project catalogue, the session pool, the Command bus,
   the store and the supervisor's tick. The vault family owns its tool
@@ -308,8 +309,8 @@ guess; a new key owes the book's `configuration.md` in the same PR.
 ## Crate placement guide (where does my new code go?)
 
 Work top-down; first match wins, except that item 19 (the durable store)
-decides a key's redb table, its store row type and store migrations ahead
-of the domain items below.
+decides a durable redb table, its store row type and store migrations
+ahead of the domain items below.
 
 1. **Audio, speech recognition, or turning either into text?** (model
    fetch, transcription, transcript normalization)
