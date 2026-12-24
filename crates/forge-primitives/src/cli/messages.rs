@@ -333,8 +333,8 @@ pub enum Message {
         /// Stop reason string from the CLI; usually empty.
         stop_reason: String,
         /// `tool_use_id` the hook batch was bound to. Wire field is
-        /// `toolUseID`.
-        tool_use_id: String,
+        /// `toolUseID`; absent when no tool call bound the batch.
+        tool_use_id: Option<String>,
         /// Parent tool-use id when the hook fires in a sub-agent context.
         parent_tool_use_id: Option<String>,
         /// Session id the event applies to.
@@ -403,8 +403,9 @@ pub enum Message {
         hook_event: String,
         /// Outcome tag reported by the CLI (e.g. `"success"`).
         outcome: String,
-        /// Process exit code of the hook command.
-        exit_code: i64,
+        /// Process exit code of the hook command. Omitted when the hook was
+        /// cancelled and produced none.
+        exit_code: Option<i64>,
         /// Combined output surfaced to the session.
         output: String,
         /// Raw stdout of the hook command.
@@ -1393,8 +1394,8 @@ enum TypedSystemRepr {
         prevented_continuation: bool,
         #[serde(rename = "stopReason")]
         stop_reason: String,
-        #[serde(rename = "toolUseID")]
-        tool_use_id: String,
+        #[serde(default, rename = "toolUseID", skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_tool_use_id: Option<String>,
         session_id: String,
@@ -1430,7 +1431,8 @@ enum TypedSystemRepr {
         hook_name: String,
         hook_event: String,
         outcome: String,
-        exit_code: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
         output: String,
         stdout: String,
         stderr: String,
@@ -3075,7 +3077,7 @@ mod tests_message_extras {
                 Message::HookResponse { outcome, exit_code, stdout, .. } => {
                     assert_eq!(subtype, "hook_response");
                     assert_eq!(outcome.as_str(), "success", "{subtype}");
-                    assert_eq!(*exit_code, 0, "{subtype}");
+                    assert_eq!(*exit_code, Some(0), "{subtype}");
                     assert_eq!(stdout.as_str(), "index body", "{subtype}");
                 }
                 other => panic!("{subtype}: expected a typed variant, got {other:?}"),

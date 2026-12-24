@@ -15698,7 +15698,7 @@ provider = "anthropic"
             level: "suggestion".to_owned(),
             prevented_continuation: false,
             stop_reason: String::new(),
-            tool_use_id: String::new(),
+            tool_use_id: None,
             parent_tool_use_id: parent.map(str::to_owned),
             session_id: "s".to_owned(),
             uuid: "u-hook".to_owned(),
