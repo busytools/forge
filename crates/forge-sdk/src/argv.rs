@@ -179,6 +179,9 @@ mod tests {
                 command: "probe".to_owned(),
                 args: Vec::new(),
                 env: std::collections::HashMap::default(),
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         match build_args(&options) {
@@ -201,6 +204,9 @@ mod tests {
                 command: "probe".to_owned(),
                 args: Vec::new(),
                 env: std::collections::HashMap::default(),
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         options.external_mcp_servers.insert(
@@ -208,6 +214,11 @@ mod tests {
             McpServerConfig::Http {
                 url: "https://example.test/mcp".to_owned(),
                 headers: std::collections::HashMap::default(),
+                headers_helper: None,
+                oauth: None,
+                timeout: None,
+                display_name: None,
+                icon_url: None,
             },
         );
         let args = args_for(&options);
