@@ -4497,23 +4497,6 @@ fix the parser, then the client row.";
         );
     }
 
-    /// The shipped skills retire nothing today, so an unrecognised file is
-    /// not even a sweep candidate.
-    #[test]
-    fn a_shipped_skill_sweeps_nothing_it_did_not_retire() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let wizard = skill_named("forge-wizard");
-        let root = dir.path().join("skill");
-        std::fs::create_dir_all(&root).expect("skill dir");
-        let user_file = root.join("old-stage.sh");
-        std::fs::write(&user_file, "#!/bin/sh\n").expect("user file");
-        assert!(
-            sweep_candidates(&root, wizard.files, wizard.retired).is_empty(),
-            "an unknown file is not the skill's to sweep",
-        );
-        assert!(user_file.exists(), "and it is still there");
-    }
-
     /// **No file is renamed until every differing file is staged.** With a
     /// directory sitting where the second temp belongs, the first file must
     /// still hold its edited bytes and leave no temp behind.

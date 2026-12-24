@@ -581,13 +581,11 @@ const WIZARD_TEMPLATE: &str = include_str!("wizard/template.sh");
 /// The review loop's procedure.
 const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 
-/// One skill forge ships: its name, every file in its directory, and the
-/// files a previous version installed that the current asset no longer
-/// carries.
+/// One skill forge ships: its name and every file in its directory.
 ///
-/// Every path in [`files`](Self::files) and [`retired`](Self::retired) is a
-/// slash-separated relative path under the skill directory with no empty,
-/// `.`, `..` or leading-dot component.
+/// Every path in [`files`](Self::files) is a slash-separated relative path
+/// under the skill directory with no empty, `.`, `..` or leading-dot
+/// component.
 pub struct ShippedSkill {
     pub name: &'static str,
     /// The shipped files: each path is a slash-separated relative path from
@@ -595,12 +593,6 @@ pub struct ShippedSkill {
     /// with no empty, `.`, `..` or leading-dot component; its paired bytes
     /// are the asset. The office assets sit under `scripts/office/`.
     pub files: &'static [(&'static str, &'static str)],
-    /// Names a previous version installed that the current asset no longer
-    /// carries. Each name is a slash-separated relative path under the skill
-    /// directory with no empty, `.`, `..` or leading-dot component. The skills
-    /// directory is the person's own as well as forge's: anything else they
-    /// put beside ours is theirs and is left alone.
-    pub retired: &'static [&'static str],
 }
 
 const HANDOFF_FILES: &[(&str, &str)] = &[("SKILL.md", HANDOFF_SKILL)];
@@ -1179,370 +1171,176 @@ const FORGE_XLSX_FILES: &[(&str, &str)] = &[
 /// **Handoff stays first.** It is the skill the seat's own handoff prompt
 /// invokes; the wizard is a second skill beside it.
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
-    ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
-    ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
-    ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES, retired: &[] },
-    ShippedSkill { name: "forge-router", files: &[("SKILL.md", FORGE_ROUTER)], retired: &[] },
-    ShippedSkill {
-        name: "forge-orchestrate",
-        files: &[("SKILL.md", FORGE_ORCHESTRATE)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-thread", files: &[("SKILL.md", FORGE_THREAD)], retired: &[] },
-    ShippedSkill { name: "forge-build", files: &[("SKILL.md", FORGE_BUILD)], retired: &[] },
-    ShippedSkill { name: "forge-review", files: &[("SKILL.md", FORGE_REVIEW)], retired: &[] },
-    ShippedSkill { name: "forge-cut-brief", files: &[("SKILL.md", FORGE_CUT_BRIEF)], retired: &[] },
-    ShippedSkill {
-        name: "forge-thread-lifecycle",
-        files: &[("SKILL.md", FORGE_THREAD_LIFECYCLE)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-board-sweep",
-        files: &[("SKILL.md", FORGE_BOARD_SWEEP)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-peer-handoff",
-        files: &[("SKILL.md", FORGE_PEER_HANDOFF)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-incident-triage",
-        files: &[("SKILL.md", FORGE_INCIDENT_TRIAGE)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)], retired: &[] },
-    ShippedSkill { name: "forge-document", files: FORGE_DOCUMENT_FILES, retired: &[] },
-    ShippedSkill {
-        name: "forge-plan-audit",
-        files: &[("SKILL.md", FORGE_PLAN_AUDIT)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)], retired: &[] },
-    ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)], retired: &[] },
-    ShippedSkill {
-        name: "forge-brainstorming",
-        files: &[("SKILL.md", FORGE_BRAINSTORMING)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-writing-plans",
-        files: &[("SKILL.md", FORGE_WRITING_PLANS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-executing-plans",
-        files: &[("SKILL.md", FORGE_EXECUTING_PLANS)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES },
+    ShippedSkill { name: "forge-wizard", files: WIZARD_FILES },
+    ShippedSkill { name: "forge-review-loop", files: REVIEW_LOOP_FILES },
+    ShippedSkill { name: "forge-router", files: &[("SKILL.md", FORGE_ROUTER)] },
+    ShippedSkill { name: "forge-orchestrate", files: &[("SKILL.md", FORGE_ORCHESTRATE)] },
+    ShippedSkill { name: "forge-thread", files: &[("SKILL.md", FORGE_THREAD)] },
+    ShippedSkill { name: "forge-build", files: &[("SKILL.md", FORGE_BUILD)] },
+    ShippedSkill { name: "forge-review", files: &[("SKILL.md", FORGE_REVIEW)] },
+    ShippedSkill { name: "forge-cut-brief", files: &[("SKILL.md", FORGE_CUT_BRIEF)] },
+    ShippedSkill { name: "forge-thread-lifecycle", files: &[("SKILL.md", FORGE_THREAD_LIFECYCLE)] },
+    ShippedSkill { name: "forge-board-sweep", files: &[("SKILL.md", FORGE_BOARD_SWEEP)] },
+    ShippedSkill { name: "forge-peer-handoff", files: &[("SKILL.md", FORGE_PEER_HANDOFF)] },
+    ShippedSkill { name: "forge-incident-triage", files: &[("SKILL.md", FORGE_INCIDENT_TRIAGE)] },
+    ShippedSkill { name: "forge-spec", files: &[("SKILL.md", FORGE_SPEC)] },
+    ShippedSkill { name: "forge-document", files: FORGE_DOCUMENT_FILES },
+    ShippedSkill { name: "forge-plan-audit", files: &[("SKILL.md", FORGE_PLAN_AUDIT)] },
+    ShippedSkill { name: "forge-anchor", files: &[("SKILL.md", FORGE_ANCHOR)] },
+    ShippedSkill { name: "forge-land", files: &[("SKILL.md", FORGE_LAND)] },
+    ShippedSkill { name: "forge-brainstorming", files: &[("SKILL.md", FORGE_BRAINSTORMING)] },
+    ShippedSkill { name: "forge-writing-plans", files: &[("SKILL.md", FORGE_WRITING_PLANS)] },
+    ShippedSkill { name: "forge-executing-plans", files: &[("SKILL.md", FORGE_EXECUTING_PLANS)] },
     ShippedSkill {
         name: "forge-subagent-driven-development",
         files: &[("SKILL.md", FORGE_SUBAGENT_DRIVEN_DEVELOPMENT)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-dispatching-parallel-agents",
         files: &[("SKILL.md", FORGE_DISPATCHING_PARALLEL_AGENTS)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-test-driven-development",
         files: &[("SKILL.md", FORGE_TEST_DRIVEN_DEVELOPMENT)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-test-cleanup",
-        files: &[("SKILL.md", FORGE_TEST_CLEANUP)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-test-cleanup", files: &[("SKILL.md", FORGE_TEST_CLEANUP)] },
     ShippedSkill {
         name: "forge-systematic-debugging",
         files: &[("SKILL.md", FORGE_SYSTEMATIC_DEBUGGING)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-verification-before-completion",
         files: &[("SKILL.md", FORGE_VERIFICATION_BEFORE_COMPLETION)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-requesting-code-review",
         files: &[("SKILL.md", FORGE_REQUESTING_CODE_REVIEW)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-receiving-code-review",
         files: &[("SKILL.md", FORGE_RECEIVING_CODE_REVIEW)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-using-git-worktrees",
         files: &[("SKILL.md", FORGE_USING_GIT_WORKTREES)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-finishing-a-development-branch",
         files: &[("SKILL.md", FORGE_FINISHING_A_DEVELOPMENT_BRANCH)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-session-diagnosis",
         files: &[("SKILL.md", FORGE_SESSION_DIAGNOSIS)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-api-review",
-        files: &[("SKILL.md", FORGE_API_REVIEW)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-api-review", files: &[("SKILL.md", FORGE_API_REVIEW)] },
     ShippedSkill {
         name: "forge-architecture-review",
         files: &[("SKILL.md", FORGE_ARCHITECTURE_REVIEW)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-blast-radius",
-        files: &[("SKILL.md", FORGE_BLAST_RADIUS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-bug-review",
-        files: &[("SKILL.md", FORGE_BUG_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-code-refinement",
-        files: &[("SKILL.md", FORGE_CODE_REFINEMENT)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)], retired: &[] },
-    ShippedSkill {
-        name: "forge-tiered-audit",
-        files: &[("SKILL.md", FORGE_TIERED_AUDIT)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-unified-review",
-        files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-blast-radius", files: &[("SKILL.md", FORGE_BLAST_RADIUS)] },
+    ShippedSkill { name: "forge-bug-review", files: &[("SKILL.md", FORGE_BUG_REVIEW)] },
+    ShippedSkill { name: "forge-code-refinement", files: &[("SKILL.md", FORGE_CODE_REFINEMENT)] },
+    ShippedSkill { name: "forge-harden", files: &[("SKILL.md", FORGE_HARDEN)] },
+    ShippedSkill { name: "forge-tiered-audit", files: &[("SKILL.md", FORGE_TIERED_AUDIT)] },
+    ShippedSkill { name: "forge-unified-review", files: &[("SKILL.md", FORGE_UNIFIED_REVIEW)] },
     ShippedSkill {
         name: "forge-risk-classification",
         files: &[("SKILL.md", FORGE_RISK_CLASSIFICATION)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-evaluation-framework",
         files: &[("SKILL.md", FORGE_EVALUATION_FRAMEWORK)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-supply-chain-advisory",
         files: &[("SKILL.md", FORGE_SUPPLY_CHAIN_ADVISORY)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-content-sanitization",
         files: &[("SKILL.md", FORGE_CONTENT_SANITIZATION)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-damage-control",
-        files: &[("SKILL.md", FORGE_DAMAGE_CONTROL)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-decision-journal",
-        files: &[("SKILL.md", FORGE_DECISION_JOURNAL)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-damage-control", files: &[("SKILL.md", FORGE_DAMAGE_CONTROL)] },
+    ShippedSkill { name: "forge-decision-journal", files: &[("SKILL.md", FORGE_DECISION_JOURNAL)] },
     ShippedSkill {
         name: "forge-markdown-formatting",
         files: &[("SKILL.md", FORGE_MARKDOWN_FORMATTING)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-error-patterns",
-        files: &[("SKILL.md", FORGE_ERROR_PATTERNS)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-design-direction",
-        files: &[("SKILL.md", FORGE_DESIGN_DIRECTION)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-design-system",
-        files: &[("SKILL.md", FORGE_DESIGN_SYSTEM)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-ui-build", files: &[("SKILL.md", FORGE_UI_BUILD)], retired: &[] },
-    ShippedSkill { name: "forge-ux-review", files: &[("SKILL.md", FORGE_UX_REVIEW)], retired: &[] },
-    ShippedSkill {
-        name: "forge-accessibility",
-        files: &[("SKILL.md", FORGE_ACCESSIBILITY)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-touch-and-mobile",
-        files: &[("SKILL.md", FORGE_TOUCH_AND_MOBILE)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-drawing-first",
-        files: &[("SKILL.md", FORGE_DRAWING_FIRST)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-dataviz", files: FORGE_DATAVIZ_FILES, retired: &[] },
-    ShippedSkill {
-        name: "forge-mutation-testing",
-        files: &[("SKILL.md", FORGE_MUTATION_TESTING)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-error-patterns", files: &[("SKILL.md", FORGE_ERROR_PATTERNS)] },
+    ShippedSkill { name: "forge-design-direction", files: &[("SKILL.md", FORGE_DESIGN_DIRECTION)] },
+    ShippedSkill { name: "forge-design-system", files: &[("SKILL.md", FORGE_DESIGN_SYSTEM)] },
+    ShippedSkill { name: "forge-ui-build", files: &[("SKILL.md", FORGE_UI_BUILD)] },
+    ShippedSkill { name: "forge-ux-review", files: &[("SKILL.md", FORGE_UX_REVIEW)] },
+    ShippedSkill { name: "forge-accessibility", files: &[("SKILL.md", FORGE_ACCESSIBILITY)] },
+    ShippedSkill { name: "forge-touch-and-mobile", files: &[("SKILL.md", FORGE_TOUCH_AND_MOBILE)] },
+    ShippedSkill { name: "forge-drawing-first", files: &[("SKILL.md", FORGE_DRAWING_FIRST)] },
+    ShippedSkill { name: "forge-dataviz", files: FORGE_DATAVIZ_FILES },
+    ShippedSkill { name: "forge-mutation-testing", files: &[("SKILL.md", FORGE_MUTATION_TESTING)] },
     ShippedSkill {
         name: "forge-authentication-patterns",
         files: &[("SKILL.md", FORGE_AUTHENTICATION_PATTERNS)],
-        retired: &[],
     },
     ShippedSkill {
         name: "forge-document-conversion",
         files: &[("SKILL.md", FORGE_DOCUMENT_CONVERSION)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-git-platform",
-        files: &[("SKILL.md", FORGE_GIT_PLATFORM)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-git-platform", files: &[("SKILL.md", FORGE_GIT_PLATFORM)] },
     ShippedSkill {
         name: "forge-loop-optimization",
         files: &[("SKILL.md", FORGE_LOOP_OPTIMIZATION)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-pytest-config",
-        files: &[("SKILL.md", FORGE_PYTEST_CONFIG)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-quota-management",
-        files: &[("SKILL.md", FORGE_QUOTA_MANAGEMENT)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-sem-integration",
-        files: &[("SKILL.md", FORGE_SEM_INTEGRATION)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-service-registry",
-        files: &[("SKILL.md", FORGE_SERVICE_REGISTRY)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-stewardship",
-        files: &[("SKILL.md", FORGE_STEWARDSHIP)],
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-pytest-config", files: &[("SKILL.md", FORGE_PYTEST_CONFIG)] },
+    ShippedSkill { name: "forge-quota-management", files: &[("SKILL.md", FORGE_QUOTA_MANAGEMENT)] },
+    ShippedSkill { name: "forge-sem-integration", files: &[("SKILL.md", FORGE_SEM_INTEGRATION)] },
+    ShippedSkill { name: "forge-service-registry", files: &[("SKILL.md", FORGE_SERVICE_REGISTRY)] },
+    ShippedSkill { name: "forge-stewardship", files: &[("SKILL.md", FORGE_STEWARDSHIP)] },
     ShippedSkill {
         name: "forge-storage-templates",
         files: &[("SKILL.md", FORGE_STORAGE_TEMPLATES)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-usage-logging",
-        files: &[("SKILL.md", FORGE_USAGE_LOGGING)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-utility", files: &[("SKILL.md", FORGE_UTILITY)], retired: &[] },
+    ShippedSkill { name: "forge-usage-logging", files: &[("SKILL.md", FORGE_USAGE_LOGGING)] },
+    ShippedSkill { name: "forge-utility", files: &[("SKILL.md", FORGE_UTILITY)] },
     ShippedSkill {
         name: "forge-escalation-governance",
         files: &[("SKILL.md", FORGE_ESCALATION_GOVERNANCE)],
-        retired: &[],
     },
-    ShippedSkill {
-        name: "forge-hook-authoring",
-        files: &[("SKILL.md", FORGE_HOOK_AUTHORING)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-hook-scope-guide",
-        files: &[("SKILL.md", FORGE_HOOK_SCOPE_GUIDE)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-hooks-eval",
-        files: &[("SKILL.md", FORGE_HOOKS_EVAL)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-plugin-review",
-        files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)],
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-rules-eval",
-        files: &[("SKILL.md", FORGE_RULES_EVAL)],
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)], retired: &[] },
-    ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)], retired: &[] },
-    ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)], retired: &[] },
-    ShippedSkill { name: "forge-animate", files: FORGE_ANIMATE_FILES, retired: &[] },
-    ShippedSkill { name: "forge-animate-expo", files: FORGE_ANIMATE_EXPO_FILES, retired: &[] },
-    ShippedSkill { name: "forge-choreograph", files: FORGE_CHOREOGRAPH_FILES, retired: &[] },
-    ShippedSkill { name: "forge-gestures", files: FORGE_GESTURES_FILES, retired: &[] },
-    ShippedSkill { name: "forge-interrupt-ui", files: FORGE_INTERRUPT_UI_FILES, retired: &[] },
-    ShippedSkill {
-        name: "forge-animation-performance",
-        files: FORGE_ANIMATION_PERFORMANCE_FILES,
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-apple-design", files: FORGE_APPLE_DESIGN_FILES, retired: &[] },
-    ShippedSkill { name: "forge-design-eng", files: FORGE_DESIGN_ENG_FILES, retired: &[] },
-    ShippedSkill { name: "forge-mobile-native", files: FORGE_MOBILE_NATIVE_FILES, retired: &[] },
-    ShippedSkill { name: "forge-break-ui", files: FORGE_BREAK_UI_FILES, retired: &[] },
-    ShippedSkill {
-        name: "forge-fix-layout-shift",
-        files: FORGE_FIX_LAYOUT_SHIFT_FILES,
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-improve-animations",
-        files: FORGE_IMPROVE_ANIMATIONS_FILES,
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-review-animations",
-        files: FORGE_REVIEW_ANIMATIONS_FILES,
-        retired: &[],
-    },
-    ShippedSkill {
-        name: "forge-remove-animations",
-        files: FORGE_REMOVE_ANIMATIONS_FILES,
-        retired: &[],
-    },
+    ShippedSkill { name: "forge-hook-authoring", files: &[("SKILL.md", FORGE_HOOK_AUTHORING)] },
+    ShippedSkill { name: "forge-hook-scope-guide", files: &[("SKILL.md", FORGE_HOOK_SCOPE_GUIDE)] },
+    ShippedSkill { name: "forge-hooks-eval", files: &[("SKILL.md", FORGE_HOOKS_EVAL)] },
+    ShippedSkill { name: "forge-plugin-review", files: &[("SKILL.md", FORGE_PLUGIN_REVIEW)] },
+    ShippedSkill { name: "forge-rules-eval", files: &[("SKILL.md", FORGE_RULES_EVAL)] },
+    ShippedSkill { name: "forge-brand", files: &[("SKILL.md", FORGE_BRAND)] },
+    ShippedSkill { name: "forge-slides", files: &[("SKILL.md", FORGE_SLIDES)] },
+    ShippedSkill { name: "forge-banner", files: &[("SKILL.md", FORGE_BANNER)] },
+    ShippedSkill { name: "forge-animate", files: FORGE_ANIMATE_FILES },
+    ShippedSkill { name: "forge-animate-expo", files: FORGE_ANIMATE_EXPO_FILES },
+    ShippedSkill { name: "forge-choreograph", files: FORGE_CHOREOGRAPH_FILES },
+    ShippedSkill { name: "forge-gestures", files: FORGE_GESTURES_FILES },
+    ShippedSkill { name: "forge-interrupt-ui", files: FORGE_INTERRUPT_UI_FILES },
+    ShippedSkill { name: "forge-animation-performance", files: FORGE_ANIMATION_PERFORMANCE_FILES },
+    ShippedSkill { name: "forge-apple-design", files: FORGE_APPLE_DESIGN_FILES },
+    ShippedSkill { name: "forge-design-eng", files: FORGE_DESIGN_ENG_FILES },
+    ShippedSkill { name: "forge-mobile-native", files: FORGE_MOBILE_NATIVE_FILES },
+    ShippedSkill { name: "forge-break-ui", files: FORGE_BREAK_UI_FILES },
+    ShippedSkill { name: "forge-fix-layout-shift", files: FORGE_FIX_LAYOUT_SHIFT_FILES },
+    ShippedSkill { name: "forge-improve-animations", files: FORGE_IMPROVE_ANIMATIONS_FILES },
+    ShippedSkill { name: "forge-review-animations", files: FORGE_REVIEW_ANIMATIONS_FILES },
+    ShippedSkill { name: "forge-remove-animations", files: FORGE_REMOVE_ANIMATIONS_FILES },
     ShippedSkill {
         name: "forge-find-animation-opportunities",
         files: FORGE_FIND_ANIMATION_OPPORTUNITIES_FILES,
-        retired: &[],
     },
-    ShippedSkill { name: "forge-learn-taste", files: FORGE_LEARN_TASTE_FILES, retired: &[] },
-    ShippedSkill { name: "forge-ui-research", files: FORGE_UI_RESEARCH_FILES, retired: &[] },
-    ShippedSkill { name: "forge-prototype", files: FORGE_PROTOTYPE_FILES, retired: &[] },
-    ShippedSkill {
-        name: "forge-pick-ui-library",
-        files: FORGE_PICK_UI_LIBRARY_FILES,
-        retired: &[],
-    },
-    ShippedSkill { name: "forge-write-swift", files: FORGE_WRITE_SWIFT_FILES, retired: &[] },
-    ShippedSkill { name: "forge-loop", files: &[("SKILL.md", FORGE_LOOP)], retired: &[] },
-    ShippedSkill { name: "forge-init", files: &[("SKILL.md", FORGE_INIT)], retired: &[] },
-    ShippedSkill { name: "forge-docx", files: FORGE_DOCX_FILES, retired: &[] },
-    ShippedSkill { name: "forge-pdf", files: FORGE_PDF_FILES, retired: &[] },
-    ShippedSkill { name: "forge-pptx", files: FORGE_PPTX_FILES, retired: &[] },
-    ShippedSkill { name: "forge-xlsx", files: FORGE_XLSX_FILES, retired: &[] },
+    ShippedSkill { name: "forge-learn-taste", files: FORGE_LEARN_TASTE_FILES },
+    ShippedSkill { name: "forge-ui-research", files: FORGE_UI_RESEARCH_FILES },
+    ShippedSkill { name: "forge-prototype", files: FORGE_PROTOTYPE_FILES },
+    ShippedSkill { name: "forge-pick-ui-library", files: FORGE_PICK_UI_LIBRARY_FILES },
+    ShippedSkill { name: "forge-write-swift", files: FORGE_WRITE_SWIFT_FILES },
+    ShippedSkill { name: "forge-loop", files: &[("SKILL.md", FORGE_LOOP)] },
+    ShippedSkill { name: "forge-init", files: &[("SKILL.md", FORGE_INIT)] },
+    ShippedSkill { name: "forge-docx", files: FORGE_DOCX_FILES },
+    ShippedSkill { name: "forge-pdf", files: FORGE_PDF_FILES },
+    ShippedSkill { name: "forge-pptx", files: FORGE_PPTX_FILES },
+    ShippedSkill { name: "forge-xlsx", files: FORGE_XLSX_FILES },
 ];
 
 /// The skills forge ships.

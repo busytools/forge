@@ -2159,15 +2159,13 @@ fn shipped_skill_and_agent_names_are_safe_single_components() {
     }
 }
 
-/// Every shipped file path is a safe relative path, and so is every
-/// retired entry the installer may sweep.
+/// Every shipped file path is a safe relative path.
 #[test]
 fn every_shipped_skill_file_path_is_safe() {
     for skill in shipped_skills() {
-        let files = skill.files.iter().map(|(file, _)| ("file", *file));
-        let retired = skill.retired.iter().map(|path| ("retired path", *path));
-        for (kind, path) in files.chain(retired) {
-            assert!(!path.is_empty(), "{} carries an empty {kind} name", skill.name);
+        for (file, _) in skill.files {
+            let path = *file;
+            assert!(!path.is_empty(), "{} carries an empty file name", skill.name);
             assert!(!path.starts_with('/'), "{}/{} is absolute", skill.name, path);
             for component in path.split('/') {
                 assert!(!component.is_empty(), "{}/{} has an empty component", skill.name, path);
