@@ -14902,6 +14902,155 @@ mod tests {
         assert_eq!(decrypt_str(notes, &user_key).expect("the notes decrypts"), "a note");
     }
 
+    /// A post-slot upload failure still marks the item stale, so the following
+    /// Update re-reads the item before its PUT.
+    #[tokio::test]
+    async fn a_failed_upload_after_its_slot_marks_the_item_stale_for_the_next_update() {
+        use crate::vault::crypto::{decrypt_str, encrypt_str, make_symmetric_key, sha256_hex};
+        use tokio::io::AsyncWriteExt;
+
+        async fn send(socket: &mut tokio::net::TcpStream, status: &str, body: &str) {
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        }
+
+        let user_key = make_symmetric_key();
+        let original = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {},
+        });
+        let mutated = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank-mutated", &user_key).expect("the mutated name"),
+            "login": {},
+        });
+        let sync = serde_json::json!({
+            "profile": { "key": "unlocked-key", "id": "user-1" },
+            "ciphers": [original.clone()],
+        })
+        .to_string();
+        let original = original.to_string();
+        let mutated = mutated.to_string();
+        let steps: Vec<(&'static str, &'static str, &'static str, String)> = vec![
+            ("GET", "/api/ciphers/item-1", "200 OK", original.clone()),
+            ("GET", "/api/ciphers/item-1", "200 OK", original.clone()),
+            ("GET", "/api/sync", "200 OK", sync),
+            ("GET", "/api/ciphers/item-1", "200 OK", original),
+            (
+                "POST",
+                "/api/ciphers/item-1/attachment/v2",
+                "200 OK",
+                r#"{"attachmentId":"att-new"}"#.to_owned(),
+            ),
+            (
+                "POST",
+                "/api/ciphers/item-1/attachment/att-new",
+                "500 Internal Server Error",
+                "{}".to_owned(),
+            ),
+            ("GET", "/api/ciphers/item-1", "200 OK", mutated),
+            ("PUT", "/api/ciphers/item-1", "200 OK", "{}".to_owned()),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            let mut last_body = String::new();
+            for (method, path, status, body) in steps {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let request = read_test_request(&mut socket).await;
+                let got_method = request.split_whitespace().next().unwrap_or_default();
+                let got_path = request.split_whitespace().nth(1).unwrap_or_default();
+                assert_eq!(
+                    (got_method, got_path),
+                    (method, path),
+                    "unexpected request: {}",
+                    request.lines().next().unwrap_or_default(),
+                );
+                seen.push(format!("{method} {path}"));
+                last_body = request
+                    .split_once("\r\n\r\n")
+                    .map(|(_, body)| body.to_owned())
+                    .unwrap_or_default();
+                send(&mut socket, status, &body).await;
+            }
+            (seen, last_body)
+        });
+        let (workspace, facade, caller, dir, mut rx, _session) =
+            unlocked_worker_workspace(address, user_key.clone(), sha256_hex(b"unlocked-key"));
+        std::fs::write(dir.path().join("upload.txt"), b"content").expect("the upload file");
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::AttachmentPut {
+                                item_id: "item-1".to_owned(),
+                                path: "upload.txt".to_owned(),
+                                name: None,
+                                replace_attachment_id: None,
+                            },
+                            VaultAction::Update {
+                                id: "item-1".to_owned(),
+                                patch: PatchInput {
+                                    username: Some("alice".to_owned()),
+                                    ..Default::default()
+                                },
+                                files: WriteFiles::default(),
+                            },
+                        ],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert_eq!(draft.actions.len(), 2);
+        approve(&workspace, &caller, draft.id);
+        let outcome =
+            call.await.expect("the call finishes").expect("the batch returns per-item outcomes");
+        assert_eq!(outcome.results.len(), 2);
+        let error = outcome.results[0].result.as_ref().expect_err("the upload failed");
+        assert!(error.contains("upload did not complete"), "{error}");
+        assert!(outcome.results[1].result.is_ok(), "{:?}", outcome.results[1].result);
+        let (seen, last_body) = server.await.expect("the server finishes");
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/ciphers/item-1".to_owned(),
+                "GET /api/ciphers/item-1".to_owned(),
+                "GET /api/sync".to_owned(),
+                "GET /api/ciphers/item-1".to_owned(),
+                "POST /api/ciphers/item-1/attachment/v2".to_owned(),
+                "POST /api/ciphers/item-1/attachment/att-new".to_owned(),
+                "GET /api/ciphers/item-1".to_owned(),
+                "PUT /api/ciphers/item-1".to_owned(),
+            ],
+        );
+        assert_eq!(
+            seen.iter().filter(|entry| entry.as_str() == "GET /api/sync").count(),
+            1,
+            "one key check: {seen:?}",
+        );
+        let body = serde_json::from_str::<Value>(&last_body).expect("the PUT body");
+        let name = body.get("name").and_then(Value::as_str).expect("the name field");
+        assert_eq!(
+            decrypt_str(name, &user_key).expect("the name decrypts"),
+            "bank-mutated",
+            "the PUT built on the re-read mutated cipher",
+        );
+    }
+
     /// Trash and Restore mark the item stale, so the next Update re-reads the
     /// mutated cipher once before its PUT.
     #[tokio::test]
