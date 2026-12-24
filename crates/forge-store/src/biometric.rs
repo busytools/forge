@@ -4,17 +4,59 @@
 //! `Enrolment` is serde-json, blobs included: the bytes are the client's
 //! wrapped secrets, stored and returned unchanged and never decoded here.
 
+use std::time::SystemTime;
+
 use anyhow::Context;
+use forge_primitives::biometric::{BiometricEnrolment, BiometricPurpose};
 use redb::{ReadableTable, TableDefinition};
 use uuid::Uuid;
 
 use super::Db;
-use crate::biometric::Enrolment;
+
+/// One device's enrolment as the store holds it: the facts the enrolment list
+/// carries plus each purpose's wrapped blob.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Enrolment {
+    pub id: Uuid,
+    pub device: String,
+    pub created_at: SystemTime,
+    pub purposes: Vec<StoredPurpose>,
+}
+
+/// One purpose's stored half: the wrapped blob and its stamps. The bytes are
+/// opaque; nothing in the core decodes them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredPurpose {
+    pub purpose: String,
+    pub blob: Vec<u8>,
+    pub created_at: SystemTime,
+    pub last_used_at: Option<SystemTime>,
+}
+
+impl Enrolment {
+    /// The facts the enrolment list carries, with every blob left behind.
+    pub fn listed(&self) -> BiometricEnrolment {
+        BiometricEnrolment {
+            id: self.id,
+            device: self.device.clone(),
+            created_at: self.created_at,
+            purposes: self
+                .purposes
+                .iter()
+                .map(|held| BiometricPurpose {
+                    purpose: held.purpose.clone(),
+                    created_at: held.created_at,
+                    last_used_at: held.last_used_at,
+                })
+                .collect(),
+        }
+    }
+}
 
 const ENROLMENTS: TableDefinition<[u8; 16], &[u8]> = TableDefinition::new("biometric_enrolments");
 
 /// Write one device's enrolment, replacing any prior row with the same id.
-pub(crate) fn put(db: &Db, enrolment: &Enrolment) -> anyhow::Result<()> {
+pub fn put(db: &Db, enrolment: &Enrolment) -> anyhow::Result<()> {
     let value = serde_json::to_vec(enrolment).context("serialize biometric enrolment")?;
     let txn = db.database().begin_write()?;
     {
@@ -30,7 +72,7 @@ pub(crate) fn put(db: &Db, enrolment: &Enrolment) -> anyhow::Result<()> {
 /// A row that does not decode is an ERROR rather than `None`: a release that
 /// read it as "nothing enrolled" would send the reader to the password path
 /// while the enrolment sits right there, unreadable.
-pub(crate) fn get(db: &Db, id: Uuid) -> anyhow::Result<Option<Enrolment>> {
+pub fn get(db: &Db, id: Uuid) -> anyhow::Result<Option<Enrolment>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(ENROLMENTS) {
         Ok(table) => table,
@@ -50,7 +92,7 @@ pub(crate) fn get(db: &Db, id: Uuid) -> anyhow::Result<Option<Enrolment>> {
 /// One undecodable record is skipped with a warn rather than wiping the set:
 /// a corrupt row must not hide the devices that are still readable. The
 /// caller's own reads distinguish an empty set from an unreadable one.
-pub(crate) fn list(db: &Db) -> anyhow::Result<Vec<Enrolment>> {
+pub fn list(db: &Db) -> anyhow::Result<Vec<Enrolment>> {
     let txn = db.database().begin_read()?;
     let table = match txn.open_table(ENROLMENTS) {
         Ok(table) => table,
@@ -63,7 +105,7 @@ pub(crate) fn list(db: &Db) -> anyhow::Result<Vec<Enrolment>> {
         match serde_json::from_slice::<Enrolment>(value.value()) {
             Ok(enrolment) => out.push(enrolment),
             Err(error) => tracing::warn!(
-                target: "forge_workspace::store::biometric",
+                target: "forge_store::biometric",
                 id = %Uuid::from_bytes(id.value()),
                 %error,
                 "skipping biometric enrolment record that failed to decode",
@@ -77,9 +119,9 @@ pub(crate) fn list(db: &Db) -> anyhow::Result<Vec<Enrolment>> {
 ///
 /// **No production caller since the vault enrol path went**: the wire's
 /// `biometric_revoke` command was its only producer, and the store write is
-/// kept for [`crate::Workspace::revoke_biometric`]'s tests and fixtures.
+/// kept for the workspace's `revoke_biometric` tests and fixtures.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) fn remove(db: &Db, id: Uuid) -> anyhow::Result<bool> {
+pub fn remove(db: &Db, id: Uuid) -> anyhow::Result<bool> {
     let txn = db.database().begin_write()?;
     let existed = match txn.open_table(ENROLMENTS) {
         Ok(mut table) => table.remove(id.as_bytes())?.is_some(),
@@ -92,8 +134,8 @@ pub(crate) fn remove(db: &Db, id: Uuid) -> anyhow::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    use super::StoredPurpose;
     use super::*;
-    use crate::biometric::StoredPurpose;
     use std::time::{Duration, SystemTime};
     use tempfile::tempdir;
 

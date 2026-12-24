@@ -63,7 +63,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<PolicyNote
         match serde_json::from_slice::<PolicyNote>(value.value()) {
             Ok(note) => out.push(note),
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::policy",
+                target: "forge_store::policy",
                 row = %key.value(),
                 error = %err,
                 "skipping a policy note that failed to decode",

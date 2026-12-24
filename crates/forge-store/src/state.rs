@@ -5,10 +5,17 @@
 use std::collections::BTreeMap;
 
 use anyhow::Context;
+use forge_primitives::usage::UsageSnapshot;
 use redb::{ReadableTable, TableDefinition};
 
 use super::Db;
-use crate::account_cache::CachedAccountUsage;
+
+/// Per-account cache entry. The value type of the redb `account_usage`
+/// table.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct CachedAccountUsage {
+    pub snapshot: UsageSnapshot,
+}
 
 const ACCOUNT_USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("account_usage");
 
@@ -32,7 +39,7 @@ pub fn account_usage(db: &Db) -> anyhow::Result<BTreeMap<String, CachedAccountUs
                 out.insert(name.value().to_owned(), usage);
             }
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::state",
+                target: "forge_store::state",
                 account = %name.value(),
                 error = %err,
                 "skipping account-usage record that failed to decode",

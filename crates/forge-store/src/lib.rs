@@ -9,15 +9,20 @@
 //!
 //! This wrapper is deliberately general - open plus the raw handle, with
 //! one exception: the boot's retirement pass lives here because it spans
-//! tenants. Table logic otherwise lives per-tenant in the submodules:
-//! biometric enrolments ([`biometric`]), Gotify subscriptions ([`gotify`]),
-//! Slack subscriptions ([`slack`]), durable crons ([`cron`]) and the
-//! schedules their fired prompts came from ([`cron_names`]), session
-//! identities ([`sessions`]), review threads ([`review`]), forge state
-//! ([`state`], the account-usage cache), the
-//! usage scan's per-file token summaries ([`token_usage`]), cached
-//! model pricing ([`pricing`]),
-//! and the catalog's per-file thread-tag scans ([`session_tags`]).
+//! modules. Table logic otherwise lives per table-owning feature in the
+//! submodules: forgotten-ack names ([`ack_named`]), biometric enrolments
+//! ([`biometric`]), board-seen stamps ([`board_seen`]), durable crons
+//! ([`cron`]) and the schedules their fired prompts came from
+//! ([`cron_names`]), installed dictation models ([`dictate_models`]),
+//! Gotify subscriptions ([`gotify`]), handoff records ([`handoffs`]),
+//! policy notes ([`policy`]), cached model pricing ([`pricing`]), the
+//! seat-label rewrite ([`reserved_label`]), review threads ([`review`]),
+//! the catalog's per-file thread-tag scans ([`session_tags`]), session
+//! identities ([`sessions`]), Slack subscriptions ([`slack`]), installed
+//! speaking models ([`speaking_models`]), forge state ([`state`], the
+//! account-usage cache), archived tasks ([`task_archive`]), task chases
+//! ([`task_chases`]), task history ([`task_history`]), tasks ([`tasks`]),
+//! and the usage scan's per-file token summaries ([`token_usage`]).
 //!
 //! The tables this build retired - the thread table from before threads
 //! moved onto [`sessions`], the OpenRouter catalog cache, and the one-row
@@ -30,7 +35,7 @@
 //! A fourth table, `plugin_updates`, was retired when the plugin host module
 //! was deleted (2026-12-20). It is deliberately left orphaned and unread in
 //! existing stores with no boot drop, and its name stays reserved: a future
-//! tenant must pick another name rather than reuse it.
+//! table-owning feature must pick another name rather than reuse it.
 //!
 //! The model-lifecycle removal retired three more tables - the runtime-pick
 //! table and the two result tables the server-side benches wrote - and they
@@ -69,10 +74,12 @@ pub mod token_usage;
 /// This config dir's store file: `<app_support>/stores/<stable-key>.redb`.
 ///
 /// The key is stable across Rust releases; the single-instance lock keeps its
-/// own [`forge_sdk::config_dir_hash`], so a new binary never misses a running
+/// own [`forge_paths::config_dir_hash`], so a new binary never misses a running
 /// old process's lock.
 pub fn path_for(app_support: &Path, config_dir: &Path) -> std::path::PathBuf {
-    app_support.join("stores").join(format!("{}.redb", forge_sdk::config_dir_store_key(config_dir)))
+    app_support
+        .join("stores")
+        .join(format!("{}.redb", forge_paths::config_dir_store_key(config_dir)))
 }
 
 /// Handle to the machine-local redb database.
@@ -81,15 +88,15 @@ pub struct Db {
     /// Test-only cost observer: how many rows a whole-project history read
     /// has walked, so a test can prove a targeted path does not take that
     /// read. Per-`Db`, so parallel tests cannot see each other's counts.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     project_history_rows: std::sync::atomic::AtomicUsize,
     /// Test-only failure injection: make a park-and-ask write fail, so the
     /// failed path can be driven against a live store.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fail_park_writes: std::sync::atomic::AtomicBool,
     /// Test-only failure injection inside the park's transaction, after the
     /// row upsert: proves the row cannot land without its ask.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     fail_park_after_upsert: std::sync::atomic::AtomicBool,
 }
 
@@ -102,36 +109,36 @@ impl Db {
             .with_context(|| format!("open redb database at {}", path.display()))?;
         Ok(Self {
             inner,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             project_history_rows: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             fail_park_writes: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             fail_park_after_upsert: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// Test-only: make every park-and-ask write fail until switched off.
-    #[cfg(test)]
-    pub(crate) fn fail_park_writes_for_test(&self, fail: bool) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_park_writes_for_test(&self, fail: bool) {
         self.fail_park_writes.store(fail, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Test-only: fail the park's transaction after its row upsert, so the
     /// rollback of the row itself is observable.
-    #[cfg(test)]
-    pub(crate) fn fail_park_after_upsert_for_test(&self, fail: bool) {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_park_after_upsert_for_test(&self, fail: bool) {
         self.fail_park_after_upsert.store(fail, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Test-only: rows the whole-project history read has walked on this
     /// database.
-    #[cfg(test)]
-    pub(crate) fn project_history_rows(&self) -> usize {
+    #[cfg(any(test, feature = "testing"))]
+    pub fn project_history_rows(&self) -> usize {
         self.project_history_rows.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn database(&self) -> &redb::Database {
+    pub fn database(&self) -> &redb::Database {
         &self.inner
     }
 
@@ -147,10 +154,10 @@ impl Db {
 /// The tables this build retired, kept here only as names to drop. **The
 /// names stay retired**: a store that has not yet written
 /// [`RETIRED_TABLES_MIGRATION`] has any table under them dropped, so a
-/// future tenant must pick another name rather than reuse one. A later cut
-/// that retires more tables brings its own migration key and deletion pass;
-/// this list never grows, because a store already marked would skip a name
-/// added to it.
+/// future table-owning feature must pick another name rather than reuse
+/// one. A later cut that retires more tables brings its own migration key
+/// and deletion pass; this list never grows, because a store already marked
+/// would skip a name added to it.
 const RETIRED_DYNAMIC_WORKERS: TableDefinition<(&str, &str), &[u8]> =
     TableDefinition::new("dynamic_workers");
 const RETIRED_MODEL_CATALOG: TableDefinition<&str, &[u8]> = TableDefinition::new("model_catalog");
@@ -161,20 +168,20 @@ const RETIRED_SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("set
 /// reclaim, and [`RETIRED_TABLES_SETTLED`] once that is recorded. The key is
 /// written in the drop's own transaction, so a failed drop is retried on the
 /// next boot, and a compaction that never completed is retried until it is.
-pub(crate) const RETIRED_TABLES_MIGRATION: &str = "retired_store_tables";
-pub(crate) const RETIRED_TABLES_AWAITING_COMPACTION: &str = "dropped";
+pub const RETIRED_TABLES_MIGRATION: &str = "retired_store_tables";
+pub const RETIRED_TABLES_AWAITING_COMPACTION: &str = "dropped";
 /// The episode is over: the tables are gone and nothing is owed.
-const RETIRED_TABLES_SETTLED: &str = "settled";
+pub const RETIRED_TABLES_SETTLED: &str = "settled";
 
 /// The version table the stamped one-time migrations share
 /// (`reserved_label_v1`, `reserved_label_v2`, `retired_store_tables`,
 /// `retired_dictate_tables`); the engine-spelling and seat-state migrations
 /// run without a stamp.
-pub(crate) const MIGRATION_VERSIONS: TableDefinition<&str, &str> =
+pub const MIGRATION_VERSIONS: TableDefinition<&str, &str> =
     TableDefinition::new("migration_versions");
 
 /// What one run of [`drop_retired_tables`] found.
-pub(crate) enum RetiredTables {
+pub enum RetiredTables {
     /// The retirement is done: nothing to do this boot.
     Settled,
     /// The tables are gone and the reclaim was never recorded - the earlier
@@ -249,7 +256,7 @@ pub(crate) enum RetiredTables {
 /// awaiting-compaction until that call, so an interrupted or failed
 /// compaction is retried on the next boot. A store the marker has already
 /// settled is not probed at all.
-pub(crate) fn drop_retired_tables(db: &Db) -> anyhow::Result<RetiredTables> {
+pub fn drop_retired_tables(db: &Db) -> anyhow::Result<RetiredTables> {
     match marker_state(db, RETIRED_TABLES_MIGRATION)?.as_deref() {
         Some(RETIRED_TABLES_SETTLED) => return Ok(RetiredTables::Settled),
         Some(RETIRED_TABLES_AWAITING_COMPACTION) => return Ok(RetiredTables::CompactionOwed),
@@ -307,7 +314,7 @@ pub(crate) fn drop_retired_tables(db: &Db) -> anyhow::Result<RetiredTables> {
 /// [`RetiredTables::Dropped`] or [`RetiredTables::CompactionOwed`] run.
 /// Until this lands the marker reads awaiting-compaction, so a boot that
 /// dies before or during the compaction retries it.
-pub(crate) fn mark_retired_tables_compacted(db: &Db) -> anyhow::Result<()> {
+pub fn mark_retired_tables_compacted(db: &Db) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
     txn.open_table(MIGRATION_VERSIONS)?.insert(RETIRED_TABLES_MIGRATION, RETIRED_TABLES_SETTLED)?;
     txn.commit()?;
@@ -328,7 +335,8 @@ fn marker_state(db: &Db, key: &str) -> anyhow::Result<Option<String>> {
 /// The tables the model-lifecycle removal retired. **The names stay
 /// retired**: a store that has not yet written
 /// [`RETIRED_DICTATE_TABLES_MIGRATION`] has any table under them dropped,
-/// so a future tenant must pick another name rather than reuse one.
+/// so a future table-owning feature must pick another name rather than
+/// reuse one.
 const RETIRED_DICTATE_ACTIVE: TableDefinition<&str, &[u8]> = TableDefinition::new("dictate_active");
 const RETIRED_BENCH_RESULTS: TableDefinition<&str, &[u8]> = TableDefinition::new("bench_results");
 const RETIRED_SPEAKING_BENCH_RESULTS: TableDefinition<&str, &[u8]> =
@@ -338,12 +346,12 @@ const RETIRED_SPEAKING_BENCH_RESULTS: TableDefinition<&str, &[u8]> =
 /// retirement. Its value is [`RETIRED_DICTATE_TABLES_AWAITING_COMPACTION`]
 /// while the store still owes the reclaim, and
 /// [`RETIRED_DICTATE_TABLES_SETTLED`] once that is recorded.
-pub(crate) const RETIRED_DICTATE_TABLES_MIGRATION: &str = "retired_dictate_tables";
-pub(crate) const RETIRED_DICTATE_TABLES_AWAITING_COMPACTION: &str = "dropped";
-const RETIRED_DICTATE_TABLES_SETTLED: &str = "settled";
+pub const RETIRED_DICTATE_TABLES_MIGRATION: &str = "retired_dictate_tables";
+pub const RETIRED_DICTATE_TABLES_AWAITING_COMPACTION: &str = "dropped";
+pub const RETIRED_DICTATE_TABLES_SETTLED: &str = "settled";
 
 /// What one run of [`drop_retired_dictate_tables`] found.
-pub(crate) enum RetiredDictateTables {
+pub enum RetiredDictateTables {
     /// The retirement is done: nothing to do this boot.
     Settled,
     /// The tables are gone and the reclaim was never recorded - the
@@ -367,7 +375,7 @@ pub(crate) enum RetiredDictateTables {
 /// [`drop_retired_tables`], because a store already marked settled by that
 /// pass would skip a name added to its list. Nothing reads these tables any
 /// more, so the drop copies nothing out.
-pub(crate) fn drop_retired_dictate_tables(db: &Db) -> anyhow::Result<RetiredDictateTables> {
+pub fn drop_retired_dictate_tables(db: &Db) -> anyhow::Result<RetiredDictateTables> {
     match marker_state(db, RETIRED_DICTATE_TABLES_MIGRATION)?.as_deref() {
         Some(RETIRED_DICTATE_TABLES_SETTLED) => {
             return Ok(RetiredDictateTables::Settled);
@@ -419,7 +427,7 @@ pub(crate) fn drop_retired_dictate_tables(db: &Db) -> anyhow::Result<RetiredDict
 /// [`RetiredDictateTables::Dropped`] or [`RetiredDictateTables::CompactionOwed`]
 /// run. Until this lands the marker reads awaiting-compaction, so a boot
 /// that dies before or during the compaction retries it.
-pub(crate) fn mark_retired_dictate_tables_compacted(db: &Db) -> anyhow::Result<()> {
+pub fn mark_retired_dictate_tables_compacted(db: &Db) -> anyhow::Result<()> {
     let txn = db.database().begin_write()?;
     txn.open_table(MIGRATION_VERSIONS)?
         .insert(RETIRED_DICTATE_TABLES_MIGRATION, RETIRED_DICTATE_TABLES_SETTLED)?;
@@ -434,10 +442,10 @@ mod tests {
 
     /// Called directly on a fresh store, the drop finds nothing, creates
     /// none of the retired tables, and records the settlement, so every later
-    /// run is a no-op and a table a future tenant creates under a retired
-    /// name is left alone. (A fresh store's first *boot* differs: the
-    /// reserved-label postcondition creates an empty `dynamic_workers`
-    /// table, which that boot drops with a zero row count.)
+    /// run is a no-op and a table a future table-owning feature creates
+    /// under a retired name is left alone. (A fresh store's first *boot*
+    /// differs: the reserved-label postcondition creates an empty
+    /// `dynamic_workers` table, which that boot drops with a zero row count.)
     #[test]
     fn a_fresh_store_drops_nothing_and_the_marker_stops_later_runs() {
         let dir = tempdir().expect("tempdir");
@@ -596,8 +604,8 @@ mod tests {
 
     /// A fresh store carried none of the model-lifecycle tables, so its
     /// first drop settles them without creating any, and the marker makes
-    /// every later run a no-op - a table a future tenant creates under a
-    /// retired name is left alone.
+    /// every later run a no-op - a table a future table-owning feature creates
+    /// under a retired name is left alone.
     #[test]
     fn a_fresh_store_settles_the_retired_dictate_tables_and_the_marker_stops_later_runs() {
         let dir = tempdir().expect("tempdir");

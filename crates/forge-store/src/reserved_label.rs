@@ -82,7 +82,7 @@ pub const LEAD_FORMS_MIGRATION: &str = "reserved_label_v2";
 const OLD_SEAT_LABEL: &str = "lead";
 
 /// The prefix a colliding thread label is moved under.
-pub(crate) const LEGACY_PREFIX: &str = "orchestrator-legacy-";
+pub const LEGACY_PREFIX: &str = "orchestrator-legacy-";
 
 /// A row names the legacy thread label `orchestrator` in a project the
 /// pre-scan could not give a legacy name. The rewrite must stop: leaving the
@@ -421,7 +421,7 @@ fn log_crons_unreadable_open(error: &redb::TableError) {
         }
     };
     tracing::warn!(
-        target: "forge_workspace::store::reserved_label",
+        target: "forge_store::reserved_label",
         event_name = "lead_forms_crons_unreadable",
         table = "crons",
         %error,
@@ -432,7 +432,7 @@ fn log_crons_unreadable_open(error: &redb::TableError) {
 /// A crons read that failed while iterating: the table could not be read.
 fn log_crons_unreadable_read(error: &anyhow::Error) {
     tracing::warn!(
-        target: "forge_workspace::store::reserved_label",
+        target: "forge_store::reserved_label",
         event_name = "lead_forms_crons_unreadable",
         table = "crons",
         %error,
@@ -496,7 +496,7 @@ fn build_lead_forms_plan(
     let label_forms = ambiguous.is_empty();
     if !label_forms {
         tracing::warn!(
-            target: "forge_workspace::store::reserved_label",
+            target: "forge_store::reserved_label",
             event_name = "lead_forms_label_ambiguity",
             rows = %ambiguous.join(", "),
             "a stored thread still carries the old seat label as `lead`, `Lead` or `LEAD`, so a \
@@ -521,7 +521,7 @@ fn build_lead_forms_plan(
     for ((org, project, label), bytes) in &rows.sessions {
         let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
             tracing::warn!(
-                target: "forge_workspace::store::reserved_label",
+                target: "forge_store::reserved_label",
                 event_name = "lead_forms_row_skipped",
                 table = "sessions",
                 key = %format!("{org}/{project}/{label}"),
@@ -542,7 +542,7 @@ fn build_lead_forms_plan(
     for ((project_key, label), bytes) in &rows.dynamic {
         let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
             tracing::warn!(
-                target: "forge_workspace::store::reserved_label",
+                target: "forge_store::reserved_label",
                 event_name = "lead_forms_row_skipped",
                 table = "dynamic_workers",
                 key = %format!("{project_key}/{label}"),
@@ -563,7 +563,7 @@ fn build_lead_forms_plan(
     for (key, bytes) in &rows.crons {
         let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
             tracing::warn!(
-                target: "forge_workspace::store::reserved_label",
+                target: "forge_store::reserved_label",
                 event_name = "lead_forms_row_skipped",
                 table = "crons",
                 key = %key,
@@ -685,7 +685,7 @@ fn log_lead_forms_rewrites(plan: &LeadFormsPlan) {
 fn log_row_rewrites(table: &'static str, key: &str, rewrites: &[TextRewrite]) {
     for rewrite in rewrites {
         tracing::info!(
-            target: "forge_workspace::store::reserved_label",
+            target: "forge_store::reserved_label",
             event_name = "lead_forms_row_rewritten",
             table,
             %key,
@@ -1196,7 +1196,7 @@ fn read_snapshot(db: &Db) -> anyhow::Result<Snapshot> {
 
 fn warn_unreadable(table: &'static str, error: &redb::TableError) {
     tracing::warn!(
-        target: "forge_workspace::store::reserved_label",
+        target: "forge_store::reserved_label",
         table,
         %error,
         "skipping a table this build cannot read; its rows are left as they are",
@@ -1567,7 +1567,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     && *new_label != *label
                 {
                     tracing::warn!(
-                        target: "forge_workspace::store::reserved_label",
+                        target: "forge_store::reserved_label",
                         event_name = "reserved_label_corrupt_row_rekeyed",
                         table = "sessions",
                         key = %format!("{org}/{project}/{label}"),
@@ -1586,7 +1586,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     continue;
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "sessions",
                     key = %format!("{org}/{project}/{label}"),
                     %error,
@@ -1632,7 +1632,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
     for ((project_key, label), bytes) in &snapshot.dynamic {
         let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
             tracing::warn!(
-                target: "forge_workspace::store::reserved_label",
+                target: "forge_store::reserved_label",
                 table = "dynamic_workers",
                 key = %format!("{project_key}/{label}"),
                 "skipping a dynamic worker row that failed to decode",
@@ -1684,7 +1684,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "tasks",
                     key = %key,
                     %error,
@@ -1703,7 +1703,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "tasks_archive",
                     key = %key,
                     %error,
@@ -1722,7 +1722,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "task_history",
                     key = %key,
                     %error,
@@ -1741,7 +1741,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "handoffs",
                     key = %key,
                     %error,
@@ -1760,7 +1760,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "review_threads",
                     key = %format!("{}/{}", key.0, key.1),
                     %error,
@@ -1779,7 +1779,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "reviews",
                     key = %format!("{}/{}", key.0, key.1),
                     %error,
@@ -1799,7 +1799,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "task_chases",
                     key = %key,
                     %error,
@@ -1818,7 +1818,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "crons",
                     key = %key,
                     %error,
@@ -1837,7 +1837,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "subscriptions",
                     key = %uuid::Uuid::from_bytes(*key),
                     %error,
@@ -1856,7 +1856,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "slack_subscriptions",
                     key = %uuid::Uuid::from_bytes(*key),
                     %error,
@@ -1875,7 +1875,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "slack_threads",
                     key = %key,
                     %error,
@@ -1894,7 +1894,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "slack_thread_deliveries",
                     key = %key,
                     %error,
@@ -1913,7 +1913,7 @@ fn build_plan(snapshot: &Snapshot, projects: &[ProjectIdentity]) -> anyhow::Resu
                     return Err(error);
                 }
                 tracing::warn!(
-                    target: "forge_workspace::store::reserved_label",
+                    target: "forge_store::reserved_label",
                     table = "slack_own_post_owners",
                     key = %key,
                     %error,
@@ -2380,7 +2380,7 @@ fn apply(db: &Db, plan: &Plan) -> anyhow::Result<ReservedLabelOutcome> {
     };
     for rename in &outcome.renamed {
         tracing::info!(
-            target: "forge_workspace::store::reserved_label",
+            target: "forge_store::reserved_label",
             event_name = "reserved_label_renamed",
             table = rename.table,
             project = rename.project.as_deref().unwrap_or("<unknown>"),
@@ -2408,7 +2408,7 @@ fn apply(db: &Db, plan: &Plan) -> anyhow::Result<ReservedLabelOutcome> {
         .join("; ");
     if !by_project.is_empty() {
         tracing::info!(
-            target: "forge_workspace::store::reserved_label",
+            target: "forge_store::reserved_label",
             event_name = "reserved_label_migrated",
             sessions_rewritten = outcome.sessions_rewritten,
             dynamic_rewritten = outcome.dynamic_rewritten,
@@ -3350,7 +3350,7 @@ fn capitalise(word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Db;
+    use crate::Db;
     use tempfile::tempdir;
 
     fn project(key: &str, org: &str, name: &str) -> ProjectIdentity {
@@ -4341,7 +4341,7 @@ mod tests {
         // A despawn goes through the production delete on the sessions
         // table, which removes the stored row.
         assert!(
-            crate::store::sessions::delete(&db, "Busytools", "forge", "lead").expect("delete"),
+            crate::sessions::delete(&db, "Busytools", "forge", "lead").expect("delete"),
             "the old-label row existed"
         );
 

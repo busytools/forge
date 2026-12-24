@@ -63,7 +63,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<Task>> {
         match super::tasks::decode_record(value.value()) {
             Ok(task) => out.push(task),
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::task_archive",
+                target: "forge_store::task_archive",
                 row = %key.value(),
                 error = %err,
                 "skipping archived row that failed to decode",

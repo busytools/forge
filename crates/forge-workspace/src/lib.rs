@@ -101,7 +101,9 @@ mod settings_write;
 mod single_instance;
 mod slack;
 mod spawn;
-pub mod store;
+// The durable redb store lives in its own crate; every workspace, server
+// and bench path keeps reading it under the workspace's name.
+pub use forge_store as store;
 pub mod subagent_cards;
 mod systemone;
 mod target;

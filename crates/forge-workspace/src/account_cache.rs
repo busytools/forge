@@ -16,14 +16,8 @@
 //! paths see empty bars until the poller succeeds."
 
 use forge_primitives::usage::UsageSnapshot;
-use serde::{Deserialize, Serialize};
 
-/// Per-account cache entry. The value type of the redb `account_usage`
-/// table; reachable only in-crate since `account_cache` is a private mod.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CachedAccountUsage {
-    pub snapshot: UsageSnapshot,
-}
+use crate::store::state::CachedAccountUsage;
 
 /// In-memory forge state read from the redb store.
 #[derive(Debug)]

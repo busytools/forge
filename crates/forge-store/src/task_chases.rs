@@ -89,19 +89,19 @@ pub(crate) fn append_in(txn: &redb::WriteTransaction, chases: &[TaskChase]) -> a
 /// the row, its status transition and the ask land together, so a killed
 /// or failed write leaves none of them rather than a park no escalation
 /// can follow.
-pub(crate) fn append_park(
+pub fn append_park(
     db: &Db,
     task: &forge_primitives::tasks::Task,
     transition: &forge_primitives::tasks::TaskTransition,
     chase: &TaskChase,
 ) -> anyhow::Result<()> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if db.fail_park_writes.load(std::sync::atomic::Ordering::Relaxed) {
         anyhow::bail!("park write failure injected for a test");
     }
     let txn = db.database().begin_write()?;
     super::tasks::upsert_in(&txn, task)?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if db.fail_park_after_upsert.load(std::sync::atomic::Ordering::Relaxed) {
         anyhow::bail!("park failure injected after the row upsert for a test");
     }
@@ -184,7 +184,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<TaskChase>
         match serde_json::from_slice::<TaskChase>(value.value()) {
             Ok(chase) => out.push(chase),
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::task_chases",
+                target: "forge_store::task_chases",
                 row = %key.value(),
                 error = %err,
                 "skipping chase row that failed to decode",

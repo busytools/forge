@@ -59,7 +59,7 @@ fn read_all(db: &Db) -> anyhow::Result<Vec<SlackSubscription>> {
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn.
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::slack",
+                target: "forge_store::slack",
                 id = %Uuid::from_bytes(id.value()),
                 error = %err,
                 "skipping Slack subscription record that failed to decode",
@@ -162,7 +162,7 @@ pub fn mention_delivered(db: &Db, workspace: &str) -> anyhow::Result<Vec<(String
         Ok(seen) => Ok(seen),
         Err(err) => {
             tracing::warn!(
-                target: "forge_workspace::store::slack",
+                target: "forge_store::slack",
                 event_name = "slack_mention_set_decode_failed",
                 workspace,
                 error = %err,
@@ -461,7 +461,7 @@ pub fn remove_thread(
 /// who needs them.
 fn warn_discarded_threads(workspace: &str, conversation: Option<&str>, discarded: usize) {
     tracing::warn!(
-        target: "forge_workspace::store::slack",
+        target: "forge_store::slack",
         event_name = "slack_thread_records_quarantined",
         workspace,
         ?conversation,
@@ -1121,8 +1121,8 @@ pub fn record_own_post(
 
 #[cfg(test)]
 mod tests {
+    use super::Db;
     use super::*;
-    use crate::store::Db;
     use forge_primitives::slack::{
         SlackSubscriptionTarget, SlackThreadOwner, SlackThreadRecord, SlackWatchMode,
     };

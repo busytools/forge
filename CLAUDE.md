@@ -1,7 +1,7 @@
 # forge - project guide
 
 A Rust workspace around Anthropic's `claude` CLI: a server that runs
-multi-session orchestration, and the clients that draw it. Twenty-one crates,
+multi-session orchestration, and the clients that draw it. Twenty-two crates,
 layered acyclically:
 
 ```
@@ -21,7 +21,8 @@ forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
-forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser
+forge-store      ───→ primitives + paths + agent + env + userdata + dictate
+forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser + store
 forge-browser    ───→ primitives + paths + supervise + mcp
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
@@ -160,13 +161,14 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   its MCP facade and fifteen tools behind `SlackFacadeHost` (the caller's
   `[[slack]]` binding, project and subscription identity), registered as
   one `ToolProvider`. forge-workspace implements all four seams. The cron
-  family - the durable schedule set, its mutation policy, the due-fire pass
-  and the `cron__*` tools - lives here behind `CronStore` (the rows and the
-  fired-prompt pairing), `CronEmit` (the schedule announcement and the
-  service notices), `CronHost` (delivery into a session and the shutdown
-  flag) and `CronFacadeHost` (the caller's project and thread label); the
-  workspace keeps the project catalogue, the session pool, the Command bus,
-  the store and the supervisor's tick. The vault family owns its tool
+  family - the schedule set, its mutation policy, the due-fire pass and the
+  `cron__*` tools - lives here behind `CronStore` (its durable rows, the
+  fired-prompt pairing included, live in `forge-store`; the seam and policy
+  stay here), `CronEmit` (the schedule announcement and the service
+  notices), `CronHost` (delivery into a session and the shutdown flag) and
+  `CronFacadeHost` (the caller's project and thread label); the workspace
+  keeps the project catalogue, the session pool, the Command bus, the store
+  and the supervisor's tick. The vault family owns its tool
   descriptions, its ask registry and the policy behind answering one: the
   workspace keeps the machine-wide `[vault]` session and the registry
   handle, implements `VaultHost` (the live session, the caller's cwd) and
@@ -181,6 +183,17 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `Agent`/`AgentHandle`. Owns cloud, translate and tooling; the
   environment and on-disk user-data halves live in `forge-env` and
   `forge-userdata`.
+- **`forge-store`** - the durable redb store: one database per config dir
+  at `<app-support>/stores/<hash-of-config-dir>.redb`, with one module per
+  table-owning feature (including sessions, tasks, reviews, handoffs, cron and
+  cron-name pairing, Slack, Gotify, biometric enrolments, account-usage
+  cache, token usage, pricing, policy notes, board-seen stamps, session-tag
+  scans, task history, chases and archive, and the installed dictation and
+  speaking models) and the store migrations (retired-table drops, the
+  seat-label rewrite to `orchestrator`, and the engine-spelling and
+  seat-state boot passes). Depends on primitives, paths, agent, env,
+  userdata and dictate (table rows carry the upstream types);
+  `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
   `DomainSession` + per-session `SessionTask` actors, and the peer
   envelope parser a view reads delivery prose through. Single core-facing
@@ -294,7 +307,9 @@ guess; a new key owes the book's `configuration.md` in the same PR.
 
 ## Crate placement guide (where does my new code go?)
 
-Work top-down; first match wins.
+Work top-down; first match wins, except that item 19 (the durable store)
+decides a durable redb table, its store row type and store migrations
+ahead of the domain items below.
 
 1. **Audio, speech recognition, or turning either into text?** (model
    fetch, transcription, transcript normalization)
@@ -329,7 +344,9 @@ Work top-down; first match wins.
    bytes, the client draws them.
 5. **A type that crosses a crate boundary?** (envelope, snapshot
    struct, hook payload, anything sent over a channel or touched by
-   more than one crate) -> `forge-primitives`. Data shapes only. The ask
+   more than one crate) -> `forge-primitives`. Data shapes only. A store
+   table's own row type is the exception: it lives beside its table module
+   in `forge-store` (item 19). The ask
    seam's two traits (`AskSource`, `AskSink`) are the recorded exception:
    signatures with no state, no I/O and no async, kept there because the
    host and every ask source must both name them.
@@ -343,11 +360,13 @@ Work top-down; first match wins.
    the workspace's account loader.
 7. **I/O for an integration, inbound or outbound?** (its stream client,
    REST lookups, subscription matching, reconnecting subsystem pump, a
-   provider's client and crypto), **or the cron scheduler's own state,
-   policy and fire pass** -> `forge-tools`, one module per integration.
+   provider's client and crypto), **or the cron scheduler's policy and fire
+   pass** -> `forge-tools`, one module per integration (its durable
+   schedules live in `forge-store`).
    The family owns its own state, its MCP tools and its held asks -
-   Gotify is the exception: its tools and subscription state still live in
-   the workspace, while what it needs from the workspace arrives through a
+   Gotify is the exception: its tools and in-memory subscription state still
+   live in the workspace (the durable subscription rows live in
+   `forge-store`), while what it needs from the workspace arrives through a
    host port (Gotify's `GotifyHost`, the Slack family's `SlackStore`,
    `SlackEmit` and
    `SlackFacadeHost`, the cron family's `CronStore`, `CronEmit`,
@@ -420,6 +439,16 @@ Work top-down; first match wins.
     monthly `model-portfolio-review` skill runs. Nothing in the runtime path
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
+19. **A durable redb table, its row shape, or a store migration?**
+    -> `forge-store`. One database per config dir; a table-owning
+    feature's module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
+    `crates/forge-store/src/` beside `lib.rs` and may own several tables.
+    A type the store defines for its tables lives beside its module even
+    when other crates import it (`SessionRecord`); a type already owned
+    by `forge-primitives` (tasks, cron, Slack, review, handoff, usage) or
+    another upstream crate stays where it lives (`forge-env`,
+    `forge-userdata`, `forge-dictate`, `forge-agent`). `forge-workspace`
+    re-exports the crate as `store`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,

@@ -133,7 +133,7 @@ check() {
   out=$(git grep -n "$@" -- \
     "$self" \
     ':(exclude)crates/forge-test-harness/baselines' \
-    ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
+    ':(exclude)crates/forge-store/src/reserved_label.rs' \
     ':(exclude)client/src/chat/units.ts' \
     ':(exclude)crates/forge-userdata' \
     ':(exclude)crates/forge-dictate') || rc=$?
@@ -164,7 +164,7 @@ old_field_rc=0
 old_field=$(git grep -n 'live_workers' -- \
   "$self" \
   ':(exclude)crates/forge-test-harness/baselines' \
-  ':(exclude)crates/forge-workspace/src/store/reserved_label.rs' \
+  ':(exclude)crates/forge-store/src/reserved_label.rs' \
   ':(exclude)crates/forge-server/src/transport.rs') || old_field_rc=$?
 if [ "$old_field_rc" -gt 1 ]; then
   printf 'FAIL the old home payload field (git grep failed)\n%s\n' "$old_field"
