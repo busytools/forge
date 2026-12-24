@@ -41,6 +41,8 @@
 //!   - [`cli::runtime`] - live runtime state: mode/model state, available
 //!     commands/agents/models, retry classification, terminal reasons.
 //!   - [`cli::image`] - `ImageAttachment` and the block the CLI receives.
+//!   - [`cli::question`] - the `AskUserQuestion` tool's wire shape: the
+//!     question input, answers and annotations.
 //! - [`transcript_rows`] - forge's own transcript rows: the delivery record
 //!   and the display/stamp helpers a view reads off a row.
 //! - [`transcript`] - `SessionHistory`, `ConversationHistory`,
@@ -128,6 +130,10 @@ pub use attachments::{
     payload_bytes, validate_image,
 };
 pub use call_output::CallOutput;
+pub use cli::question::{
+    AskAnnotations, AskAnswer, AskAnswers, AskQuestion, AskQuestionAnnotation, AskQuestionInput,
+    AskQuestionMetadata, AskQuestionOption, NOTES_ONLY,
+};
 pub use client::ClientConfig;
 pub use command::AgentCommand;
 pub use content::ContentBlock;
