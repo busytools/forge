@@ -267,13 +267,13 @@ pub enum Message {
         /// Estimated reasoning tokens so far in the current thinking
         /// block. Restarts at each block within a turn, so this is not
         /// a turn total and reading it as one understates a multi-block
-        /// turn.
-        estimated_tokens: u64,
+        /// turn. A JS number: negative or fractional values decode too.
+        estimated_tokens: f64,
         /// Growth since the previous event in the same thinking block,
         /// and equal to `estimated_tokens` on a block's first event
         /// rather than stepping backwards. The CLI emits roughly every
-        /// 50 tokens.
-        estimated_tokens_delta: i64,
+        /// 50 tokens. A JS number: fractional values decode too.
+        estimated_tokens_delta: f64,
         /// Unique identifier for this thinking-tokens event.
         uuid: String,
         /// Session id the event applies to.
@@ -330,11 +330,11 @@ pub enum Message {
         /// Whether any hook prevented turn continuation. Wire field
         /// is `preventedContinuation`.
         prevented_continuation: bool,
-        /// Stop reason string from the CLI; usually empty.
-        stop_reason: String,
+        /// Stop reason string from the CLI, when the frame carries one.
+        stop_reason: Option<String>,
         /// `tool_use_id` the hook batch was bound to. Wire field is
-        /// `toolUseID`.
-        tool_use_id: String,
+        /// `toolUseID`; absent when no tool call bound the batch.
+        tool_use_id: Option<String>,
         /// Parent tool-use id when the hook fires in a sub-agent context.
         parent_tool_use_id: Option<String>,
         /// Session id the event applies to.
@@ -403,8 +403,9 @@ pub enum Message {
         hook_event: String,
         /// Outcome tag reported by the CLI (e.g. `"success"`).
         outcome: String,
-        /// Process exit code of the hook command.
-        exit_code: i64,
+        /// Process exit code of the hook command. Omitted when the hook was
+        /// cancelled and produced none.
+        exit_code: Option<i64>,
         /// Combined output surfaced to the session.
         output: String,
         /// Raw stdout of the hook command.
@@ -501,8 +502,9 @@ pub enum Message {
         trigger: String,
         /// Context tokens in use immediately before the compaction.
         pre_tokens: u64,
-        /// Context tokens the session carried after the cut.
-        post_tokens: u64,
+        /// Context tokens the session carried after the cut, when the
+        /// frame reports it.
+        post_tokens: Option<u64>,
         /// Unique identifier for this event.
         uuid: String,
         /// Session id the event applies to.
@@ -780,173 +782,6 @@ impl Message {
             }
         }
     }
-
-    /// A user turn forged rather than read off the wire, for prose the model
-    /// received and the CLI does not echo back.
-    ///
-    /// **The id is the prompt's own**, the one its `command_lifecycle` frames
-    /// carry: it is what lets a view hold this row while the prompt waits in
-    /// the queue, and pair it with the page's later copy of the same message -
-    /// which carries the same id, the CLI writing the client's uuid into the
-    /// transcript it delivers. Nothing routes on the empty `session_id`.
-    pub fn display_only_user(text: String, uuid: String) -> Self {
-        Self::display_only_user_with_blocks(text, Vec::new(), uuid)
-    }
-
-    /// [`Self::display_only_user`] with the image blocks a prompt's
-    /// attachments draw as, placed before the words: the caller builds them
-    /// from the attachments it holds, and each carries the payload its row
-    /// opens onto as the picture.
-    pub fn display_only_user_with_blocks(
-        text: String,
-        images: Vec<ContentBlock>,
-        uuid: String,
-    ) -> Self {
-        let mut content = images;
-        content.push(ContentBlock::Text { text, extras: Extras::new() });
-        Message::User {
-            message: UserEnvelope { role: "user".to_owned(), content, extras: Extras::new() },
-            extras: Extras::new(),
-            session_id: String::new(),
-            parent_tool_use_id: None,
-            uuid: Some(uuid),
-            tool_use_result: None,
-            timestamp: None,
-            synthetic: false,
-        }
-    }
-
-    /// Attach the cron block a fired prompt's row draws, as the top-level
-    /// `cron` field a view reads.
-    ///
-    /// **One block, one source.** The live row and the read's copy of it both
-    /// carry this field, filled from the pairing the dispatch wrote, so a row
-    /// says which schedule fired it on either path and a client keeps no
-    /// pairing of its own. Applies to a user prompt row; any other frame is
-    /// left alone.
-    pub fn set_cron_block(&mut self, name: &crate::cron::CronName) {
-        let Message::User { extras, .. } = self else {
-            return;
-        };
-        // The store's own value, not a second hand-built copy of its shape:
-        // a field the pairing grows reaches the row without a second edit,
-        // and the two cannot come to nearly agree. `CronName` is two plain
-        // fields, so the encode cannot fail; a frame that somehow refuses it
-        // is left without a block rather than with a made-up one.
-        if let Ok(block) = serde_json::to_value(name) {
-            extras.insert("cron".to_owned(), block);
-        }
-    }
-
-    /// Attach `stamp` to a frame that carries none.
-    ///
-    /// **Each kind takes it in the slot the wire's own stamp occupies**, so a
-    /// stamped frame reaches a reader shaped exactly like one the CLI stamped
-    /// itself: the typed field on [`Message::Assistant`] and [`Message::User`],
-    /// the verbatim payload on [`Message::System`] and [`Message::Unknown`],
-    /// and the extras every other variant re-emits at the frame's top level -
-    /// which is where a wire stamp on those already lands.
-    ///
-    /// A frame that carries one is left alone: a receipt is a fallback for a
-    /// row the CLI did not stamp, never a correction of one it did.
-    pub fn stamp_if_absent(&mut self, stamp: &str) {
-        match self {
-            Message::Assistant { timestamp, .. } | Message::User { timestamp, .. } => {
-                if timestamp.is_none() {
-                    *timestamp = Some(stamp.to_owned());
-                }
-            }
-            Message::System { data, .. } | Message::Unknown { raw: data, .. } => {
-                if let Value::Object(map) = data
-                    && !map.contains_key("timestamp")
-                {
-                    map.insert("timestamp".to_owned(), Value::String(stamp.to_owned()));
-                }
-            }
-            // Listed rather than wildcarded so a new variant fails to compile
-            // here until its stamp slot is settled.
-            Message::TaskStarted { extras, .. }
-            | Message::TaskUpdated { extras, .. }
-            | Message::TaskProgress { extras, .. }
-            | Message::TaskNotification { extras, .. }
-            | Message::ToolProgress { extras, .. }
-            | Message::ThinkingTokens { extras, .. }
-            | Message::TurnDuration { extras, .. }
-            | Message::StopHookSummary { extras, .. }
-            | Message::BackgroundTasksChanged { extras, .. }
-            | Message::CommandsChanged { extras, .. }
-            | Message::HookStarted { extras, .. }
-            | Message::HookResponse { extras, .. }
-            | Message::HookProgress { extras, .. }
-            | Message::Notification { extras, .. }
-            | Message::PermissionDenied { extras, .. }
-            | Message::CompactBoundary { extras, .. }
-            | Message::VcsStateChanged { extras, .. }
-            | Message::CodeChangePublished { extras, .. }
-            | Message::RateLimitEvent { extras, .. }
-            | Message::CommandLifecycle { extras, .. }
-            | Message::Result { extras, .. }
-            | Message::StreamEvent { extras, .. }
-            | Message::Error { extras, .. } => {
-                if !extras.contains_key("timestamp") {
-                    extras.insert("timestamp".to_owned(), Value::String(stamp.to_owned()));
-                }
-            }
-        }
-    }
-}
-
-/// A prompt this forge process drew in a seat's conversation.
-///
-/// **The identity a delivered prompt's read copy comes back without.** The CLI
-/// records a prompt it pressed into a running turn as its own user row, under
-/// an id it minted, so that row and the display row forge drew for the same
-/// prompt share no id. This is the display row's half, kept in the order the
-/// prompts started, so the read that serves a transcript can put the delivery
-/// id back on the row the CLI recorded under its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeliveredPrompt {
-    /// The prompt id forge minted, the one its display row and lifecycle
-    /// frames were sent under.
-    pub uuid: String,
-    /// The RAW prompt forge sent, which is what the transcript persists: the
-    /// display row's own block is a field beside the frame, never in its text.
-    pub text: String,
-    /// When the row was drawn, in Unix milliseconds. A record older than the
-    /// re-key's window is let go, so an orphan cannot park the queue.
-    pub at_ms: u64,
-}
-
-/// The delivered prompts one occupant's forge has drawn, and the run they
-/// belong to (#3073).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeliveredLog {
-    /// The prompts, oldest first.
-    pub prompts: Vec<DeliveredPrompt>,
-    /// When this occupant started, in Unix milliseconds: a transcript row
-    /// older than this belongs to an earlier run, and the re-key leaves it
-    /// alone - a resumed seat's history can say the same words as a new send.
-    pub since_ms: u64,
-}
-
-/// The fields of a [`DeliveredLog`] that change what a transcript re-key
-/// produces, read off the live ring without cloning its prompt bodies.
-///
-/// **A ring's length and newest stamp alone do not identify its content.**
-/// The log keeps a bounded number of the newest records, so a push and a pop
-/// in one millisecond leave both the length and the newest `at_ms` unchanged;
-/// the newest id rides along to make a stamp a caller can key a cached read
-/// by.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeliveredStamp {
-    /// How many records wait, oldest first.
-    pub len: usize,
-    /// When this occupant started, in Unix milliseconds.
-    pub since_ms: u64,
-    /// The newest record's own stamp, or 0 when the ring is empty.
-    pub last_at_ms: u64,
-    /// The newest record's id, empty when the ring is empty.
-    pub last_uuid: String,
 }
 
 /// The Anthropic-API-shaped envelope inside an `Assistant` message.
@@ -978,8 +813,7 @@ pub struct AssistantEnvelope {
 
 /// Classification of a failure the CLI attributes to an assistant turn.
 /// `AssistantMessageError` union.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssistantMessageError {
     /// The model couldn't be reached because authentication failed.
     AuthenticationFailed,
@@ -991,9 +825,50 @@ pub enum AssistantMessageError {
     InvalidRequest,
     /// Generic server-side error.
     ServerError,
-    /// Fallback for error classes forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// The selected model does not exist or is not accessible.
+    ModelNotFound,
+    /// The API is overloaded; retrying later may succeed.
+    Overloaded,
+    /// Fallback for error classes forge-sdk doesn't yet recognise. The raw
+    /// wire value crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl AssistantMessageError {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::BillingError => "billing_error",
+            Self::RateLimit => "rate_limit",
+            Self::InvalidRequest => "invalid_request",
+            Self::ServerError => "server_error",
+            Self::ModelNotFound => "model_not_found",
+            Self::Overloaded => "overloaded",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for AssistantMessageError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for AssistantMessageError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "authentication_failed" => Self::AuthenticationFailed,
+            "billing_error" => Self::BillingError,
+            "rate_limit" => Self::RateLimit,
+            "invalid_request" => Self::InvalidRequest,
+            "server_error" => Self::ServerError,
+            "model_not_found" => Self::ModelNotFound,
+            "overloaded" => Self::Overloaded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Envelope inside a `User` message.
@@ -1029,8 +904,7 @@ where
 }
 
 /// Anthropic API's stop-reason enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopReason {
     /// Model finished its turn naturally.
     EndTurn,
@@ -1040,9 +914,48 @@ pub enum StopReason {
     StopSequence,
     /// Model is requesting a tool call; expect a `tool_use` block in content.
     ToolUse,
-    /// A stop reason forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// The model refused the request.
+    Refusal,
+    /// A tool call was deferred for later execution.
+    ToolDeferred,
+    /// A stop reason forge-sdk doesn't yet recognise. The raw wire value
+    /// crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl StopReason {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::StopSequence => "stop_sequence",
+            Self::ToolUse => "tool_use",
+            Self::Refusal => "refusal",
+            Self::ToolDeferred => "tool_deferred",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for StopReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for StopReason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "end_turn" => Self::EndTurn,
+            "max_tokens" => Self::MaxTokens,
+            "stop_sequence" => Self::StopSequence,
+            "tool_use" => Self::ToolUse,
+            "refusal" => Self::Refusal,
+            "tool_deferred" => Self::ToolDeferred,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Rate-limit window status. Wire literal:
@@ -1062,8 +975,7 @@ pub enum RateLimitStatus {
 }
 
 /// Which rate-limit window applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateLimitType {
     /// Five-hour rolling window.
     FiveHour,
@@ -1075,9 +987,46 @@ pub enum RateLimitType {
     SevenDaySonnet,
     /// Pay-as-you-go overage window.
     Overage,
-    /// A rate-limit window forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// Seven-day window including overage usage.
+    SevenDayOverageIncluded,
+    /// A rate-limit window forge-sdk doesn't yet recognise. The raw wire
+    /// value crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl RateLimitType {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::FiveHour => "five_hour",
+            Self::SevenDay => "seven_day",
+            Self::SevenDayOpus => "seven_day_opus",
+            Self::SevenDaySonnet => "seven_day_sonnet",
+            Self::Overage => "overage",
+            Self::SevenDayOverageIncluded => "seven_day_overage_included",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for RateLimitType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for RateLimitType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "five_hour" => Self::FiveHour,
+            "seven_day" => Self::SevenDay,
+            "seven_day_opus" => Self::SevenDayOpus,
+            "seven_day_sonnet" => Self::SevenDaySonnet,
+            "overage" => Self::Overage,
+            "seven_day_overage_included" => Self::SevenDayOverageIncluded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Rate-limit snapshot emitted inside a [`Message::RateLimitEvent`].
@@ -1116,39 +1065,124 @@ pub struct RateLimitInfo {
 }
 
 /// Token-usage accounting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
-    /// Input tokens this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub input_tokens: u64,
+    /// Input tokens this turn. A JS number on the wire: an integral,
+    /// fractional or numeric-string value all decode, and a null reads as
+    /// zero.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub input_tokens: f64,
     /// Output tokens this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub output_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub output_tokens: f64,
     /// Tokens written to the prompt cache this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub cache_creation_input_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub cache_creation_input_tokens: f64,
     /// Tokens read from the prompt cache this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub cache_read_input_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub cache_read_input_tokens: f64,
     /// Fields of the usage block forge does not count (`service_tier`,
     /// `inference_geo`, the thinking-token detail), kept verbatim.
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extras: Extras,
 }
 
-/// Read a counter that may arrive as an explicit `null`.
+/// Read one usage counter: a JSON number, a numeric string, or `null` (and
+/// an absent key, through `serde(default)`) read as zero.
 ///
-/// `serde(default)` covers an absent key and not a present-but-null
-/// one, so a backend that reports "no caching happened" as `null`
-/// rather than `0` fails the whole frame - and a frame that fails to
-/// decode ends the session's event stream, not just that message.
-/// Measured: OpenRouter sends `"cache_creation_input_tokens": null`
-/// for a model with no prompt cache.
-fn null_as_zero<'de, D>(deserializer: D) -> Result<u64, D::Error>
+/// `serde(default)` covers an absent key and not a present-but-null one, so
+/// a backend that reports "no caching happened" as `null` rather than `0`
+/// fails the whole frame - and a frame that fails to decode ends the
+/// session's event stream, not just that message. Measured: OpenRouter sends
+/// `"cache_creation_input_tokens": null` for a model with no prompt cache.
+/// The port likewise accepts string and fractional counters the reference
+/// coerces as JavaScript numbers.
+fn deserialize_usage_counter<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
+    use serde::de::Error as _;
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(0.0),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .ok_or_else(|| D::Error::custom(format!("usage counter out of range: {number}"))),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(0.0);
+            }
+            trimmed
+                .parse::<f64>()
+                .map_err(|_| D::Error::custom(format!("usage counter is not numeric: {text:?}")))
+        }
+        Some(other) => {
+            Err(D::Error::custom(format!("usage counter must be a number or string, got {other}")))
+        }
+    }
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
+fn serialize_usage_counter<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    serialize_js_number(value, serializer)
+}
+
+/// Read a thinking-token estimate, a JS number the reference may emit as
+/// negative or fractional.
+fn deserialize_thinking_number<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_f64().ok_or_else(|| {
+            D::Error::custom(format!("thinking token count out of range: {number}"))
+        }),
+        other => {
+            Err(D::Error::custom(format!("thinking token count must be a number, got {other}")))
+        }
+    }
+}
+
+/// Write a JS number the way `JSON.stringify` renders it: an integral value
+/// as an integer and a fraction as a float, with non-finite values as null.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
+fn serialize_js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    let value = *value;
+    if !value.is_finite() {
+        return serializer.serialize_unit();
+    }
+    let text = if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value}")
+    };
+    let number: serde_json::Number =
+        text.parse().map_err(|error| S::Error::custom(format!("number {text}: {error}")))?;
+    number.serialize(serializer)
 }
 
 /// Per-hook entry inside a `stop_hook_summary` system event (#273).
@@ -1527,8 +1561,16 @@ enum TypedSystemRepr {
         extras: Extras,
     },
     ThinkingTokens {
-        estimated_tokens: u64,
-        estimated_tokens_delta: i64,
+        #[serde(
+            deserialize_with = "deserialize_thinking_number",
+            serialize_with = "serialize_js_number"
+        )]
+        estimated_tokens: f64,
+        #[serde(
+            deserialize_with = "deserialize_thinking_number",
+            serialize_with = "serialize_js_number"
+        )]
+        estimated_tokens_delta: f64,
         uuid: String,
         session_id: String,
         #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -1558,10 +1600,10 @@ enum TypedSystemRepr {
         level: String,
         #[serde(rename = "preventedContinuation")]
         prevented_continuation: bool,
-        #[serde(rename = "stopReason")]
-        stop_reason: String,
-        #[serde(rename = "toolUseID")]
-        tool_use_id: String,
+        #[serde(default, rename = "stopReason", skip_serializing_if = "Option::is_none")]
+        stop_reason: Option<String>,
+        #[serde(default, rename = "toolUseID", skip_serializing_if = "Option::is_none")]
+        tool_use_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_tool_use_id: Option<String>,
         session_id: String,
@@ -1597,7 +1639,8 @@ enum TypedSystemRepr {
         hook_name: String,
         hook_event: String,
         outcome: String,
-        exit_code: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
         output: String,
         stdout: String,
         stderr: String,
@@ -1680,7 +1723,8 @@ enum TypedSystemRepr {
 struct CompactMetadataRepr {
     trigger: String,
     pre_tokens: u64,
-    post_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    post_tokens: Option<u64>,
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     extras: Extras,
 }
@@ -2504,7 +2548,7 @@ mod tests_result_message_fields {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::Message;
+    use crate::messages::Message;
     use serde_json::json;
 
     /// Minimum-viable result frame - only the six required fields.
@@ -2627,7 +2671,7 @@ mod tests_message_extras {
     #[allow(unused_imports)]
     use super::*;
 
-    use crate::{AssistantMessageError, Message};
+    use crate::messages::{AssistantMessageError, Message};
     use serde_json::json;
 
     /// `msg` re-encodes with the value at `path` equal to what `raw` arrived
@@ -2706,12 +2750,54 @@ mod tests_message_extras {
             "is_byok": false
         });
 
-        let usage: crate::Usage =
+        let usage: crate::messages::Usage =
             serde_json::from_value(measured).expect("a null cache counter must not fail the frame");
 
-        assert_eq!(usage.cache_creation_input_tokens, 0, "a null cache counter reads as zero");
-        assert_eq!(usage.input_tokens, 13, "and the counters beside it still decode");
-        assert_eq!(usage.output_tokens, 24, "and the counters beside it still decode");
+        assert_eq!(usage.cache_creation_input_tokens, 0.0, "a null cache counter reads as zero");
+        assert_eq!(usage.input_tokens, 13.0, "and the counters beside it still decode");
+        assert_eq!(usage.output_tokens, 24.0, "and the counters beside it still decode");
+    }
+
+    /// Counters that arrive as strings or fractions decode to their numeric
+    /// value and serialize canonically: an integral value is a JSON integer,
+    /// a fraction keeps its fraction, and a null is zero.
+    #[test]
+    fn usage_counters_decode_strings_and_fractions_and_serialize_canonically() {
+        let raw = serde_json::json!({
+            "input_tokens": "13",
+            "output_tokens": 24.5,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": "7.25",
+            "service_tier": "standard"
+        });
+        let usage: crate::messages::Usage =
+            serde_json::from_value(raw).expect("string, fractional and null counters decode");
+        assert_eq!(usage.input_tokens, 13.0);
+        assert_eq!(usage.output_tokens, 24.5);
+        assert_eq!(usage.cache_creation_input_tokens, 0.0);
+        assert_eq!(usage.cache_read_input_tokens, 7.25);
+
+        let encoded = serde_json::to_value(&usage).expect("serialize");
+        assert_eq!(
+            serde_json::to_string(&encoded["input_tokens"]).expect("encode"),
+            "13",
+            "an integral counter prints as a JSON integer"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["output_tokens"]).expect("encode"),
+            "24.5",
+            "a fractional counter keeps its fraction"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["cache_creation_input_tokens"]).expect("encode"),
+            "0",
+            "a null counter reads as zero"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["cache_read_input_tokens"]).expect("encode"),
+            "7.25"
+        );
+        assert_eq!(encoded["service_tier"], "standard", "unmodelled keys still cross");
     }
 
     #[test]
@@ -2723,14 +2809,54 @@ mod tests_message_extras {
             (AssistantMessageError::RateLimit, "rate_limit"),
             (AssistantMessageError::InvalidRequest, "invalid_request"),
             (AssistantMessageError::ServerError, "server_error"),
-            (AssistantMessageError::Unknown, "unknown"),
+            (AssistantMessageError::ModelNotFound, "model_not_found"),
+            (AssistantMessageError::Overloaded, "overloaded"),
+            (AssistantMessageError::Unknown("unknown".to_owned()), "unknown"),
         ] {
-            let encoded = serde_json::to_value(variant).expect("serialize");
+            let encoded = serde_json::to_value(&variant).expect("serialize");
             assert_eq!(encoded, json!(wire), "{variant:?} must wire as '{wire}'");
             let decoded: AssistantMessageError =
                 serde_json::from_value(json!(wire)).expect("deserialize");
             assert_eq!(decoded, variant);
         }
+    }
+
+    /// The new stop-reason and rate-limit window variants decode from and
+    /// encode to the reference wire literals.
+    #[test]
+    fn new_stop_reason_and_rate_limit_type_variants_round_trip() {
+        for (wire, expected) in
+            [("refusal", StopReason::Refusal), ("tool_deferred", StopReason::ToolDeferred)]
+        {
+            let decoded: StopReason = serde_json::from_value(json!(wire)).expect("decode");
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!(wire));
+        }
+        let decoded: RateLimitType =
+            serde_json::from_value(json!("seven_day_overage_included")).expect("decode");
+        assert_eq!(decoded, RateLimitType::SevenDayOverageIncluded);
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("encode"),
+            json!("seven_day_overage_included")
+        );
+    }
+
+    /// An unrecognised enum value crosses as its original string instead of
+    /// re-serializing as the literal `"unknown"`.
+    #[test]
+    fn unknown_enum_values_round_trip_their_original_string() {
+        let foreign = "some_future_value_forge_does_not_know";
+        let stop: StopReason = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(stop, StopReason::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&stop).expect("encode"), json!(foreign));
+
+        let error: AssistantMessageError = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(error, AssistantMessageError::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&error).expect("encode"), json!(foreign));
+
+        let limit: RateLimitType = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(limit, RateLimitType::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&limit).expect("encode"), json!(foreign));
     }
 
     #[test]
@@ -2916,19 +3042,20 @@ mod tests_message_extras {
 
     #[test]
     fn unknown_wire_values_decode_to_the_catch_all_variant() {
-        // serde(other) on these wire enums must absorb a value the CLI
-        // adds later so a new literal degrades to Unknown instead of
-        // failing the whole frame decode. Feed a genuinely-foreign
-        // string: a tautological `"unknown"` would round-trip by name
-        // even without the catch-all, so it wouldn't guard the attribute.
-        let foreign = || json!("some_future_value_forge_does_not_know");
+        // These wire enums must absorb a value the CLI adds later so a new
+        // literal degrades to Unknown instead of failing the whole frame
+        // decode. Feed a genuinely-foreign string: a tautological `"unknown"`
+        // would round-trip by name even without the catch-all, so it
+        // wouldn't guard the mapping.
+        let foreign_text = "some_future_value_forge_does_not_know";
+        let foreign = || json!(foreign_text);
         assert_eq!(
             serde_json::from_value::<AssistantMessageError>(foreign()).expect("decode"),
-            AssistantMessageError::Unknown
+            AssistantMessageError::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<StopReason>(foreign()).expect("decode"),
-            StopReason::Unknown
+            StopReason::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<RateLimitStatus>(foreign()).expect("decode"),
@@ -2936,7 +3063,7 @@ mod tests_message_extras {
         );
         assert_eq!(
             serde_json::from_value::<RateLimitType>(foreign()).expect("decode"),
-            RateLimitType::Unknown
+            RateLimitType::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<TaskNotificationStatus>(foreign()).expect("decode"),
@@ -2944,7 +3071,7 @@ mod tests_message_extras {
         );
         assert_eq!(
             serde_json::from_value::<crate::runtime::TerminalReason>(foreign()).expect("decode"),
-            crate::runtime::TerminalReason::Unknown
+            crate::runtime::TerminalReason::Unknown(foreign_text.to_owned())
         );
     }
 
@@ -2977,20 +3104,64 @@ mod tests_message_extras {
         else {
             panic!("expected ThinkingTokens, got {msg:?}");
         };
-        assert_eq!(estimated_tokens, 1234);
-        assert_eq!(estimated_tokens_delta, 56);
+        assert_eq!(estimated_tokens, 1234.0);
+        assert_eq!(estimated_tokens_delta, 56.0);
         assert_eq!(uuid, "tt-uuid");
         assert_eq!(session_id, "sess-tt");
         // Roundtrip: re-serialize and confirm the wire-shape JSON matches.
         let encoded = serde_json::to_value(&Message::ThinkingTokens {
-            estimated_tokens: 1234,
-            estimated_tokens_delta: 56,
+            estimated_tokens: 1234.0,
+            estimated_tokens_delta: 56.0,
             uuid: "tt-uuid".to_owned(),
             session_id: "sess-tt".to_owned(),
             extras: Extras::new(),
         })
         .expect("encode");
         assert_eq!(encoded, raw);
+    }
+
+    /// A thinking estimate is a JS number: negative and fractional values
+    /// decode and re-encode without loss, and an integral value still prints
+    /// without a decimal point.
+    #[test]
+    fn thinking_tokens_accept_negative_and_fractional_numbers() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "thinking_tokens",
+            "estimated_tokens": -2.5,
+            "estimated_tokens_delta": -1.25,
+            "uuid": "tt-uuid",
+            "session_id": "sess-tt",
+        });
+        let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
+        let Message::ThinkingTokens { estimated_tokens, estimated_tokens_delta, .. } = &msg else {
+            panic!("expected ThinkingTokens, got {msg:?}");
+        };
+        assert_eq!(*estimated_tokens, -2.5);
+        assert_eq!(*estimated_tokens_delta, -1.25);
+
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert_eq!(serde_json::to_string(&encoded["estimated_tokens"]).expect("encode"), "-2.5");
+        assert_eq!(
+            serde_json::to_string(&encoded["estimated_tokens_delta"]).expect("encode"),
+            "-1.25"
+        );
+
+        let integral = json!({
+            "type": "system",
+            "subtype": "thinking_tokens",
+            "estimated_tokens": 40,
+            "estimated_tokens_delta": 40,
+            "uuid": "tt-uuid",
+            "session_id": "sess-tt",
+        });
+        let decoded: Message = serde_json::from_value(integral).expect("decode");
+        let encoded = serde_json::to_value(&decoded).expect("encode");
+        assert_eq!(
+            serde_json::to_string(&encoded["estimated_tokens"]).expect("encode"),
+            "40",
+            "an integral estimate prints without a decimal point"
+        );
     }
 
     #[test]
@@ -3078,7 +3249,11 @@ mod tests_message_extras {
         };
         assert_eq!(trigger, "manual", "trigger drives the pending-compact clear");
         assert_eq!(pre_tokens, 68031, "pre_tokens is the number the usage panel shows");
-        assert_eq!(post_tokens, 9149, "post_tokens is what the row says was carried after the cut");
+        assert_eq!(
+            post_tokens,
+            Some(9149),
+            "post_tokens is what the row says was carried after the cut"
+        );
         assert_eq!(uuid, "cb-uuid");
         assert_eq!(session_id, "sess-cb");
         assert_eq!(
@@ -3098,7 +3273,7 @@ mod tests_message_extras {
         let encoded = serde_json::to_value(&Message::CompactBoundary {
             trigger: "manual".to_owned(),
             pre_tokens: 68031,
-            post_tokens: 9149,
+            post_tokens: Some(9149),
             uuid: "cb-uuid".to_owned(),
             session_id: "sess-cb".to_owned(),
             metadata_extras,
@@ -3125,6 +3300,33 @@ mod tests_message_extras {
             }),
             "encode re-nests the metadata siblings and keeps the frame's own at the top",
         );
+    }
+
+    /// A compact boundary that omits the reference-optional
+    /// `post_tokens` still decodes to the typed variant, and its
+    /// absence survives a re-encode.
+    #[test]
+    fn a_compact_boundary_without_post_tokens_decodes_typed() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "compact_boundary",
+            "session_id": "sess-cb",
+            "uuid": "cb-uuid",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 68031},
+        });
+        let msg: Message = serde_json::from_value(raw).expect("decode");
+        let Message::CompactBoundary { pre_tokens, post_tokens, .. } = &msg else {
+            panic!("compact_boundary without post_tokens must decode typed; got {msg:?}");
+        };
+        assert_eq!(*pre_tokens, 68031);
+        assert_eq!(*post_tokens, None, "an omitted post_tokens stays absent");
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert!(
+            encoded["compact_metadata"].get("post_tokens").is_none(),
+            "an omitted post_tokens is not invented on re-encode: {encoded}"
+        );
+        let decoded: Message = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(decoded, msg);
     }
 
     /// The guard typing this subtype buys: a rename of any modelled
@@ -3241,7 +3443,7 @@ mod tests_message_extras {
                 Message::HookResponse { outcome, exit_code, stdout, .. } => {
                     assert_eq!(subtype, "hook_response");
                     assert_eq!(outcome.as_str(), "success", "{subtype}");
-                    assert_eq!(*exit_code, 0, "{subtype}");
+                    assert_eq!(*exit_code, Some(0), "{subtype}");
                     assert_eq!(stdout.as_str(), "index body", "{subtype}");
                 }
                 other => panic!("{subtype}: expected a typed variant, got {other:?}"),
@@ -3431,6 +3633,38 @@ mod tests_message_extras {
                 .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
             check(&msg);
         }
+    }
+
+    /// A stop-hook summary that omits the reference-optional
+    /// `stopReason` still decodes to the typed variant, and its
+    /// absence survives a re-encode.
+    #[test]
+    fn a_stop_hook_summary_without_stop_reason_decodes_typed() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "hasOutput": true,
+            "hookCount": 1,
+            "hookErrors": [],
+            "hookInfos": [{"command": "bash hook.sh", "durationMs": 10}],
+            "level": "suggestion",
+            "preventedContinuation": false,
+            "session_id": "session_0",
+            "uuid": "uuid_3",
+        });
+        let msg: Message = serde_json::from_value(raw).expect("decode");
+        let Message::StopHookSummary { actions, stop_reason, .. } = &msg else {
+            panic!("stop_hook_summary without stopReason must decode typed; got {msg:?}");
+        };
+        assert_eq!(*actions, 1);
+        assert_eq!(*stop_reason, None, "an omitted stopReason stays absent");
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert!(
+            encoded.get("stopReason").is_none(),
+            "an omitted stopReason is not invented on re-encode: {encoded}"
+        );
+        let decoded: Message = serde_json::from_value(encoded).expect("decode");
+        assert_eq!(decoded, msg);
     }
 
     #[test]
@@ -4087,370 +4321,5 @@ mod tests_message_extras {
                 .unwrap_or_else(|error| panic!("{case}: decode: {error}"));
             check(&msg, &raw);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests_stamp {
-    use serde_json::json;
-
-    use super::Message;
-
-    /// The frames a turn runs as, in the shapes the CLI sends and the shapes
-    /// a transcript read synthesizes, each with the stamp it must carry once
-    /// the fallback has run.
-    ///
-    /// **One kind per stamp slot**, since the slot is what the rule decides:
-    /// the typed field (user, assistant), the verbatim payload (a generic
-    /// system subtype) and the extras every typed variant re-emits - the
-    /// counter frame a running turn is full of, the hook summary, the
-    /// boundary, and the result. The last two entries are the other half of
-    /// the rule: a frame that already carries a stamp keeps it whichever slot
-    /// the stamp sits in.
-    fn kinds() -> Vec<(&'static str, serde_json::Value, &'static str)> {
-        vec![
-            (
-                "user",
-                json!({
-                    "type": "user",
-                    "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]},
-                    "session_id": "s1",
-                }),
-                AT,
-            ),
-            (
-                "assistant",
-                json!({
-                    "type": "assistant",
-                    "uuid": "a1",
-                    "timestamp": "2026-10-15T05:18:15.544Z",
-                    "session_id": "s1",
-                    "message": {
-                        "id": "m1",
-                        "role": "assistant",
-                        "model": "claude-opus-5",
-                        "content": [{"type": "text", "text": "working"}],
-                    },
-                }),
-                "2026-10-15T05:18:15.544Z",
-            ),
-            (
-                "system",
-                json!({
-                    "type": "system",
-                    "subtype": "hook_drift_probe",
-                    "session_id": "s1",
-                    "detail": "an unmodelled subtype",
-                }),
-                AT,
-            ),
-            (
-                "system the sender stamped",
-                json!({
-                    "type": "system",
-                    "subtype": "hook_drift_probe",
-                    "session_id": "s1",
-                    "detail": "an unmodelled subtype",
-                    "timestamp": "2026-10-15T05:19:00.100Z",
-                }),
-                "2026-10-15T05:19:00.100Z",
-            ),
-            (
-                "thinking_tokens",
-                json!({
-                    "type": "system",
-                    "subtype": "thinking_tokens",
-                    "estimated_tokens": 40,
-                    "estimated_tokens_delta": 40,
-                    "uuid": "t1",
-                    "session_id": "s1",
-                    "user_message_uuid": "u1",
-                }),
-                AT,
-            ),
-            (
-                "stop_hook_summary",
-                json!({
-                    "type": "system",
-                    "subtype": "stop_hook_summary",
-                    "hookCount": 1,
-                    "hookInfos": [],
-                    "hookErrors": [],
-                    "hasOutput": false,
-                    "level": "suggestion",
-                    "preventedContinuation": false,
-                    "stopReason": "",
-                    "toolUseID": "tu1",
-                    "uuid": "h1",
-                    "session_id": "s1",
-                }),
-                AT,
-            ),
-            (
-                "compact_boundary",
-                json!({
-                    "type": "system",
-                    "subtype": "compact_boundary",
-                    "uuid": "b1",
-                    "session_id": "s1",
-                    "compact_metadata": {"trigger": "auto", "pre_tokens": 10, "post_tokens": 2},
-                }),
-                AT,
-            ),
-            (
-                "result",
-                json!({
-                    "type": "result",
-                    "subtype": "success",
-                    "session_id": "s1",
-                    "is_error": false,
-                    "num_turns": 1,
-                    "duration_ms": 12000,
-                    "duration_api_ms": 9000,
-                }),
-                AT,
-            ),
-            (
-                "result the sender stamped",
-                json!({
-                    "type": "result",
-                    "subtype": "success",
-                    "session_id": "s1",
-                    "is_error": false,
-                    "num_turns": 1,
-                    "duration_ms": 12000,
-                    "duration_api_ms": 9000,
-                    "timestamp": "2026-10-15T05:19:40.632Z",
-                }),
-                "2026-10-15T05:19:40.632Z",
-            ),
-        ]
-    }
-
-    const AT: &str = "2026-10-15T05:18:05.217Z";
-
-    /// **Every kind a turn holds comes off the wire with a stamp a client can
-    /// read at the frame's top level** - and a frame that already carries one
-    /// keeps it, because a receipt is a fallback and never a correction.
-    ///
-    /// The client's fold anchors a running turn's clock on the first frame
-    /// that carries one, so a kind that cannot hold a stamp is a turn whose
-    /// clock starts at the wrong row - or at no row at all.
-    #[test]
-    fn every_kind_carries_a_stamp_at_the_top_level_it_is_read_from() {
-        for (kind, raw, want) in kinds() {
-            let mut msg: Message = serde_json::from_value(raw).expect("decode");
-            msg.stamp_if_absent(AT);
-
-            let encoded = serde_json::to_value(&msg).expect("encode");
-            assert_eq!(
-                encoded["timestamp"].as_str(),
-                Some(want),
-                "{kind} must carry its stamp where a reader finds it",
-            );
-        }
-    }
-
-    /// One frame stamped twice keeps the first stamp: the CLI's own is the
-    /// frame's, and forge's receipt only stands in where there is none.
-    #[test]
-    fn a_second_stamp_never_overwrites_the_first() {
-        let mut msg: Message = serde_json::from_value(json!({
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]},
-            "session_id": "s1",
-        }))
-        .expect("decode");
-
-        msg.stamp_if_absent(AT);
-        msg.stamp_if_absent("2026-10-15T06:00:00.000Z");
-
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(
-            encoded["timestamp"].as_str(),
-            Some(AT),
-            "the first stamp is the row's own; a later one does not walk it forward",
-        );
-    }
-
-    /// The commit and merge frames below are the wire's own
-    /// `vcs_state_changed` shapes. **`branch` is absent on merge and
-    /// rebase**, as measured on the wire - a fold that required it would
-    /// refuse two of the four kinds.
-    #[test]
-    fn vcs_state_changed_decodes_every_captured_kind() {
-        let commit = json!({
-            "type": "system",
-            "subtype": "vcs_state_changed",
-            "kind": "commit",
-            "branch": "main",
-            "cwd": "/tmp/repo",
-            "uuid": "u1",
-            "session_id": "s1",
-        });
-        let msg: Message = serde_json::from_value(commit.clone()).expect("decode");
-        let Message::VcsStateChanged { kind, branch, cwd, uuid, session_id, .. } = msg else {
-            panic!("expected VcsStateChanged, got {msg:?}");
-        };
-        assert_eq!(kind, "commit");
-        assert_eq!(branch.as_deref(), Some("main"));
-        assert_eq!(cwd, "/tmp/repo");
-        assert_eq!(uuid, "u1");
-        assert_eq!(session_id, "s1");
-
-        let merged = json!({
-            "type": "system",
-            "subtype": "vcs_state_changed",
-            "kind": "merge",
-            "cwd": "/tmp/repo",
-            "uuid": "u2",
-            "session_id": "s1",
-        });
-        let msg: Message = serde_json::from_value(merged).expect("decode");
-        let Message::VcsStateChanged { kind, branch, .. } = msg else {
-            panic!("a branchless mutation still reaches the typed variant");
-        };
-        assert_eq!(kind, "merge");
-        assert_eq!(branch, None);
-    }
-
-    /// The wire's own `code_change_published` shape.
-    #[test]
-    fn code_change_published_decodes_the_captured_frame() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "code_change_published",
-            "provider": "github",
-            "url": "https://github.com/example/example/pull/123",
-            "repo": "example/example",
-            "identifier": "123",
-            "action": "created",
-            "branch": "main",
-            "uuid": "u1",
-            "session_id": "s1",
-        });
-        let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
-        let Message::CodeChangePublished {
-            provider, url, repo, identifier, action, branch, ..
-        } = &msg
-        else {
-            panic!("expected CodeChangePublished, got {msg:?}");
-        };
-        assert_eq!(provider, "github");
-        assert_eq!(url, "https://github.com/example/example/pull/123");
-        assert_eq!(repo, "example/example");
-        assert_eq!(identifier, "123");
-        assert_eq!(action.as_deref(), Some("created"));
-        assert_eq!(branch.as_deref(), Some("main"));
-
-        // A decode that keeps only what this build reads is a decode that
-        // drops CLI data: both frames go back out byte-identical.
-        let encoded = serde_json::to_value(&msg).expect("encode");
-        assert_eq!(encoded, raw);
-    }
-
-    /// The CLI calls both `kind` and `provider` open sets, and `action`
-    /// carries verbs this build has no arm for. None of the three may fail a
-    /// decode or be replaced by a catch-all marker.
-    #[test]
-    fn repository_frames_keep_values_this_build_does_not_know() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "vcs_state_changed",
-            "kind": "worktree-moved",
-            "branch": "topic",
-            "cwd": "/tmp/repo",
-            "uuid": "u1",
-            "session_id": "s1",
-        });
-        let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
-        let Message::VcsStateChanged { kind, .. } = &msg else {
-            panic!("expected VcsStateChanged, got {msg:?}");
-        };
-        assert_eq!(kind, "worktree-moved", "an unknown kind is carried, not refused");
-        assert_eq!(serde_json::to_value(&msg).expect("encode"), raw);
-
-        let raw = json!({
-            "type": "system",
-            "subtype": "code_change_published",
-            "provider": "some-new-forge",
-            "url": "https://example.test/change/9",
-            "repo": "a/b",
-            "identifier": "9",
-            "action": "auto-merge-enabled",
-            "uuid": "u2",
-            "session_id": "s1",
-        });
-        let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
-        let Message::CodeChangePublished { provider, action, .. } = &msg else {
-            panic!("expected CodeChangePublished, got {msg:?}");
-        };
-        assert_eq!(provider, "some-new-forge");
-        assert_eq!(action.as_deref(), Some("auto-merge-enabled"));
-        assert_eq!(serde_json::to_value(&msg).expect("encode"), raw);
-    }
-}
-
-#[cfg(test)]
-mod tests_cron_block {
-    use serde_json::json;
-
-    use super::Message;
-    use crate::cron::CronName;
-
-    /// **The block is the store's own value, at the frame's top level.** A
-    /// view reads `frame.cron` without unwrapping the user envelope, and the
-    /// shape is what `CronName` serialises to - so the store's record and the
-    /// row's field are one thing, not two that nearly agree.
-    #[test]
-    fn a_user_row_carries_the_cron_block_the_store_holds() {
-        let name =
-            CronName { cron_id: "c-7".to_owned(), description: Some("Morning summary".to_owned()) };
-        let mut row =
-            Message::display_only_user("summarise overnight CI".to_owned(), "p-1".to_owned());
-        row.set_cron_block(&name);
-
-        let encoded = serde_json::to_value(&row).expect("encode");
-        assert_eq!(
-            encoded["cron"],
-            serde_json::to_value(&name).expect("the store's shape"),
-            "the row carries the store's block verbatim, at the top level",
-        );
-
-        // And a decode puts it back where the encode found it.
-        let decoded: Message = serde_json::from_value(encoded.clone()).expect("decode");
-        assert_eq!(
-            serde_json::to_value(&decoded).expect("re-encode"),
-            encoded,
-            "a row read back off the wire keeps its block",
-        );
-    }
-
-    /// A schedule registered without a description carries no description
-    /// key, exactly as the store writes it: the view falls back to the
-    /// prompt rather than to an empty title.
-    #[test]
-    fn a_bare_schedule_carries_no_description_key() {
-        let name = CronName { cron_id: "c-8".to_owned(), description: None };
-        let mut row = Message::display_only_user("rotate the logs".to_owned(), "p-2".to_owned());
-        row.set_cron_block(&name);
-
-        let encoded = serde_json::to_value(&row).expect("encode");
-        assert_eq!(encoded["cron"], json!({"cron_id": "c-8"}));
-    }
-
-    /// The block belongs to a user prompt row; any other frame is left as it
-    /// was, so a caller that reaches the helper with the wrong frame cannot
-    /// invent a field a view would read off a non-row.
-    #[test]
-    fn another_frame_takes_no_cron_block() {
-        let raw = json!({
-            "type": "system",
-            "subtype": "init",
-            "session_id": "s1",
-        });
-        let mut frame: Message = serde_json::from_value(raw.clone()).expect("decode");
-        frame.set_cron_block(&CronName { cron_id: "c-9".to_owned(), description: None });
-        assert_eq!(serde_json::to_value(&frame).expect("encode"), raw, "untouched");
     }
 }

@@ -167,7 +167,7 @@ pub struct Conversation {
     ///
     /// **It never crosses a turn.** A `Result` closes the turn it belonged to,
     /// and a frame that opens a turn starts the next one with nothing carried.
-    dropped_thinking: i64,
+    dropped_thinking: f64,
     /// The newest turn-end spans this copy applied, by the frame's seq.
     ///
     /// **Keyed by seq, not one running cursor**: the socket's fold and every
@@ -417,9 +417,9 @@ impl Conversation {
         // `liveness_of` names, and only a frame that opens the next turn
         // starts with nothing carried.
         if opened {
-            self.dropped_thinking = 0;
+            self.dropped_thinking = 0.0;
         } else {
-            self.dropped_thinking = self.dropped_thinking.saturating_add(shed.thinking);
+            self.dropped_thinking += shed.thinking;
         }
         if shed.frames > 0 {
             self.dropped = self.dropped.saturating_add(shed.frames);
@@ -500,7 +500,7 @@ impl Conversation {
 
     /// The thinking growth a cut took out of the turn open at the window's
     /// end, which a page of that turn carries back into its first counter.
-    pub fn dropped_thinking(&self) -> i64 {
+    pub fn dropped_thinking(&self) -> f64 {
         self.dropped_thinking
     }
 
@@ -2749,7 +2749,7 @@ struct CachedConversationRead {
     /// sample**: the ring drops its oldest when it passes its cap, so a push
     /// and a pop inside one millisecond leave a length-and-newest-time key
     /// unchanged while the rows the re-key pairs have moved.
-    delivered: forge_primitives::messages::DeliveredStamp,
+    delivered: forge_primitives::transcript_rows::DeliveredStamp,
     at: std::time::Instant,
     /// An upper bound on the wire bytes the read may parse (see
     /// `TranscriptRevision::parsed_bytes`) plus its per-message overhead,
@@ -2983,7 +2983,7 @@ impl ConversationReadCache {
         cwd: &str,
     ) -> (
         Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        forge_primitives::messages::DeliveredStamp,
+        forge_primitives::transcript_rows::DeliveredStamp,
     ) {
         (
             forge_workspace::userdata::catalog::scan::transcript_revision(
@@ -3018,7 +3018,7 @@ impl ConversationReadCache {
         session_id: &str,
         cwd: &str,
         revision: Option<&forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        delivered: &forge_primitives::messages::DeliveredStamp,
+        delivered: &forge_primitives::transcript_rows::DeliveredStamp,
     ) -> Result<Arc<forge_primitives::ConversationHistory>, ReadMiss> {
         let Some(revision) = revision else {
             // **A vanished transcript still drops its held entry**, so the
@@ -3064,7 +3064,7 @@ impl ConversationReadCache {
         session_id: &str,
         cwd: &str,
         revision: Option<forge_workspace::userdata::catalog::scan::TranscriptRevision>,
-        delivered: forge_primitives::messages::DeliveredStamp,
+        delivered: forge_primitives::transcript_rows::DeliveredStamp,
         history: &Arc<forge_primitives::ConversationHistory>,
         miss: ReadMiss,
     ) {
@@ -4068,7 +4068,7 @@ mod tests {
         Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 100_000,
-            post_tokens: 21_000,
+            post_tokens: Some(21_000),
             uuid: "b1c2d3e4-0000-4000-8000-000000000001".to_owned(),
             session_id: "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45".to_owned(),
             metadata_extras: serde_json::Map::new(),
@@ -4091,13 +4091,13 @@ mod tests {
     }
 
     /// The sum of the counter deltas a page serves.
-    fn served_thinking(page: &crate::transport::wire::Page) -> i64 {
+    fn served_thinking(page: &crate::transport::wire::Page) -> f64 {
         page.turns
             .iter()
             .flat_map(|turn| turn.messages.iter())
             .filter_map(|frame| {
                 if frame["type"] == "system" && frame["subtype"] == "thinking_tokens" {
-                    frame["estimated_tokens_delta"].as_i64()
+                    frame["estimated_tokens_delta"].as_f64()
                 } else {
                     None
                 }
@@ -4115,12 +4115,12 @@ mod tests {
         let held = Held::new(Conversation::new(a_thought_heavy_turn(counters), 0, 0));
 
         let dropped = held.read(Conversation::dropped_thinking);
-        assert!(dropped > 0, "the cut took the turn's leading counters");
+        assert!(dropped > 0.0, "the cut took the turn's leading counters");
 
         let page = page_with_debt(&held, u32::MAX);
         assert_eq!(
             served_thinking(&page),
-            i64::try_from(counters).expect("the test's count fits"),
+            5_100.0,
             "the page carries the whole turn, not only the counters that survived",
         );
     }
@@ -4136,7 +4136,7 @@ mod tests {
             conversation.append(a_counter(at, 1));
         }
         let carried = conversation.dropped_thinking();
-        assert!(carried > 0, "the drop carries a debt");
+        assert!(carried > 0.0, "the drop carries a debt");
 
         conversation.append(a_result_frame());
         assert_eq!(
@@ -4151,7 +4151,7 @@ mod tests {
         conversation.append(a_frame("the next turn"));
         assert_eq!(
             conversation.dropped_thinking(),
-            0,
+            0.0,
             "a frame that opens a turn starts with nothing carried",
         );
     }
@@ -4165,7 +4165,7 @@ mod tests {
         for at in 0..10 {
             conversation.append(a_counter(at, 2));
         }
-        assert_eq!(conversation.dropped_thinking(), 0, "no cut, no debt");
+        assert_eq!(conversation.dropped_thinking(), 0.0, "no cut, no debt");
 
         let expected: Vec<serde_json::Value> = conversation
             .messages()
@@ -4174,7 +4174,7 @@ mod tests {
             .collect();
         let held = Held::new(conversation);
         let page = page_with_debt(&held, u32::MAX);
-        assert_eq!(served_thinking(&page), 20, "the page is the turn's own sum");
+        assert_eq!(served_thinking(&page), 20.0, "the page is the turn's own sum");
         assert_eq!(
             page.turns[0].messages, expected,
             "a fitting turn's frames are its input, byte for byte",
@@ -4192,15 +4192,11 @@ mod tests {
         for at in 0..counters {
             conversation.append(a_counter(at, 1));
         }
-        assert_eq!(conversation.dropped_thinking(), 2_000, "two drops of a thousand counters");
+        assert_eq!(conversation.dropped_thinking(), 2_000.0, "two drops of a thousand counters");
 
         let held = Held::new(conversation);
         let page = page_with_debt(&held, u32::MAX);
-        assert_eq!(
-            served_thinking(&page),
-            i64::try_from(counters).expect("the test's count fits"),
-            "the page carries the whole turn",
-        );
+        assert_eq!(served_thinking(&page), 6_100.0, "the page carries the whole turn");
     }
 
     /// **A settled seed keeps the debt its own cut produced.** The newest turn
@@ -4212,13 +4208,9 @@ mod tests {
         history.push(a_result_frame());
         let held = Held::new(Conversation::new(history, 0, 0));
 
-        assert!(held.read(Conversation::dropped_thinking) > 0, "the seed's cut carries a debt");
+        assert!(held.read(Conversation::dropped_thinking) > 0.0, "the seed's cut carries a debt");
         let page = page_with_debt(&held, u32::MAX);
-        assert_eq!(
-            served_thinking(&page),
-            i64::try_from(counters).expect("the test's count fits"),
-            "the settled page carries the whole turn",
-        );
+        assert_eq!(served_thinking(&page), 5_100.0, "the settled page carries the whole turn");
     }
 
     /// **A seed primes the scan, and an append after it continues from that
@@ -4231,7 +4223,7 @@ mod tests {
         history.push(a_compact_boundary());
         let mut conversation = Conversation::new(history, 0, 0);
         let carried = conversation.dropped_thinking();
-        assert!(carried > 0, "precondition: the seed's cut carries a debt");
+        assert!(carried > 0.0, "precondition: the seed's cut carries a debt");
 
         conversation.append(a_frame(
             "This session is being continued from a previous conversation that ran out of context.",
@@ -4443,7 +4435,7 @@ mod tests {
                 msg: Message::CompactBoundary {
                     trigger: "auto".to_owned(),
                     pre_tokens: 100_000,
-                    post_tokens: 21_000,
+                    post_tokens: Some(21_000),
                     uuid: "b1c2d3e4-0000-4000-8000-000000000001".to_owned(),
                     session_id: "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45".to_owned(),
                     metadata_extras: serde_json::Map::new(),
@@ -4858,7 +4850,7 @@ mod tests {
             &messages,
             &whole,
             0,
-            0,
+            0.0,
             None,
             crate::transport::wire::SUBSCRIBE_TURNS,
         );

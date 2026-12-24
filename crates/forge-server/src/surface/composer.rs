@@ -73,7 +73,7 @@ impl ViewSurface {
     pub fn subagent_cards(
         &self,
         slot: &SessionSlot,
-    ) -> Vec<forge_primitives::runtime::SubagentCard> {
+    ) -> Vec<forge_primitives::runtime_view::SubagentCard> {
         self.workspace.subagent_cards_for(slot)
     }
 

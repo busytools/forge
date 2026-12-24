@@ -142,6 +142,12 @@ pub enum Error {
     Io(#[from] io::Error),
 }
 
+impl From<forge_primitives::codec::CodecError> for Error {
+    fn from(error: forge_primitives::codec::CodecError) -> Self {
+        Self::Encode { context: error.context.to_owned(), source: error.source }
+    }
+}
+
 impl Error {
     /// Construct a [`Error::MessageParse`] carrying only a reason string
     /// (most call sites). Equivalent to the struct-literal form with

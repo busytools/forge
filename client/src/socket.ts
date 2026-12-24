@@ -566,8 +566,8 @@ const BROWSER_AUDIO_HEADER_BYTES = 14;
  * `ServerMessage` body, gzipped, for a client that declared it can inflate
  * one. The server sends it only to a connection that asked (see
  * [`declaringCompression`]), so a server that predates it never sends one.
- * `forge_primitives::wire::COMPRESSED_JSON_TAG` is the Rust half's copy, and
- * a test there pins the two together.
+ * `forge_primitives::socket_frames::COMPRESSED_JSON_TAG` is the Rust half's
+ * copy, and a test there pins the two together.
  */
 const COMPRESSED_JSON_TAG = 3;
 

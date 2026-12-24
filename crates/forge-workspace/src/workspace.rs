@@ -6755,7 +6755,10 @@ impl Workspace {
     /// and no client sees this list. It is bounded per occupant, and a row
     /// with no record there keeps the CLI's id, so a miss is a visible
     /// duplicate rather than a lost row.
-    pub fn delivered_log(&self, slot: &SessionSlot) -> forge_primitives::messages::DeliveredLog {
+    pub fn delivered_log(
+        &self,
+        slot: &SessionSlot,
+    ) -> forge_primitives::transcript_rows::DeliveredLog {
         self.domain_session_for(slot)
             .map(|domain| domain.lock().delivered_log())
             .unwrap_or_default()
@@ -6767,7 +6770,7 @@ impl Workspace {
     pub fn delivered_stamp(
         &self,
         slot: &SessionSlot,
-    ) -> forge_primitives::messages::DeliveredStamp {
+    ) -> forge_primitives::transcript_rows::DeliveredStamp {
         self.domain_session_for(slot)
             .map(|domain| domain.lock().delivered_stamp())
             .unwrap_or_default()
@@ -6802,7 +6805,7 @@ impl Workspace {
     pub fn subagent_cards_for(
         &self,
         slot: &SessionSlot,
-    ) -> Vec<forge_primitives::runtime::SubagentCard> {
+    ) -> Vec<forge_primitives::runtime_view::SubagentCard> {
         self.domain_session_for(slot)
             .map(|domain| domain.lock().cards_snapshot.clone())
             .unwrap_or_default()
@@ -24349,8 +24352,8 @@ mod thread_activity_tests {
     #[test]
     fn a_frame_that_proves_a_turn_maps_to_working() {
         let counter = forge_primitives::Message::ThinkingTokens {
-            estimated_tokens: 40,
-            estimated_tokens_delta: 40,
+            estimated_tokens: 40.0,
+            estimated_tokens_delta: 40.0,
             uuid: "tokens-1".to_owned(),
             session_id: "s".to_owned(),
             extras: serde_json::Map::new(),

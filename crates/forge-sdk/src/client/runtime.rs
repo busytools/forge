@@ -79,6 +79,8 @@ fn take_abandoned(abandoned: &AbandonedControls, request_id: &str) -> bool {
 /// `request_id` so a subsequent `control_cancel_request` can abort
 /// the matching task instead of letting the slow callback finish and
 /// write back a `control_response` the CLI has already moved past.
+/// A frame carrying no `request_id` has no id to cancel it by, so its
+/// task is not tracked here.
 pub(crate) type InflightDispatches = Arc<Mutex<HashMap<String, JoinHandle<()>>>>;
 
 /// Consecutive skips of unparsable lines. At
@@ -223,7 +225,7 @@ async fn handle_line_with_abandoned(
                 let dispatch = dispatch.clone();
                 let reason = reason.clone();
                 tokio::spawn(async move {
-                    dispatch.write_error_response(&request_id, &reason).await;
+                    dispatch.write_error_response(Some(&request_id), &reason).await;
                 });
             }
             let raw = excerpt(line, 160);
@@ -255,7 +257,7 @@ async fn handle_line_with_abandoned(
             let inflight_clone = Arc::clone(inflight);
             let req = *req;
             let request_id = req.request_id.clone();
-            let request_id_for_task = request_id.clone();
+            let inflight_key = request_id.clone();
             // Park the task on a oneshot before doing work so the
             // parent can register the JoinHandle in `inflight` before
             // the task races ahead and removes itself from a still-
@@ -269,9 +271,13 @@ async fn handle_line_with_abandoned(
                 // belongs to, which this task cannot name; the result is
                 // dropped here rather than logged twice without them.
                 let _ = dispatch_clone.dispatch(req).await;
-                inflight_clone.lock().await.remove(&request_id_for_task);
+                if let Some(key) = inflight_key {
+                    inflight_clone.lock().await.remove(&key);
+                }
             });
-            inflight.lock().await.insert(request_id, handle);
+            if let Some(key) = request_id {
+                inflight.lock().await.insert(key, handle);
+            }
             // Release the gate after the registration is visible.
             let _ = gate_tx.send(());
             LineOutcome::Continue
@@ -693,6 +699,66 @@ mod tests {
         assert_eq!(parent_tool_use_id.as_deref(), Some("toolu_01QhFqNDEgKeskhhiYpzeHnL"));
         assert_eq!(elapsed_time_seconds, 30.0);
         assert!(heartbeat);
+    }
+
+    /// Two inbound control requests without a `request_id` must not
+    /// collide in the inflight map: a frame with no id cannot be
+    /// cancelled by id, so neither is keyed under an empty string.
+    #[tokio::test]
+    async fn request_less_control_requests_do_not_share_an_inflight_key() {
+        use forge_primitives::{PermissionDecision, ToolPermissionContext};
+        use tokio::sync::Semaphore;
+
+        let (writer, _lines) = SharedWriter::test_stub();
+        let entered = Arc::new(Semaphore::new(0));
+        let gate = Arc::new(Semaphore::new(0));
+        let callback = {
+            let entered = Arc::clone(&entered);
+            let gate = Arc::clone(&gate);
+            move |_ctx: ToolPermissionContext| {
+                let entered = Arc::clone(&entered);
+                let gate = Arc::clone(&gate);
+                async move {
+                    entered.add_permits(1);
+                    let _permit = gate.acquire().await;
+                    PermissionDecision::allow()
+                }
+            }
+        };
+        let dispatch = ControlDispatchHandle::new(
+            Arc::new(writer),
+            Some(Arc::new(callback)),
+            None,
+            crate::mcp::orchestration::McpHosts::new(Vec::new(), HashMap::new()),
+            HashMap::new(),
+            new_shared_session_id(),
+        );
+        let pending: PendingControls = Arc::new(Mutex::new(HashMap::new()));
+        let inflight: InflightDispatches = Arc::new(Mutex::new(HashMap::new()));
+        let (events_tx, _events_rx) = mpsc::unbounded_channel();
+        let mut counters = SkipCounters::default();
+        let line = r#"{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{},"tool_use_id":"tu_1"}}"#;
+
+        for line_no in 1..=2 {
+            let outcome = handle_line(
+                &dispatch,
+                &pending,
+                &inflight,
+                &events_tx,
+                line_no,
+                line,
+                &mut counters,
+            )
+            .await;
+            assert_eq!(outcome, LineOutcome::Continue);
+        }
+
+        let _both_started = entered.acquire_many(2).await.expect("both dispatches started");
+        assert!(
+            inflight.lock().await.is_empty(),
+            "request-less dispatches are not tracked under a shared id"
+        );
+        gate.add_permits(2);
     }
 
     /// A line that fails to decode is skipped: the read loop continues

@@ -341,7 +341,7 @@ impl SessionTask {
                     MovedTurnEnd::Complete { terminal_reason } => {
                         self.emit(SessionUpdate::TurnComplete {
                             key: self.key.clone(),
-                            terminal_reason: *terminal_reason,
+                            terminal_reason: terminal_reason.clone(),
                         });
                     }
                     MovedTurnEnd::Cancelled => {
@@ -2853,7 +2853,7 @@ impl SessionTask {
         // page that attaches after this frame.
         self.emit(SessionUpdate::MachineTurn {
             key: self.key.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Handoff),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Handoff),
         });
         let text = handoff::judgment_prompt();
         let deadline_uuid = uuid.clone();
@@ -4775,7 +4775,7 @@ pub(crate) fn apply_event_to_domain(domain: &mut DomainSession, event: &AgentEve
         turn_ended = Some(if cancelled {
             MovedTurnEnd::Cancelled
         } else {
-            MovedTurnEnd::Complete { terminal_reason: *terminal_reason }
+            MovedTurnEnd::Complete { terminal_reason: terminal_reason.clone() }
         });
         // A foreground call cannot outlive the turn that ran it, and its own
         // ending frame does not always come: the `TaskStop` tool path sends
@@ -10814,7 +10814,7 @@ mod tests {
     /// The machine-turn frames this run emitted, in order.
     fn drain_machine_turns(
         rx: &mut mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<Option<forge_primitives::runtime::MachineTurn>> {
+    ) -> Vec<Option<forge_primitives::runtime_view::MachineTurn>> {
         let mut out = Vec::new();
         while let Ok(frame) = rx.try_recv() {
             if let SessionUpdate::MachineTurn { machine, .. } =
@@ -10833,7 +10833,7 @@ mod tests {
     /// after an abort.
     #[tokio::test]
     async fn a_handoff_announces_its_machine_turn_both_ways() {
-        use forge_primitives::runtime::MachineTurn;
+        use forge_primitives::runtime_view::MachineTurn;
 
         let (_dir, workspace, _workspace_rx) = config_workspace();
         workspace.enable_test_dispatch_intercept();
@@ -10871,7 +10871,7 @@ mod tests {
     /// composer would stay down for a handoff that never ran.
     #[tokio::test]
     async fn a_refused_judgment_prompt_clears_the_machine_turn() {
-        use forge_primitives::runtime::MachineTurn;
+        use forge_primitives::runtime_view::MachineTurn;
 
         let (_dir, workspace, _workspace_rx) = config_workspace();
         // No dispatch intercept and no seat route: the prompt cannot be sent.
@@ -15137,8 +15137,8 @@ provider = "anthropic"
             &AgentEvent::SdkMessage {
                 session_id: "s".to_owned(),
                 msg: forge_primitives::Message::ThinkingTokens {
-                    estimated_tokens: 40,
-                    estimated_tokens_delta: 40,
+                    estimated_tokens: 40.0,
+                    estimated_tokens_delta: 40.0,
                     uuid: "tokens-1".to_owned(),
                     session_id: "s".to_owned(),
                     extras: serde_json::Map::new(),
@@ -15214,7 +15214,7 @@ provider = "anthropic"
     /// The card lists a task announced, in order.
     fn announced_cards(
         updates: &mut mpsc::UnboundedReceiver<SeatUpdate>,
-    ) -> Vec<Vec<forge_primitives::runtime::SubagentCard>> {
+    ) -> Vec<Vec<forge_primitives::runtime_view::SubagentCard>> {
         let mut announced = Vec::new();
         while let Ok(frame) = updates.try_recv() {
             if let SessionUpdate::SubagentCardsChanged { cards, .. } =
@@ -15684,8 +15684,8 @@ provider = "anthropic"
             has_output: false,
             level: "suggestion".to_owned(),
             prevented_continuation: false,
-            stop_reason: String::new(),
-            tool_use_id: String::new(),
+            stop_reason: None,
+            tool_use_id: None,
             parent_tool_use_id: parent.map(str::to_owned),
             session_id: "s".to_owned(),
             uuid: "u-hook".to_owned(),
@@ -17049,7 +17049,7 @@ provider = "anthropic"
                 }
             }
             let handed = handed.expect("a connect crosses as Connected or SessionReplaced");
-            let sum: i64 = handed
+            let sum: f64 = handed
                 .iter()
                 .filter_map(|message| match message {
                     forge_primitives::Message::ThinkingTokens {
@@ -17060,7 +17060,7 @@ provider = "anthropic"
                 .sum();
             assert_eq!(
                 sum,
-                i64::try_from(read).expect("the test's count fits"),
+                f64::from(u32::try_from(read).expect("the test's count fits")),
                 "the handover carries the whole turn, not the suffix (connected_once: \
                  {connected_once})",
             );
@@ -17328,7 +17328,7 @@ provider = "anthropic"
             msg: forge_primitives::Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 1,
-                post_tokens: 1,
+                post_tokens: Some(1),
                 uuid: "c1".to_owned(),
                 session_id: session_key.display(),
                 metadata_extras: serde_json::Map::new(),

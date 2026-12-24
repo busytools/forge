@@ -3,71 +3,9 @@
 //! records. Wire-shape state the agent ↔ UI channel passes around to
 //! describe "what's the live session doing right now".
 
+use serde::de::Deserializer;
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
-
-use crate::messages::TaskUsage;
-
-/// One sub-agent instance as a view draws its card: a `Task`/`Agent`
-/// dispatch joined with the frames that ran under it.
-///
-/// The join itself is the core's (`forge_workspace::subagent_cards`); this
-/// is the shape it crosses in, so a client draws the instance list rather
-/// than folding one of its own from the raw frames.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SubagentCard {
-    /// What the instance is called: the roster's description for it, else
-    /// the dispatch's own.
-    pub name: String,
-    /// The `tool_use` id of the dispatch that opened it, which is what lets
-    /// a view join its cards to the chat row the call itself drew.
-    pub dispatch_id: String,
-    /// The agent type the dispatch named (e.g. `"general-purpose"`), which
-    /// is the head's own word for what ran. `None` for a dispatch that
-    /// named no type.
-    pub agent_type: Option<String>,
-    /// Whether the instance is still working.
-    pub running: bool,
-    /// Whether it ended badly: the row answering its dispatch errored, or
-    /// the roster's own word for the ending was a failure. A view draws its
-    /// cross from this rather than from the absence of `running`.
-    pub failed: bool,
-    /// Whether it runs in the background, outliving the turn that spawned
-    /// it. From `is_backgrounded` on the roster frame, falling back to the
-    /// dispatch's own `run_in_background`.
-    pub backgrounded: bool,
-    /// When it settled, in Unix milliseconds, when a frame stated an
-    /// instant. `None` while it runs and for any ending that named none.
-    pub ended_at_ms: Option<u64>,
-    /// Every call the instance fired, of which [`Self::tail`] holds the
-    /// most recent.
-    pub calls: usize,
-    /// The instance's most recent calls, oldest first.
-    pub tail: Vec<SubagentCall>,
-    /// The usage its last progress or notification frame reported.
-    pub usage: Option<TaskUsage>,
-}
-
-/// One call in a card's tail: the tool, what it named, and how it ended.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentCall {
-    /// The CLI's own name for the tool (e.g. `"Bash"`).
-    pub name: String,
-    /// What the call names: the command it ran, the file it read.
-    pub title: String,
-    /// How the call ended. `Pending` while its result is out.
-    pub status: SubagentCallStatus,
-}
-
-/// How one of an instance's calls ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SubagentCallStatus {
-    Pending,
-    InProgress,
-    Completed,
-    Failed,
-    Killed,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeInfo {
@@ -288,8 +226,7 @@ impl CurrentModel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiRetryError {
     AuthenticationFailed,
     BillingError,
@@ -297,8 +234,47 @@ pub enum ApiRetryError {
     InvalidRequest,
     ServerError,
     MaxOutputTokens,
-    #[serde(other)]
-    Unknown,
+    Overloaded,
+    /// A retry class forge does not recognise, carrying the wire value so a
+    /// re-encode emits the original string.
+    Unknown(String),
+}
+
+impl ApiRetryError {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::BillingError => "billing_error",
+            Self::RateLimit => "rate_limit",
+            Self::InvalidRequest => "invalid_request",
+            Self::ServerError => "server_error",
+            Self::MaxOutputTokens => "max_output_tokens",
+            Self::Overloaded => "overloaded",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for ApiRetryError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for ApiRetryError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "authentication_failed" => Self::AuthenticationFailed,
+            "billing_error" => Self::BillingError,
+            "rate_limit" => Self::RateLimit,
+            "invalid_request" => Self::InvalidRequest,
+            "server_error" => Self::ServerError,
+            "max_output_tokens" => Self::MaxOutputTokens,
+            "overloaded" => Self::Overloaded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,18 +283,6 @@ pub enum RuntimeSessionState {
     Idle,
     Running,
     RequiresAction,
-}
-
-/// The machine turn running on a seat, which takes its composer away.
-///
-/// Both are turns the person did not start and cannot type into: forge's own
-/// judgment prompt, and the CLI's compaction. A handoff outranks a compaction,
-/// because it is the one that replaces the seat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MachineTurn {
-    Handoff,
-    Compacting,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -332,8 +296,7 @@ pub struct ApiRetryUpdate {
 
 /// Why a turn ended - surfaced by `AgentEvent::TurnComplete` /
 /// `TurnError` to the UI for status-line classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalReason {
     BlockingLimit,
     RapidRefillBreaker,
@@ -347,12 +310,16 @@ pub enum TerminalReason {
     ToolDeferred,
     MaxTurns,
     Completed,
-    #[serde(other)]
-    Unknown,
+    ApiError,
+    MalformedToolUseExhausted,
+    ToolDeferredUnavailable,
+    /// A reason forge does not recognise, carrying the wire value so a
+    /// re-encode emits the original string.
+    Unknown(String),
 }
 
 impl TerminalReason {
-    pub const fn as_stored(self) -> &'static str {
+    pub fn as_stored(&self) -> &str {
         match self {
             Self::BlockingLimit => "blocking_limit",
             Self::RapidRefillBreaker => "rapid_refill_breaker",
@@ -366,107 +333,75 @@ impl TerminalReason {
             Self::ToolDeferred => "tool_deferred",
             Self::MaxTurns => "max_turns",
             Self::Completed => "completed",
-            Self::Unknown => "unknown",
+            Self::ApiError => "api_error",
+            Self::MalformedToolUseExhausted => "malformed_tool_use_exhausted",
+            Self::ToolDeferredUnavailable => "tool_deferred_unavailable",
+            Self::Unknown(raw) => raw,
         }
     }
 }
 
-/// Lifecycle state of a session. `forge-workspace` derives one per
-/// session for the roster a view reads, and one per thread for
-/// `ThreadStatus::activity`. The two derivations are
-/// independent and need not agree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SessionLifecycleState {
-    /// No subprocess yet; orchestrator exists conceptually but has never
-    /// been spawned (or has been freed).
-    #[default]
-    Sleeping,
-    /// Subprocess spawn in flight - between user click and first
-    /// `Connected` event from the bridge.
-    Spawning,
-    /// Subprocess is alive and idle (no turn in progress).
-    Idle,
-    /// Subprocess is mid-turn or actively streaming.
-    Running,
-    /// Cannot proceed without a human - `forge-workspace` derives it
-    /// for a session holding a pending interaction (permission prompt,
-    /// `AskUserQuestion`, elicitation).
-    Attention,
-    /// Bridge is waiting on `/login` to complete before the session
-    /// can be spawned.
-    AuthRequired,
-    /// Setup (or running) hit a fatal error - `ConnectionFailed`
-    /// drove this. Bucket is dead but kept in the roster so the
-    /// user can see the error banner.
-    Failed,
-    /// The seat's subprocess died while it was supposed to be up and
-    /// the supervisor is between attempts. Nothing occupies the slot
-    /// until one lands.
-    Restarting,
-    /// User triggered `/logout`. The bridge is down; user can start
-    /// a new session via /new or by clicking another project.
-    LoggedOut,
-}
-
-/// Lifecycle status of a Monitor (`Monitor` tool_use).
-///
-/// A view keeps a monitor section while any of its monitors is running:
-/// once every one of them is terminal the set is dropped rather than left
-/// standing empty.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MonitorStatus {
-    /// Monitor is active. Persistent monitors stay `Running` until
-    /// TaskStop or session end; non-persistent monitors run until
-    /// their `timeout_ms` expires or the watched command exits.
-    Running,
-    /// Monitor terminated via TaskStop / killed / clean exit.
-    Stopped,
-    /// Monitor completed cleanly (synonym for Stopped on the
-    /// renderer; preserved as a distinct variant in case downstream
-    /// callers want to disambiguate normal-exit from explicit-kill).
-    Completed,
-    /// Monitor's `timeout_ms` fired. Renderer surfaces a distinct
-    /// `· timed out` badge so users see the failure mode at a glance.
-    TimedOut,
-}
-
-impl MonitorStatus {
-    /// Whether the monitor has finished, whichever way it ended.
-    pub const fn is_terminal(self) -> bool {
-        !matches!(self, Self::Running)
+impl Serialize for TerminalReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_stored())
     }
 }
 
-/// One Monitor this session has running or has finished: the tool
-/// call that started it, the CLI's task id once the wire names one,
-/// and where it got to.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MonitorRecord {
-    /// `tool_use_id` of the `Monitor` tool call - the id every
-    /// monitor surface is keyed by.
-    pub tool_use_id: String,
-    /// Task id the CLI assigned, from `task_started` or a
-    /// `task_*` lifecycle message. `None` until one arrives, which
-    /// is why a view's transitions key on it rather than the
-    /// tool_use id.
-    pub task_id: Option<String>,
-    /// `tool_input.description` - the headline label.
-    pub description: String,
-    /// `tool_input.command` - the watched shell command.
-    pub command: String,
-    /// `tool_input.persistent` - whether the monitor outlives the
-    /// event that triggered it.
-    pub persistent: bool,
-    /// `tool_input.timeout_ms` - zero when no explicit timeout.
-    pub timeout_ms: u64,
-    pub status: MonitorStatus,
-    /// Path the watched command writes to, once `task_notification`
-    /// names one. A view reads the file for the monitor's tail.
-    pub output_file: Option<String>,
-    /// When the task ended, from the `end_time` a `task_updated` patch
-    /// carries. `None` while it runs and for any transition that
-    /// stated no instant, which is why a view draws an age only when
-    /// one is here rather than counting from the status.
-    pub ended_at: Option<std::time::SystemTime>,
+impl<'de> Deserialize<'de> for TerminalReason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "blocking_limit" => Self::BlockingLimit,
+            "rapid_refill_breaker" => Self::RapidRefillBreaker,
+            "prompt_too_long" => Self::PromptTooLong,
+            "image_error" => Self::ImageError,
+            "model_error" => Self::ModelError,
+            "aborted_streaming" => Self::AbortedStreaming,
+            "aborted_tools" => Self::AbortedTools,
+            "stop_hook_prevented" => Self::StopHookPrevented,
+            "hook_stopped" => Self::HookStopped,
+            "tool_deferred" => Self::ToolDeferred,
+            "max_turns" => Self::MaxTurns,
+            "completed" => Self::Completed,
+            "api_error" => Self::ApiError,
+            "malformed_tool_use_exhausted" => Self::MalformedToolUseExhausted,
+            "tool_deferred_unavailable" => Self::ToolDeferredUnavailable,
+            _ => Self::Unknown(raw),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests_runtime_wire_enums {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn new_terminal_and_retry_error_variants_round_trip() {
+        for (wire, expected) in [
+            ("api_error", TerminalReason::ApiError),
+            ("malformed_tool_use_exhausted", TerminalReason::MalformedToolUseExhausted),
+            ("tool_deferred_unavailable", TerminalReason::ToolDeferredUnavailable),
+        ] {
+            let decoded: TerminalReason = serde_json::from_value(json!(wire)).expect("decode");
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!(wire));
+        }
+
+        let decoded: ApiRetryError = serde_json::from_value(json!("overloaded")).expect("decode");
+        assert_eq!(decoded, ApiRetryError::Overloaded);
+        assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!("overloaded"));
+    }
+
+    #[test]
+    fn unknown_terminal_and_retry_error_strings_round_trip() {
+        let foreign = "some_future_value_forge_does_not_know";
+        let terminal: TerminalReason = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(terminal, TerminalReason::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&terminal).expect("encode"), json!(foreign));
+
+        let retry: ApiRetryError = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(retry, ApiRetryError::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&retry).expect("encode"), json!(foreign));
+    }
 }

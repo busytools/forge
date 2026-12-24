@@ -224,10 +224,10 @@ impl Client {
         // the same field-inclusion rules:
         // `hooks` always present (null when empty), `excludeDynamicSections`
         // only when explicitly set.
-        let hooks_field = if hook_payload.as_object().is_some_and(serde_json::Map::is_empty) {
+        let hooks_field = if hook_payload.events.is_empty() {
             serde_json::Value::Null
         } else {
-            hook_payload
+            serde_json::to_value(&hook_payload).map_err(|e| Error::encode("hooks payload", e))?
         };
         let init_request_id = crate::request_id::next();
         let init_envelope = serde_json::json!({

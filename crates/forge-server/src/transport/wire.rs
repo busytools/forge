@@ -19,7 +19,8 @@ use std::time::SystemTime;
 use anyhow::Result;
 use forge_primitives::git_diff::LayerState;
 use forge_primitives::review::{ReviewAnchor, ReviewSet, ReviewSide, ReviewThread};
-use forge_primitives::runtime::{AvailableAgent, AvailableCommand, MonitorRecord};
+use forge_primitives::runtime::{AvailableAgent, AvailableCommand};
+use forge_primitives::runtime_view::MonitorRecord;
 use forge_primitives::slack::SlackSubscription;
 use forge_primitives::tasks::TaskId;
 use forge_primitives::{ContentBlock, GotifySubscription, Message, SessionSlot, UserEnvelope};
@@ -526,7 +527,7 @@ pub struct SessionWire {
     /// The session's sub-agent instances, as the core joined them: one card
     /// per dispatch with its calls under it. The catalogue above names the
     /// TYPES the CLI offers; this is what actually ran.
-    pub subagent_instances: Vec<forge_primitives::runtime::SubagentCard>,
+    pub subagent_instances: Vec<forge_primitives::runtime_view::SubagentCard>,
     /// The seat's own walk, from the store its loop keeps fresh, or a walk
     /// taken for the read when the loop has not run. Shared rather than walked
     /// per subscriber: the walk is a whole tree. Serialises as the index
@@ -640,7 +641,7 @@ pub struct SessionStateWire {
 pub struct ComposerWire {
     /// The machine turn running on the seat, which takes the composer away:
     /// absent for a seat taking input.
-    pub machine: Option<forge_primitives::runtime::MachineTurn>,
+    pub machine: Option<forge_primitives::runtime_view::MachineTurn>,
     /// The push-to-talk key and how a press maps onto a take, in the
     /// vocabulary `forge.toml` accepts.
     ///
@@ -1401,8 +1402,23 @@ fn counter_stamp(frame: &Value) -> Option<&Value> {
 }
 
 /// The growth one counter frame stands for: one frame's delta, or a run's sum.
-fn grown(frame: &Value) -> i64 {
-    frame["estimated_tokens_delta"].as_i64().unwrap_or(0)
+fn grown(frame: &Value) -> f64 {
+    frame["estimated_tokens_delta"].as_f64().unwrap_or(0.0)
+}
+
+/// A thinking-token figure as the wire renders a JS number: an integral sum
+/// as an integer and a fraction as a float, matching the typed frame's own
+/// serializer (`serialize_js_number`).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "an integral f64 within 2^53 casts exactly to i64"
+)]
+fn counter_value(delta: f64) -> Value {
+    if delta.fract() == 0.0 && delta.abs() <= 9_007_199_254_740_992.0 {
+        Value::from(delta as i64)
+    } else {
+        Value::from(delta)
+    }
 }
 
 /// How many frames a counter stands for, itself included.
@@ -1586,7 +1602,7 @@ fn fold_counters(frames: &mut Vec<Value>) {
     // The newest copy of each counter run, and what the copies before it add
     // up to.
     struct Fold {
-        delta: i64,
+        delta: f64,
         count: u64,
         from: Option<Value>,
         stamped: bool,
@@ -1612,12 +1628,12 @@ fn fold_counters(frames: &mut Vec<Value>) {
             continue;
         }
         let fold = folds.entry(key).or_insert_with(|| Fold {
-            delta: 0,
+            delta: 0.0,
             count: 0,
             from: None,
             stamped: true,
         });
-        fold.delta = fold.delta.saturating_add(grown(frame));
+        fold.delta += grown(frame);
         fold.count = fold.count.saturating_add(counted(frame));
         if fold.from.is_none() {
             fold.from = frame.get("folded_from").or_else(|| counter_stamp(frame)).cloned();
@@ -1649,7 +1665,7 @@ fn fold_counters(frames: &mut Vec<Value>) {
                 if let Some(from) = fold.from.clone() {
                     object.insert("folded_from".to_owned(), from);
                 }
-                object.insert("estimated_tokens_delta".to_owned(), Value::from(fold.delta));
+                object.insert("estimated_tokens_delta".to_owned(), counter_value(fold.delta));
                 object.insert("folded_frames".to_owned(), Value::from(fold.count));
             }
         }
@@ -2016,7 +2032,7 @@ pub fn page(
     messages: &[Message],
     rendered: &Rendered,
     dropped: usize,
-    dropped_thinking: i64,
+    dropped_thinking: f64,
     before: Option<&str>,
     turns: u32,
 ) -> Page {
@@ -2078,7 +2094,7 @@ pub fn page_within(
     messages: &[Message],
     rendered: &Rendered,
     dropped: usize,
-    dropped_thinking: i64,
+    dropped_thinking: f64,
     before: Option<&str>,
     turns: u32,
     budget: usize,
@@ -2194,16 +2210,16 @@ pub fn page_within(
     // The debt belongs to the conversation's newest turn, and is folded into
     // the first counter the page serves from it, so a client's own fold sums
     // the whole turn.
-    if dropped_thinking != 0
+    if dropped_thinking != 0.0
         && debt_row.is_some_and(|row| first_row <= row && row < end)
         && let Some(counter) = pieces
             .iter_mut()
             .flat_map(|turn| turn.messages.iter_mut())
             .find(|frame| is_counter(frame))
     {
-        let total = grown(counter).saturating_add(dropped_thinking);
+        let total = grown(counter) + dropped_thinking;
         if let Some(object) = counter.as_object_mut() {
-            object.insert("estimated_tokens_delta".to_owned(), Value::from(total));
+            object.insert("estimated_tokens_delta".to_owned(), counter_value(total));
         }
     }
 
@@ -2258,7 +2274,7 @@ pub(crate) fn settled_within(
     messages: &[Message],
     rendered: &Rendered,
     dropped: usize,
-    dropped_thinking: i64,
+    dropped_thinking: f64,
     from: usize,
     to: usize,
     budget: usize,
@@ -2281,7 +2297,7 @@ pub(crate) struct SettledSnapshot {
     /// newest turn and is paid onto the first counter the turn serves; the
     /// snapshot carries it so `build` can pay it when this span is the one
     /// that holds that counter.
-    dropped_thinking: i64,
+    dropped_thinking: f64,
     /// The newest rendered turn's first thinking counter, in this slice's
     /// numbering, when it lies in the span. `None` when the debt belongs to
     /// another span: a counter for the same turn lies earlier than this span
@@ -2337,7 +2353,7 @@ impl SettledSnapshot {
         messages: &[Message],
         rendered: &Rendered,
         dropped: usize,
-        dropped_thinking: i64,
+        dropped_thinking: f64,
         from: usize,
         to: usize,
     ) -> Self {
@@ -2347,7 +2363,7 @@ impl SettledSnapshot {
             return Self {
                 messages: Vec::new(),
                 rendered: Rendered { turns: Vec::new(), endings: HashMap::new() },
-                dropped_thinking: 0,
+                dropped_thinking: 0.0,
                 debt_row: None,
             };
         }
@@ -2388,7 +2404,7 @@ impl SettledSnapshot {
                 )
             })
             .collect();
-        let debt_row = if dropped_thinking != 0 && !messages.is_empty() {
+        let debt_row = if dropped_thinking != 0.0 && !messages.is_empty() {
             // The conversation's newest turn, as `turn_ranges` ends it: from
             // the last rendered open (or zero when it is the only turn) to the
             // window's end. The debt rides the span holding that turn's FIRST
@@ -2503,16 +2519,16 @@ impl SettledSnapshot {
             pieces.push(piece);
             at = open;
         }
-        if self.dropped_thinking != 0
+        if self.dropped_thinking != 0.0
             && self.debt_row.is_some_and(|row| first_row <= row && row < len)
             && let Some(counter) = pieces
                 .iter_mut()
                 .flat_map(|turn| turn.messages.iter_mut())
                 .find(|frame| is_counter(frame))
         {
-            let total = grown(counter).saturating_add(self.dropped_thinking);
+            let total = grown(counter) + self.dropped_thinking;
             if let Some(object) = counter.as_object_mut() {
-                object.insert("estimated_tokens_delta".to_owned(), Value::from(total));
+                object.insert("estimated_tokens_delta".to_owned(), counter_value(total));
             }
         }
         if cut_by_budget && let Some((_, seat)) = cap {
@@ -2717,7 +2733,7 @@ fn cut_piece(
 /// bytes and the commas between them.
 fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
     struct Fold {
-        delta: i64,
+        delta: f64,
         count: u64,
         from: Option<Value>,
         stamped: bool,
@@ -2740,12 +2756,12 @@ fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
             continue;
         }
         let fold = folds.entry(key).or_insert_with(|| Fold {
-            delta: 0,
+            delta: 0.0,
             count: 0,
             from: None,
             stamped: true,
         });
-        fold.delta = fold.delta.saturating_add(grown(frame));
+        fold.delta += grown(frame);
         fold.count = fold.count.saturating_add(counted(frame));
         if fold.from.is_none() {
             fold.from = frame.get("folded_from").or_else(|| counter_stamp(frame)).cloned();
@@ -2776,7 +2792,7 @@ fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
                     if let Some(from) = fold.from.clone() {
                         object.insert("folded_from".to_owned(), from);
                     }
-                    object.insert("estimated_tokens_delta".to_owned(), Value::from(fold.delta));
+                    object.insert("estimated_tokens_delta".to_owned(), counter_value(fold.delta));
                     object.insert("folded_frames".to_owned(), Value::from(fold.count));
                 }
                 total = total.saturating_add(json_len(&rewritten).unwrap_or(0));
@@ -5312,7 +5328,7 @@ pub struct SessionPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<AvailableAgent>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_instances: Option<Vec<forge_primitives::runtime::SubagentCard>>,
+    pub subagent_instances: Option<Vec<forge_primitives::runtime_view::SubagentCard>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_index: Option<Arc<FileIndex>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -7125,7 +7141,7 @@ mod tests {
 
     /// The words every turn of a conversation opened on, oldest first.
     fn every_turn(messages: &[Message], rendered: &Rendered) -> Vec<String> {
-        page(messages, rendered, 0, 0, None, u32::MAX).turns.iter().map(opened_on).collect()
+        page(messages, rendered, 0, 0.0, None, u32::MAX).turns.iter().map(opened_on).collect()
     }
 
     /// The bytes a page's turns occupy on the wire, which is what a budget
@@ -7146,12 +7162,12 @@ mod tests {
         let rows = turns_of(8);
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
         let (messages, rendered) = a_conversation(&borrowed);
-        let every = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let every = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
         let newest_two = &every.turns[every.turns.len() - 2..];
         let budget = wire_bytes(newest_two);
 
         let bounded =
-            page_within(&messages, &rendered, 0, 0, None, SUBSCRIBE_TURNS, budget, "test", None);
+            page_within(&messages, &rendered, 0, 0.0, None, SUBSCRIBE_TURNS, budget, "test", None);
 
         assert_eq!(
             bounded.turns.iter().map(opened_on).collect::<Vec<_>>(),
@@ -7160,7 +7176,7 @@ mod tests {
         );
         assert_eq!(
             bounded.cursor,
-            page(&messages, &rendered, 0, 0, None, 2).cursor,
+            page(&messages, &rendered, 0, 0.0, None, 2).cursor,
             "the handle above the page names the message the first kept turn opened at",
         );
     }
@@ -7188,7 +7204,7 @@ mod tests {
                 &messages,
                 &rendered,
                 0,
-                0,
+                0.0,
                 cursor.as_deref(),
                 SUBSCRIBE_TURNS,
                 1,
@@ -7247,7 +7263,7 @@ mod tests {
             counter(7, 10),
         ];
         let rendered = crate::transcript::render(&messages, true);
-        let whole = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let whole = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
         assert_eq!(counters_on(&whole), vec![(50, Some(5))], "the turn's growth, folded once");
 
         let mut served: i64 = 0;
@@ -7260,7 +7276,7 @@ mod tests {
                 &messages,
                 &rendered,
                 0,
-                0,
+                0.0,
                 cursor.as_deref(),
                 SUBSCRIBE_TURNS,
                 700,
@@ -7310,7 +7326,7 @@ mod tests {
                 &messages,
                 &rendered,
                 0,
-                1_000,
+                1_000.0,
                 cursor.as_deref(),
                 SUBSCRIBE_TURNS,
                 200,
@@ -7340,11 +7356,11 @@ mod tests {
         let rows = turns_of(30);
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
         let (messages, rendered) = a_conversation(&borrowed);
-        let counted = page(&messages, &rendered, 0, 0, None, SUBSCRIBE_TURNS);
+        let counted = page(&messages, &rendered, 0, 0.0, None, SUBSCRIBE_TURNS);
         let budget = wire_bytes(&counted.turns);
 
         let bounded =
-            page_within(&messages, &rendered, 0, 0, None, SUBSCRIBE_TURNS, budget, "test", None);
+            page_within(&messages, &rendered, 0, 0.0, None, SUBSCRIBE_TURNS, budget, "test", None);
 
         assert_eq!(
             bounded.turns.len(),
@@ -7444,7 +7460,7 @@ mod tests {
         ];
         let rendered = crate::transcript::render(&messages, true);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(page.turns.len(), 1, "the frames are one live turn");
         let served = &page.turns[0].messages;
@@ -7475,6 +7491,55 @@ mod tests {
         );
     }
 
+    /// **A fractional delta folds to the same figure live and on replay.** The
+    /// socket's live fold sums the typed f64 deltas (`batch::merge`), so a
+    /// page's replay fold must carry the same figure rather than truncating
+    /// each counter to an integer before summing.
+    #[test]
+    fn a_fractional_delta_folds_to_the_same_figure_live_and_on_replay() {
+        let fractional = |seq: u32, delta: f64| {
+            a_frame(&format!(
+                r#"{{"type":"system","subtype":"thinking_tokens","estimated_tokens":{delta},"estimated_tokens_delta":{delta},"uuid":"t-{seq}","session_id":"s","timestamp":"2026-10-24T09:00:00.{seq:06}Z"}}"#
+            ))
+        };
+        let messages = vec![opens_turn(), fractional(1, 2.5), fractional(2, 1.25)];
+        let rendered = crate::transcript::render(&messages, true);
+
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
+        let replay: f64 = page
+            .turns
+            .iter()
+            .flat_map(|turn| turn.messages.iter())
+            .filter_map(|frame| frame["estimated_tokens_delta"].as_f64())
+            .sum();
+        let live: f64 = messages
+            .iter()
+            .filter_map(|message| match message {
+                Message::ThinkingTokens { estimated_tokens_delta, .. } => {
+                    Some(*estimated_tokens_delta)
+                }
+                _ => None,
+            })
+            .sum();
+
+        assert!(
+            (replay - live).abs() < f64::EPSILON,
+            "the replay fold matches the live f64 sum: got {replay}, live {live}",
+        );
+        assert!(
+            (replay - 3.75).abs() < f64::EPSILON,
+            "and keeps the fraction rather than truncating it: got {replay}",
+        );
+        let counter =
+            page.turns[0].messages.iter().find(|frame| is_counter(frame)).expect("one counter");
+        assert_eq!(
+            counter["estimated_tokens_delta"],
+            serde_json::json!(3.75),
+            "the folded frame carries the sum of both counters",
+        );
+        assert_eq!(counter["folded_frames"], 2, "and names both it folds");
+    }
+
     /// **A run is one dispatch's.** A sub-agent's counters are the subagents
     /// surface's, and the chat fold skips them whole - folding them into the
     /// turn's own run, or into another sub-agent's, would move the running
@@ -7490,7 +7555,7 @@ mod tests {
         ];
         let rendered = crate::transcript::render(&messages, true);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(
             counters_on(&page),
@@ -7600,7 +7665,7 @@ mod tests {
         ];
         let rendered = crate::transcript::render(&messages, true);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(
             uuids_of(&page),
@@ -7628,7 +7693,7 @@ mod tests {
         ];
         let rendered = crate::transcript::render(&messages, false);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(
             uuids_of(&page),
@@ -7645,11 +7710,21 @@ mod tests {
         let messages =
             vec![opens_turn_at(1), counter(2, 10), ends_turn(3), opens_turn_at(4), counter(5, 20)];
         let rendered = crate::transcript::render(&messages, false);
-        let newest = page_within(&messages, &rendered, 0, 1_000, None, 1, usize::MAX, "test", None);
+        let newest =
+            page_within(&messages, &rendered, 0, 1_000.0, None, 1, usize::MAX, "test", None);
         assert_eq!(counters_on(&newest), vec![(1_020, None)], "the newest page carries the debt");
         let cursor = newest.cursor.expect("a page above the newest turn");
-        let above =
-            page_within(&messages, &rendered, 0, 1_000, Some(&cursor), 2, usize::MAX, "test", None);
+        let above = page_within(
+            &messages,
+            &rendered,
+            0,
+            1_000.0,
+            Some(&cursor),
+            2,
+            usize::MAX,
+            "test",
+            None,
+        );
 
         assert_eq!(
             counters_on(&above),
@@ -7667,7 +7742,7 @@ mod tests {
             vec![opens_turn_at(1), counter(2, 10), ends_turn(3), opens_turn_at(4), counter(5, 20)];
         let rendered = crate::transcript::render(&messages, false);
         let served =
-            page_within(&messages, &rendered, 0, 1_000, None, u32::MAX, usize::MAX, "test", None);
+            page_within(&messages, &rendered, 0, 1_000.0, None, u32::MAX, usize::MAX, "test", None);
 
         assert_eq!(
             counters_on(&served),
@@ -7694,7 +7769,7 @@ mod tests {
         ];
         let rendered = crate::transcript::render(&messages, true);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(
             counters_on(&page),
@@ -7722,7 +7797,7 @@ mod tests {
         let messages = vec![opens_turn(), unstamped(1, 10), counter(2, 20), counter(3, 5)];
         let rendered = crate::transcript::render(&messages, true);
 
-        let page = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let page = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         assert_eq!(
             counters_on(&page),
@@ -7767,7 +7842,7 @@ mod tests {
             &messages,
             &rendered,
             0,
-            0,
+            0.0,
             None,
             SUBSCRIBE_TURNS,
             newest_two,
@@ -7810,14 +7885,14 @@ mod tests {
         let seat = fixture_seat();
 
         let raw =
-            page_within(&messages, &rendered, 0, 0, None, SUBSCRIBE_TURNS, 2_048, "test", None);
+            page_within(&messages, &rendered, 0, 0.0, None, SUBSCRIBE_TURNS, 2_048, "test", None);
         assert_eq!(raw.turns.len(), 1, "a raw record of 20 KB leaves one turn in 2 KB");
 
         let capped = page_within(
             &messages,
             &rendered,
             0,
-            0,
+            0.0,
             None,
             SUBSCRIBE_TURNS,
             2_048,
@@ -7929,7 +8004,7 @@ mod tests {
             let mut held_on_a_page = 0_usize;
             let mut ended_where_held = 0_usize;
             loop {
-                let page = page(&messages, &rendered, 0, 0, before.as_deref(), 1);
+                let page = page(&messages, &rendered, 0, 0.0, before.as_deref(), 1);
                 for turn in &page.turns {
                     if holds_call(turn, call) {
                         held_on_a_page += 1;
@@ -7970,7 +8045,7 @@ mod tests {
             r#"{"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookInfos":[],"hookErrors":[],"hasOutput":false,"level":"suggestion","preventedContinuation":false,"stopReason":"","toolUseID":"tu1","uuid":"h1","sessionId":"s","timestamp":"2026-10-15T05:19:40.632Z"}"#,
             r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","sessionId":"s","compactMetadata":{"trigger":"auto","preTokens":1018466,"postTokens":19526},"timestamp":"2026-10-15T05:20:11.004Z"}"#,
         ]);
-        let served = page(&messages, &rendered, 0, 0, None, u32::MAX);
+        let served = page(&messages, &rendered, 0, 0.0, None, u32::MAX);
 
         let frames: Vec<&Value> =
             served.turns.iter().flat_map(|turn| turn.messages.iter()).collect();
@@ -8022,10 +8097,10 @@ mod tests {
         let (messages, rendered) = a_conversation(&borrowed);
 
         // Reached the way a client reaches one, from the cursor below it.
-        let lower = page(&messages, &rendered, 0, 0, None, 2);
+        let lower = page(&messages, &rendered, 0, 0.0, None, 2);
         let cursor = lower.cursor.expect("there is a page above this one");
 
-        let above = page(&messages, &rendered, 0, 0, Some(&cursor), 0);
+        let above = page(&messages, &rendered, 0, 0.0, Some(&cursor), 0);
 
         assert!(!above.turns.is_empty(), "a page carries turns rather than none at all");
         assert_ne!(
@@ -8046,7 +8121,7 @@ mod tests {
             r#"{"type":"result","uuid":"r1","subtype":"success","duration_ms":1,"duration_api_ms":1,"is_error":false,"num_turns":1,"session_id":"s"}"#,
         ]);
 
-        let first = page(&messages, &rendered, 0, 0, None, 10);
+        let first = page(&messages, &rendered, 0, 0.0, None, 10);
 
         assert_eq!(first.turns.len(), 1, "precondition: this conversation is one turn");
         assert_eq!(
@@ -8083,7 +8158,7 @@ mod tests {
         );
         assert!(!messages.is_empty(), "precondition: and it has content");
 
-        let page = page(&messages, &rendered, 0, 0, None, 10);
+        let page = page(&messages, &rendered, 0, 0.0, None, 10);
 
         assert_eq!(page.turns.len(), 1, "the conversation rides one turn rather than none");
         assert_eq!(page.turns[0].messages.len(), messages.len(), "and that turn carries all of it");
@@ -8117,7 +8192,7 @@ mod tests {
         let rendered = crate::transcript::render(&messages, false);
         assert_eq!(rendered.turns.len(), 2, "the prompts open the only two turns");
 
-        let first = page(&messages, &rendered, 0, 0, None, 10);
+        let first = page(&messages, &rendered, 0, 0.0, None, 10);
         assert_eq!(first.turns.len(), 2, "the page carries the two prompt turns");
         assert_eq!(
             first.turns[0].messages.len(),
@@ -8132,7 +8207,7 @@ mod tests {
         let only: Vec<Message> = [notification, child].map(a_frame).to_vec();
         let rendered = crate::transcript::render(&only, false);
         assert!(rendered.turns.is_empty(), "no turn opens at the notification");
-        let fallback = page(&only, &rendered, 0, 0, None, 10);
+        let fallback = page(&only, &rendered, 0, 0.0, None, 10);
         assert_eq!(fallback.turns.len(), 1, "the no-turn fallback serves it as one turn");
         assert_eq!(fallback.turns[0].messages.len(), only.len());
     }
@@ -8157,7 +8232,7 @@ mod tests {
             "precondition: and both open at the one message that carried them",
         );
 
-        let page = page(&messages, &rendered, 0, 0, None, 10);
+        let page = page(&messages, &rendered, 0, 0.0, None, 10);
 
         assert_eq!(page.turns.len(), 1, "one message is one turn on the page");
         assert_eq!(
@@ -8174,7 +8249,7 @@ mod tests {
         let rows = turns_of(50);
         let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
         let (messages, rendered) = a_conversation(&borrowed);
-        let first = page(&messages, &rendered, 0, 0, None, 10);
+        let first = page(&messages, &rendered, 0, 0.0, None, 10);
 
         // A page is the turns it was asked for, each opening where a turn
         // does. A page beginning anywhere else hands a client the tail of one
@@ -8199,7 +8274,7 @@ mod tests {
         // may never skip one, because a skipped turn is history the reader has
         // no way to ask for again.
         let all = every_turn(&messages, &rendered);
-        let second = page(&messages, &rendered, 0, 0, first.cursor.as_deref(), 10);
+        let second = page(&messages, &rendered, 0, 0.0, first.cursor.as_deref(), 10);
         let second_turns: Vec<String> = second.turns.iter().map(opened_on).collect();
 
         assert!(!second_turns.is_empty(), "asking for more turns returns some");
@@ -8235,7 +8310,7 @@ mod tests {
         let mut cursor: Option<String> = None;
         let mut pages = 0;
         loop {
-            let asked = page(&messages, &rendered, 0, 0, cursor.as_deref(), 5);
+            let asked = page(&messages, &rendered, 0, 0.0, cursor.as_deref(), 5);
             pages += 1;
             assert!(pages < every.len() + 2, "the walk terminates rather than cycling");
             seen.extend(asked.turns.iter().map(opened_on));
@@ -8473,7 +8548,7 @@ provider = "anthropic"
                     command: Some("gh run watch 123 --exit-status".to_owned()),
                     tool_use_id: Some("tu-fixture".to_owned()),
                 }],
-                cards: vec![forge_primitives::runtime::SubagentCard {
+                cards: vec![forge_primitives::runtime_view::SubagentCard {
                     name: "map the calls".to_owned(),
                     dispatch_id: "tu-sub".to_owned(),
                     agent_type: Some("general-purpose".to_owned()),
@@ -8482,10 +8557,10 @@ provider = "anthropic"
                     backgrounded: false,
                     ended_at_ms: Some(1_750_000_000_000),
                     calls: 1,
-                    tail: vec![forge_primitives::runtime::SubagentCall {
+                    tail: vec![forge_primitives::runtime_view::SubagentCall {
                         name: "Read".to_owned(),
                         title: "Read src/lib.rs".to_owned(),
-                        status: forge_primitives::runtime::SubagentCallStatus::Completed,
+                        status: forge_primitives::runtime_view::SubagentCallStatus::Completed,
                     }],
                     usage: Some(forge_primitives::messages::TaskUsage {
                         total_tokens: 9_714,
@@ -9974,7 +10049,7 @@ provider = "anthropic"
         fleet.seed_view_facts(
             &fixture_seat(),
             ViewFacts {
-                cards: vec![forge_primitives::runtime::SubagentCard {
+                cards: vec![forge_primitives::runtime_view::SubagentCard {
                     name: "from the workspace".to_owned(),
                     dispatch_id: "tu-sub".to_owned(),
                     agent_type: Some("Explore".to_owned()),
@@ -13875,7 +13950,7 @@ mode = \"toggle\"
         Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 10,
-            post_tokens: 4,
+            post_tokens: Some(4),
             uuid: "c1".to_owned(),
             session_id: "s".to_owned(),
             metadata_extras: serde_json::Map::default(),
@@ -14220,8 +14295,8 @@ mode = \"toggle\"
         let messages =
             vec![opens_turn_at(1), says(1), ends_turn(1), opens_turn_at(2), says(2), ends_turn(2)];
         let rendered = crate::transcript::render(&messages, false);
-        let page = page_within(&messages, &rendered, 0, 0, None, 1, usize::MAX, "test", None);
-        let settled = settled_within(&messages, &rendered, 0, 0, 3, 6, usize::MAX, None);
+        let page = page_within(&messages, &rendered, 0, 0.0, None, 1, usize::MAX, "test", None);
+        let settled = settled_within(&messages, &rendered, 0, 0.0, 3, 6, usize::MAX, None);
 
         assert_eq!(settled.len(), 1, "one turn for the completed span");
         assert_eq!(
@@ -14239,7 +14314,7 @@ mode = \"toggle\"
         let rendered = crate::transcript::render(&messages, false);
         assert_eq!(rendered.turns.len(), 2, "precondition: the queued prompt opens a second turn");
 
-        let settled = settled_within(&messages, &rendered, 0, 0, 0, 5, usize::MAX, None);
+        let settled = settled_within(&messages, &rendered, 0, 0.0, 0, 5, usize::MAX, None);
 
         assert_eq!(settled.len(), 2, "both turns the span touched are served");
         assert_eq!(opened_on(&settled[0]), "turn 1", "the older turn comes first");
@@ -14267,7 +14342,7 @@ mode = \"toggle\"
         ];
         let rendered = crate::transcript::render(&messages, false);
 
-        let suffix = settled_within(&messages, &rendered, 0, 0, 4, 7, usize::MAX, None);
+        let suffix = settled_within(&messages, &rendered, 0, 0.0, 4, 7, usize::MAX, None);
         assert_eq!(suffix.len(), 1, "only the spanning turn is served");
         assert_eq!(
             uuids_in(&suffix[0]),
@@ -14280,7 +14355,7 @@ mode = \"toggle\"
             "and keeps the rendered turn's own key so the client attaches the suffix to it",
         );
 
-        let clipped = settled_within(&messages, &rendered, 0, 0, 4, 5, usize::MAX, None);
+        let clipped = settled_within(&messages, &rendered, 0, 0.0, 4, 5, usize::MAX, None);
         assert_eq!(clipped.len(), 1);
         assert_eq!(
             uuids_in(&clipped[0]),
@@ -14322,9 +14397,10 @@ mode = \"toggle\"
         let rendered_second = crate::transcript::render(through_second, false);
         let through_third = &messages[..7];
         let rendered_third = crate::transcript::render(through_third, false);
-        let first = settled_within(through_first, &rendered_first, 0, 0, 0, 3, usize::MAX, None);
-        let second = settled_within(through_second, &rendered_second, 0, 0, 3, 5, usize::MAX, None);
-        let third = settled_within(through_third, &rendered_third, 0, 0, 5, 7, usize::MAX, None);
+        let first = settled_within(through_first, &rendered_first, 0, 0.0, 0, 3, usize::MAX, None);
+        let second =
+            settled_within(through_second, &rendered_second, 0, 0.0, 3, 5, usize::MAX, None);
+        let third = settled_within(through_third, &rendered_third, 0, 0.0, 5, 7, usize::MAX, None);
 
         assert_eq!(
             uuids_in(&first[0]),
@@ -14373,8 +14449,9 @@ mode = \"toggle\"
         assert_eq!(big_rendered.turns.len(), 1, "precondition: one rendered turn over two Results");
         let budget = 8_000;
         let first_span =
-            settled_within(&big[..split], &big_first_rendered, 0, 0, 0, split, budget, None);
-        let second_span = settled_within(&big, &big_rendered, 0, 0, split, big.len(), budget, None);
+            settled_within(&big[..split], &big_first_rendered, 0, 0.0, 0, split, budget, None);
+        let second_span =
+            settled_within(&big, &big_rendered, 0, 0.0, split, big.len(), budget, None);
         let first_uuids: BTreeSet<String> = first_span.iter().flat_map(uuids_in).collect();
         let second_uuids: Vec<String> = second_span.iter().flat_map(uuids_in).collect();
         assert!(!second_uuids.is_empty(), "precondition: the second span serves rows of its own");
@@ -14408,7 +14485,7 @@ mode = \"toggle\"
         ];
         let rendered = crate::transcript::render(&messages, false);
         let settled =
-            settled_within(&messages, &rendered, 0, 0, 0, messages.len(), usize::MAX, None);
+            settled_within(&messages, &rendered, 0, 0.0, 0, messages.len(), usize::MAX, None);
         let page = Page { turns: settled, cursor: None };
         assert_eq!(
             counters_on(&page),
@@ -14429,13 +14506,13 @@ mode = \"toggle\"
         let rendered = crate::transcript::render(&messages, false);
         let end = messages.len();
         let full =
-            page_within(&messages, &rendered, 0, 0, None, u32::MAX, usize::MAX, "test", None);
+            page_within(&messages, &rendered, 0, 0.0, None, u32::MAX, usize::MAX, "test", None);
         let full_bytes = wire_bytes(&full.turns);
         assert_eq!(full.turns.len(), 1, "precondition: one turn");
         let budget = full_bytes / 4;
 
-        let pieces = settled_within(&messages, &rendered, 0, 0, 0, end, budget, None);
-        let page = page_within(&messages, &rendered, 0, 0, None, u32::MAX, budget, "test", None);
+        let pieces = settled_within(&messages, &rendered, 0, 0.0, 0, end, budget, None);
+        let page = page_within(&messages, &rendered, 0, 0.0, None, u32::MAX, budget, "test", None);
 
         assert_eq!(
             serde_json::to_value(&pieces).expect("pieces encode"),
@@ -14477,7 +14554,7 @@ mode = \"toggle\"
             &capped_messages,
             &capped_rendered,
             0,
-            0,
+            0.0,
             0,
             capped_messages.len(),
             usize::MAX,
@@ -14487,7 +14564,7 @@ mode = \"toggle\"
             &capped_messages,
             &capped_rendered,
             0,
-            0,
+            0.0,
             None,
             u32::MAX,
             usize::MAX,
@@ -14524,11 +14601,11 @@ mode = \"toggle\"
         let turn_key = keyed_rendered.turns[0].key.clone();
         assert!(turn_key.is_some(), "precondition: the Result named the turn");
         let keyed_bytes = wire_bytes(
-            &page_within(&keyed, &keyed_rendered, 0, 0, None, u32::MAX, usize::MAX, "test", None)
+            &page_within(&keyed, &keyed_rendered, 0, 0.0, None, u32::MAX, usize::MAX, "test", None)
                 .turns,
         );
         let keyed_pieces =
-            settled_within(&keyed, &keyed_rendered, 0, 0, 0, keyed.len(), keyed_bytes / 3, None);
+            settled_within(&keyed, &keyed_rendered, 0, 0.0, 0, keyed.len(), keyed_bytes / 3, None);
         assert!(!keyed_pieces.is_empty(), "a keyed over-budget turn serves its newest piece");
         assert!(
             keyed_pieces.iter().all(|piece| piece.key == turn_key),
@@ -14545,7 +14622,7 @@ mode = \"toggle\"
         let rendered = crate::transcript::render(&messages, true);
 
         let settled =
-            settled_within(&messages, &rendered, 0, 1_000, 0, messages.len(), usize::MAX, None);
+            settled_within(&messages, &rendered, 0, 1_000.0, 0, messages.len(), usize::MAX, None);
         let page = Page { turns: settled, cursor: None };
 
         assert_eq!(
@@ -14610,7 +14687,7 @@ mode = \"toggle\"
         ];
         let rendered = crate::transcript::render(&messages, false);
         assert_eq!(rendered.turns.len(), 1, "precondition: the two Results name one rendered turn");
-        let debt = 1_000;
+        let debt = 1_000.0;
 
         let first = settled_within(&messages, &rendered, 0, debt, 0, 4, usize::MAX, None);
         assert_eq!(
@@ -14689,9 +14766,9 @@ mode = \"toggle\"
         ];
         let rendered = crate::transcript::render(&messages, false);
         let start = 3;
-        let page = page_within(&messages, &rendered, 0, 0, None, 3, usize::MAX, "test", None);
+        let page = page_within(&messages, &rendered, 0, 0.0, None, 3, usize::MAX, "test", None);
         let settled =
-            settled_within(&messages, &rendered, 0, 0, start, messages.len(), usize::MAX, None);
+            settled_within(&messages, &rendered, 0, 0.0, start, messages.len(), usize::MAX, None);
         assert_eq!(page.turns.len(), 3, "precondition: the suffix holds three rendered turns");
         assert_eq!(
             serde_json::to_value(&settled).expect("the settled turns encode"),
@@ -14724,14 +14801,23 @@ mode = \"toggle\"
             &messages,
             &rendered,
             dropped,
-            0,
+            0.0,
             dropped,
             dropped + messages.len(),
             usize::MAX,
             None,
         );
-        let page =
-            page_within(&messages, &rendered, dropped, 0, None, u32::MAX, usize::MAX, "test", None);
+        let page = page_within(
+            &messages,
+            &rendered,
+            dropped,
+            0.0,
+            None,
+            u32::MAX,
+            usize::MAX,
+            "test",
+            None,
+        );
         assert_eq!(
             serde_json::to_value(&settled).expect("settled encodes"),
             serde_json::to_value(&page.turns).expect("page encodes"),

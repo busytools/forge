@@ -1,160 +1,14 @@
 //! Stream-json line encode / decode.
+//!
+//! The decoder and the wire shapes live in forge-primitives' `codec` module;
+//! this module re-exports the decoder and keeps the SDK's [`Error`] on the
+//! encode entry points so their signatures stay unchanged.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::Error;
-use crate::control::ControlRequest;
-use forge_primitives::Message;
 
-/// A single stream-json line from the subprocess - either a regular message
-/// or a control request.
-#[derive(Debug, Clone)]
-pub enum DecodedLine {
-    /// An assistant/user/system/result message.
-    ///
-    /// Boxed: a `Message` is 536 bytes and every other variant here is a
-    /// fraction of that (clippy::large_enum_variant). The value is decoded
-    /// once per line and moved straight into the reader, so the
-    /// indirection costs one allocation and saves the enum being 536
-    /// bytes wherever a line is passed around.
-    Message(Box<Message>),
-    /// A control request (e.g. permission check, MCP message, hook callback).
-    ///
-    /// Boxed for the same reason as [`Self::Message`]: it is 312 bytes of
-    /// its own and is dispatched once and dropped.
-    Control(Box<ControlRequest>),
-    /// The CLI has withdrawn a previously-issued `control_request` - the
-    /// handler matching `request_id` should be cancelled if still in flight.
-    /// Wire shape `{"type":"control_cancel_request","request_id":"..."}`
-    ///.
-    ControlCancel {
-        /// `request_id` of the `control_request` being withdrawn.
-        request_id: String,
-    },
-    /// The CLI is responding to an outbound `control_request` we sent
-    /// (initialize, interrupt, `set_permission_mode`, …). These arrive on
-    /// stdout and are normally consumed synchronously by the client's
-    /// outbound-control wait loop - the read-dispatch loop in
-    /// the events stream returned by [`Client::spawn`](crate::Client::spawn) never sees them.
-    /// Represented here so callers (the decode tests, debug captures) can
-    /// recognise and categorise the frame instead of mis-flagging it as
-    /// `Unknown`.
-    ControlResponse {
-        /// `request_id` of the outbound `control_request` this responds to.
-        request_id: String,
-        /// Full JSON payload - useful for inspection and replay.
-        raw: Value,
-    },
-    /// Forward-compat fallback: the CLI emitted a frame with an unrecognised
-    /// top-level `type` field. Forge-sdk doesn't crash on these - it logs
-    /// a warning via `tracing::warn!` in the dispatch path and lets the
-    /// reader continue. Callers can detect and report these explicitly by
-    /// matching this variant.
-    ///
-    /// `type_str` is the raw `type` field value the CLI sent; `raw` is the
-    /// full JSON object for inspection / logging / replay. Neither is
-    /// typed - by definition, we don't know what this frame is.
-    Unknown {
-        /// The unrecognised `type` field value.
-        type_str: String,
-        /// Full JSON payload for later inspection.
-        raw: Value,
-    },
-    /// A line that failed to decode: not valid JSON, or valid JSON that
-    /// matched no message shape. Typed rather than an `Err` so the read
-    /// loop skips the line and continues - a per-line decode failure
-    /// must not end the session, the same rule `Unknown` applies to
-    /// unknown types. The reader warns with the line number, reason and
-    /// a 160-char excerpt, and answers a corrupt `control_request` that
-    /// carries a `request_id`.
-    Malformed {
-        /// 1-based number of the offending line.
-        line: u64,
-        /// Why the line failed to decode.
-        reason: String,
-    },
-}
-
-/// Decode one stream-json line, dispatching on the `type` field.
-///
-/// Returns one of [`DecodedLine`]'s variants and never fails. For
-/// forward-compat with future `claude` CLI releases, any top-level
-/// `type` value forge-sdk doesn't recognise lands in
-/// [`DecodedLine::Unknown`], and a line that cannot be decoded at all
-/// lands in [`DecodedLine::Malformed`] - callers can detect both by
-/// matching the variant.
-/// The read loop in the events stream returned by
-/// [`Client::spawn`](crate::Client::spawn) warns on either and
-/// continues reading.
-pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
-    let value: Value = match serde_json::from_str(line) {
-        Ok(value) => value,
-        Err(e) => {
-            return DecodedLine::Malformed {
-                line: line_number,
-                reason: format!("invalid JSON: {e}"),
-            };
-        }
-    };
-    let Some(ty) = value.get("type").and_then(|v| v.as_str()) else {
-        return DecodedLine::Malformed {
-            line: line_number,
-            reason: "missing `type` field".to_string(),
-        };
-    };
-    match ty {
-        "control_request" => match serde_json::from_value::<ControlRequest>(value) {
-            Ok(req) => DecodedLine::Control(Box::new(req)),
-            Err(e) => DecodedLine::Malformed { line: line_number, reason: e.to_string() },
-        },
-        "control_cancel_request" => {
-            let request_id = value.get("request_id").and_then(Value::as_str);
-            match request_id {
-                Some(rid) => DecodedLine::ControlCancel { request_id: rid.to_string() },
-                None => DecodedLine::Malformed {
-                    line: line_number,
-                    reason: "control_cancel_request missing `request_id`".to_string(),
-                },
-            }
-        }
-        "control_response" => {
-            // `response.request_id` is where the CLI echoes the
-            // request_id we originally sent. A `control_response` with
-            // no `request_id` is wire corruption - route it through
-            // `DecodedLine::Unknown` so callers see an unknown frame
-            // rather than a "valid" ControlResponse. The reader loop
-            // warns and surfaces an unknown frame as `Message::Unknown`
-            // on `ClientEvents`.
-            match value.pointer("/response/request_id").and_then(Value::as_str) {
-                Some(rid) => {
-                    DecodedLine::ControlResponse { request_id: rid.to_string(), raw: value }
-                }
-                None => DecodedLine::Unknown {
-                    type_str: "control_response (missing /response/request_id)".to_string(),
-                    raw: value,
-                },
-            }
-        }
-        "assistant" | "user" | "system" | "result" | "rate_limit_event" | "stream_event"
-        | "command_lifecycle" | "error" => match serde_json::from_value::<Message>(value) {
-            Ok(msg) => DecodedLine::Message(Box::new(msg)),
-            Err(e) => DecodedLine::Malformed { line: line_number, reason: e.to_string() },
-        },
-        "tool_progress" => {
-            // A heartbeat that fails to fit is an unrecognised shape,
-            // not a corrupt line: degrade to `Unknown` so callers see
-            // an unknown frame rather than a corrupt line.
-            match serde_json::from_value::<Message>(value.clone()) {
-                Ok(msg) => DecodedLine::Message(Box::new(msg)),
-                Err(_) => DecodedLine::Unknown {
-                    type_str: "tool_progress (unparseable payload)".to_string(),
-                    raw: value,
-                },
-            }
-        }
-        other => DecodedLine::Unknown { type_str: other.to_string(), raw: value },
-    }
-}
+pub use forge_primitives::codec::{CodecError, DecodedLine, decode_dispatch};
 
 /// Encode a user prompt as one line of stream-json input.
 ///
@@ -172,19 +26,7 @@ pub fn decode_dispatch(line: &str, line_number: u64) -> DecodedLine {
 /// [`Error::MessageParse`] wrapping a JSON serialization failure
 /// (extraordinarily rare for string inputs; included for totality).
 pub fn encode_user_prompt(prompt: &str, session_id: &str, uuid: &str) -> Result<String, Error> {
-    // The CLI accepts both the bare-string and
-    // `[{"type":"text","text":prompt}]` shapes for `content` on
-    // user turns. forge-sdk emits the simpler bare-string form.
-    let payload = json!({
-        "type": "user",
-        "message": {"role": "user", "content": prompt},
-        "session_id": session_id,
-        "parent_tool_use_id": null,
-        "uuid": uuid,
-    });
-    let mut line = serde_json::to_string(&payload).map_err(|e| Error::encode("user prompt", e))?;
-    line.push('\n');
-    Ok(line)
+    forge_primitives::codec::encode_user_prompt(prompt, session_id, uuid).map_err(Error::from)
 }
 
 /// Encode a user-turn line with structured content blocks (text +
@@ -207,15 +49,6 @@ pub fn encode_user_prompt_with_content(
     session_id: &str,
     uuid: &str,
 ) -> Result<String, Error> {
-    let payload = json!({
-        "type": "user",
-        "message": {"role": "user", "content": content},
-        "session_id": session_id,
-        "parent_tool_use_id": null,
-        "uuid": uuid,
-    });
-    let mut line =
-        serde_json::to_string(&payload).map_err(|e| Error::encode("user prompt blocks", e))?;
-    line.push('\n');
-    Ok(line)
+    forge_primitives::codec::encode_user_prompt_with_content(content, session_id, uuid)
+        .map_err(Error::from)
 }

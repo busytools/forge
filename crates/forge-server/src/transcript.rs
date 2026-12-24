@@ -478,7 +478,7 @@ impl TurnTrace {
         match message {
             Message::Assistant { message: envelope, timestamp, .. } => {
                 self.worked = true;
-                self.stopped = envelope.stop_reason;
+                self.stopped.clone_from(&envelope.stop_reason);
                 self.clock(timestamp.as_deref());
             }
             Message::User { timestamp, .. } => self.clock(timestamp.as_deref()),
@@ -516,7 +516,7 @@ impl TurnTrace {
     /// needs this: a turn the next prompt closed is over whatever its last
     /// frame stopped for.
     fn stopped_of_its_own_accord(&self) -> bool {
-        self.stopped.is_some_and(|stop| stop != StopReason::ToolUse)
+        self.stopped.as_ref().is_some_and(|stop| stop != &StopReason::ToolUse)
     }
 }
 
@@ -651,7 +651,7 @@ pub(crate) fn notices_as_blocks(mut messages: Vec<Message>) -> Vec<Message> {
 /// without ever letting a ROW skip ahead to a later record.
 pub(crate) fn rekey_delivered(
     messages: Vec<Message>,
-    delivered: &forge_primitives::messages::DeliveredLog,
+    delivered: &forge_primitives::transcript_rows::DeliveredLog,
     now_ms: u64,
 ) -> Vec<Message> {
     if delivered.prompts.is_empty() {
@@ -1070,8 +1070,8 @@ mod tests {
         text: &str,
         now: u64,
         at_ms: u64,
-    ) -> forge_primitives::messages::DeliveredPrompt {
-        forge_primitives::messages::DeliveredPrompt {
+    ) -> forge_primitives::transcript_rows::DeliveredPrompt {
+        forge_primitives::transcript_rows::DeliveredPrompt {
             uuid: uuid.to_owned(),
             text: text.to_owned(),
             at_ms: now.saturating_sub(at_ms),
@@ -1080,9 +1080,9 @@ mod tests {
 
     fn log_of(
         since_ms: u64,
-        prompts: Vec<forge_primitives::messages::DeliveredPrompt>,
-    ) -> forge_primitives::messages::DeliveredLog {
-        forge_primitives::messages::DeliveredLog { prompts, since_ms }
+        prompts: Vec<forge_primitives::transcript_rows::DeliveredPrompt>,
+    ) -> forge_primitives::transcript_rows::DeliveredLog {
+        forge_primitives::transcript_rows::DeliveredLog { prompts, since_ms }
     }
 
     /// A row with the stamp the CLI writes on every transcript entry.
@@ -1575,7 +1575,7 @@ mod tests {
         let boundary = || Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 68_031,
-            post_tokens: 9_149,
+            post_tokens: Some(9_149),
             uuid: "cb-1".to_owned(),
             session_id: "session".to_owned(),
             metadata_extras: serde_json::Map::new(),
@@ -1832,7 +1832,7 @@ mod tests {
         let boundary = Message::CompactBoundary {
             trigger: "auto".to_owned(),
             pre_tokens: 68_031,
-            post_tokens: 9_149,
+            post_tokens: Some(9_149),
             uuid: "cb-1".to_owned(),
             session_id: "session".to_owned(),
             metadata_extras: serde_json::Map::new(),

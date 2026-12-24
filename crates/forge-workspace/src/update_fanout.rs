@@ -1529,7 +1529,7 @@ mod tests {
     /// heavy seat pin its whole window.
     #[test]
     fn a_call_output_and_a_card_tail_are_charged_by_their_payload() {
-        use forge_primitives::runtime::{SubagentCall, SubagentCallStatus, SubagentCard};
+        use forge_primitives::runtime_view::{SubagentCall, SubagentCallStatus, SubagentCard};
 
         let fanout = UpdateFanout::default();
         let mut rx = fanout.subscribe(SubscriberRole::Answering);
@@ -1705,7 +1705,7 @@ mod tests {
             msg: Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 10,
-                post_tokens: 4,
+                post_tokens: Some(4),
                 uuid: "c1".to_owned(),
                 session_id: "an-occupant".to_owned(),
                 metadata_extras: Extras::default(),

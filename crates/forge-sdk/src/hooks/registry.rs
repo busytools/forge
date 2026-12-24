@@ -5,11 +5,13 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::callback::{ErasedCallback, ErasedHookCallback, HookCallback};
-use forge_primitives::hooks::HookKind;
 use forge_primitives::hooks::inputs::{
     NotificationInput, PermissionRequestInput, PostToolUseFailureInput, PostToolUseInput,
     PreCompactInput, PreToolUseInput, StopInput, SubagentStartInput, SubagentStopInput,
     UserPromptSubmitInput,
+};
+use forge_primitives::hooks::{
+    DEFAULT_HOOK_TIMEOUT_SECS, HookInitializeEntry, HookInitializePayload, HookKind,
 };
 
 /// Registry of hook callbacks. Construct with [`HooksBuilder`], attach to
@@ -120,7 +122,7 @@ pub(crate) struct HookRegistry {
 impl HookRegistry {
     /// Render the `hooks` field of the `initialize` `control_request`:
     /// `{"PreToolUse": [{"matcher": "...", "hookCallbackIds": ["hook_0"], "timeout": 120}, ...], ...}`.
-    pub(crate) fn to_initialize_payload(&self) -> serde_json::Value {
+    pub(crate) fn to_initialize_payload(&self) -> HookInitializePayload {
         use std::collections::BTreeMap;
 
         // Group ids by (kind, matcher). BTreeMap for deterministic output.
@@ -136,40 +138,24 @@ impl HookRegistry {
                 .push(entry.id.clone());
         }
 
-        let mut map = serde_json::Map::new();
-        for (kind_name, matcher_group) in by_kind {
-            let specs: Vec<serde_json::Value> = matcher_group
-                .into_iter()
-                .map(|(matcher, ids)| {
-                    let mut spec = serde_json::Map::new();
-                    if !matcher.is_empty() {
-                        spec.insert("matcher".into(), serde_json::Value::String(matcher));
-                    }
-                    spec.insert(
-                        "hookCallbackIds".into(),
-                        serde_json::Value::Array(ids.into_iter().map(Into::into).collect()),
-                    );
-                    spec.insert(
-                        "timeout".into(),
-                        serde_json::json!(
-                            self.default_timeout_secs.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECS)
-                        ),
-                    );
-                    serde_json::Value::Object(spec)
-                })
-                .collect();
-            map.insert(kind_name.into(), serde_json::Value::Array(specs));
-        }
-        serde_json::Value::Object(map)
+        let timeout = self.default_timeout_secs.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECS);
+        let events = by_kind
+            .into_iter()
+            .map(|(kind_name, matcher_group)| {
+                let entries = matcher_group
+                    .into_iter()
+                    .map(|(matcher, hook_callback_ids)| HookInitializeEntry {
+                        matcher: (!matcher.is_empty()).then_some(matcher),
+                        hook_callback_ids,
+                        timeout,
+                    })
+                    .collect();
+                (kind_name.to_string(), entries)
+            })
+            .collect();
+        HookInitializePayload { events }
     }
 }
-
-/// Timeout (seconds) emitted per hook matcher when
-/// [`HooksBuilder::default_timeout_secs`] is unset. Raised from the
-/// CLI's per-matcher default of 30 so a hook response already written
-/// by forge survives a CLI stdin pump wedged on an inline
-/// `get_context_usage` computation.
-pub(crate) const DEFAULT_HOOK_TIMEOUT_SECS: u64 = 120;
 
 /// One entry describing a minted hook id.
 #[derive(Debug, Clone)]
@@ -199,7 +185,8 @@ mod tests {
                 HookDecision::passthrough()
             })
             .build();
-        let payload = hooks.mint_registry().to_initialize_payload();
+        let payload = serde_json::to_value(hooks.mint_registry().to_initialize_payload())
+            .expect("serialize initialize payload");
         assert_eq!(
             payload["PreToolUse"][0]["timeout"],
             serde_json::json!(120),
@@ -466,7 +453,8 @@ mod tests_hooks_registration {
             })
             .build();
 
-        let payload = hooks.mint_registry().to_initialize_payload();
+        let payload = serde_json::to_value(hooks.mint_registry().to_initialize_payload())
+            .expect("serialize initialize payload");
         for key in [
             "PreToolUse",
             "PostToolUseFailure",

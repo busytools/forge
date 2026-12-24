@@ -21,7 +21,7 @@ use forge_primitives::browser::{
     BrowserFrame, BrowserInputEvent, BrowserTabList, BrowserViewState, MouseAction,
 };
 use forge_primitives::document::{DocumentKind, DocumentRead};
-use forge_primitives::wire::COMPRESSED_JSON_TAG;
+use forge_primitives::socket_frames::COMPRESSED_JSON_TAG;
 use forge_workspace::browser::BrowserAttachment;
 use serde_json::json;
 
@@ -7360,7 +7360,7 @@ where
 fn released_subscribe(what: &Subject, ask: u64) -> ServerMessage {
     ServerMessage::Error {
         what: "subscribe".to_owned(),
-        why: forge_primitives::wire::RELEASED_BEFORE_ANSWER.to_owned(),
+        why: forge_primitives::socket_frames::RELEASED_BEFORE_ANSWER.to_owned(),
         seat: match what {
             Subject::Session(slot) => Some(slot.clone()),
             _ => None,
@@ -9287,8 +9287,17 @@ fn page_of_span(
     cap: Option<(usize, &SessionSlot)>,
 ) -> crate::transport::wire::Page {
     let rendered = crate::transcript::render(&span.messages, live);
-    let mut page =
-        page_within(&span.messages, &rendered, 0, 0, None, turns, budget, "more_page_cap_kb", cap);
+    let mut page = page_within(
+        &span.messages,
+        &rendered,
+        0,
+        0.0,
+        None,
+        turns,
+        budget,
+        "more_page_cap_kb",
+        cap,
+    );
     // The page's oldest row, out of the frames it served: the first one whose
     // id names a row of the span. A frame with no id - a forged ending, an
     // attachment's hoist - is stepped over, which errs toward serving a row
@@ -17388,7 +17397,7 @@ mod tests {
         apply_compacting(&fixture.state, &fixture.seat_a);
         fixture.fleet.emit(SessionUpdate::MachineTurn {
             key: fixture.seat_a.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || seat_patch(&fixture.written, &fixture.seat_a).is_some(),
@@ -17553,7 +17562,7 @@ mod tests {
         apply_compacting(&fixture.state, &fixture.seat_b);
         fixture.fleet.emit(SessionUpdate::MachineTurn {
             key: fixture.seat_b.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || seat_patch(&fixture.written, &fixture.seat_b).is_some(),
@@ -18944,7 +18953,7 @@ mod tests {
         // record.
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || {
@@ -19657,7 +19666,7 @@ mod tests {
         apply_compacting(&state, &seat);
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || seat_patch(&written, &seat).is_some(),
@@ -19896,7 +19905,7 @@ mod tests {
         apply_compacting(&state, &seat);
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || seat_patch(&written, &seat).is_some(),
@@ -20053,7 +20062,7 @@ mod tests {
         let cycles_before = records(&captured, "patch_cycle_started").len();
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || records(&captured, "patch_cycle_started").len() > cycles_before,
@@ -20062,7 +20071,7 @@ mod tests {
         .await;
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || records(&captured, "patch_cycle_started").len() > cycles_before + 1,
@@ -20230,7 +20239,7 @@ mod tests {
         apply_compacting(&state, &seat);
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
         advance_until(
             || seat_patch(&written, &seat).is_some(),
@@ -22041,7 +22050,7 @@ mod tests {
                             epoch: None,
                             ..
                         } if what == "subscribe"
-                            && why == forge_primitives::wire::RELEASED_BEFORE_ANSWER
+                            && why == forge_primitives::socket_frames::RELEASED_BEFORE_ANSWER
                     )
                 });
                 let kept = written_frame(&frames, |message| {
@@ -30545,7 +30554,7 @@ mod tests {
         // patch and buffers behind the in-flight delta.
         fleet.emit(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Compacting),
         });
 
         // Past the coalesce window, with a ping/pong fence proving the loop

@@ -3007,7 +3007,7 @@ mod tests {
         let frames = messages_from_rows(parse_session_messages(jsonl.as_bytes()).messages, "s1");
         assert!(
             matches!(&frames[0], forge_primitives::Message::HookResponse { output, exit_code, .. }
-                if output == "## The PR review gate" && *exit_code == 0),
+                if output == "## The PR review gate" && *exit_code == Some(0)),
             "the row decodes to the typed live response"
         );
         assert!(
@@ -3089,7 +3089,7 @@ mod tests {
             forge_primitives::Message::CompactBoundary {
                 trigger: "auto".to_owned(),
                 pre_tokens: 1_002_459,
-                post_tokens: 31_253,
+                post_tokens: Some(31_253),
                 uuid: "cb1".to_owned(),
                 session_id: "s1".to_owned(),
                 metadata_extras: forge_primitives::messages::Extras::new(),

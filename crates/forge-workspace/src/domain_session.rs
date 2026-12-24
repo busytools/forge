@@ -367,7 +367,8 @@ pub struct DomainSession {
     /// draw one prompt twice. This is the source of the re-key, and it is
     /// deliberately not the queue: a delivered prompt is off the pile, and
     /// most of what ships here has to be readable for the whole process.
-    pub delivered_prompts: std::collections::VecDeque<forge_primitives::messages::DeliveredPrompt>,
+    pub delivered_prompts:
+        std::collections::VecDeque<forge_primitives::transcript_rows::DeliveredPrompt>,
     /// When this occupant's run began, in Unix milliseconds. The read re-keys
     /// only rows at or after it, so a resumed seat's history cannot take a
     /// new delivery's id (#3073).
@@ -493,7 +494,7 @@ pub struct DomainSession {
     /// The instance list the last announcement carried, which a push is
     /// gated on: an announcement is a frame about a change, so the frame
     /// that moved nothing announces nothing.
-    pub cards_snapshot: Vec<forge_primitives::runtime::SubagentCard>,
+    pub cards_snapshot: Vec<forge_primitives::runtime_view::SubagentCard>,
     /// The seat's walked file index, and when it was taken. Written by the
     /// seat's own loop while a view is showing it, so the composer's `@`
     /// list reads a value rather than paying for a walk of the tree.
@@ -867,7 +868,7 @@ impl DomainSession {
         if self.delivered_prompts.iter().any(|prompt| prompt.uuid == uuid) {
             return;
         }
-        self.delivered_prompts.push_back(forge_primitives::messages::DeliveredPrompt {
+        self.delivered_prompts.push_back(forge_primitives::transcript_rows::DeliveredPrompt {
             uuid: uuid.to_owned(),
             text: text.to_owned(),
             at_ms: now_ms(),
@@ -879,8 +880,8 @@ impl DomainSession {
 
     /// The prompts this occupant's forge has drawn, oldest first, with the
     /// moment the run began.
-    pub(crate) fn delivered_log(&self) -> forge_primitives::messages::DeliveredLog {
-        forge_primitives::messages::DeliveredLog {
+    pub(crate) fn delivered_log(&self) -> forge_primitives::transcript_rows::DeliveredLog {
+        forge_primitives::transcript_rows::DeliveredLog {
             prompts: self.delivered_prompts.iter().cloned().collect(),
             since_ms: self.occupant_since_ms,
         }
@@ -889,9 +890,9 @@ impl DomainSession {
     /// [`Self::delivered_log`]'s content as a few numbers, read without
     /// cloning the prompt bodies: what a caller keying a cached transcript
     /// read by the delivery state needs.
-    pub(crate) fn delivered_stamp(&self) -> forge_primitives::messages::DeliveredStamp {
+    pub(crate) fn delivered_stamp(&self) -> forge_primitives::transcript_rows::DeliveredStamp {
         let newest = self.delivered_prompts.back();
-        forge_primitives::messages::DeliveredStamp {
+        forge_primitives::transcript_rows::DeliveredStamp {
             len: self.delivered_prompts.len(),
             since_ms: self.occupant_since_ms,
             last_at_ms: newest.map_or(0, |prompt| prompt.at_ms),

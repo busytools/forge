@@ -1159,7 +1159,7 @@ fn frames_record() -> Value {
         "MachineTurn".to_owned(),
         shape_of(&an_update(SessionUpdate::MachineTurn {
             key: seat.clone(),
-            machine: Some(forge_primitives::runtime::MachineTurn::Handoff),
+            machine: Some(forge_primitives::runtime_view::MachineTurn::Handoff),
         })),
     );
     payload_sampled.insert(

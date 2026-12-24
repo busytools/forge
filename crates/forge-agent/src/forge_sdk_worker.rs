@@ -2639,16 +2639,19 @@ fn build_permission_options(
                 // `auto` (bypassPermissions) - the user has a global
                 // Auto/Ask toggle, so the partial-auto stepping stone
                 // is confusing. Other SetMode targets pass through.
-                let target_mode =
-                    if matches!(mode, forge_primitives::permission::PermissionMode::AcceptEdits) {
-                        forge_primitives::permission::PermissionMode::Auto
-                    } else {
-                        *mode
-                    };
+                use forge_primitives::permission::PermissionMode;
+                let (target_mode, label) = match PermissionMode::from_wire(mode) {
+                    Some(PermissionMode::AcceptEdits) => (
+                        PermissionMode::Auto.as_wire().to_owned(),
+                        PermissionMode::Auto.display_name().to_owned(),
+                    ),
+                    Some(parsed) => (mode.clone(), parsed.display_name().to_owned()),
+                    None => (mode.clone(), mode.clone()),
+                };
                 let swapped_update =
                     PermissionUpdate::SetMode { mode: target_mode, destination: *destination };
                 (
-                    format!("Allow always & switch to {} mode", target_mode.display_name()),
+                    format!("Allow always & switch to {label} mode"),
                     PermissionAction::AllowWithUpdates { updates: vec![swapped_update] },
                 )
             }
@@ -3025,6 +3028,7 @@ mod tests {
                         name: format!("tool-{index}"),
                         description: None,
                         annotations: None,
+                        meta: None,
                     })
                     .collect()
             }),
@@ -3472,7 +3476,7 @@ mod tests {
         };
         assert_eq!(trigger, "auto", "the trigger survives the disk spelling");
         assert_eq!(*pre_tokens, 1_002_459, "and the count before the cut");
-        assert_eq!(*post_tokens, 31_253, "and the one carried after it");
+        assert_eq!(*post_tokens, Some(31_253), "and the one carried after it");
         assert_eq!(
             stamped, session_id,
             "stamped with the session the reader is in, as every frame this reassembles is",
@@ -3521,11 +3525,10 @@ mod tests {
             .to_string(),
         );
         jsonl.push('\n');
-        // And one that kept two facts and lost the third, which nothing in the
-        // corpus does: an older transcript, or a rename inside the metadata.
-        // The frame the scan writes carries a null the required field rejects,
-        // so the row arrives untyped - drawn with the facts it kept rather than
-        // dropped.
+        // And one that kept two facts and lost the optional third, which nothing
+        // in the corpus does: an older transcript that predates the reference's
+        // optional post-count. The frame is still typed, carrying the two facts
+        // it has with the after-count left absent.
         jsonl.push_str(
             &serde_json::json!({
                 "parentUuid": null,
@@ -3536,6 +3539,25 @@ mod tests {
                 "level": "info",
                 "compactMetadata": {"trigger": "manual", "preTokens": 68_031},
                 "uuid": "cb-lost-the-post-count",
+            })
+            .to_string(),
+        );
+        jsonl.push('\n');
+        // And one that lost a fact the decoder still requires (`preTokens`,
+        // absent here), which nothing in the corpus does: a rename inside the
+        // metadata or an older transcript. The frame the scan writes carries a
+        // null the required field rejects, so the row arrives untyped - drawn
+        // with the facts it kept rather than dropped.
+        jsonl.push_str(
+            &serde_json::json!({
+                "parentUuid": null,
+                "isSidechain": false,
+                "type": "system",
+                "subtype": "compact_boundary",
+                "content": "Conversation compacted",
+                "level": "info",
+                "compactMetadata": {"trigger": "manual", "postTokens": 9_149},
+                "uuid": "cb-lost-the-pre-count",
             })
             .to_string(),
         );
@@ -3570,23 +3592,60 @@ mod tests {
             "a boundary read back from disk reaches the client as the wire shape",
         );
 
+        let without_post_count = resumed
+            .messages
+            .iter()
+            .find(|message| {
+                matches!(
+                    message,
+                    forge_primitives::Message::CompactBoundary { uuid, .. }
+                        if uuid == "cb-lost-the-post-count"
+                )
+            })
+            .expect("a boundary without post_tokens still rides the history, typed");
+        let forge_primitives::Message::CompactBoundary {
+            trigger,
+            pre_tokens,
+            post_tokens,
+            uuid,
+            session_id: stamped,
+            ..
+        } = without_post_count
+        else {
+            unreachable!("filtered to the typed boundary");
+        };
+        assert_eq!(trigger, "manual", "the trigger survives an omitted post-count");
+        assert_eq!(*pre_tokens, 68_031, "as does the count before the cut");
+        assert_eq!(*post_tokens, None, "while the optional after-count stays absent");
+        assert_eq!(uuid, "cb-lost-the-post-count");
+        assert_eq!(
+            stamped, session_id,
+            "and carries the session the reader is in, as every frame this reassembles does",
+        );
+
         let lost = resumed
             .messages
             .iter()
             .find(|message| {
                 matches!(
                     message,
-                    forge_primitives::Message::System { subtype, .. }
+                    forge_primitives::Message::System { subtype, data, .. }
                         if subtype == "compact_boundary"
+                            && data["uuid"] == "cb-lost-the-pre-count"
                 )
             })
-            .expect("a boundary that lost the third fact still rides the history");
+            .expect("a boundary that lost a required fact still rides the history untyped");
         let forge_primitives::Message::System { data, .. } = lost else {
             unreachable!("filtered to the generic bucket");
         };
         assert_eq!(
             data["compact_metadata"]["trigger"], "manual",
             "and keeps the facts it has, which is what the client draws the row with",
+        );
+        assert_eq!(
+            data["compact_metadata"]["post_tokens"],
+            serde_json::json!(9_149),
+            "including the count after the cut that the row did carry",
         );
     }
 
@@ -6811,7 +6870,7 @@ mod tests_permission_options {
                 rule_content: Some("//tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Read", vec![suggestion]));
         // Order: allow_once, allow_always_0 (rules), deny, tell_claude.
@@ -6831,7 +6890,7 @@ mod tests_permission_options {
                 rule_content: Some("//tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let suggestion_b = PermissionUpdate::AddRules {
             rules: vec![PermissionRuleValue {
@@ -6839,7 +6898,7 @@ mod tests_permission_options {
                 rule_content: Some("//private/tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Read", vec![suggestion_a, suggestion_b]));
         // ONE "Allow always" option whose action carries BOTH rules - not
@@ -6873,7 +6932,7 @@ mod tests_permission_options {
     fn add_directories_suggestion_yields_allow_always_option() {
         let suggestion = PermissionUpdate::AddDirectories {
             directories: vec!["/tmp".into(), "/private/tmp".into()],
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let ids: Vec<&str> = opts.iter().map(|o| o.option_id.as_str()).collect();
@@ -6888,8 +6947,8 @@ mod tests_permission_options {
         // to `auto` so the user sees a single coherent Auto/Ask toggle
         // instead of a partial-auto stepping stone.
         let suggestion = PermissionUpdate::SetMode {
-            mode: PermissionMode::AcceptEdits,
-            destination: Some(PermissionUpdateDestination::Session),
+            mode: PermissionMode::AcceptEdits.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let switch_mode =
@@ -6906,15 +6965,17 @@ mod tests_permission_options {
         let PermissionUpdate::SetMode { mode, .. } = &updates[0] else {
             panic!("expected SetMode update");
         };
-        assert_eq!(*mode, PermissionMode::Auto);
+        assert_eq!(mode, PermissionMode::Auto.as_wire());
     }
 
     #[test]
     fn set_mode_suggestion_keeps_non_accept_edits_modes() {
         // Plan / Ask / Auto / BypassPermissions targets pass through
         // unchanged - only acceptEdits is promoted.
-        let suggestion =
-            PermissionUpdate::SetMode { mode: PermissionMode::Plan, destination: None };
+        let suggestion = PermissionUpdate::SetMode {
+            mode: PermissionMode::Plan.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
+        };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let switch_mode =
             opts.iter().find(|o| o.option_id == "allow_always_0").expect("allow_always_0 present");
@@ -6924,7 +6985,7 @@ mod tests_permission_options {
         let PermissionUpdate::SetMode { mode, .. } = &updates[0] else {
             panic!("expected SetMode");
         };
-        assert_eq!(*mode, PermissionMode::Plan);
+        assert_eq!(mode, PermissionMode::Plan.as_wire());
     }
 
     #[test]
@@ -6941,8 +7002,10 @@ mod tests_permission_options {
         let reason = decision.reason().expect("deny carries reason");
         assert_eq!(reason, "Denied by user");
 
-        let updates =
-            vec![PermissionUpdate::SetMode { mode: PermissionMode::Auto, destination: None }];
+        let updates = vec![PermissionUpdate::SetMode {
+            mode: PermissionMode::Auto.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
+        }];
         let decision = dispatch_permission_action(
             PermissionAction::AllowWithUpdates { updates: updates.clone() },
             "",

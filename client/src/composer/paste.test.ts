@@ -81,7 +81,7 @@ describe('a pasted image, read off the clipboard', () => {
     // The server skips an image its validation refuses with only a log line,
     // so a name added there and not here would be a paste that silently
     // never rides. The two lists are one contract.
-    const rust = readFileSync(repoPath('crates/forge-primitives/src/image.rs'), 'utf8');
+    const rust = readFileSync(repoPath('crates/forge-primitives/src/attachments.rs'), 'utf8');
     const block = /SUPPORTED_IMAGE_MIME_TYPES\s*:\s*&\[&str\]\s*=\s*&\[([^\]]*)\]/.exec(rust);
     expect(block, 'the server list is findable').not.toBeNull();
     const server = [...(block?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((match) => match[1]);

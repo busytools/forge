@@ -28,7 +28,7 @@ export const PROTOCOL_VERSION = 64;
 
 /**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
- * matching `crates/forge-primitives/src/wire.rs`'s own constant.
+ * matching `crates/forge-primitives/src/socket_frames.rs`'s own constant.
  *
  * A refresh or an unsubscribe releases the ask already outstanding, and the
  * server answers that superseded read with this sentence. It is bookkeeping

@@ -1,13 +1,14 @@
 //! Permission decision wire-data - `ToolPermissionContext`,
 //! `PermissionDecision`, `PermissionUpdate`,
 //! `PermissionUpdateDestination`, `PermissionBehavior`,
-//! `PermissionRuleValue`. The matching `CanUseToolCallback` trait
-//! stays SDK-side because it owns function-pointer dispatch.
+//! `PermissionRuleValue`, and the rule vocabulary the CLI's permission
+//! state is made of (`RuleSource`, `SessionRule`, `AllowRule`,
+//! `DecisionReason`, `RuleParts`, `RuleValue`). The matching
+//! `CanUseToolCallback` trait stays SDK-side because it owns
+//! function-pointer dispatch.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-use crate::options::PermissionMode;
 
 #[derive(Debug, Clone)]
 pub struct ToolPermissionContext {
@@ -182,8 +183,9 @@ impl PermissionDecision {
 }
 
 /// Where a [`PermissionUpdate`] should be persisted. Wire shape:
-/// `PermissionUpdateDestination` literal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// `PermissionUpdateDestination` literal - the same source names
+/// [`RuleSource`] carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionUpdateDestination {
     /// User-level `<config_dir>/settings.json`.
@@ -194,6 +196,20 @@ pub enum PermissionUpdateDestination {
     LocalSettings,
     /// Session-scoped (in-memory, per-client) - discarded on disconnect.
     Session,
+    /// Command-line arguments (`--settings` / `--allowedTools`).
+    FlagSettings,
+    /// Enterprise managed settings.
+    PolicySettings,
+    /// A `--allowedTools` / `--disallowedTools` CLI argument.
+    CliArg,
+    /// Command configuration.
+    Command,
+    /// The CLI's own tool narrowing (`--tools`).
+    ToolsNarrowing,
+    /// A per-MCP-server policy.
+    McpServerPolicy,
+    /// The cloud-session credential guard.
+    HostCredential,
 }
 
 /// Policy a rule-based [`PermissionUpdate`] applies. Wire shape:
@@ -225,6 +241,10 @@ pub struct PermissionRuleValue {
 
 /// One permission-state mutation attached to an allow decision. Mirrors
 /// the CLI's `PermissionUpdate`. Dispatched on `type`.
+///
+/// `destination` is required on every variant, as the reference schema
+/// requires; the `setMode` target is the wire's mode string kept
+/// verbatim (the reference accepts `manual` and future mode names).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PermissionUpdate {
@@ -235,9 +255,8 @@ pub enum PermissionUpdate {
         rules: Vec<PermissionRuleValue>,
         /// Policy for matching invocations.
         behavior: PermissionBehavior,
-        /// Where to persist. `None` = in-memory only.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        /// Where to persist.
+        destination: PermissionUpdateDestination,
     },
     /// Replace the entire rule set with `rules`.
     #[serde(rename = "replaceRules")]
@@ -247,8 +266,7 @@ pub enum PermissionUpdate {
         /// Policy for matching invocations.
         behavior: PermissionBehavior,
         /// Where to persist.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        destination: PermissionUpdateDestination,
     },
     /// Remove the listed rules from the active set.
     #[serde(rename = "removeRules")]
@@ -258,17 +276,17 @@ pub enum PermissionUpdate {
         /// Policy the rules were registered under.
         behavior: PermissionBehavior,
         /// Where to persist the removal.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        destination: PermissionUpdateDestination,
     },
-    /// Switch the session's [`PermissionMode`].
+    /// Switch the session's permission mode. `mode` is the wire string
+    /// (`"default"`, `"acceptEdits"`, `"plan"`, `"dontAsk"`, `"auto"`,
+    /// `"bypassPermissions"`, `"manual"`, ...).
     #[serde(rename = "setMode")]
     SetMode {
         /// Target mode.
-        mode: PermissionMode,
+        mode: String,
         /// Where to persist.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        destination: PermissionUpdateDestination,
     },
     /// Widen the additional-directories allowlist.
     #[serde(rename = "addDirectories")]
@@ -276,8 +294,7 @@ pub enum PermissionUpdate {
         /// Absolute paths to add.
         directories: Vec<String>,
         /// Where to persist.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        destination: PermissionUpdateDestination,
     },
     /// Shrink the additional-directories allowlist.
     #[serde(rename = "removeDirectories")]
@@ -285,7 +302,300 @@ pub enum PermissionUpdate {
         /// Absolute paths to remove.
         directories: Vec<String>,
         /// Where to persist the removal.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        destination: Option<PermissionUpdateDestination>,
+        destination: PermissionUpdateDestination,
     },
+}
+
+/// Where a matching permission rule came from. Wire shape: the
+/// `PermissionRuleSource` string set (`userSettings`, `projectSettings`,
+/// `localSettings`, `flagSettings`, `policySettings`, `cliArg`, `command`,
+/// `session`, `toolsNarrowing`, `mcpServerPolicy`, `hostCredential`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RuleSource {
+    /// A `--allowedTools` / `--disallowedTools` CLI argument.
+    CliArg,
+    /// Command configuration.
+    Command,
+    /// A rule added in the current session.
+    Session,
+    /// User-level settings.
+    UserSettings,
+    /// Enterprise managed settings.
+    PolicySettings,
+    /// Project-level `.claude/settings.json`.
+    ProjectSettings,
+    /// Project-local `.claude/settings.local.json`.
+    LocalSettings,
+    /// Command-line settings (`--settings`).
+    FlagSettings,
+    /// The CLI's own tool narrowing (`--tools`).
+    ToolsNarrowing,
+    /// A per-MCP-server policy.
+    McpServerPolicy,
+    /// The cloud-session credential guard.
+    HostCredential,
+}
+
+impl RuleSource {
+    /// The wire string for this source.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CliArg => "cliArg",
+            Self::Command => "command",
+            Self::Session => "session",
+            Self::UserSettings => "userSettings",
+            Self::PolicySettings => "policySettings",
+            Self::ProjectSettings => "projectSettings",
+            Self::LocalSettings => "localSettings",
+            Self::FlagSettings => "flagSettings",
+            Self::ToolsNarrowing => "toolsNarrowing",
+            Self::McpServerPolicy => "mcpServerPolicy",
+            Self::HostCredential => "hostCredential",
+        }
+    }
+}
+
+/// One permission rule as the session holds it: its behavior, where it
+/// came from, and its stored spelling.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRule {
+    /// The rule's behavior.
+    pub behavior: PermissionBehavior,
+    /// Where the rule came from.
+    pub source: RuleSource,
+    /// The stored rule string, verbatim.
+    pub raw: String,
+}
+
+/// One parsed allow rule: a tool name, an optional specifier, and the
+/// source it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowRule {
+    /// The canonical tool name (see [`canonical_tool_name`]).
+    pub tool: String,
+    /// The optional `Tool(specifier)` content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specifier: Option<String>,
+    /// Where the rule came from.
+    pub source: RuleSource,
+}
+
+/// The reference's permission decision behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behavior {
+    /// Auto-approve matches.
+    Allow,
+    /// Auto-deny matches.
+    Deny,
+    /// Prompt on matches.
+    Ask,
+    /// No rule matched.
+    Passthrough,
+}
+
+/// One decision: a behavior, its message, its reason, and suggested
+/// permission updates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decision {
+    /// The decision behavior.
+    pub behavior: Behavior,
+    /// A human-readable message for the decision.
+    pub message: String,
+    /// Why the decision was made.
+    pub reason: DecisionReason,
+    /// Suggested permission updates.
+    pub suggestions: Vec<Value>,
+}
+
+/// A decision's reason. The `Rule` variant carries the matching rule
+/// object so a caller can render it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecisionReason {
+    /// A permission rule matched.
+    Rule(AllowRule),
+    /// Any other reason, optionally naming the bash miss kind.
+    Other {
+        /// The reason text.
+        reason: String,
+        /// The bash miss kind, when the reference assigns one.
+        bash_miss_kind: Option<String>,
+    },
+    /// A safety check required manual approval.
+    SafetyCheck {
+        /// The safety-check text.
+        reason: String,
+        /// Whether a classifier may approve the check.
+        classifier_approvable: bool,
+        /// The circuit breaker that raised the check, when any.
+        circuit_breaker: Option<String>,
+    },
+    /// The path lies outside the allowed working directories.
+    WorkingDir(String),
+    /// A compound command's per-part decisions, keyed by the part text.
+    SubcommandResults(Vec<(String, Decision)>),
+}
+
+/// The rule text's shape before it is normalized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleParts<'a> {
+    /// A bare tool name.
+    Bare,
+    /// Malformed parentheses.
+    Malformed,
+    /// `Tool(raw)` with the raw content between the parens.
+    Call {
+        /// The unescaped content between the parentheses.
+        raw: &'a str,
+    },
+}
+
+/// A stored rule string parsed into its tool and rule content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleValue {
+    /// The canonical tool name.
+    pub tool: String,
+    /// The unescaped rule content. `None` means a bare rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+/// The reference's tool-name aliases. A rule and the call it matches are
+/// compared under their canonical name.
+pub fn canonical_tool_name(name: &str) -> &str {
+    match name {
+        "Task" => "Agent",
+        "KillShell" | "KillBash" => "TaskStop",
+        "ListPeers" => "ListAgents",
+        "Brief" => "SendUserMessage",
+        "ListMcpResources" => "ListMcpResourcesTool",
+        "ReadMcpResource" => "ReadMcpResourceTool",
+        "ReadMcpResourceDir" => "ReadMcpResourceDirTool",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests_permission_wire {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_destination_serialises_to_its_wire_string() {
+        for (destination, wire) in [
+            (PermissionUpdateDestination::UserSettings, "userSettings"),
+            (PermissionUpdateDestination::ProjectSettings, "projectSettings"),
+            (PermissionUpdateDestination::LocalSettings, "localSettings"),
+            (PermissionUpdateDestination::Session, "session"),
+            (PermissionUpdateDestination::FlagSettings, "flagSettings"),
+            (PermissionUpdateDestination::PolicySettings, "policySettings"),
+            (PermissionUpdateDestination::CliArg, "cliArg"),
+            (PermissionUpdateDestination::Command, "command"),
+            (PermissionUpdateDestination::ToolsNarrowing, "toolsNarrowing"),
+            (PermissionUpdateDestination::McpServerPolicy, "mcpServerPolicy"),
+            (PermissionUpdateDestination::HostCredential, "hostCredential"),
+        ] {
+            let value = serde_json::to_value(destination).expect("serialize destination");
+            assert_eq!(value, json!(wire));
+            let back: PermissionUpdateDestination =
+                serde_json::from_value(value).expect("deserialize destination");
+            assert_eq!(back, destination);
+        }
+    }
+
+    #[test]
+    fn permission_update_requires_its_destination() {
+        let missing = json!({
+            "type": "addRules",
+            "rules": [{"toolName": "Read"}],
+            "behavior": "allow"
+        });
+        assert!(
+            serde_json::from_value::<PermissionUpdate>(missing).is_err(),
+            "a destination-less update must be rejected, as the reference does"
+        );
+    }
+
+    #[test]
+    fn set_mode_keeps_the_wire_mode_string() {
+        let update = PermissionUpdate::SetMode {
+            mode: "manual".to_owned(),
+            destination: PermissionUpdateDestination::Session,
+        };
+        let value = serde_json::to_value(&update).expect("serialize setMode");
+        assert_eq!(value["mode"], "manual");
+        let back: PermissionUpdate = serde_json::from_value(value).expect("deserialize setMode");
+        assert_eq!(
+            back,
+            PermissionUpdate::SetMode {
+                mode: "manual".to_owned(),
+                destination: PermissionUpdateDestination::Session,
+            }
+        );
+    }
+
+    #[test]
+    fn rule_source_values_round_trip() {
+        for (source, wire) in [
+            (RuleSource::UserSettings, "userSettings"),
+            (RuleSource::ProjectSettings, "projectSettings"),
+            (RuleSource::LocalSettings, "localSettings"),
+            (RuleSource::FlagSettings, "flagSettings"),
+            (RuleSource::PolicySettings, "policySettings"),
+            (RuleSource::CliArg, "cliArg"),
+            (RuleSource::Command, "command"),
+            (RuleSource::Session, "session"),
+            (RuleSource::ToolsNarrowing, "toolsNarrowing"),
+            (RuleSource::McpServerPolicy, "mcpServerPolicy"),
+            (RuleSource::HostCredential, "hostCredential"),
+        ] {
+            assert_eq!(source.as_str(), wire);
+            assert_eq!(serde_json::to_value(source).expect("serialize source"), json!(wire));
+            let back: RuleSource = serde_json::from_value(json!(wire)).expect("deserialize source");
+            assert_eq!(back, source);
+        }
+    }
+
+    #[test]
+    fn session_rule_and_allow_rule_round_trip() {
+        let session = SessionRule {
+            behavior: PermissionBehavior::Deny,
+            source: RuleSource::FlagSettings,
+            raw: "Bash(rm:*)".to_owned(),
+        };
+        let value = serde_json::to_value(&session).expect("serialize session rule");
+        let back: SessionRule = serde_json::from_value(value).expect("deserialize session rule");
+        assert_eq!(back, session);
+
+        let allow = AllowRule {
+            tool: "Bash".to_owned(),
+            specifier: Some("git push:*".to_owned()),
+            source: RuleSource::CliArg,
+        };
+        let value = serde_json::to_value(&allow).expect("serialize allow rule");
+        assert_eq!(value["tool"], "Bash");
+        assert_eq!(value["specifier"], "git push:*");
+        assert_eq!(value["source"], "cliArg");
+        let back: AllowRule = serde_json::from_value(value).expect("deserialize allow rule");
+        assert_eq!(back, allow);
+    }
+
+    #[test]
+    fn canonical_tool_names_map_aliases_to_their_canonical_spelling() {
+        assert_eq!(canonical_tool_name("Task"), "Agent");
+        assert_eq!(canonical_tool_name("KillShell"), "TaskStop");
+        assert_eq!(canonical_tool_name("Read"), "Read");
+    }
+
+    #[test]
+    fn rule_value_and_parts_carry_the_canonical_shape() {
+        let value = RuleValue { tool: "Bash".to_owned(), content: Some("git push:*".to_owned()) };
+        let raw = "git push:*";
+        let parts = RuleParts::Call { raw };
+        assert_eq!(parts, RuleParts::Call { raw: "git push:*" });
+        let wire = serde_json::to_value(&value).expect("serialize rule value");
+        assert_eq!(wire, json!({"tool": "Bash", "content": "git push:*"}));
+        let back: RuleValue = serde_json::from_value(wire).expect("deserialize rule value");
+        assert_eq!(back, value);
+    }
 }
