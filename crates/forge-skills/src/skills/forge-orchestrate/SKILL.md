@@ -23,7 +23,7 @@ writes: the thread row and its kick.
 
 ## Step 3
 
-Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage while the triage stays quick - anything bigger becomes a debug thread in the same turn; for a scheduled codebase sweep open a thread that runs forge-tiered-audit; when a thread or run failed and the cause is not a code defect open a diagnosis thread that runs forge-session-diagnosis; when the monthly portfolio-review cron fires, open a review thread that runs the review skill its prompt names.
+Supervise with forge-board-sweep: settle waits, close epics, act on crons, route each inbound connector event to the thread whose work it touches or to the user, and triage incidents with forge-incident-triage while the triage stays quick - anything bigger becomes a debug thread in the same turn; for a scheduled codebase sweep open a thread that runs forge-tiered-audit; for a deep dive (a project-wide survey with a recommendations report) open a research thread that runs forge-deep-dive on a `verify: user` row whose kick names it; when a thread or run failed and the cause is not a code defect open a diagnosis thread that runs forge-session-diagnosis; when the monthly portfolio-review cron fires, open a review thread that runs the review skill its prompt names.
 
 writes: the sweep line, the routing note and the row states.
 
