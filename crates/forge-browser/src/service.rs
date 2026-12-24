@@ -12120,7 +12120,9 @@ mod tests {
         // new attempt may start; a started attempt runs to its own bound.
         // The last open error is what a persistent failure reports.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut attempts = 0;
         loop {
+            attempts += 1;
             match service.open(&seat).await {
                 Ok(_) => break,
                 Err(why) if tokio::time::Instant::now() >= deadline => {
@@ -12131,6 +12133,7 @@ mod tests {
                 }
             }
         }
+        assert!(attempts >= 2, "the forced first attempt failed and the retry came up");
         let (next_pid, next_port) = {
             let state = profile.state.lock().await;
             let host = state.host.as_ref().expect("a fresh host is up");
