@@ -9,15 +9,33 @@ use serde_json::Value;
 
 /// A control request emitted by the `claude` binary. The SDK must respond
 /// with a matching [`ControlResponse`] carrying the same `request_id`.
+///
+/// `request_id` is optional on the reference wire: the port tolerates a
+/// request that carries none, so this decodes one rather than calling it
+/// malformed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ControlRequest {
     /// Fixed discriminant `"control_request"`.
     #[serde(rename = "type")]
     pub ty: ControlRequestType,
-    /// Opaque id correlating request to response.
-    pub request_id: String,
+    /// Opaque id correlating request to response. Absent on some
+    /// reference-emitted frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     /// The request body.
     pub request: ControlRequestKind,
+}
+
+/// The MCP server serving a tool, as the `can_use_tool` request attributes
+/// it: `{ "name": ..., "source": ... }`. `source` is an open string set
+/// (`sdk`, `plugin`, `user`, `project`, `local`, `dynamic`, `managed`,
+/// `enterprise`, `claudeai`, `agent`, ...), kept verbatim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerAttribution {
+    /// The server's config key.
+    pub name: String,
+    /// Where the server is configured from.
+    pub source: String,
 }
 
 /// The discriminant type for [`ControlRequest`]. Always `"control_request"`.
@@ -35,6 +53,12 @@ pub enum ControlRequestType {
 /// payload captured. The dispatcher responds with a `control_response`
 /// error (since we have no handler) and logs a `tracing::warn!` so
 /// callers notice drift.
+/// The `CanUseTool` arm mirrors the reference's flat `can_use_tool` request
+/// (every wire field as its own named field for exhaustive matching). A
+/// request is decoded once per ask, so the byte gap between arms is not
+/// paid in any loop; boxing a field would add an allocation per permission
+/// ask.
+#[expect(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ControlRequestKind {
     /// A permission check for a tool call.
@@ -61,6 +85,19 @@ pub enum ControlRequestKind {
         display_name: Option<String>,
         /// Long-form description the CLI surfaces in the prompt body.
         description: Option<String>,
+        /// The MCP server serving an `mcp__*` tool, when applicable.
+        mcp_server: Option<McpServerAttribution>,
+        /// Structured discriminator for why the ask escalated
+        /// (e.g. `"safetyCheck"`, `"rule"`, `"subcommandResults"`).
+        decision_reason_type: Option<String>,
+        /// Closed-set code a host can act on beside `decision_reason_type`
+        /// (e.g. `"outside_reads_blocked"`).
+        decision_reason_code: Option<String>,
+        /// True when one-tap Approve/Deny must not be offered.
+        requires_user_interaction: Option<bool>,
+        /// Whether a safety check may be classifier-approved. Absent when
+        /// no safety check is involved.
+        classifier_approvable: Option<bool>,
     },
     /// MCP JSON-RPC message routed in-process. See `mcp` module for the MCP
     /// routing pipeline.
@@ -109,6 +146,11 @@ impl Serialize for ControlRequestKind {
                 title,
                 display_name,
                 description,
+                mcp_server,
+                decision_reason_type,
+                decision_reason_code,
+                requires_user_interaction,
+                classifier_approvable,
             } => {
                 let mut field_count = 4;
                 if !permission_suggestions.is_empty() {
@@ -124,6 +166,19 @@ impl Serialize for ControlRequestKind {
                     if opt.is_some() {
                         field_count += 1;
                     }
+                }
+                for opt in [decision_reason_type, decision_reason_code] {
+                    if opt.is_some() {
+                        field_count += 1;
+                    }
+                }
+                for opt in [requires_user_interaction, classifier_approvable] {
+                    if opt.is_some() {
+                        field_count += 1;
+                    }
+                }
+                if mcp_server.is_some() {
+                    field_count += 1;
                 }
                 let mut map = serializer.serialize_map(Some(field_count))?;
                 map.serialize_entry("subtype", "can_use_tool")?;
@@ -150,6 +205,21 @@ impl Serialize for ControlRequestKind {
                 }
                 if let Some(d) = description {
                     map.serialize_entry("description", d)?;
+                }
+                if let Some(server) = mcp_server {
+                    map.serialize_entry("mcp_server", server)?;
+                }
+                if let Some(kind) = decision_reason_type {
+                    map.serialize_entry("decision_reason_type", kind)?;
+                }
+                if let Some(code) = decision_reason_code {
+                    map.serialize_entry("decision_reason_code", code)?;
+                }
+                if let Some(flag) = requires_user_interaction {
+                    map.serialize_entry("requires_user_interaction", flag)?;
+                }
+                if let Some(flag) = classifier_approvable {
+                    map.serialize_entry("classifier_approvable", flag)?;
                 }
                 map.end()
             }
@@ -214,6 +284,21 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                     raw.get("display_name").and_then(Value::as_str).map(str::to_string);
                 let description =
                     raw.get("description").and_then(Value::as_str).map(str::to_string);
+                let mcp_server = raw
+                    .get("mcp_server")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .map(serde_json::from_value::<McpServerAttribution>)
+                    .transpose()
+                    .map_err(serde::de::Error::custom)?;
+                let decision_reason_type =
+                    raw.get("decision_reason_type").and_then(Value::as_str).map(str::to_string);
+                let decision_reason_code =
+                    raw.get("decision_reason_code").and_then(Value::as_str).map(str::to_string);
+                let requires_user_interaction =
+                    raw.get("requires_user_interaction").and_then(Value::as_bool);
+                let classifier_approvable =
+                    raw.get("classifier_approvable").and_then(Value::as_bool);
                 Ok(Self::CanUseTool {
                     tool_name,
                     input,
@@ -225,6 +310,11 @@ impl<'de> Deserialize<'de> for ControlRequestKind {
                     title,
                     display_name,
                     description,
+                    mcp_server,
+                    decision_reason_type,
+                    decision_reason_code,
+                    requires_user_interaction,
+                    classifier_approvable,
                 })
             }
             "mcp_message" => {
@@ -279,20 +369,29 @@ pub enum ControlResponseType {
 }
 
 /// Response body, success or error.
+///
+/// Both `request_id` and a success's `response` are optional on the
+/// reference wire: `success_empty` writes `{"subtype":"success"}` with no
+/// payload, and the port tolerates a response that names no request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "subtype", rename_all = "snake_case")]
 pub enum ControlResponseKind {
-    /// Successful response. `response` carries the control-specific payload.
+    /// Successful response. `response` carries the control-specific
+    /// payload, absent for an empty success.
     Success {
-        /// Request id being answered.
-        request_id: String,
-        /// The nested payload (e.g. an [`AllowBehavior`] serialised to JSON).
-        response: Value,
+        /// Request id being answered, when the request carried one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
+        /// The nested payload (e.g. an [`AllowBehavior`] serialised to
+        /// JSON). `None` is the reference's `success_empty` shape.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response: Option<Value>,
     },
     /// Error response. `error` is human-readable.
     Error {
-        /// Request id being answered.
-        request_id: String,
+        /// Request id being answered, when the request carried one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<String>,
         /// Error message.
         error: String,
     },
@@ -350,7 +449,7 @@ impl ControlRequest {
             ty: ControlResponseType::ControlResponse,
             response: ControlResponseKind::Success {
                 request_id: self.request_id.clone(),
-                response: response_value,
+                response: Some(response_value),
             },
         })
     }
@@ -395,7 +494,7 @@ mod tests_control_types {
             }
         });
         let req: ControlRequest = serde_json::from_value(raw).expect("parse");
-        assert_eq!(req.request_id, "req_1_a1b2c3d4");
+        assert_eq!(req.request_id.as_deref(), Some("req_1_a1b2c3d4"));
         match req.request {
             ControlRequestKind::CanUseTool { tool_name, input, tool_use_id, .. } => {
                 assert_eq!(tool_name, "Edit");
@@ -403,6 +502,171 @@ mod tests_control_types {
                 assert_eq!(tool_use_id, "toolu_01abc");
             }
             other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_can_use_tool_request_with_the_extra_wire_fields() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_2",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "mcp__probe__echo",
+                "mcp_server": {"name": "probe", "source": "dynamic"},
+                "input": {},
+                "permission_suggestions": [],
+                "decision_reason_type": "safetyCheck",
+                "decision_reason_code": "outside_reads_blocked",
+                "classifier_approvable": false,
+                "tool_use_id": "toolu_02",
+                "requires_user_interaction": true
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        match &req.request {
+            ControlRequestKind::CanUseTool {
+                mcp_server,
+                decision_reason_type,
+                decision_reason_code,
+                classifier_approvable,
+                requires_user_interaction,
+                ..
+            } => {
+                assert_eq!(
+                    mcp_server,
+                    &Some(McpServerAttribution {
+                        name: "probe".to_owned(),
+                        source: "dynamic".to_owned(),
+                    })
+                );
+                assert_eq!(decision_reason_type.as_deref(), Some("safetyCheck"));
+                assert_eq!(decision_reason_code.as_deref(), Some("outside_reads_blocked"));
+                assert_eq!(*classifier_approvable, Some(false));
+                assert_eq!(*requires_user_interaction, Some(true));
+            }
+            other => panic!("expected CanUseTool, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        let request = &back["request"];
+        assert_eq!(request["mcp_server"]["name"], "probe");
+        assert_eq!(request["mcp_server"]["source"], "dynamic");
+        assert_eq!(request["decision_reason_type"], "safetyCheck");
+        assert_eq!(request["decision_reason_code"], "outside_reads_blocked");
+        assert_eq!(request["classifier_approvable"], false);
+        assert_eq!(request["requires_user_interaction"], true);
+    }
+
+    #[test]
+    fn can_use_tool_omits_absent_extra_fields() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_3",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Edit",
+                "input": {},
+                "tool_use_id": "toolu_03"
+            }
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        let back = serde_json::to_value(&req).expect("serialize");
+        let request = back["request"].as_object().expect("request object");
+        for key in [
+            "mcp_server",
+            "decision_reason_type",
+            "decision_reason_code",
+            "classifier_approvable",
+            "requires_user_interaction",
+        ] {
+            assert!(!request.contains_key(key), "absent {key} must stay omitted");
+        }
+    }
+
+    #[test]
+    fn control_request_without_request_id_decodes() {
+        let raw = json!({
+            "type": "control_request",
+            "request": {"subtype": "interrupt"}
+        });
+        let req: ControlRequest = serde_json::from_value(raw).expect("parse");
+        assert!(req.request_id.is_none());
+        match &req.request {
+            ControlRequestKind::Unknown { subtype, raw } => {
+                assert_eq!(subtype, "interrupt");
+                assert_eq!(raw["subtype"], "interrupt");
+            }
+            other => panic!("expected Unknown, got: {other:?}"),
+        }
+        let back = serde_json::to_value(&req).expect("serialize");
+        assert!(back.get("request_id").is_none(), "an absent request_id stays absent");
+    }
+
+    #[test]
+    fn malformed_can_use_tool_missing_tool_use_id_is_rejected() {
+        let raw = json!({
+            "type": "control_request",
+            "request_id": "req_4",
+            "request": {"subtype": "can_use_tool", "tool_name": "Edit"}
+        });
+        assert!(
+            serde_json::from_value::<ControlRequest>(raw).is_err(),
+            "the reference requires tool_use_id"
+        );
+    }
+
+    #[test]
+    fn control_request_without_a_request_body_is_rejected() {
+        let raw = json!({"type": "control_request", "request_id": "req_5"});
+        assert!(
+            serde_json::from_value::<ControlRequest>(raw).is_err(),
+            "a control_request with no request body is fatal on the reference"
+        );
+    }
+
+    #[test]
+    fn success_empty_response_omits_the_response_field() {
+        for raw in [
+            json!({"type": "control_response", "response": {"subtype": "success"}}),
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r1"}}),
+        ] {
+            let resp: ControlResponse = serde_json::from_value(raw).expect("parse");
+            match &resp.response {
+                ControlResponseKind::Success { request_id, response } => {
+                    assert!(response.is_none());
+                    assert!(request_id.is_none() || request_id.as_deref() == Some("r1"));
+                }
+                other @ ControlResponseKind::Error { .. } => {
+                    panic!("expected Success, got: {other:?}")
+                }
+            }
+            let back = serde_json::to_value(&resp).expect("serialize");
+            assert!(back["response"].get("response").is_none());
+            assert_eq!(back["response"]["subtype"], "success");
+        }
+        let with_id: ControlResponse = serde_json::from_value(
+            json!({"type": "control_response", "response": {"subtype": "success", "request_id": "r1"}}),
+        )
+        .expect("parse");
+        let back = serde_json::to_value(&with_id).expect("serialize");
+        assert_eq!(back["response"]["request_id"], "r1");
+    }
+
+    #[test]
+    fn error_response_tolerates_a_missing_request_id() {
+        let raw = json!({
+            "type": "control_response",
+            "response": {"subtype": "error", "error": "nope"}
+        });
+        let resp: ControlResponse = serde_json::from_value(raw).expect("parse");
+        match resp.response {
+            ControlResponseKind::Error { request_id, error } => {
+                assert!(request_id.is_none());
+                assert_eq!(error, "nope");
+            }
+            other @ ControlResponseKind::Success { .. } => {
+                panic!("expected Error, got: {other:?}")
+            }
         }
     }
 
@@ -441,12 +705,14 @@ mod tests_control_types {
         let resp = ControlResponse {
             ty: ControlResponseType::ControlResponse,
             response: ControlResponseKind::Success {
-                request_id: "req_1_a1b2c3d4".into(),
-                response: serde_json::to_value(AllowBehavior::Allow {
-                    updated_input: json!({"file_path": "/tmp/x"}),
-                    updated_permissions: None,
-                })
-                .unwrap(),
+                request_id: Some("req_1_a1b2c3d4".into()),
+                response: Some(
+                    serde_json::to_value(AllowBehavior::Allow {
+                        updated_input: json!({"file_path": "/tmp/x"}),
+                        updated_permissions: None,
+                    })
+                    .unwrap(),
+                ),
             },
         };
         let raw = serde_json::to_value(&resp).expect("serialize");
@@ -494,9 +760,11 @@ mod tests_control_types {
         });
         let req: ControlRequest = serde_json::from_value(raw).expect("parse");
         match req.request {
-            ControlRequestKind::Unknown { subtype, .. } => {
+            ControlRequestKind::Unknown { subtype, raw } => {
                 assert_eq!(subtype, "future_thing");
                 assert_ne!(subtype, "<missing>");
+                assert_eq!(raw["subtype"], "future_thing");
+                assert_eq!(raw["data"], 1);
             }
             other => panic!("expected ControlRequestKind::Unknown, got: {other:?}"),
         }

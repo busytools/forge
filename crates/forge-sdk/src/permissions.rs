@@ -94,7 +94,7 @@ mod tests {
                 PermissionRuleValue { tool_name: "Bash".into(), rule_content: None },
             ],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::ProjectSettings),
+            destination: PermissionUpdateDestination::ProjectSettings,
         };
         let v = serde_json::to_value(&update).expect("ser");
         assert_eq!(
@@ -121,7 +121,7 @@ mod tests {
                         rule_content: None,
                     }],
                     behavior: PermissionBehavior::Deny,
-                    destination: None,
+                    destination: PermissionUpdateDestination::Session,
                 },
                 "replaceRules",
             ),
@@ -132,7 +132,7 @@ mod tests {
                         rule_content: Some("rm *".into()),
                     }],
                     behavior: PermissionBehavior::Ask,
-                    destination: Some(PermissionUpdateDestination::Session),
+                    destination: PermissionUpdateDestination::Session,
                 },
                 "removeRules",
             ),
@@ -150,8 +150,8 @@ mod tests {
     #[test]
     fn set_mode_serialises_with_camel_case_mode_string() {
         let update = PermissionUpdate::SetMode {
-            mode: PermissionMode::AcceptEdits,
-            destination: Some(PermissionUpdateDestination::UserSettings),
+            mode: PermissionMode::AcceptEdits.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::UserSettings,
         };
         let v = serde_json::to_value(&update).expect("ser");
         assert_eq!(
@@ -168,20 +168,21 @@ mod tests {
     fn directory_variants_roundtrip() {
         let add = PermissionUpdate::AddDirectories {
             directories: vec!["/tmp/a".into(), "/tmp/b".into()],
-            destination: None,
+            destination: PermissionUpdateDestination::Session,
         };
         let v = serde_json::to_value(&add).expect("ser");
         assert_eq!(
             v,
             json!({
                 "type": "addDirectories",
-                "directories": ["/tmp/a", "/tmp/b"]
+                "directories": ["/tmp/a", "/tmp/b"],
+                "destination": "session"
             })
         );
 
         let rem = PermissionUpdate::RemoveDirectories {
             directories: vec!["/tmp/a".into()],
-            destination: Some(PermissionUpdateDestination::LocalSettings),
+            destination: PermissionUpdateDestination::LocalSettings,
         };
         let v = serde_json::to_value(&rem).expect("ser");
         assert_eq!(v["type"], "removeDirectories");
@@ -206,6 +207,13 @@ mod tests {
             (PermissionUpdateDestination::ProjectSettings, "projectSettings"),
             (PermissionUpdateDestination::LocalSettings, "localSettings"),
             (PermissionUpdateDestination::Session, "session"),
+            (PermissionUpdateDestination::FlagSettings, "flagSettings"),
+            (PermissionUpdateDestination::PolicySettings, "policySettings"),
+            (PermissionUpdateDestination::CliArg, "cliArg"),
+            (PermissionUpdateDestination::Command, "command"),
+            (PermissionUpdateDestination::ToolsNarrowing, "toolsNarrowing"),
+            (PermissionUpdateDestination::McpServerPolicy, "mcpServerPolicy"),
+            (PermissionUpdateDestination::HostCredential, "hostCredential"),
         ] {
             assert_eq!(serde_json::to_value(d).unwrap(), json!(wire));
         }
@@ -227,10 +235,13 @@ mod tests {
     #[test]
     fn with_updated_permissions_attaches_updates() {
         let updates = vec![
-            PermissionUpdate::SetMode { mode: PermissionMode::Plan, destination: None },
+            PermissionUpdate::SetMode {
+                mode: PermissionMode::Plan.as_wire().to_owned(),
+                destination: PermissionUpdateDestination::Session,
+            },
             PermissionUpdate::AddDirectories {
                 directories: vec!["/workspace".into()],
-                destination: None,
+                destination: PermissionUpdateDestination::Session,
             },
         ];
         let d = PermissionDecision::allow().with_updated_permissions(updates.clone());
@@ -242,7 +253,10 @@ mod tests {
     #[test]
     fn with_updated_permissions_is_noop_on_deny() {
         let d = PermissionDecision::deny("nope").with_updated_permissions(vec![
-            PermissionUpdate::SetMode { mode: PermissionMode::Ask, destination: None },
+            PermissionUpdate::SetMode {
+                mode: PermissionMode::Ask.as_wire().to_owned(),
+                destination: PermissionUpdateDestination::Session,
+            },
         ]);
         // Still a deny; permissions are not readable.
         assert!(d.updated_permissions().is_empty());

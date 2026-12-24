@@ -145,12 +145,12 @@ impl ControlDispatchHandle {
                 target: crate::logging::targets::BRIDGE_LIFECYCLE,
                 event_name = "control_dispatch_failed",
                 session_id = %self.session_id.read(),
-                %request_id,
+                request_id = %request_id.as_deref().unwrap_or(""),
                 subtype = %subtype,
                 error = %err,
                 "a control request failed; the error response is the CLI's only answer",
             );
-            self.write_error_response(&request_id, &err.to_string()).await;
+            self.write_error_response(request_id.as_deref(), &err.to_string()).await;
         }
         result
     }
@@ -158,11 +158,11 @@ impl ControlDispatchHandle {
     /// Best-effort error `control_response` for a request we could not
     /// handle. The CLI blocks on an unanswered request, so any frame
     /// carrying a `request_id` must be answered even on failure.
-    pub(crate) async fn write_error_response(&self, request_id: &str, error: &str) {
+    pub(crate) async fn write_error_response(&self, request_id: Option<&str>, error: &str) {
         let resp = ControlResponse {
             ty: ControlResponseType::ControlResponse,
             response: ControlResponseKind::Error {
-                request_id: request_id.to_string(),
+                request_id: request_id.map(str::to_string),
                 error: error.to_string(),
             },
         };
@@ -177,7 +177,7 @@ impl ControlDispatchHandle {
                         target: crate::logging::targets::BRIDGE_LIFECYCLE,
                         event_name = "control_error_response_failed",
                         session_id = %self.session_id.read(),
-                        %request_id,
+                        request_id = %request_id.unwrap_or(""),
                         error = %write_err,
                         "the error control_response could not be written; the CLI is waiting on it",
                     );
@@ -196,7 +196,7 @@ impl ControlDispatchHandle {
             tracing::warn!(
                 %subtype,
                 raw = %raw,
-                request_id = %req.request_id,
+                request_id = %req.request_id.as_deref().unwrap_or(""),
                 "unknown control_request subtype - responding with error, session continues"
             );
             return self.write_unsupported(&req).await;
@@ -224,6 +224,7 @@ impl ControlDispatchHandle {
                     title,
                     display_name,
                     description,
+                    ..
                 },
             ) => {
                 // Auto-approve fast-path. When the caller configured
@@ -364,7 +365,7 @@ impl ControlDispatchHandle {
             ty: ControlResponseType::ControlResponse,
             response: ControlResponseKind::Success {
                 request_id: req.request_id.clone(),
-                response: wrapper,
+                response: Some(wrapper),
             },
         };
         let mut line = serde_json::to_string(&resp)
@@ -398,7 +399,7 @@ impl ControlDispatchHandle {
             session_id = %session_id,
             hook = %event_name,
             %callback_id,
-            request_id = %req.request_id,
+            request_id = %req.request_id.as_deref().unwrap_or(""),
             "hook dispatch-received",
         );
 
@@ -438,7 +439,7 @@ impl ControlDispatchHandle {
                 ty: ControlResponseType::ControlResponse,
                 response: ControlResponseKind::Success {
                     request_id: req.request_id.clone(),
-                    response: serde_json::Value::Object(defer_body),
+                    response: Some(serde_json::Value::Object(defer_body)),
                 },
             }
         } else {
@@ -459,7 +460,7 @@ impl ControlDispatchHandle {
                 ty: ControlResponseType::ControlResponse,
                 response: ControlResponseKind::Success {
                     request_id: req.request_id.clone(),
-                    response: response_body,
+                    response: Some(response_body),
                 },
             }
         };
@@ -509,7 +510,7 @@ mod tests {
 
         let req = ControlRequest {
             ty: ControlRequestType::ControlRequest,
-            request_id: "req-err-1".to_owned(),
+            request_id: Some("req-err-1".to_owned()),
             request: ControlRequestKind::McpMessage {
                 server_name: "forge".to_owned(),
                 message: serde_json::Value::String("not a jsonrpc envelope".to_owned()),
@@ -543,7 +544,7 @@ mod tests {
 
         let req = ControlRequest {
             ty: ControlRequestType::ControlRequest,
-            request_id: "req-unknown-1".to_owned(),
+            request_id: Some("req-unknown-1".to_owned()),
             request: ControlRequestKind::McpMessage {
                 server_name: "nope".to_owned(),
                 message: serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
@@ -576,7 +577,7 @@ mod tests {
 
         let req = ControlRequest {
             ty: ControlRequestType::ControlRequest,
-            request_id: "req-unknown-subtype-1".to_owned(),
+            request_id: Some("req-unknown-subtype-1".to_owned()),
             request: ControlRequestKind::Unknown {
                 subtype: "hologram_project".to_owned(),
                 raw: serde_json::json!({"subtype": "hologram_project"}),
