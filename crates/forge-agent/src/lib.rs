@@ -82,6 +82,9 @@ pub fn session_history_main_thread(
 /// numbering from the file's when the frames the CLI never wrote are in it.
 pub use forge_userdata::catalog::scan::has_a_transcript_row;
 
+/// Read one dispatch's sidecar rows on demand for a cold seat.
+pub use forge_userdata::catalog::scan::{DispatchSidecarRows, dispatch_sidecar_rows};
+
 /// The rows of a session's transcript that sit strictly before `below`, for a
 /// paging read that has walked below the window a conversation is kept in.
 ///
