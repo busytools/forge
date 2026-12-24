@@ -271,10 +271,10 @@ fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
 /// The `forge-*` compounds the shipped-surface guard allows, because they
 /// name the project rather than an agent type. **Every skill asset that
 /// ships in the tree is a `forge-*` name too** - the three pre-existing
-/// bodies and the one hundred and one assets the portfolio registers - and a
+/// bodies and the one hundred and two assets the portfolio registers - and a
 /// shipped skill may name its neighbours; a skill token is not an agent
 /// type, so the surface guard allows the set.
-const GUIDANCE_COMPOUNDS: [&str; 109] = [
+const GUIDANCE_COMPOUNDS: [&str; 110] = [
     "forge-driven",
     "forge-reserved",
     "forge-sdk",
@@ -319,6 +319,7 @@ const GUIDANCE_COMPOUNDS: [&str; 109] = [
     "forge-harden",
     "forge-tiered-audit",
     "forge-unified-review",
+    "forge-deep-dive",
     "forge-risk-classification",
     "forge-evaluation-framework",
     "forge-supply-chain-advisory",
@@ -387,7 +388,7 @@ const GUIDANCE_COMPOUNDS: [&str; 109] = [
 ];
 
 /// The commands forge ships, so a slash reference to one is not foreign.
-const SHIPPED_COMMANDS: [&str; 104] = [
+const SHIPPED_COMMANDS: [&str; 105] = [
     "forge-handoff",
     "forge-wizard",
     "forge-review-loop",
@@ -427,6 +428,7 @@ const SHIPPED_COMMANDS: [&str; 104] = [
     "forge-harden",
     "forge-tiered-audit",
     "forge-unified-review",
+    "forge-deep-dive",
     "forge-risk-classification",
     "forge-evaluation-framework",
     "forge-supply-chain-advisory",
@@ -881,7 +883,7 @@ fn every_shipped_agent_resolves_its_forge_tokens() {
 /// tests that own each: `forge-handoff` is pinned by the judgment-prompt
 /// tests, `forge-wizard` whole by `the_wizard_asset_is_whole`, and
 /// `forge-review-loop` clause by clause by the review-loop tests. The
-/// contract below covers the one hundred and one registered assets.
+/// contract below covers the one hundred and two registered assets.
 const PRE_EXISTING_SKILLS: [&str; 3] = ["forge-handoff", "forge-wizard", "forge-review-loop"];
 
 /// The user-scope skill names a shipped asset may not carry, bare or
@@ -1004,10 +1006,10 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
         let references = banned_user_scope_references(body);
         assert!(references.is_empty(), "{} names a user-scope skill: {references:?}", skill.name);
     }
-    assert_eq!(checked, 101, "the one hundred and one registered assets are all checked");
+    assert_eq!(checked, 102, "the one hundred and two registered assets are all checked");
 }
 
-/// The one hundred and one registered skill assets that ship in the source tree.
+/// The one hundred and two registered skill assets that ship in the source tree.
 /// A neighbour may name any of them.
 fn skill_asset_names() -> std::io::Result<Vec<String>> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/skills");
@@ -1041,7 +1043,7 @@ fn unresolved_forge_tokens<S: AsRef<str>>(text: &str, allowed: &[S]) -> Vec<Stri
 }
 
 /// **A neighbour a shipped skill names must exist.** Across all
-/// one hundred and four shipped assets, every `forge-*` or `forge_` token
+/// one hundred and five shipped assets, every `forge-*` or `forge_` token
 /// resolves to a shipped skill, a skill asset in the tree, or a shipped
 /// agent; a typo'd neighbour is otherwise invisible until a session
 /// reaches for it. The control proves the rule can fire.
@@ -1076,7 +1078,7 @@ fn every_skill_neighbour_resolves() {
 /// **The workflow composition is checked statically, with no live
 /// dispatch and no CLI.** Every `forge-*` token the five composition
 /// assets name resolves to a shipped skill or agent; a directed graph
-/// from those five over every skill body reaches all one hundred and four
+/// from those five over every skill body reaches all one hundred and five
 /// shipped skills; and no shipped asset names a user-scope skill. Both
 /// controls trip before the clean answer is believed: a name no asset
 /// defines fails resolution, and removing every mention of one leaf
@@ -2506,6 +2508,11 @@ fn the_document_skills_carry_the_format_and_skeleton_clauses() {
 fn the_hand_off_skills_name_the_required_reason() {
     for (skill, sentence) in [
         (
+            "forge-deep-dive",
+            "Hand it off with `documents__hand_off` (`reviewable: true`) and `reason`: what \
+             the person should do with it",
+        ),
+        (
             "forge-thread",
             "hand it off yourself with the path relative to that directory (e.g. \
              `specs/2026-12-20-slug.html`; the hand-off resolves cwd first, then the project \
@@ -2750,6 +2757,91 @@ fn no_shipped_skill_offers_a_lite_track() {
              on the spec/research track"
         ),
         "the router routes every fix to the full track: {router}",
+    );
+}
+
+/// **The deep-dive route is wired into three of the five composition skills.**
+/// The reachability pin alone passes with any one site, so each of the three
+/// sites is pinned in its own step here.
+#[test]
+fn the_deep_dive_route_is_wired_into_router_orchestrator_and_thread() {
+    let router = body("forge-router").expect("forge-router ships SKILL.md");
+    let step1 = step_section(router, "Step 1").expect("forge-router has a Step 1");
+    assert!(
+        step1.contains("deep dive (a project-wide survey with a recommendations report)"),
+        "forge-router's Step 1 drops the deep-dive class"
+    );
+    let step2 = step_section(router, "Step 2").expect("forge-router has a Step 2");
+    for clause in [
+        "a deep dive -> forge-orchestrate opens a research thread that runs forge-deep-dive",
+        "runs it as the first leaf, instead of forge-brainstorming",
+    ] {
+        assert!(
+            step2.contains(clause),
+            "forge-router's Step 2 drops the deep-dive route: {clause}"
+        );
+    }
+    let orchestrate = body("forge-orchestrate").expect("forge-orchestrate ships SKILL.md");
+    let step3 = step_section(orchestrate, "Step 3").expect("forge-orchestrate has a Step 3");
+    assert!(
+        step3.contains(
+            "for a deep dive (a project-wide survey with a recommendations report) open a \
+             research thread that runs forge-deep-dive on a `verify: user` row whose kick \
+             names it"
+        ),
+        "forge-orchestrate's Step 3 drops the deep-dive research thread: {step3}",
+    );
+    let thread = body("forge-thread").expect("forge-thread ships SKILL.md");
+    let thread_step1 = step_section(thread, "Step 1").expect("forge-thread has a Step 1");
+    assert!(
+        thread_step1.contains(
+            "A project-wide survey with a recommendations report is a research cut that runs \
+             forge-deep-dive (Phase 0 to 4) instead of forge-brainstorming"
+        ),
+        "forge-thread's Step 1 spec/research track drops forge-deep-dive: {thread_step1}",
+    );
+}
+
+/// **The deep-dive asset keeps the method it ships with.** The surface and
+/// reachability pins prove only its shape; this pins the five phases and
+/// their adapted tools and gates, the report-only and new-cut rules, the six
+/// red flags and the exact description the approved report's three-case
+/// trigger test scored 6 of 6 on.
+#[test]
+fn the_deep_dive_skill_keeps_its_method() {
+    let text = body("forge-deep-dive").expect("forge-deep-dive ships SKILL.md");
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "## Phase 0 - Inventory the forge portfolio (always first)",
+        "## Phase 1 - Survey (read-only source, runnable verification)",
+        "## Phase 2 - Interview (gate - no final recommendations before it)",
+        "## Phase 3 - Dispatch",
+        "## Phase 4 - Report, then selection",
+        "AskUserQuestion",
+        "forge-brainstorming rounds",
+        "liveness question",
+        "Explore readers",
+        "`file:line` anchors",
+        "run_in_background: true",
+        "forge-decision-journal",
+        "reports/YYYY-MM-DD-<slug>.html",
+        "Before handing it off, dispatch forge-claims-auditor on the report's factual claims and forge-comprehension-reviewer on its prose",
+        "**That selection is the terminal state: the orchestrator opens each accepted recommendation as its own new cut (forge-cut-brief), never this skill. Report-only throughout - no fixes, no source edits, no workarounds.**",
+        "- Writing final recommendations before the interview has happened",
+        "- Recommending off the README without verifying it against the code",
+        "- Running solo because no agent \"came to mind\" - the recorded map, not recall, decides",
+        "- Fixing anything - this skill reports, never repairs",
+        "- Firing on a single-change review - use forge-architecture-review or forge-review",
+        "- Writing the report as a root markdown file instead of a forge-document report under `reports/`",
+    ] {
+        let clause = clause.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(&clause), "forge-deep-dive drops '{clause}'");
+    }
+    let description = description("forge-deep-dive").expect("forge-deep-dive has a description");
+    assert_eq!(
+        description.trim_matches('"'),
+        "Run a project-wide deep dive and return one recommendations report: survey how the project works end to end, interview the user on goals and what better means, dispatch fresh review agents for the areas the survey and answers flag, and deliver a report-only document with a selection handoff. Use when the user says deep dive this project, survey the codebase, understand how it works end to end, review the architecture of the whole project, or asks what to improve after a broad look. Not for reviewing one change (forge-review), not for an idea or feature direction (forge-brainstorming), not for one system design (forge-system-designer), not for an audit sweep that files findings (forge-tiered-audit), not for a multi-domain review of one foreign codebase (forge-unified-review).",
+        "the tested description is the exact string the trigger test scored"
     );
 }
 

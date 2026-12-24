@@ -75,7 +75,7 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
 - **`forge-skills`** - the shipped assets and the skill runtime machinery:
-  the 104 skills (including the handoff, wizard and review-loop skills),
+  the 105 skills (including the handoff, wizard and review-loop skills),
   the 34 agent definitions, the wizard's template and the orchestrator
   charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
   plus the `runtime` module's skill catalogue, prompt derivation,
