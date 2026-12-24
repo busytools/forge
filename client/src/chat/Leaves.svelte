@@ -31,12 +31,15 @@
   let {
     rows,
     turns = null,
+    vaultAskPending = true,
     onreadoutput = null,
     onwatchoutput = null,
   }: {
     rows: WorkRow[];
     /** The page's turns, handed down for a dispatch row's own timeline. */
     turns?: readonly { messages: readonly unknown[] }[] | null;
+    /** Whether the seat holds a vault ask, passed through to every call row. */
+    vaultAskPending?: boolean;
     /** Passed straight through: a call row's ask for its own output. */
     onreadoutput?: ((callId: string, final?: boolean) => void) | null;
     /** Passed straight through: a call row's watch on a running call's output. */
@@ -63,6 +66,7 @@
         k={row.key}
         open={opens(row.leaf)}
         {turns}
+        {vaultAskPending}
         {onreadoutput}
         {onwatchoutput}
       />

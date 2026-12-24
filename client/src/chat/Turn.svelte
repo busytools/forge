@@ -214,7 +214,13 @@
           {#if unit.kind === 'text'}
             <Prose text={unit.text} />
           {:else if unit.kind === 'leaves'}
-            <Leaves rows={unit.rows} turns={turns ?? [turn]} {onreadoutput} {onwatchoutput} />
+            <Leaves
+              rows={unit.rows}
+              turns={turns ?? [turn]}
+              vaultAskPending={facts.vaultAskPending}
+              {onreadoutput}
+              {onwatchoutput}
+            />
           {:else if unit.kind === 'question'}
             <Card asked={unit.asked} />
           {:else if unit.kind === 'notice'}

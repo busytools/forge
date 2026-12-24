@@ -918,4 +918,29 @@ describe('the page frames a timeline reads', () => {
       whole(replCut, 'tu-task'),
     );
   });
+
+  it('chips a pending vault call waiting while the ask is pending and running once it resolves', () => {
+    const turns = [
+      {
+        messages: [
+          dispatch(),
+          call('c-vault', 'mcp__forge__vault__batch', {
+            actions: [{ tool: 'vault__update', args: { id: 'cipher-bank' } }],
+          }),
+        ],
+      },
+    ];
+    const chipsOf = (vaultAskPending: boolean): string[] =>
+      dispatchTimeline(turns, 'tu-task', false, vaultAskPending).lines.flatMap((line) =>
+        line.kind === 'call'
+          ? (line.leaf.forge?.chips ?? []).map((chip) => `${chip.text} ${chip.tone}`)
+          : [],
+      );
+    expect(chipsOf(true), 'while the ask is pending the held call waits').toEqual([
+      'waiting for your approval warn',
+    ]);
+    expect(chipsOf(false), 'once no vault ask is pending the held call runs').toEqual([
+      'running info',
+    ]);
+  });
 });
