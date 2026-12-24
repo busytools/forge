@@ -7,7 +7,7 @@ layered acyclically:
 ```
 forge-primitives ───── leaf (data shapes + the ask seam)
 forge-capture    ───── leaf (microphone capture; depends on no forge-* crate)
-forge-skills     ───── leaf (the shipped assets; depends on no forge-* crate)
+forge-skills     ───── leaf (the shipped assets and skill runtime; depends on no forge-* crate)
 forge-dictate    ───→ capture + primitives (dictation)
 forge-tts        ───── leaf (speech synthesis; depends on no forge-* crate)
 forge-system-one ───→ mcp (decision-model client + its MCP family)
@@ -74,13 +74,17 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   bounded backoff, refuses to resurrect a deliberate stop, and answers a
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
-- **`forge-skills`** - the shipped assets and nothing else: the 99 skills,
-  the 34 agent definitions, the handoff skill, the wizard's skill and
-  template, the review-loop skill and the orchestrator charter, with the
-  `ShippedSkill`/`ShippedAgent` tables that name them. Data only - no
-  installation, no path policy and no runtime state, so a crate that only
-  needs to name an asset can depend on it without dragging the workspace
-  in. `forge-workspace` carries the installer and re-exports the tables.
+- **`forge-skills`** - the shipped assets and the skill runtime machinery:
+  the 104 skills (including the handoff, wizard and review-loop skills),
+  the 34 agent definitions, the wizard's template and the orchestrator
+  charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
+  plus the `runtime` module's skill catalogue, prompt derivation,
+  materialisation, listing renderer, command rows and overrides that the
+  bundled engine calls. It depends on serde_json only and stays a leaf
+  with no forge-* dependency, no installation, no path policy and no
+  runtime state, so a crate that only needs to name an asset can depend
+  on it without dragging the workspace in. `forge-workspace` carries the
+  installer and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
   provider token (credential resolution, the usage probe's HTTP +
   payload mapping), plus account selection by declared
@@ -395,11 +399,14 @@ Work top-down; first match wins.
     its stop, the snapshot of what is running) -> `forge-supervise`. A
     leaf: it may not depend on any forge-* crate, and a member's own loop
     stays in the crate that owns it.
-16. **A shipped asset, or the table that names one?** (a skill, an agent
-    definition, the wizard's template, the review loop, the orchestrator
-    charter) -> `forge-skills`. Data only: it may not depend on any
-    forge-* crate, and the installer, the install paths and the byte
-    comparison stay in `forge-workspace`.
+16. **A shipped asset, the table that names one, or the skill runtime
+    machinery?** (a skill, an agent definition, the wizard's template, the
+    review loop, the orchestrator charter, or the catalogue, prompt
+    derivation, materialisation, listing, command rows and overrides the
+    bundled engine calls) -> `forge-skills`. A leaf with serde_json as its
+    only dependency: it may not depend on any forge-* crate, and the
+    installer, the install paths and the byte comparison stay in
+    `forge-workspace`.
 17. **A machine-local path helper?** (forge's app-support base, a
     config-dir digest, the CLI's `projects/` join) -> `forge-paths`. A
     leaf: it may not depend on any forge-* crate, and nothing there may

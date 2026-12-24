@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "The shipped assets: every skill, agent definition, wizard template and the orchestrator charter, plus the tables that name them."
+description = "The shipped assets: every skill, agent definition, wizard template and the orchestrator charter, the tables that name them, and the skill runtime machinery."
 publish = false
 
 [lints]

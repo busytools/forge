@@ -1,13 +1,16 @@
 //! The shipped assets: every skill and agent definition forge installs, the
 //! wizard's template, and the orchestrator charter, with the tables that name
-//! them.
+//! them - and the skill runtime machinery the bundled engine calls (see
+//! [`runtime`]).
 //!
 //! **The embedded asset is the source of truth** (hard rule 28): the
 //! installer compares the installed copy byte for byte and rewrites only what
 //! differs, so the bytes in this crate are the bytes every install receives.
-//! This crate owns those bytes and the catalogue that lists them. It owns no
-//! installation, no path policy and no runtime state - `forge-workspace`
-//! carries the installer, and boots read the tables here through it.
+//! This crate owns those bytes and the catalogue that lists them, plus the
+//! skill machinery: catalogue lookup, prompt derivation, materialisation, the
+//! listing renderer, the slash-command rows and `skillOverrides`. It owns no
+//! installation and no path policy - `forge-workspace` carries the installer,
+//! and boots read the tables here through it.
 
 mod agents;
 mod charter;

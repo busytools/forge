@@ -14,8 +14,8 @@ Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
 Two directories in the config directory belong to forge: the skills and
-the agent definitions it ships. One hundred and two skills land at
-`<config_dir>/skills/<name>/SKILL.md` (the 99 shipped skills plus
+the agent definitions it ships. One hundred and four skills land at
+`<config_dir>/skills/<name>/SKILL.md` (the 101 shipped skills plus
 `forge-handoff`, `forge-wizard` and `forge-review-loop`); every shipped
 skill is named `forge-*`. A skill's extra files ride beside `SKILL.md` at
 their own relative paths, such as `forge-wizard`'s bash library at
