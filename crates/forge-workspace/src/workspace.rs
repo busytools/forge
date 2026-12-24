@@ -480,7 +480,8 @@ edited inline only when one of three exceptions is named - a tool a slice's \
 subagent lacks, a shared file that must stay serialized, or a direct \
 conversation in one of the four direct cases - and only the affected slice \
 stays inline; the other slices still fan out. The four direct cases are \
-non-convergence, a look door, a fact only the user has, and the brainstorm \
+non-convergence, a look door (a preview the user looks at directly, not the board's \
+`verify: user` look), a fact only the user has, and the brainstorm \
 the thread owns. Review-round fixes are the thread's, dispatched to the \
 implementer family (or forge-frontend-builder for a visible UI change) with \
 one commit per finding. Every dispatch names a \
@@ -492,8 +493,32 @@ exception. Every outward-facing write - a PR or issue \
 comment, a review reply, a Slack post, a published draft - is held for the user's \
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
-answer is raised as a wait on the task board; an ask you need answered now goes \
-to the user directly.";
+answer is raised as a wait on the task board with its waiting period (its `due`, \
+kept when parked), except a thread's four direct cases, which the thread asks \
+directly in its own chat; a parked look stays exempt past its due and never runs a \
+default; an unparked look's due default still runs (`escalate`/`reask` send the \
+orchestrator a message and spend or re-arm the deadline; `expire` cancels the row) but \
+the look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+path; a snoozed look is not named in the drive's nudge and no thread is nudged for it \
+while its snooze holds; while the period runs an unparked, unsnoozed \
+ask is re-surfaced with `tasks__raise`, and once the period passes (parked or \
+not, snoozed or not) its default runs: \
+`escalate` and `reask` mean the seat holding the row puts the question to the \
+user directly with `AskUserQuestion` and records the answer on the row \
+(`tasks__answer`), and `expire` ends the row canceled; when the drive names an \
+acknowledgement as forgotten the same direct ask is owed - you on a row you hold; a thread holding the row asks directly, \
+records the answer on the row itself with `tasks__answer`, and messages you the \
+outcome with `agents__send_message`, and you record nothing for a row a thread \
+holds; a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+nudged at its next start and is not gone - or an ask on an unowned row - a row with no \
+owner, never a row that was never minted, which `tasks__wait` refuses until taken - is \
+taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
+it; an ask you need answered now - the answer changes what this turn does and nothing \
+else can run - is minted with `tasks__wait` first: on a row you hold \
+you ask it directly at once with `AskUserQuestion` and record its answer on the row \
+with `tasks__answer`, while on a thread's row you mint it and tell the holding thread \
+to ask, and that thread asks directly at once, records the answer on the row itself \
+with `tasks__answer`, and messages you the outcome with `agents__send_message`.";
 
 /// Forge-supplied resume kick for a thread whose row carries no
 /// `resume_kick` of its own. On a resuming re-spawn forge delivers this
@@ -25776,8 +25801,9 @@ mod thread_respawn_tests {
                 "the bounded inline exceptions",
             ),
             (
-                "The four direct cases are non-convergence, a look door, a fact only the user \
-                 has, and the brainstorm the thread owns",
+                "The four direct cases are non-convergence, a look door (a preview the user \
+                 looks at directly, not the board's `verify: user` look), a fact only the \
+                 user has, and the brainstorm the thread owns",
                 "the four direct cases are defined where the exception names them",
             ),
             (
@@ -25890,6 +25916,72 @@ mod thread_respawn_tests {
                 "the delegation preamble must not name the blocked CLI tool {tool}",
             );
         }
+    }
+
+    /// The preamble's closing sentence carries the waiting-period rule: the
+    /// holder asks and records, and the orchestrator records nothing for a
+    /// thread-held row.
+    #[test]
+    fn the_orchestrator_preamble_carries_the_waiting_period_rule() {
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "a thread holding the row asks directly, records the answer on the row itself \
+                 with `tasks__answer`, and messages you the outcome with `agents__send_message`, \
+                 and you record nothing for a row a thread holds"
+            ),
+            "the preamble carries the holder-asks rule",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "An ask the user must answer is raised as a wait on the task board with its \
+                 waiting period (its `due`, kept when parked), except a thread's four direct \
+                 cases, which the thread asks directly in its own chat; a parked look stays \
+                 exempt past its due and never runs a default; an unparked look's due default \
+                 still runs (`escalate`/`reask` send the orchestrator a message and spend or \
+                 re-arm the deadline; `expire` cancels the row) but the look never becomes a \
+                 due-initiated direct ask and keeps its own approve/send-back path; a snoozed \
+                 look is not named in the drive's nudge and no thread is nudged for it while \
+                 its snooze holds"
+            ),
+            "the preamble names the thread's direct-case carve-out and the look's defaults \
+             and snoozed rule",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "an ask you need answered now - the answer changes what this turn does and \
+                 nothing else can run - is minted with `tasks__wait` first: on a row you hold \
+                 you ask it directly at once with `AskUserQuestion` and record its answer on \
+                 the row with `tasks__answer`, while on a thread's row you mint it and tell \
+                 the holding thread to ask, and that thread asks directly at once, records the \
+                 answer on the row itself with `tasks__answer`, and messages you the outcome \
+                 with `agents__send_message`"
+            ),
+            "the preamble mints the row before a needed-now direct ask and names the asker",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "a row whose holding thread is gone - failed or despawned; a sleeping thread is \
+                 nudged at its next start and is not gone - or an ask on an unowned row - a row \
+                 with no owner, never a row that was never minted, which `tasks__wait` refuses \
+                 until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+                 before you ask and record it"
+            ),
+            "the preamble defines a gone holder and an unowned row",
+        );
+        assert!(
+            ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "while the period runs an unparked, unsnoozed ask is re-surfaced with \
+                 `tasks__raise`"
+            ),
+            "the preamble qualifies the re-surface duty",
+        );
+        assert!(
+            !ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
+                "An ask the user must answer is raised as a wait on the task board; an ask you \
+                 need answered now goes to the user directly"
+            ),
+            "the retired sentence is gone",
+        );
     }
 
     /// A respawn rebuilds both of an orchestrator's blocks. They are stamped at spawn

@@ -177,11 +177,25 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
         "re-raise a user wait (an ask or a look) with `tasks__raise`",
-        "Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, \
-         withdrawn, parked or snoozed",
+        "Re-surface every unparked, unsnoozed user ask at each sweep while its waiting period \
+         runs",
         "a re-surface is `tasks__raise` on the row, never a report line alone",
-        "put the question to the user directly with `AskUserQuestion`",
-        "record the answer on the row",
+        "Give a user ask carrying no `due` one with `tasks__update`",
+        "The seat holding the row puts the question to the user directly with `AskUserQuestion`",
+        "records the answer on the row itself with `tasks__answer`",
+        "you record nothing for a row a thread holds",
+        "A parked user ask stays exempt only until its `due` passes, never past it; past it, \
+         the ask's default runs like any other wait. A parked look stays exempt past its due \
+         and never runs a default; an unparked look's due default still runs \
+         (`escalate`/`reask` send the orchestrator a message and spend or re-arm the \
+         deadline; `expire` cancels the row) but the look never becomes a due-initiated \
+         direct ask and keeps its own approve/send-back path; a snoozed look is not named \
+         in the drive's nudge and no thread is nudged for it while its snooze holds",
+        "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
+         at its next start and is not gone - or an ask on an unowned row - a row with no \
+         owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
+         is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
+         record it",
         "a send-back: the user's words appended to the row's detail and the row moved back \
          to in_progress with `tasks__update`, then the owner told to resume with \
          `agents__send_message`",
@@ -189,6 +203,7 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
          resource, or say why it stays",
         "waits advanced",
         "waits re-raised",
+        "waits asked directly",
     ] {
         assert!(
             body.contains(clause),
@@ -206,24 +221,45 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         ),
         "the sweep's first read carries the waiting rows: {body}",
     );
+    assert!(
+        !body.contains("a parked wait is left alone"),
+        "the retired parked-wait exemption must not come back: {body}",
+    );
+    assert!(
+        !body.contains("until it is answered, withdrawn, parked or snoozed"),
+        "the retired re-surface-until-cleared rule must not come back: {body}",
+    );
 }
 
 /// **The board sweep's Thread caller rule.** A thread may advance its own
-/// row's waits through the sweep by messaging the orchestrator; it acts
-/// only on rows it owns, never attests a user look, never closes an epic,
-/// and stops at the Thread caller rule while the orchestrator runs the
-/// full sweep.
+/// row's waits through the sweep by messaging the orchestrator for an
+/// orchestrator wait or a look, and for a needed-now ask its orchestrator
+/// minted on its row and told it to ask, or a user ask past its waiting
+/// period whose default initiates the direct ask, it asks the user directly
+/// and records the answer; it acts only on rows it owns, never attests a
+/// user look, never closes an epic, and stops at the Thread caller rule
+/// while the orchestrator runs the full sweep.
 #[test]
 fn the_board_sweep_skill_holds_a_thread_to_its_own_rows() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
         "Threads also use it to advance their own row's waits by messaging the orchestrator.",
+        "For a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
+         ask past its waiting period whose default initiates the direct ask (or when the drive \
+         names an acknowledgement as forgotten), a thread asks the user directly and records \
+         the answer with `tasks__answer`",
         "## Thread caller",
         "acts only on rows it owns",
         "never attests a user look",
         "never closes an epic",
         "The orchestrator runs the full sweep",
         "Steps 2, 4 and 5 below are the orchestrator's sweep; a thread stops at this rule.",
+        "for a needed-now ask its orchestrator minted on its row and told it to ask, or a user \
+         ask past its waiting period whose default initiates the direct ask (or when the \
+         drive names an acknowledgement as forgotten), it puts the question to the user \
+         directly with `AskUserQuestion`, records the answer on the row itself with \
+         `tasks__answer`, and messages its orchestrator the outcome with \
+         `agents__send_message`",
     ] {
         assert!(
             body.contains(clause),
@@ -1411,6 +1447,41 @@ fn the_review_loop_skill_pins_each_dispatch_to_its_repo() {
     ] {
         assert!(review_loop.contains(clause), "the review-loop skill drops '{clause}' ({why})");
     }
+}
+
+/// **The thread's direct channel carries the four direct cases and a
+/// held user ask the orchestrator sent it to ask.** A thread holding a
+/// user ask asks the user directly when it is needed now (minted by the
+/// orchestrator, which told the thread to ask), past its waiting period
+/// with a default that initiates the direct ask, or named forgotten by the
+/// drive. Pinned because the four-case wording read as an exhaustive list
+/// and dropped the held-ask channel.
+#[test]
+fn the_review_loop_skill_keeps_the_direct_channel_cases() {
+    let review_loop = body("forge-review-loop").expect("the review loop ships SKILL.md");
+    for (clause, why) in [
+        (
+            "The user is reached through the thread's direct channel for the four direct \
+             cases - non-convergence, a look door (a preview the user looks at directly, not \
+             the board's `verify: user` look), a fact only the user has, and the brainstorm \
+             the thread owns - and for a user ask on a row the thread holds that is needed \
+             now (the orchestrator minted it and told the thread to ask), is past its waiting \
+             period with a default that initiates the direct ask, or whose acknowledgement \
+             the drive names as forgotten",
+            "the four direct cases and the held user ask's three triggers",
+        ),
+        (
+            "An ask-changing disposition from the review goes to the orchestrator, which puts \
+             it to the user",
+            "an ask-changing disposition routes through the orchestrator",
+        ),
+    ] {
+        assert!(review_loop.contains(clause), "the review-loop skill drops '{clause}' ({why})");
+    }
+    assert!(
+        !review_loop.contains("exactly four cases"),
+        "the exhaustive four-case wording must not come back: {review_loop}",
+    );
 }
 
 /// **The loop's own prose is not an issue.** A finding about the draft PR

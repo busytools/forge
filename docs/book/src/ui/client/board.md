@@ -91,8 +91,12 @@ The rows waiting on the reader, as cards - looks first, because a look is a
 row nobody can close until it is given, then every ask by its
 wait's own age whichever kind it is. **A row waiting on the reader is
 blocked on them**, not annotated: the wait is the row's blocker, and the
-board is the non-immediate channel for it - an ask needed now goes to the
-person directly, and an ask that is not immediate is raised here.
+row lands here first - the orchestrator mints every ask on the person
+except a thread's four direct cases as a board row with its waiting
+period. A needed-now ask is put to the reader directly at once by the row's
+owner; the card stays until the answer is recorded. An ask that is not
+immediate waits out its period here. A thread's four direct cases are
+asked directly in the thread's own chat and never appear as a card.
 
 **A card is an ask, not a dossier**: it reads as an ask at a glance, and
 the detail sits behind its own small controls. Every card is one quiet meta

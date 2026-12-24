@@ -495,7 +495,8 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
             "the board section's kind list names the hand-over wait's custody",
         ),
         (
-            "The four direct cases are non-convergence, a look door, a fact only the user \
+            "The four direct cases are non-convergence, a look door (a preview the user \
+             looks at directly, not the board's `verify: user` look), a fact only the user \
              has, and the brainstorm the thread owns",
             "the four direct cases are defined where the exception names them",
         ),
@@ -701,15 +702,37 @@ fn the_charter_sends_a_cuts_findings_to_its_fix_owner() {
 }
 
 /// A user-decision wait or a `verify: user` gate is the orchestrator's to
-/// mint. A thread-parked decision outlives its answer and the orchestrator
-/// cannot close it afterward, so the ask travels to the orchestrator instead
-/// of parking on the user from a thread's row.
+/// mint, with the thread's four direct cases as the carve-out: those are
+/// asked directly in the thread's own chat, not minted. A user wait on a
+/// thread's row is minted by the orchestrator; the holder is the row's
+/// owner, which records the answer to an ask whenever the user gives it
+/// and asks directly once a waiting period passes unanswered with a default
+/// that initiates the direct ask, or an acknowledgement the drive names as
+/// forgotten.
 #[test]
 fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [
         "Only you mint a `verify: user` gate or a `kind: user` wait",
-        "a thread hands the ask to you instead",
-        "A user wait a thread parks outlives its answer and you cannot close it afterward",
+        "a thread hands every user ask other than its four direct cases to you instead, and \
+         asks those four directly in its own chat with `AskUserQuestion`, not as board rows",
+        "You mint a user wait on any owned row, a thread's own row included. The holder is \
+         the session that owns the row: the orchestrator when it owns the row, otherwise the \
+         row's thread. The definition covers asks, not looks: a look stays yours to attest, \
+         and a thread holding a look messages its orchestrator. For an ask, the holder records \
+         any answer whenever the user gives it; once the waiting period passes unanswered \
+         with a default that initiates the direct ask (`escalate` or `reask`) - or when the \
+         drive names the acknowledgement as forgotten - the holder puts the question to the \
+         user directly; an `expire` default ends the row canceled",
+        "and once a user ask's waiting period passes unanswered (its `due` has run, parked or \
+         not, snoozed or not) with a default that initiates the direct ask (`escalate` or \
+         `reask`), or the drive names its acknowledgement as forgotten, its holding seat asks \
+         the user directly and records the answer on the row, while an `expire` default ends \
+         the row canceled",
+        "A row whose holding thread is gone - failed or despawned; a sleeping thread is nudged \
+         at its next start and is not gone - or an ask on an unowned row - a row with no \
+         owner, never a row that was never minted, which `tasks__wait` refuses until taken - \
+         is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and \
+         record it",
         "Acknowledge and snooze are the user's own acts on the board",
     ] {
         assert!(
@@ -1140,8 +1163,9 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
             "a blocking ask's session cost is stated",
         ),
         (
-            "When a recommendation exists and other work can proceed, put the ask on the \
-             board, proceed on the recommendation, and report both",
+            "While the waiting period runs, when a recommendation exists and other work can \
+             proceed, put the ask on the board with its waiting period, proceed on the \
+             recommendation, and report both",
             "the proceed-on-recommendation route is stated",
         ),
         (
@@ -1184,8 +1208,8 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
             "the dispatch hold after a reaped cwd",
         ),
         (
-            "so raise one only when the answer changes what this turn does and nothing else \
-             can run",
+            "so put a question to the user directly on your own schedule only when the \
+             answer changes what this turn does and nothing else can run",
             "the blocking condition is pinned",
         ),
     ] {
@@ -1196,15 +1220,26 @@ fn orchestrator_charter_carries_the_promoted_sweep_rules() {
     }
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "The exception is a user wait whose deadline default has run (escalate or reask)",
+            "Once a user wait's waiting period has passed (its `due` has run, parked or not, \
+             snoozed or not) and the ask is still unanswered, its default runs - `escalate` \
+             and `reask` make the direct ask owed, and `expire` ends the row canceled - and \
+             when the drive names an acknowledgement as forgotten the direct ask is owed the \
+             same way",
         ),
-        "the deadline-forgotten exception to the direct-ask session cost is pinned",
+        "the waiting-period exception to the direct-ask session cost is pinned",
     );
     assert!(
         !DEFAULT_ORCHESTRATOR_CHARTER
             .contains("and nothing else can run. When a recommendation exists"),
         "the direct-ask rule no longer reads as unconditional-only: the exception now sits \
          between it and the proceed-on-recommendation route",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "raise one only when the answer changes what this turn does and nothing else can \
+             run"
+        ),
+        "the old schedule-only direct-ask rule must not come back",
     );
 }
 
@@ -1809,9 +1844,9 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
 
 /// The zero-waits standing goal ships beside the board sweep, with the
 /// accountability rule it carries: the waiting set is the orchestrator's work
-/// queue, an unparked user ask is re-surfaced with its recommendation, due and
-/// default until it clears, a look carries no recommendation, and a blocked
-/// row is never a parking spot.
+/// queue, an unparked user ask is re-surfaced while its waiting period runs
+/// and past it the holding seat asks the user directly, a look carries no
+/// recommendation, and a blocked row is never a parking spot.
 #[test]
 fn the_charter_carries_the_zero_waits_goal() {
     for (clause, why) in [
@@ -1841,7 +1876,7 @@ fn the_charter_carries_the_zero_waits_goal() {
             "a hand-over wait is held, not answered",
         ),
         (
-            "re-surfaces every unparked, unsnoozed user ask until it clears",
+            "re-surfaces every unparked, unsnoozed user ask while its waiting period runs",
             "an unparked user ask is re-surfaced",
         ),
         (
@@ -1853,44 +1888,87 @@ fn the_charter_carries_the_zero_waits_goal() {
             "a look carries the `due` and default and no recommendation",
             "a look carries a deadline but no recommendation",
         ),
-        ("a parked wait is left alone", "a parked wait is not re-surfaced"),
+        (
+            "a parked user ask stays exempt only until its `due` passes, never past it; a \
+             parked look stays exempt past its due and never runs a default; an unparked \
+             look's due default still runs (`escalate`/`reask` send the orchestrator a \
+             message and spend or re-arm the deadline; `expire` cancels the row) but the \
+             look never becomes a due-initiated direct ask and keeps its own approve/send-back \
+             path; a snoozed look is not named in the drive's nudge and no thread is nudged \
+             for it while its snooze holds",
+            "the parked exemption ends at its due and the look's defaults and snoozed rule \
+             are stated",
+        ),
         (
             "A re-surface is `tasks__raise` on the row - never a report line alone - and \
-             every open ask stays on its own board row; when a user wait's deadline default \
-             has run (escalate or reask), or an acknowledgement was forgotten, put the \
-             question to the user \
-             directly with `AskUserQuestion` (the row's question and its options; for a \
-             look, approve or send back); record the answer on the row - an ask's with \
-             `tasks__answer`, an approve with `tasks__approve`, and a send-back: the user's \
-             words appended to the row's detail and the row moved back to in_progress with \
-             `tasks__update`, then the owner told to resume with `agents__send_message`",
+             every open ask stays on its own board row; once the waiting period has passed \
+             (its `due` has run, parked or not, snoozed or not) with a default of `escalate` \
+             or `reask`, or the drive names an acknowledgement as forgotten, the seat \
+             holding the row puts the question to the user directly with `AskUserQuestion` \
+             (the row's question and its options); the holding seat records an ask's answer with \
+             `tasks__answer` - you on a row you hold; a thread holding the row asks directly, \
+             records the answer on the row itself with `tasks__answer`, and messages you the \
+             outcome with `agents__send_message`, and you record nothing for a row a thread \
+             holds; the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; an approve is recorded with \
+             `tasks__approve`, and a send-back: \
+             the user's words appended to the row's detail and the row moved back to \
+             in_progress with `tasks__update`, then the owner told to resume with \
+             `agents__send_message`",
             "the re-raise duty and the condition direct ask on the standing goal",
         ),
         (
-            "or re-raise a user wait (an ask or a look) with `tasks__raise` (and when its \
-             deadline default has run (escalate or reask) or an acknowledgement was forgotten, \
-             put it to the user directly with `AskUserQuestion` and record the answer on the \
-             row)",
+            "or re-raise a user wait (an ask or a look) with `tasks__raise`; give a user ask \
+             carrying no `due` one with `tasks__update` (for a parked ask, state `parked: \
+             false` with the new `due`/`default` and park it again); and once a user ask's \
+             waiting period has passed (its `due` has run, parked or not, snoozed or not) and \
+             the ask is still unanswered, its default runs: on `escalate` or `reask`, or when \
+             the drive names an acknowledgement as forgotten, the holding seat puts the \
+             question to the user directly with \
+             `AskUserQuestion` and records the answer on the row, and `expire` ends the row \
+             canceled - you on a row \
+             you hold, the holding thread on its own row with `tasks__answer` and the outcome \
+             messaged to you with `agents__send_message`, while you record nothing for a row \
+             a thread holds; the orchestrator holding a look puts it to the user directly with \
+             `AskUserQuestion` (approve or send back) and records the user's approve with \
+             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
+             messages its orchestrator; a parked look stays exempt past its due and never \
+             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
+             send the orchestrator a message and spend or re-arm the deadline; `expire` \
+             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
+             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
+             and no thread is nudged for it while its snooze holds; a row whose holding \
+             thread is gone - failed or despawned; a sleeping thread is nudged at its next \
+             start and is not gone - or an ask on an unowned row - a row with no owner, never \
+             a row that was never minted, which `tasks__wait` refuses until taken - is taken \
+             by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record \
+             it; an approve is `tasks__approve`, a send-back: the user's \
+             words appended to the row's detail and the row moved back to in_progress with \
+             `tasks__update`, then the owner told to resume with `agents__send_message`",
             "the sweep's decision door re-raises through the row",
         ),
         ("and the waits re-raised to the user.", "the sweep line reports the waits re-raised"),
         (
-            "Every ask on the person becomes a board row waiting on the user the moment it \
-             arises - a choice, a fact, a disposition, a lesson, or a manual step only they \
-             can perform such as running a release or restarting forge; a manual step is a \
-             `clarification` whose question states the step (record their answer with \
-             `tasks__answer` and complete the row) or a `decision` with its options. A chat \
-             line or a handoff note is never where an ask lives.",
-            "the mint-all-asks rule, manual steps included",
+            "Every ask on the person other than a thread's four direct cases becomes a board \
+             row waiting on the user the moment it arises - a choice, a fact, a disposition, a \
+             lesson, or a manual step only they can perform such as running a release or \
+             restarting forge; a manual step is a `clarification` whose question states the \
+             step (record their answer with `tasks__answer` and complete the row) or a \
+             `decision` with its options. A chat line or a handoff note is never where an ask \
+             lives; a thread's four direct cases are put directly with `AskUserQuestion` in \
+             its own chat, and every other ask lives on its board row.",
+            "the mint-all-asks rule, manual steps included, with the thread's direct-case \
+             carve-out",
         ),
         (
-            "**The channel follows urgency**: every ask, even one needed now, is first \
-             minted with `tasks__wait` as a board row waiting on the user; an ask you need \
-             answered now then goes to the user directly and its row records the answer \
-             (`tasks__answer`, which accepts only a row waiting on a user ask); an ask that \
-             is not immediate is raised as a wait here - a row waiting on the user IS blocked \
-             on them, not annotated.",
-            "the mint-first channel rule before a direct ask",
+            "**The waiting period drives the board**: every user ask on any row - yours or a \
+             thread's, which you put into waiting with `tasks__wait` - is minted as a board \
+             row with its waiting period: its `due` (24h escalate by default), which stays on \
+             the wait when parked. An ask that is not immediate is raised as a wait here - a \
+             row waiting on the user is blocked on them, not annotated",
+            "the waiting-period rule that drives the board",
         ),
         (
             "A hand-over wait shows its cut moving, never merely parked.",
@@ -1903,13 +1981,37 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the accountability rule",
         ),
         (
-            "When the wait is the user's, the thread hands the ask to you",
-            "the thread hands a user ask over",
+            "When the user ask is not one of the thread's four direct cases - which it asks \
+             directly in its own chat, not on the board - the thread hands it to you, and you \
+             mint it on the board row with its waiting period first - the thread's own row \
+             included",
+            "the thread hands a user ask over and the orchestrator mints every ask other than \
+             the direct cases",
         ),
         (
-            "every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
-             raised as a user ask, never merely annotated; a hand-over wait is held only to \
-             its cut's merge or close",
+            "A needed-now ask - the answer changes what this turn does and nothing else can \
+             run - is minted first: on a row you hold you ask it directly at once and record \
+             the answer with `tasks__answer`; on a thread's row you mint it and tell the \
+             holding thread to ask it, and that thread asks directly at once, records the \
+             answer itself with `tasks__answer`, and messages you the outcome with \
+             `agents__send_message`",
+            "a needed-now ask is minted first and asked directly by the row's holder",
+        ),
+        (
+            "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
+             nudged at its next start and is not gone - or an ask on an unowned row - a row \
+             with no owner, never a row that was never minted, which `tasks__wait` refuses \
+             until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
+             before you ask and record it",
+            "the takeover rule defines a gone holder and an unowned row",
+        ),
+        (
+            "every unparked, unsnoozed waiting row is answered, advanced or re-surfaced, and \
+             every user ask past its waiting period (parked or not, snoozed or not) whose \
+             default is `escalate` or `reask`, or whose acknowledgement the drive names as \
+             forgotten, has its holding seat put the question to the user directly and record \
+             the answer, never merely annotated; a hand-over wait is held only to its cut's \
+             merge or close",
             "the drive's demand in the sweep paragraph",
         ),
         (
@@ -1929,6 +2031,14 @@ fn the_charter_carries_the_zero_waits_goal() {
             "It never speaks for a project whose only claim on you is a wait on the user"
         ),
         "the old exclusion is retired: a user wait is now the drive's to name",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains("a parked wait is left alone"),
+        "the retired parked-wait exemption must not come back",
+    );
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains("deadline default has run (escalate or reask)"),
+        "the retired deadline-default trigger must not come back beside the waiting-period rule",
     );
 }
 
