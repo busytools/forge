@@ -274,6 +274,44 @@ fn sweep_installed_skills_with(
     config_dir: &Path,
     sweep: impl Fn(&Path, &str) -> std::io::Result<forge_workspace::SweepOutcome>,
 ) {
+    let root = forge_workspace::skills_dir(config_dir);
+    match forge_workspace::skills_root(config_dir) {
+        Ok(forge_workspace::SkillsRoot::Absent) => return,
+        Ok(forge_workspace::SkillsRoot::Directory) => {}
+        Ok(forge_workspace::SkillsRoot::Symlink) => {
+            tracing::warn!(
+                target: "forge_workspace::skills",
+                event_name = "skill_sweep_refused",
+                path = %root.display(),
+                "the skills directory is a symlink; the sweep leaves it and everything under it alone, so no installed skill directory is removed"
+            );
+            return;
+        }
+        Ok(forge_workspace::SkillsRoot::NotDirectory) => {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::NotADirectory,
+                format!("{} is not a directory", root.display()),
+            );
+            tracing::warn!(
+                target: "forge_workspace::skills",
+                event_name = "skill_sweep_failed",
+                path = %root.display(),
+                %error,
+                "the skills directory is not a directory; the boot sweep is skipped",
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "forge_workspace::skills",
+                event_name = "skill_sweep_failed",
+                path = %root.display(),
+                %error,
+                "the skills directory could not be inspected; the boot sweep is skipped",
+            );
+            return;
+        }
+    }
     let shipped = forge_workspace::shipped_skills().iter().map(|skill| skill.name);
     let retired = forge_workspace::retired_skills().iter().copied();
     for name in shipped.chain(retired) {
@@ -1341,44 +1379,82 @@ mod tests {
         );
     }
 
-    /// **The failure warning is reachable for every user, root included.**
-    /// The test above injects its failure through the seam; a regular file
-    /// where the `skills/` directory belongs makes the kernel refuse every
-    /// catalogue lookup with ENOTDIR for any user; `sweep_installed_skill`
-    /// returns that metadata error, and the sweep warns once per catalogue
-    /// name, proving it kept walking past the first failure.
+    /// **A non-directory `skills` root warns once and stops the sweep, for
+    /// any user, root included.** A regular file where the `skills/`
+    /// directory belongs is one root condition, not one failure per
+    /// catalogue name: the sweep stats the root once and emits a single WARN
+    /// naming the root.
     #[test]
-    fn a_failed_skill_sweep_warns_for_every_catalogue_name_even_when_privileged() {
+    fn a_non_directory_skills_root_warns_once_and_skips_the_sweep() {
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("skills"), "not a directory").expect("skills file");
-        let mut names: Vec<&str> =
-            forge_workspace::shipped_skills().iter().map(|skill| skill.name).collect();
-        names.extend(forge_workspace::retired_skills().iter().copied());
-        assert!(names.len() > 1, "the sweep has more than one catalogue name to walk");
+        let root = dir.path().join("skills");
+        std::fs::write(&root, "not a directory").expect("skills file");
 
         let events = crate::test_support::logged(|| sweep_installed_skills(dir.path()));
 
         let failed: Vec<_> = events
             .iter()
-            .filter(|(_, fields)| fields.contains("event_name=\"skill_sweep_failed\""))
+            .filter(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && fields.contains("event_name=\"skill_sweep_failed\"")
+            })
             .collect();
-        assert_eq!(
-            failed.len(),
-            names.len(),
-            "every catalogue name is warned for, so the sweep continued past the first failure: \
-             {events:?}",
+        assert_eq!(failed.len(), 1, "one root warning, not one per catalogue name: {events:?}",);
+        let (_, fields) = failed[0];
+        assert!(
+            fields.contains(&format!("path={}", root.display())),
+            "the warning names the root path: {fields}",
         );
-        for name in names {
-            assert!(
-                failed.iter().any(|(level, fields)| {
-                    *level == tracing::Level::WARN && fields.contains(&format!("skill=\"{name}\""))
-                }),
-                "the failure warning is a WARN naming {name}: {events:?}",
-            );
-        }
+        assert!(fields.contains("error="), "the warning carries the error: {fields}");
+        assert!(!fields.contains("skill="), "it is a root warning, not a per-name one: {fields}");
         assert!(
             !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_swept\"")),
             "no name reports a removal that did not happen: {events:?}",
+        );
+    }
+
+    /// **A symlinked `skills` root is refused once at boot.** The single WARN
+    /// names the root and no directory under it is swept; a target holding a
+    /// `forge-handoff` directory is left untouched.
+    #[test]
+    fn a_symlinked_skills_root_is_refused_once_at_boot() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = tempfile::tempdir().expect("target");
+        let installed = target.path().join("forge-handoff");
+        std::fs::create_dir_all(&installed).expect("target skill dir");
+        std::fs::write(installed.join("SKILL.md"), "old installed copy").expect("file");
+        let root = dir.path().join("skills");
+        symlink(target.path(), &root).expect("symlink");
+
+        let events = crate::test_support::logged(|| sweep_installed_skills(dir.path()));
+
+        let refused: Vec<_> = events
+            .iter()
+            .filter(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && fields.contains("event_name=\"skill_sweep_refused\"")
+            })
+            .collect();
+        assert_eq!(refused.len(), 1, "one root warning, not one per catalogue name: {events:?}",);
+        let (_, fields) = refused[0];
+        assert!(
+            fields.contains(&format!("path={}", root.display())),
+            "the warning names the root path: {fields}",
+        );
+        assert!(!fields.contains("skill="), "it is the root refusal, not a leaf one: {fields}");
+        assert!(
+            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_swept\"")),
+            "nothing reports a removal: {events:?}",
+        );
+        assert_eq!(
+            std::fs::read(installed.join("SKILL.md")).expect("read"),
+            b"old installed copy",
+            "the target is untouched",
+        );
+        assert!(
+            std::fs::symlink_metadata(&root).expect("stat").file_type().is_symlink(),
+            "the link itself is left in place",
         );
     }
 

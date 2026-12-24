@@ -881,10 +881,48 @@ pub enum InstallOutcome {
     Unchanged,
 }
 
+/// The skills directory: `<config_dir>/skills/`, the parent of every
+/// installed skill directory the boot sweep walks.
+pub fn skills_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("skills")
+}
+
+/// What sits at [`skills_dir`], without following a symlink at it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillsRoot {
+    /// Nothing is at the path.
+    Absent,
+    /// A real directory.
+    Directory,
+    /// A symlink, whose target is neither followed nor swept.
+    Symlink,
+    /// Something that is not a directory, such as a regular file.
+    NotDirectory,
+}
+
+/// Stat the skills root once without following a symlink at it.
+pub fn skills_root(config_dir: &Path) -> std::io::Result<SkillsRoot> {
+    let root = skills_dir(config_dir);
+    let metadata = match std::fs::symlink_metadata(&root) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SkillsRoot::Absent);
+        }
+        Err(error) => return Err(named(&error, &root)),
+    };
+    if metadata.file_type().is_symlink() {
+        Ok(SkillsRoot::Symlink)
+    } else if metadata.is_dir() {
+        Ok(SkillsRoot::Directory)
+    } else {
+        Ok(SkillsRoot::NotDirectory)
+    }
+}
+
 /// The directory an earlier version installed a shipped skill into:
 /// `<config_dir>/skills/<name>/`.
 pub fn skill_dir(config_dir: &Path, name: &str) -> PathBuf {
-    config_dir.join("skills").join(name)
+    skills_dir(config_dir).join(name)
 }
 
 /// Resolve one shipped file's path under `dir`, refusing any name that is
@@ -1092,10 +1130,11 @@ pub(crate) fn sweep_candidates(
 pub enum SweepOutcome {
     /// A real directory was removed.
     Removed,
-    /// Nothing was installed under that name.
+    /// Nothing was installed under that name, or the skills root is absent.
     Absent,
-    /// The name is not a safe single path component, is not a name forge ever
-    /// shipped, or the installed entry is a symlink or is not a directory.
+    /// The name is not a safe single path component, is not in the shipped or
+    /// retired catalogue, the skills root is a symlink or is not a directory,
+    /// or the installed entry is a symlink or is not a directory.
     Refused,
 }
 
@@ -1118,14 +1157,31 @@ fn was_ever_installed(name: &str) -> bool {
 /// **Only a name in the shipped or retired catalogue is ever touched.** A
 /// user's own skill directory is on neither list, so this sweep cannot delete
 /// it. The name must also be one safe single path component, checked before
-/// it is joined into a path so a bad entry never reaches the disk. A
-/// symlinked directory is refused and warned about, left alone rather than
-/// removed or followed; an entry that is not a directory is refused silently
-/// and left intact. A removal error is returned for the caller to log; the
-/// directory stays for a later boot.
+/// it is joined into a path so a bad entry never reaches the disk. A symlinked
+/// skills root is refused and warned about once naming the root path, and a
+/// root that is not a directory is refused silently; an absent root reports
+/// `Absent`. A symlinked directory is refused and warned about, left alone
+/// rather than removed or followed; an entry that is not a directory is
+/// refused silently and left intact. A removal error is returned for the
+/// caller to log; the directory stays for a later boot.
 pub fn sweep_installed_skill(config_dir: &Path, name: &str) -> std::io::Result<SweepOutcome> {
     if !is_safe_single_component(name) || !was_ever_installed(name) {
         return Ok(SweepOutcome::Refused);
+    }
+    match skills_root(config_dir)? {
+        SkillsRoot::Absent => return Ok(SweepOutcome::Absent),
+        SkillsRoot::Directory => {}
+        SkillsRoot::Symlink => {
+            let root = skills_dir(config_dir);
+            tracing::warn!(
+                target: "forge_workspace::skills",
+                event_name = "skill_sweep_refused",
+                path = %root.display(),
+                "the skills directory is a symlink; no installed skill directory is swept through it",
+            );
+            return Ok(SweepOutcome::Refused);
+        }
+        SkillsRoot::NotDirectory => return Ok(SweepOutcome::Refused),
     }
     let dir = skill_dir(config_dir, name);
     let metadata = match std::fs::symlink_metadata(&dir) {
@@ -4712,6 +4768,99 @@ fix the parser, then the client row.";
         );
         assert!(path.is_file(), "the file is left intact");
         assert_eq!(std::fs::read(&path).expect("read"), b"not a directory");
+    }
+
+    /// **A symlinked skills root is refused before any leaf is looked at.**
+    /// One warning names the root path, no installed directory is removed or
+    /// followed, and the link itself is left in place.
+    #[test]
+    fn sweep_installed_skill_refuses_a_symlinked_skills_root_and_leaves_it_alone() {
+        use crate::test_capture::WarnedEvents;
+        use std::os::unix::fs::symlink;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = tempfile::tempdir().expect("target");
+        let name = skill_named("forge-handoff").name;
+        let installed = target.path().join(name);
+        std::fs::create_dir_all(&installed).expect("installed dir");
+        std::fs::write(installed.join("SKILL.md"), "old installed copy").expect("file");
+        let root = dir.path().join("skills");
+        symlink(target.path(), &root).expect("symlink");
+
+        assert_eq!(
+            skills_root(dir.path()).expect("stat"),
+            SkillsRoot::Symlink,
+            "the helper sees the symlink root",
+        );
+        let logged = WarnedEvents::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        let outcome = tracing::subscriber::with_default(subscriber, || {
+            sweep_installed_skill(dir.path(), name)
+        })
+        .expect("sweep");
+        assert_eq!(outcome, SweepOutcome::Refused, "a symlinked skills root is refused");
+        assert!(
+            logged.warns("skill_sweep_refused"),
+            "the refusal is a warning: {:?}",
+            logged.names(),
+        );
+        let fields = logged.fields_for("skill_sweep_refused").expect("the warning fields");
+        assert!(
+            fields.contains(&root.display().to_string()),
+            "the warning names the root path: {fields}",
+        );
+        assert_eq!(
+            std::fs::read(installed.join("SKILL.md")).expect("read"),
+            b"old installed copy",
+            "the link target is untouched",
+        );
+        assert!(
+            std::fs::symlink_metadata(&root).expect("stat").file_type().is_symlink(),
+            "the link itself is left in place",
+        );
+    }
+
+    /// **A skills root that exists but is not a directory is refused, not
+    /// swept.** The file stays intact and nothing is removed.
+    #[test]
+    fn sweep_installed_skill_refuses_a_non_directory_skills_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = skill_named("forge-handoff").name;
+        let root = dir.path().join("skills");
+        std::fs::write(&root, "not a directory").expect("skills file");
+
+        assert_eq!(skills_root(dir.path()).expect("stat"), SkillsRoot::NotDirectory);
+        assert_eq!(
+            sweep_installed_skill(dir.path(), name).expect("sweep"),
+            SweepOutcome::Refused,
+            "a file where the skills directory belongs is refused",
+        );
+        assert_eq!(
+            std::fs::read(&root).expect("read"),
+            b"not a directory",
+            "the root is left intact",
+        );
+    }
+
+    /// **An absent skills root reports `Absent` without creating it.**
+    #[test]
+    fn sweep_installed_skill_reports_an_absent_skills_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = skill_named("forge-handoff").name;
+        assert_eq!(skills_root(dir.path()).expect("stat"), SkillsRoot::Absent);
+        assert_eq!(
+            sweep_installed_skill(dir.path(), name).expect("sweep"),
+            SweepOutcome::Absent,
+            "nothing is installed without a skills root",
+        );
+        assert!(!dir.path().join("skills").exists(), "the sweep creates no root");
+        std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
+        assert_eq!(
+            skills_root(dir.path()).expect("stat"),
+            SkillsRoot::Directory,
+            "a real directory is reported as one",
+        );
     }
 
     /// Only one safe path component can name an installed skill before it is
