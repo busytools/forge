@@ -1,0 +1,46 @@
+[package]
+name = "forge-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "The machine-local redb state store: one database per config dir, with a module per table tenant, their row shapes and the retirement migrations."
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Test-only helpers across the crate boundary: `testing` gates the
+# cfg(any(test, feature = "testing")) helpers and optional parking_lot;
+# `test-helpers` gates review::write_corrupt_reviews_row_for_test.
+testing = ["dep:parking_lot"]
+test-helpers = []
+
+[dependencies]
+forge-primitives = { workspace = true }
+forge-paths = { workspace = true }
+forge-agent = { workspace = true }
+forge-userdata = { workspace = true }
+forge-env = { workspace = true }
+forge-dictate = { workspace = true }
+anyhow = { workspace = true }
+parking_lot = { workspace = true, optional = true }
+redb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+# Also a dev-dep so the crate's own tests compile the
+# cfg(any(test, feature = "testing")) helpers.
+parking_lot = { workspace = true }
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+# `ThreadOwnerAnchor::legacy` is gated behind forge-primitives's
+# `test-helpers`; the moved slack tests build a legacy anchor.
+forge-primitives = { workspace = true, features = ["test-helpers"] }

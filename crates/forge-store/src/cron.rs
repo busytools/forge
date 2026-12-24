@@ -31,7 +31,7 @@ pub fn list(db: &Db) -> anyhow::Result<Vec<CronEntry>> {
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn.
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::cron",
+                target: "forge_store::cron",
                 id = %id.value(),
                 error = %err,
                 "skipping cron record that failed to decode",

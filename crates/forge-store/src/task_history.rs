@@ -66,7 +66,7 @@ pub fn list_for_task(db: &Db, project: &str, task: &TaskId) -> anyhow::Result<Ve
         match serde_json::from_slice::<TaskTransition>(value.value()) {
             Ok(transition) => out.push(transition),
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::task_history",
+                target: "forge_store::task_history",
                 row = %key.value(),
                 error = %err,
                 "skipping history row that failed to decode",
@@ -89,7 +89,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<TaskTransi
     for entry in table.iter()? {
         // The whole table is walked and filtered, which is the cost a
         // targeted read exists to avoid; the test-only counter observes it.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testing"))]
         db.project_history_rows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (key, value) = entry?;
         if !key.value().starts_with(&prefix) {
@@ -98,7 +98,7 @@ pub fn list_for_project(db: &Db, project: &str) -> anyhow::Result<Vec<TaskTransi
         match serde_json::from_slice::<TaskTransition>(value.value()) {
             Ok(transition) => out.push(transition),
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::task_history",
+                target: "forge_store::task_history",
                 row = %key.value(),
                 error = %err,
                 "skipping history row that failed to decode",

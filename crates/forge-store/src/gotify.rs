@@ -58,7 +58,7 @@ fn read_all(db: &Db) -> anyhow::Result<Vec<GotifySubscription>> {
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn.
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::gotify",
+                target: "forge_store::gotify",
                 id = %Uuid::from_bytes(id.value()),
                 error = %err,
                 "skipping Gotify subscription record that failed to decode",

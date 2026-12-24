@@ -156,13 +156,11 @@ pub fn put(db: &Db, record: &SessionRecord) -> anyhow::Result<()> {
 
 /// The bytes a row holds, so a test can assert what the body carries.
 /// Test-only: every production read goes through [`get`] / [`list_all`].
-#[cfg(test)]
-pub(crate) fn raw_for_test(
-    db: &Db,
-    org: &str,
-    project: &str,
-    label: &str,
-) -> anyhow::Result<Vec<u8>> {
+// A missing row is a test bug that should panic at the read; the helper is
+// gated for cross-crate tests, where clippy's in-tests allowance does not apply.
+#[cfg(any(test, feature = "testing"))]
+#[allow(clippy::expect_used)]
+pub fn raw_for_test(db: &Db, org: &str, project: &str, label: &str) -> anyhow::Result<Vec<u8>> {
     let txn = db.database().begin_read()?;
     let table = txn.open_table(SESSIONS)?;
     let value = table.get((org, project, label))?.expect("the row is there");
@@ -171,8 +169,8 @@ pub(crate) fn raw_for_test(
 
 /// Write raw bytes at a row, so a test can plant a record that will not
 /// decode. Test-only: every production write goes through [`put`].
-#[cfg(test)]
-pub(crate) fn put_raw_for_test(
+#[cfg(any(test, feature = "testing"))]
+pub fn put_raw_for_test(
     db: &Db,
     org: &str,
     project: &str,
@@ -345,7 +343,7 @@ pub fn list_all(db: &Db) -> anyhow::Result<Vec<SessionRecord>> {
             // not, so name which session lost its row.
             Err(error) => {
                 tracing::warn!(
-                    target: "forge_workspace::store::sessions",
+                    target: "forge_store::sessions",
                     org = %row_org,
                     project = %row_project,
                     label = %row_label,

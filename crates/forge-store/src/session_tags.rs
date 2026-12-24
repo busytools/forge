@@ -36,7 +36,7 @@ pub fn load_all(db: &Db) -> anyhow::Result<HashMap<String, SessionTagScan>> {
                 out.insert(path.value().to_owned(), scan);
             }
             Err(error) => tracing::warn!(
-                target: "forge_workspace::store::session_tags",
+                target: "forge_store::session_tags",
                 %error,
                 path = %path.value(),
                 "undecodable tag-scan row; that transcript will be re-scanned in full",

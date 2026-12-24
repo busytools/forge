@@ -265,7 +265,7 @@ pub fn list(db: &Db) -> anyhow::Result<Vec<Task>> {
             // One undecodable record (schema drift, a corrupt blob) must not
             // wipe the rest of the durable set - skip it and warn.
             Err(err) => tracing::warn!(
-                target: "forge_workspace::store::tasks",
+                target: "forge_store::tasks",
                 row = %key.value(),
                 error = %err,
                 "skipping task record that failed to decode",

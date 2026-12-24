@@ -18,10 +18,12 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
-use forge_primitives::biometric::{BiometricBlob, BiometricEnrolment, BiometricPurpose};
+use forge_primitives::biometric::{BiometricBlob, BiometricEnrolment};
 
 use crate::protocol::SessionUpdate;
 use crate::workspace::Workspace;
+
+pub(crate) use crate::store::biometric::{Enrolment, StoredPurpose};
 
 /// The largest wrapped blob a client may enrol. The material is a refresh
 /// token and a user key, a few hundred bytes; the cap exists because the write
@@ -30,46 +32,6 @@ const MAX_BLOB_BYTES: usize = 64 * 1024;
 /// The most base64 a wrapped blob may be before its decode is refused: the
 /// byte cap in base64, rounded up for the final group's padding.
 const MAX_ENCODED_BYTES: usize = MAX_BLOB_BYTES / 3 * 4 + 4;
-
-/// One device's enrolment as the store holds it: the facts the enrolment list
-/// carries plus each purpose's wrapped blob.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Enrolment {
-    pub id: Uuid,
-    pub device: String,
-    pub created_at: SystemTime,
-    pub purposes: Vec<StoredPurpose>,
-}
-
-/// One purpose's stored half: the wrapped blob and its stamps. The bytes are
-/// opaque; nothing in the core decodes them.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct StoredPurpose {
-    pub purpose: String,
-    pub blob: Vec<u8>,
-    pub created_at: SystemTime,
-    pub last_used_at: Option<SystemTime>,
-}
-
-impl Enrolment {
-    /// The facts the enrolment list carries, with every blob left behind.
-    fn listed(&self) -> BiometricEnrolment {
-        BiometricEnrolment {
-            id: self.id,
-            device: self.device.clone(),
-            created_at: self.created_at,
-            purposes: self
-                .purposes
-                .iter()
-                .map(|held| BiometricPurpose {
-                    purpose: held.purpose.clone(),
-                    created_at: held.created_at,
-                    last_used_at: held.last_used_at,
-                })
-                .collect(),
-        }
-    }
-}
 
 /// The bytes a wrapped blob names, refused before the decode can allocate
 /// past the cap.

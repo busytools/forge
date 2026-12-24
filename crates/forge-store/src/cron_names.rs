@@ -86,7 +86,7 @@ pub fn prune_expired(db: &Db, now: SystemTime) -> anyhow::Result<usize> {
                     None => unstamped.push((uuid.value().to_owned(), stored.name)),
                 },
                 Err(error) => tracing::warn!(
-                    target: "forge_workspace::store::cron_names",
+                    target: "forge_store::cron_names",
                     event_name = "cron_name_record_undecodable",
                     uuid = %uuid.value(),
                     %error,
@@ -136,7 +136,7 @@ pub fn for_uuids(db: &Db, uuids: &[&str]) -> anyhow::Result<BTreeMap<String, Cro
             // One undecodable row must not cost the rest of the page its
             // titles, the same rule the cron table keeps.
             Err(error) => tracing::warn!(
-                target: "forge_workspace::store::cron_names",
+                target: "forge_store::cron_names",
                 event_name = "cron_name_record_undecodable",
                 uuid = %uuid,
                 %error,

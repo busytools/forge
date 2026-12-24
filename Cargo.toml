@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-env", "crates/forge-userdata", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness", "crates/forge-dictate-bench"]
+members = ["crates/forge-sdk", "crates/forge-primitives", "crates/forge-mcp", "crates/forge-capture", "crates/forge-skills", "crates/forge-dictate", "crates/forge-tts", "crates/forge-system-one", "crates/forge-supervise", "crates/forge-paths", "crates/forge-env", "crates/forge-userdata", "crates/forge-gateway", "crates/forge-tools", "crates/forge-browser", "crates/forge-terminal", "crates/forge-agent", "crates/forge-store", "crates/forge-workspace", "crates/forge-server", "crates/forge-test-harness", "crates/forge-dictate-bench"]
 
 [workspace.package]
 version = "1.2.40"
@@ -118,6 +118,7 @@ forge-dictate = { path = "crates/forge-dictate", version = "=1.2.40" }
 forge-tts = { path = "crates/forge-tts", version = "=1.2.40" }
 forge-system-one = { path = "crates/forge-system-one", version = "=1.2.40" }
 forge-supervise = { path = "crates/forge-supervise", version = "=1.2.40" }
+forge-store = { path = "crates/forge-store", version = "=1.2.40" }
 forge-workspace = { path = "crates/forge-workspace", version = "=1.2.40" }
 forge-browser = { path = "crates/forge-browser", version = "=1.2.40" }
 forge-terminal = { path = "crates/forge-terminal", version = "=1.2.40" }

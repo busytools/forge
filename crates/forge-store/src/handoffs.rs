@@ -122,7 +122,7 @@ fn rows_for_slot(db: &Db, slot: &SessionSlot) -> anyhow::Result<Vec<StoredHandof
         match serde_json::from_slice::<StoredHandoff>(value.value()) {
             Ok(stored) => out.push(stored),
             Err(error) => tracing::warn!(
-                target: "forge_workspace::store::handoffs",
+                target: "forge_store::handoffs",
                 row = %key.value(),
                 %error,
                 "skipping a handoff row that failed to decode",
