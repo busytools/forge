@@ -182,7 +182,7 @@ fn run_startup_gate(server: &forge_primitives::ServerConfig) -> anyhow::Result<(
 /// project's sessions).
 ///
 /// Not `async`: every step is a spawn, a store write, the startup gate's
-/// child wait or the skill install, and the await on
+/// child wait or the skill sweep, and the await on
 /// anything that actually does I/O belongs to `serve_socket`. Nothing here
 /// needs a `LocalSet` either - every task in this wave is a plain
 /// `tokio::spawn`, verified by the headless boot test exercising it
@@ -247,117 +247,59 @@ pub fn start_core(config_dir: &Path, project: Option<&str>) -> anyhow::Result<Ar
     Ok(workspace)
 }
 
-/// Install the shipped skill and agent assets, then retire the skill names
-/// this build dropped.
+/// Sweep the skill directories earlier versions installed, then install the
+/// shipped agent definitions.
 ///
-/// One step so the boot path exercises the retirement sweep beside the
-/// installs rather than only in tests.
+/// One step so the boot path exercises the skill sweep beside the agent
+/// installs rather than only in tests. The engine serves the skill catalogue
+/// now, so forge writes no skill directories.
 fn install_shipped_assets(config_dir: &Path) {
-    install_shipped_skills(config_dir);
-    retire_shipped_skills(config_dir);
+    sweep_installed_skills(config_dir);
     install_shipped_agents(config_dir);
 }
 
-/// Install the skills forge ships into the config dir.
+/// Remove the installed directories of skills forge ever shipped.
 ///
-/// **forge.toml is not written by this path; these skill directories are.**
-/// Each skill is forge's own text, compared byte for byte, so an upgrade
-/// refreshes what differs and a boot with identical copies touches nothing.
-/// One skill's failure is its own line: the rest still install.
-fn install_shipped_skills(config_dir: &Path) {
-    for skill in forge_workspace::shipped_skills() {
-        let dir = forge_workspace::skill_dir(config_dir, skill.name);
-        match forge_workspace::install_skill(config_dir, skill) {
-            Ok(outcome) => {
-                let Some((action, message)) = install_line(outcome) else { continue };
-                tracing::info!(
-                    target: "forge_workspace::skills",
-                    event_name = skill_installed_event(skill.name),
-                    skill = skill.name,
-                    path = %dir.display(),
-                    action,
-                    "{message}",
-                );
-            }
-            Err(error) => {
-                tracing::warn!(
-                    target: "forge_workspace::skills",
-                    event_name = skill_install_failed_event(skill.name),
-                    skill = skill.name,
-                    path = %dir.display(),
-                    consequence = skill_failure_consequence(skill.name),
-                    %error,
-                    "the skill could not be installed",
-                );
-            }
-        }
-    }
-}
-
-/// Remove the installed directories of shipped skills this build retired.
-///
-/// **Only names in `forge_workspace::retired_skills()` are ever touched.** A
+/// **Only names in the shipped and retired catalogues are ever touched.** A
 /// removed directory logs at info; an absent name or a refused entry adds no
-/// second line (a symlinked directory already warned inside `retire_skill`);
-/// a removal error warns and the boot carries on.
-fn retire_shipped_skills(config_dir: &Path) {
-    retire_shipped_skills_with(config_dir, forge_workspace::retire_skill);
+/// second line (a symlinked directory already warned inside
+/// `sweep_installed_skill`); a removal error warns and the boot carries on.
+fn sweep_installed_skills(config_dir: &Path) {
+    sweep_installed_skills_with(config_dir, forge_workspace::sweep_installed_skill);
 }
 
 /// The sweep above with its removal step injected, so a test can force one
 /// failure without depending on filesystem permissions.
-fn retire_shipped_skills_with(
+fn sweep_installed_skills_with(
     config_dir: &Path,
-    retire: impl Fn(&Path, &str) -> std::io::Result<forge_workspace::RetireOutcome>,
+    sweep: impl Fn(&Path, &str) -> std::io::Result<forge_workspace::SweepOutcome>,
 ) {
-    for name in forge_workspace::retired_skills() {
+    let shipped = forge_workspace::shipped_skills().iter().map(|skill| skill.name);
+    let retired = forge_workspace::retired_skills().iter().copied();
+    for name in shipped.chain(retired) {
         let dir = forge_workspace::skill_dir(config_dir, name);
-        match retire(config_dir, name) {
-            Ok(forge_workspace::RetireOutcome::Removed) => {
+        match sweep(config_dir, name) {
+            Ok(forge_workspace::SweepOutcome::Removed) => {
                 tracing::info!(
                     target: "forge_workspace::skills",
-                    event_name = "skill_retired",
+                    event_name = "skill_swept",
                     skill = name,
                     path = %dir.display(),
-                    "a retired skill directory was removed at boot",
+                    "an installed skill directory was removed at boot",
                 );
             }
-            Ok(
-                forge_workspace::RetireOutcome::Absent | forge_workspace::RetireOutcome::Refused,
-            ) => {}
+            Ok(forge_workspace::SweepOutcome::Absent | forge_workspace::SweepOutcome::Refused) => {}
             Err(error) => {
                 tracing::warn!(
                     target: "forge_workspace::skills",
-                    event_name = "skill_retire_failed",
+                    event_name = "skill_sweep_failed",
                     skill = name,
                     path = %dir.display(),
                     %error,
-                    "the retired skill directory could not be removed",
+                    "the installed skill directory could not be removed",
                 );
             }
         }
-    }
-}
-
-/// The line an install gets, or `None` when it changed nothing.
-///
-/// **A sweep is not a write**, so its line says what actually happened
-/// rather than claiming the skill was written.
-fn install_line(outcome: forge_workspace::InstallOutcome) -> Option<(&'static str, &'static str)> {
-    match outcome {
-        forge_workspace::InstallOutcome::Created => {
-            Some(("created", "the skill was written at boot"))
-        }
-        forge_workspace::InstallOutcome::Replaced => {
-            Some(("replaced", "the skill was written at boot"))
-        }
-        forge_workspace::InstallOutcome::Swept => {
-            // **Not "were removed":** a removal can fail and its WARN sits
-            // beside this line, so the INFO says what was owed, not what
-            // happened.
-            Some(("swept", "the skill's leftover files were due for removal at boot"))
-        }
-        forge_workspace::InstallOutcome::Unchanged => None,
     }
 }
 
@@ -419,41 +361,6 @@ fn agent_install_line(
 /// What a failed agent install leaves behind.
 fn agent_failure_consequence() -> &'static str {
     "sessions keep whatever agent types the config dir already carries until a later boot writes them"
-}
-
-/// What a failed install leaves behind, per skill.
-///
-/// **Handoff degrades; the wizard can be left mixed.** A handoff turn
-/// carries its three steps in the judgment prompt as a fallback, while the
-/// wizard's two files can be split across a failed rename, so the line says
-/// which of the two happened rather than one sentence standing for both.
-fn skill_failure_consequence(name: &str) -> &'static str {
-    match name {
-        "forge-handoff" => "a handoff turn falls back to the prompt's own steps",
-        "forge-review-loop" => "a review falls back to the charter's merge-gate rules",
-        _ => "the skill may be missing or partly updated until a later boot writes it",
-    }
-}
-
-/// The log event names stay per-skill: handoff's pair is the one existing
-/// traces and greps know, and a new skill gets its own rather than being
-/// folded into handoff's line.
-fn skill_installed_event(name: &str) -> &'static str {
-    match name {
-        "forge-handoff" => "handoff_skill_installed",
-        "forge-wizard" => "wizard_skill_installed",
-        "forge-review-loop" => "review_loop_skill_installed",
-        _ => "skill_installed",
-    }
-}
-
-fn skill_install_failed_event(name: &str) -> &'static str {
-    match name {
-        "forge-handoff" => "handoff_skill_install_failed",
-        "forge-wizard" => "wizard_skill_install_failed",
-        "forge-review-loop" => "review_loop_skill_install_failed",
-        _ => "skill_install_failed",
-    }
 }
 
 /// Watch `forge.toml` for the process's life and apply each valid edit.
@@ -1208,10 +1115,9 @@ pub(crate) fn close_runtime_within(runtime: tokio::runtime::Runtime, grace: std:
 mod tests {
     use super::{
         BLOCKING_DRAIN_GRACE, BOOT_WAVE_WAIT, close_runtime, close_runtime_within,
-        install_crypto_provider, install_shipped_agents, install_shipped_assets,
-        install_shipped_skills, panic_record, retire_shipped_skills, retire_shipped_skills_with,
+        install_crypto_provider, install_shipped_agents, install_shipped_assets, panic_record,
         run_startup_gate, start_boot_wave, start_config_watch, start_subsystems, stop_result,
-        wait_for_accounts,
+        sweep_installed_skills, sweep_installed_skills_with, wait_for_accounts,
     };
     #[cfg(target_os = "macos")]
     use super::{configure_fleet_profiles, reap_then_prune};
@@ -1273,261 +1179,132 @@ mod tests {
         );
     }
 
-    /// **Each skill's install line keeps its own name.** Handoff's pair is
-    /// what existing traces and greps know, so it must not move; the wizard's
-    /// is its own rather than folded into handoff's line, and a boot with
-    /// nothing to write says nothing.
+    /// **A shipped name and a retired name left by an earlier version are
+    /// swept at boot.** Each directory with nested files goes, a user's own
+    /// skill directory and a non-catalogue `forge-*` directory are untouched,
+    /// and each removal logs once at info naming the skill and its path; a
+    /// second boot finds nothing and logs nothing.
     #[test]
-    fn the_boot_names_each_skills_install_event() {
+    fn the_boot_sweeps_installed_skill_directories_and_logs_each_removal() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-
-        for (skill, event) in [
-            ("forge-handoff", "handoff_skill_installed"),
-            ("forge-wizard", "wizard_skill_installed"),
-            ("forge-review-loop", "review_loop_skill_installed"),
-        ] {
-            assert!(
-                events.iter().any(|(level, fields)| {
-                    *level == tracing::Level::INFO
-                        && fields.contains(&format!("event_name=\"{event}\""))
-                        && fields.contains(&format!("skill=\"{skill}\""))
-                        && fields.contains("action=\"created\"")
-                }),
-                "{skill}'s install line is named {event}: {events:?}",
-            );
-        }
-        assert_eq!(
-            super::skill_install_failed_event("forge-handoff"),
-            "handoff_skill_install_failed"
-        );
-        assert_eq!(
-            super::skill_install_failed_event("forge-wizard"),
-            "wizard_skill_install_failed"
-        );
-        assert_eq!(
-            super::skill_install_failed_event("forge-review-loop"),
-            "review_loop_skill_install_failed"
-        );
-
-        let second = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-        assert!(
-            !second.iter().any(|(_, fields)| fields.contains("_skill_installed")
-                || fields.contains("_skill_install_failed")),
-            "an unchanged boot writes no install line: {second:?}",
-        );
-    }
-
-    /// A rewrite is named as one; a boot that only swept a leftover says so
-    /// rather than claiming it wrote the skill.
-    #[test]
-    fn a_replaced_install_names_its_action() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        install_shipped_skills(dir.path());
-        std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md"),
-            b"edited",
-        )
-        .expect("edit");
-
-        let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-        assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::INFO
-                    && fields.contains("event_name=\"wizard_skill_installed\"")
-                    && fields.contains("action=\"replaced\"")
-            }),
-            "the rewrite is named: {events:?}",
-        );
-    }
-
-    /// **The sweep has its own records**: each removed path at debug, a count
-    /// at info, and an install line that says `swept`, not `written`.
-    #[test]
-    fn a_sweep_names_what_it_removed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        install_shipped_skills(dir.path());
-        std::fs::write(
-            forge_workspace::skill_dir(dir.path(), "forge-wizard").join("SKILL.md.tmp"),
-            "half a write",
-        )
-        .expect("leftover");
-
-        let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-        let has = |event: &str, level: tracing::Level| {
-            events.iter().any(|(seen, fields)| {
-                *seen == level && fields.contains(&format!("event_name=\"{event}\""))
-            })
-        };
-        assert!(has("skill_file_removed", tracing::Level::DEBUG), "the path is named: {events:?}");
-        assert!(has("skill_files_swept", tracing::Level::INFO), "the count is logged: {events:?}");
-        assert!(
-            events.iter().any(|(_, fields)| {
-                fields.contains("event_name=\"wizard_skill_installed\"")
-                    && fields.contains("action=\"swept\"")
-            }),
-            "a sweep is not a write: {events:?}",
-        );
-    }
-
-    /// A removal that fails is a WARN inside the install, and the boot's
-    /// install line still reports the sweep.
-    #[test]
-    fn a_failed_removal_warns_and_the_install_still_reports() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        install_shipped_skills(dir.path());
-        let skill_dir = forge_workspace::skill_dir(dir.path(), "forge-wizard");
-        std::fs::write(skill_dir.join("SKILL.md.tmp"), "half a write").expect("leftover");
-        std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o555)).expect("mode");
-        let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-        std::fs::set_permissions(&skill_dir, std::fs::Permissions::from_mode(0o755)).expect("mode");
-
-        assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::WARN
-                    && fields.contains("event_name=\"skill_file_remove_failed\"")
-            }),
-            "the failed removal warns: {events:?}",
-        );
-        assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::INFO
-                    && fields.contains("event_name=\"wizard_skill_installed\"")
-                    && fields.contains("action=\"swept\"")
-            }),
-            "the install still reports: {events:?}",
-        );
-    }
-
-    /// A symlinked skill directory is refused with a warning rather than
-    /// written through.
-    #[test]
-    fn a_symlinked_skill_directory_is_refused_with_a_warning() {
-        use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let outside = tempfile::tempdir().expect("outside");
-        std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), "forge-wizard"))
-            .expect("symlink");
-
-        let events = crate::test_support::logged(|| install_shipped_skills(dir.path()));
-        assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::WARN
-                    && fields.contains("event_name=\"skill_dir_is_a_symlink\"")
-                    && fields.contains("skill=\"forge-wizard\"")
-            }),
-            "the refusal is a warning naming the skill: {events:?}",
-        );
-        assert!(!outside.path().join("SKILL.md").exists(), "nothing is written through it");
-    }
-
-    /// **A retired skill's installed directory is removed at boot.** A
-    /// planted retired directory with nested files goes, a live shipped skill
-    /// stays byte-identical, a user's own skill directory is untouched, and
-    /// the removal logs at info; a second sweep finds nothing and logs
-    /// nothing.
-    #[test]
-    fn the_boot_retires_removed_skills_and_logs_the_removal() {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let shipped = forge_workspace::shipped_skills().first().expect("a shipped skill").name;
         let retired = *forge_workspace::retired_skills().first().expect("a retired skill");
-        let retired_dir = forge_workspace::skill_dir(dir.path(), retired);
-        std::fs::create_dir_all(retired_dir.join("scripts/office")).expect("nested dirs");
-        std::fs::write(retired_dir.join("SKILL.md"), "old skill").expect("file");
-        std::fs::write(retired_dir.join("scripts/office/x.py"), "print(1)").expect("nested file");
+        for name in [shipped, retired] {
+            let root = forge_workspace::skill_dir(dir.path(), name);
+            std::fs::create_dir_all(root.join("scripts/office")).expect("nested dirs");
+            std::fs::write(root.join("SKILL.md"), "old installed copy").expect("file");
+            std::fs::write(root.join("scripts/office/x.py"), "print(1)").expect("nested file");
+        }
         let user_dir = forge_workspace::skill_dir(dir.path(), "my-own-skill");
         std::fs::create_dir_all(&user_dir).expect("user dir");
         std::fs::write(user_dir.join("SKILL.md"), "mine").expect("user file");
+        let stray_dir = forge_workspace::skill_dir(dir.path(), "forge-my-own-skill");
+        std::fs::create_dir_all(&stray_dir).expect("non-catalogue dir");
+        std::fs::write(stray_dir.join("SKILL.md"), "mine too").expect("stray file");
 
         let events = crate::test_support::logged(|| install_shipped_assets(dir.path()));
 
-        assert!(!retired_dir.exists(), "the retired skill directory is removed");
-        let handoff = std::fs::read(forge_workspace::skill_path(dir.path(), "forge-handoff"))
-            .expect("the live shipped skill stays");
-        let asset = forge_workspace::shipped_skills()
-            .iter()
-            .find(|skill| skill.name == "forge-handoff")
-            .expect("shipped handoff");
-        let skill_md = asset
-            .files
-            .iter()
-            .find_map(|(name, contents)| (*name == "SKILL.md").then_some(*contents))
-            .expect("handoff SKILL.md");
-        assert_eq!(handoff, skill_md.as_bytes(), "a live shipped skill is untouched");
+        for name in [shipped, retired] {
+            assert!(
+                !forge_workspace::skill_dir(dir.path(), name).exists(),
+                "the installed {name} directory is removed",
+            );
+        }
         assert_eq!(
             std::fs::read(user_dir.join("SKILL.md")).expect("read"),
             b"mine",
             "a user's own skill directory is untouched",
         );
-        // **Exactly one record per removed directory, at info.** An extra
-        // debug or info line for the same removal fails this count.
-        let retired_records: Vec<_> = events
+        assert_eq!(
+            std::fs::read(stray_dir.join("SKILL.md")).expect("read"),
+            b"mine too",
+            "a non-catalogue forge-* directory is untouched",
+        );
+        // **Exactly one record per removed directory, at info, naming the
+        // skill and its path.** An extra debug or info line for the same
+        // removal fails this count.
+        let swept: Vec<_> = events
             .iter()
-            .filter(|(_, fields)| fields.contains("event_name=\"skill_retired\""))
+            .filter(|(_, fields)| fields.contains("event_name=\"skill_swept\""))
             .collect();
         assert_eq!(
-            retired_records.len(),
-            1,
-            "exactly one skill_retired record per removed directory: {events:?}",
+            swept.len(),
+            2,
+            "exactly one skill_swept record per removed directory: {events:?}",
         );
+        for name in [shipped, retired] {
+            let path = forge_workspace::skill_dir(dir.path(), name);
+            assert!(
+                swept.iter().any(|(level, fields)| {
+                    *level == tracing::Level::INFO
+                        && fields.contains(&format!("skill=\"{name}\""))
+                        && fields.contains(&format!("path={}", path.display()))
+                }),
+                "the removal of {name} is logged at info naming the skill and path: {events:?}",
+            );
+        }
         assert!(
-            retired_records.iter().all(|(level, fields)| {
-                *level == tracing::Level::INFO && fields.contains(&format!("skill=\"{retired}\""))
+            !events.iter().any(|(_, fields)| {
+                fields.contains("event_name=\"skill_swept\"")
+                    && (fields.contains("my-own-skill") || fields.contains("forge-my-own-skill"))
             }),
-            "the removal is logged at info naming the skill: {events:?}",
+            "no catalogue record names a directory outside the catalogue: {events:?}",
         );
 
         let second = crate::test_support::logged(|| install_shipped_assets(dir.path()));
         assert!(
-            !second.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
-            "a second sweep finds nothing and logs nothing: {second:?}",
+            !second.iter().any(|(_, fields)| fields.contains("event_name=\"skill_swe")),
+            "a second boot finds nothing and logs nothing: {second:?}",
         );
     }
 
-    /// A symlinked retired directory is refused and left alone at boot, with
-    /// the WARN naming the skill and no info line claiming a removal.
+    /// A symlinked installed skill directory is refused and left alone at
+    /// boot, with the WARN naming the skill and no info line claiming a
+    /// removal, for a shipped name and a retired name alike.
     #[test]
-    fn a_symlinked_retired_skill_directory_is_refused_at_boot() {
+    fn a_symlinked_installed_skill_directory_is_refused_at_boot() {
         use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let outside = tempfile::tempdir().expect("outside");
+        let shipped = forge_workspace::shipped_skills().first().expect("a shipped skill").name;
         let retired = *forge_workspace::retired_skills().first().expect("a retired skill");
-        std::fs::write(outside.path().join("keep.md"), "outside").expect("file");
-        std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
-        symlink(outside.path(), forge_workspace::skill_dir(dir.path(), retired)).expect("symlink");
+        for name in [shipped, retired] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let outside = tempfile::tempdir().expect("outside");
+            std::fs::write(outside.path().join("keep.md"), "outside").expect("file");
+            std::fs::create_dir_all(dir.path().join("skills")).expect("skills dir");
+            symlink(outside.path(), forge_workspace::skill_dir(dir.path(), name)).expect("symlink");
 
-        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
-        assert!(
-            events.iter().any(|(level, fields)| {
-                *level == tracing::Level::WARN
-                    && fields.contains("event_name=\"skill_retire_refused\"")
-                    && fields.contains(&format!("skill=\"{retired}\""))
-            }),
-            "the refusal is a warning naming the skill: {events:?}",
-        );
-        assert!(
-            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
-            "a refused directory adds no info line: {events:?}",
-        );
-        assert!(outside.path().join("keep.md").exists(), "the link target is untouched");
-        assert!(
-            std::fs::symlink_metadata(forge_workspace::skill_dir(dir.path(), retired))
-                .expect("stat")
-                .file_type()
-                .is_symlink(),
-            "the link itself is left",
-        );
+            let events = crate::test_support::logged(|| sweep_installed_skills(dir.path()));
+            assert!(
+                events.iter().any(|(level, fields)| {
+                    *level == tracing::Level::WARN
+                        && fields.contains("event_name=\"skill_sweep_refused\"")
+                        && fields.contains(&format!("skill=\"{name}\""))
+                }),
+                "the refusal of {name} is a warning naming the skill: {events:?}",
+            );
+            assert!(
+                !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_swept\"")),
+                "a refused {name} directory adds no info line: {events:?}",
+            );
+            assert!(outside.path().join("keep.md").exists(), "the link target is untouched");
+            assert!(
+                std::fs::symlink_metadata(forge_workspace::skill_dir(dir.path(), name))
+                    .expect("stat")
+                    .file_type()
+                    .is_symlink(),
+                "the link itself is left",
+            );
+        }
     }
 
-    /// A removal that fails warns and the sweep carries on to the next retired
-    /// name rather than failing the boot.
+    /// A removal that fails warns and the sweep carries on to the next
+    /// catalogue name rather than failing the boot.
     #[test]
-    fn a_failed_retire_warns_and_the_boot_continues() {
+    fn a_failed_skill_sweep_warns_and_the_boot_continues() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let mut retired = forge_workspace::retired_skills().iter().copied();
-        let failing = retired.next().expect("a retired skill");
-        let next = retired.next().expect("another retired skill");
+        let mut shipped = forge_workspace::shipped_skills().iter().map(|skill| skill.name);
+        let failing = shipped.next().expect("a shipped skill");
+        let next = shipped.next().expect("another shipped skill");
         let failing_dir = forge_workspace::skill_dir(dir.path(), failing);
         std::fs::create_dir_all(&failing_dir).expect("failing dir");
         std::fs::write(failing_dir.join("SKILL.md"), "old").expect("file");
@@ -1536,11 +1313,11 @@ mod tests {
         std::fs::write(next_dir.join("SKILL.md"), "old").expect("file");
 
         let events = crate::test_support::logged(|| {
-            retire_shipped_skills_with(dir.path(), |config_dir, name| {
+            sweep_installed_skills_with(dir.path(), |config_dir, name| {
                 if name == failing {
                     Err(std::io::Error::other("simulated removal failure"))
                 } else {
-                    forge_workspace::retire_skill(config_dir, name)
+                    forge_workspace::sweep_installed_skill(config_dir, name)
                 }
             });
         });
@@ -1548,48 +1325,50 @@ mod tests {
         assert!(
             events.iter().any(|(level, fields)| {
                 *level == tracing::Level::WARN
-                    && fields.contains("event_name=\"skill_retire_failed\"")
+                    && fields.contains("event_name=\"skill_sweep_failed\"")
                     && fields.contains(&format!("skill=\"{failing}\""))
             }),
             "the failed removal warns naming the skill: {events:?}",
         );
         assert!(failing_dir.exists(), "the directory stays for a later boot");
-        assert!(!next_dir.exists(), "the sweep carries on to the next retired name");
+        assert!(!next_dir.exists(), "the sweep carries on to the next catalogue name");
         assert!(
             !events.iter().any(|(_, fields)| {
-                fields.contains("event_name=\"skill_retired\"")
+                fields.contains("event_name=\"skill_swept\"")
                     && fields.contains(&format!("skill=\"{failing}\""))
             }),
-            "no skill_retired is logged for the failed removal: {events:?}",
+            "no skill_swept is logged for the failed removal: {events:?}",
         );
     }
 
     /// **The failure warning is reachable for every user, root included.**
     /// The test above injects its failure through the seam; a regular file
     /// where the `skills/` directory belongs makes the kernel refuse every
-    /// retired lookup with ENOTDIR for any user; `retire_skill` returns that
-    /// metadata error, and the sweep warns once per retired name, proving it
-    /// kept walking past the first failure.
+    /// catalogue lookup with ENOTDIR for any user; `sweep_installed_skill`
+    /// returns that metadata error, and the sweep warns once per catalogue
+    /// name, proving it kept walking past the first failure.
     #[test]
-    fn a_failed_retire_warns_for_every_retired_name_even_when_privileged() {
+    fn a_failed_skill_sweep_warns_for_every_catalogue_name_even_when_privileged() {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("skills"), "not a directory").expect("skills file");
-        let retired: Vec<&str> = forge_workspace::retired_skills().to_vec();
-        assert!(retired.len() > 1, "the sweep has more than one retired name to walk");
+        let mut names: Vec<&str> =
+            forge_workspace::shipped_skills().iter().map(|skill| skill.name).collect();
+        names.extend(forge_workspace::retired_skills().iter().copied());
+        assert!(names.len() > 1, "the sweep has more than one catalogue name to walk");
 
-        let events = crate::test_support::logged(|| retire_shipped_skills(dir.path()));
+        let events = crate::test_support::logged(|| sweep_installed_skills(dir.path()));
 
         let failed: Vec<_> = events
             .iter()
-            .filter(|(_, fields)| fields.contains("event_name=\"skill_retire_failed\""))
+            .filter(|(_, fields)| fields.contains("event_name=\"skill_sweep_failed\""))
             .collect();
         assert_eq!(
             failed.len(),
-            retired.len(),
-            "every retired name is warned for, so the sweep continued past the first failure: \
+            names.len(),
+            "every catalogue name is warned for, so the sweep continued past the first failure: \
              {events:?}",
         );
-        for name in retired {
+        for name in names {
             assert!(
                 failed.iter().any(|(level, fields)| {
                     *level == tracing::Level::WARN && fields.contains(&format!("skill=\"{name}\""))
@@ -1598,7 +1377,7 @@ mod tests {
             );
         }
         assert!(
-            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_retired\"")),
+            !events.iter().any(|(_, fields)| fields.contains("event_name=\"skill_swept\"")),
             "no name reports a removal that did not happen: {events:?}",
         );
     }
@@ -2902,7 +2681,8 @@ port = {gateway_port}
     /// proves the gate precedes the subsystem wave, which is where the
     /// gateway listener binds; the boot entry reaches `serve_socket` only
     /// after `start_core` returns, so the gate precedes the socket too.
-    /// The shipped-assets install runs before the subsystem wave as well.
+    /// The skill sweep and agent install run before the subsystem wave as
+    /// well, and the boot path runs the sweep beside the agent install.
     /// This pins that second half, and the split itself panics if the tests
     /// module marker moves rather than silently reading the whole file.
     #[test]
@@ -2922,7 +2702,12 @@ port = {gateway_port}
         assert!(
             position(production, "install_shipped_assets(config_dir);")
                 < position(production, "start_subsystems(&workspace)"),
-            "the shipped-assets install must run before the subsystem wave",
+            "the skill sweep and agent install must run before the subsystem wave",
+        );
+        assert!(
+            position(production, "sweep_installed_skills(config_dir);")
+                < position(production, "install_shipped_agents(config_dir);"),
+            "the boot path runs the skill sweep beside the agent install",
         );
         let bin = include_str!("bin/forge.rs");
         assert!(

@@ -2092,8 +2092,8 @@ fn the_notice_file_records_both_upstream_licences() {
     );
 }
 
-/// The retired skill names are disjoint from the shipped set, so the
-/// boot sweep can never remove a skill the current binary installs.
+/// The retired skill names are disjoint from the shipped set, so no name
+/// appears on both lists the boot sweep walks.
 #[test]
 fn retired_skills_are_disjoint_from_shipped_skills() {
     for retired in forge_skills::retired_skills() {

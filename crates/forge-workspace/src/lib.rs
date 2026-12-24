@@ -155,9 +155,7 @@ pub use forge_skills::{
 pub use forge_dictate::normalize::{Context, Structure, Styling};
 #[cfg(any(test, feature = "testing"))]
 pub use handoff::log_brief_built_for_test;
-pub use handoff::{
-    InstallOutcome, RetireOutcome, install_skill, retire_skill, skill_dir, skill_path,
-};
+pub use handoff::{InstallOutcome, SweepOutcome, skill_dir, sweep_installed_skill};
 pub use protocol::{
     Command, DictateOutcome, DispatchError, FileDecl, LifecycleSource, NoticeSeverity,
     PromptSource, PromptState, QueueEnding, SessionUpdate, TurnErrorClass,

@@ -13,21 +13,23 @@ its credential is resolved per request, so a re-minted token reaches it.
 Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
-Two directories in the config directory belong to forge: the skills and
-the agent definitions it ships. One hundred and four skills land at
-`<config_dir>/skills/<name>/SKILL.md` (the 101 shipped skills plus
-`forge-handoff`, `forge-wizard` and `forge-review-loop`); every shipped
-skill is named `forge-*`. A skill's extra files ride beside `SKILL.md` at
-their own relative paths, such as `forge-wizard`'s bash library at
-`template.sh` and `forge-document`'s template at
-`references/document-template.html`. The 34 agent definitions
-land as `<config_dir>/agents/forge-*.md`. Forge installs
-all of it at boot, compares every file byte for byte, and rewrites only
-what differs, so an unchanged copy is left untouched. Only a temporary
-file the installer itself left behind, a name the skill or agent
-retires, or a skill directory forge has retired from the shipped set is
-ever removed; anything else you put in those directories is
-left alone. They are forge's own; `forge.toml` stays yours.
+Two directories in the config directory have a relationship with forge:
+the skills directory it used to install into, and the agent definitions it
+ships. The 104 shipped skills no longer land at
+`<config_dir>/skills/<name>/SKILL.md`: the engine serves the catalogue as
+built-ins, and forge installs no skill directories at boot. On the first
+boot after an upgrade, forge removes any directory left at
+`<config_dir>/skills/<name>/` for every name it ever shipped or retired
+(the 104 shipped names such as `forge-handoff`, `forge-wizard` and
+`forge-review-loop`, plus the 19 retired names); a symlinked or non-directory
+entry is left alone, and your own skill directories are not on those
+catalogues, so they are never touched. The 34 agent definitions
+land as `<config_dir>/agents/forge-*.md`. Forge installs them at boot,
+compares every file byte for byte, and rewrites only what differs, so an
+unchanged copy is left untouched. Only a temporary file the installer itself
+left behind or a name the agent catalogue retires is ever removed; anything
+else you put in the agents directory is left alone. That directory is
+forge's own; `forge.toml` stays yours.
 
 ## Where it lives
 

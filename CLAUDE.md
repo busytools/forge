@@ -1240,19 +1240,21 @@ socket's contract is recorded under
     sweep found a dozen issues whose subject had died with the terminal
     removal and stayed open because no closer named them.
 
-28. **A skill forge ships is part of the binary: change the ASSET, and leave the
-    installed copy byte-identical.** The handoff skill is
-    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!` and
-    written to `<config_dir>/skills/forge-handoff/SKILL.md`; `install_skill` compares the
-    two byte for byte and REWRITES the installed copy whenever they differ. So
-    editing the installed file alone is not a fix - the next server start, or any
-    install, replaces it with the embedded copy and the change vanishes. Every
-    skill forge ships follows the same rule: the asset under `crates/` is the
-    source of truth and moves in the same change, the installed copy is brought
-    to the same bytes in that pass, and any test that pins the shipped text
-    moves with it; pins guard clauses that must not silently drop, while new
-    prose is guarded by the shipped-surface and reachability rules or by a
-    behavioural check, not by asserting every sentence. **The shipped agent definitions follow the same rule**:
+28. **A skill forge ships is part of the binary: change the ASSET, and leave
+    what the engine serves byte-identical.** The handoff skill is
+    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!`.
+    The claude-headless port pins `forge-skills` and serves the 104 shipped
+    skills as built-ins, materialising them under its own temp base, so forge
+    installs no skill directories at boot and the boot sweep removes the
+    `forge-*` copies earlier versions left under `<config_dir>/skills/`.
+    Editing one of those on-disk copies is not a fix: the engine serves the
+    embedded catalogue instead, and the copy is swept. Every skill forge ships
+    follows the same rule: the asset under `crates/` is the source of truth
+    and moves in the same change, the served text comes from that asset in
+    that pass, and any test that pins the shipped text moves with it; pins
+    guard clauses that must not silently drop, while new prose is guarded by
+    the shipped-surface and reachability rules or by a behavioural check, not
+    by asserting every sentence. **The shipped agent definitions follow the same rule**:
     `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an

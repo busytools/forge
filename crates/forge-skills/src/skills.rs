@@ -2,9 +2,11 @@
 //! catalogue that names them.
 //!
 //! The body each constant carries is the source of truth hard rule 28 names:
-//! [`shipped_skills`] installs it, and the installed copy is compared byte
-//! for byte. The three pre-existing bodies (handoff, wizard and review-loop)
-//! are constants here too, beside the assets the portfolio registers.
+//! [`shipped_skills`] lists it, the claude-headless port serves it as a
+//! built-in, and forge no longer installs skill directories at boot (the boot
+//! sweep removes the copies earlier versions installed). The three pre-existing
+//! bodies (handoff, wizard and review-loop) are constants here too, beside the
+//! assets the portfolio registers.
 
 /// The intake router: classifies an ask and names the workflow.
 pub(crate) const FORGE_ROUTER: &str = include_str!("skills/forge-router/SKILL.md");
@@ -477,7 +479,7 @@ pub(crate) const FORGE_XLSX: &str = include_str!("skills/forge-xlsx/SKILL.md");
 
 const FORGE_XLSX_SCRIPTS_RECALC_PY: &str = include_str!("skills/forge-xlsx/scripts/recalc.py");
 
-// The shared Office script and schema tree, embedded once and installed
+// The shared Office script and schema tree, embedded once and materialised
 // under `scripts/office/` in forge-docx, forge-pptx and forge-xlsx.
 const OFFICE_HELPERS_INIT_PY: &str = include_str!("assets/office/helpers/__init__.py");
 const OFFICE_HELPERS_PPTX_CHART_PY: &str = include_str!("assets/office/helpers/pptx_chart.py");
@@ -569,7 +571,7 @@ const OFFICE_VALIDATORS_DOCX_PY: &str = include_str!("assets/office/validators/d
 const OFFICE_VALIDATORS_PPTX_PY: &str = include_str!("assets/office/validators/pptx.py");
 const OFFICE_VALIDATORS_REDLINING_PY: &str = include_str!("assets/office/validators/redlining.py");
 
-/// The handoff skill forge ships and installs into the config dir.
+/// The handoff skill forge ships.
 pub const HANDOFF_SKILL: &str = include_str!("handoff/SKILL.md");
 
 /// The wizard skill's procedure, and the bash library its stages ride.
@@ -579,9 +581,9 @@ const WIZARD_TEMPLATE: &str = include_str!("wizard/template.sh");
 /// The review loop's procedure.
 const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 
-/// One skill forge ships: its name, every file that lands in
-/// `<config_dir>/skills/<name>/`, and the files a previous version
-/// installed that the current asset no longer carries.
+/// One skill forge ships: its name, every file in its directory, and the
+/// files a previous version installed that the current asset no longer
+/// carries.
 ///
 /// Every path in [`files`](Self::files) and [`retired`](Self::retired) is a
 /// slash-separated relative path under the skill directory with no empty,
@@ -589,18 +591,15 @@ const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 pub struct ShippedSkill {
     pub name: &'static str,
     /// The shipped files: each path is a slash-separated relative path from
-    /// the skill directory, naming a file the installer writes under
-    /// `<config_dir>/skills/<name>/` (parent directories are created as
-    /// needed), with no empty, `.`, `..` or leading-dot component; its paired
-    /// bytes are written there. The office assets install under
-    /// `scripts/office/`.
+    /// the skill directory (the port materialises them under its temp base),
+    /// with no empty, `.`, `..` or leading-dot component; its paired bytes
+    /// are the asset. The office assets sit under `scripts/office/`.
     pub files: &'static [(&'static str, &'static str)],
-    /// **Only these names, and a temp file the installer itself left
-    /// behind, are ever swept.** Each name is a slash-separated relative path
-    /// under the skill directory with no empty, `.`, `..` or leading-dot
-    /// component. The skills directory is the person's own as well as
-    /// forge's: anything else they put beside ours is theirs and is left
-    /// alone.
+    /// Names a previous version installed that the current asset no longer
+    /// carries. Each name is a slash-separated relative path under the skill
+    /// directory with no empty, `.`, `..` or leading-dot component. The skills
+    /// directory is the person's own as well as forge's: anything else they
+    /// put beside ours is theirs and is left alone.
     pub retired: &'static [&'static str],
 }
 
@@ -1175,10 +1174,10 @@ const FORGE_XLSX_FILES: &[(&str, &str)] = &[
     ("scripts/office/validators/redlining.py", OFFICE_VALIDATORS_REDLINING_PY),
 ];
 
-/// Every skill forge installs at boot.
+/// Every skill forge ships.
 ///
 /// **Handoff stays first.** It is the skill the seat's own handoff prompt
-/// invokes; the wizard is a second directory beside it.
+/// invokes; the wizard is a second skill beside it.
 const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "forge-handoff", files: HANDOFF_FILES, retired: &[] },
     ShippedSkill { name: "forge-wizard", files: WIZARD_FILES, retired: &[] },
@@ -1546,13 +1545,13 @@ const SHIPPED_SKILLS: &[ShippedSkill] = &[
     ShippedSkill { name: "forge-xlsx", files: FORGE_XLSX_FILES, retired: &[] },
 ];
 
-/// The skills forge installs at boot.
+/// The skills forge ships.
 pub fn shipped_skills() -> &'static [ShippedSkill] {
     SHIPPED_SKILLS
 }
 
-/// Shipped skills retired by this cut: the installer removes their
-/// installed directories at boot. Never a currently shipped name.
+/// Shipped skills retired from the catalogue: the boot sweep removes their
+/// installed directories. Never a currently shipped name.
 pub const RETIRED_SKILLS: &[&str] = &[
     "forge-skill-authoring",
     "forge-methodology-curator",
@@ -1575,7 +1574,7 @@ pub const RETIRED_SKILLS: &[&str] = &[
     "forge-design-review",
 ];
 
-/// The shipped skills whose installed directories the boot sweep retires.
+/// The shipped skills whose installed directories the boot sweep removes.
 pub fn retired_skills() -> &'static [&'static str] {
     RETIRED_SKILLS
 }
