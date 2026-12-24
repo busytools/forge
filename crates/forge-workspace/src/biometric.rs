@@ -23,7 +23,9 @@ use forge_primitives::biometric::{BiometricBlob, BiometricEnrolment};
 use crate::protocol::SessionUpdate;
 use crate::workspace::Workspace;
 
-pub(crate) use crate::store::biometric::{Enrolment, StoredPurpose};
+pub(crate) use crate::store::biometric::Enrolment;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use crate::store::biometric::StoredPurpose;
 
 /// The largest wrapped blob a client may enrol. The material is a refresh
 /// token and a user key, a few hundred bytes; the cap exists because the write
