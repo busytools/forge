@@ -2775,9 +2775,17 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           </details>
           <!-- A vault call parked on the dock draws its wait: the title
                names the item it would write, and the chip says it has not
-               run. The input's secret values never reach the card. -->
+               run. The input's secret values never reach the card. Once the
+               ask resolves approved the chip swaps to `running` (info) until
+               the tool result lands. -->
           <details class="leaf">
             <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">creating login 'bank'</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+          </details>
+          <!-- An approved vault batch still out draws its running chip under
+               its action-count title, for every vault call with no result
+               yet and no vault ask parked. -->
+          <details class="leaf">
+            <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">batching 4 vault actions</span><span class="fam-chip info">running</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
           <!-- A vault batch that partly failed keeps its results card on the
                failed row: the title counts applied of the total, the chips
