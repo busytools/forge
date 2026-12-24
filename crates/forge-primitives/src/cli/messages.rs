@@ -267,13 +267,13 @@ pub enum Message {
         /// Estimated reasoning tokens so far in the current thinking
         /// block. Restarts at each block within a turn, so this is not
         /// a turn total and reading it as one understates a multi-block
-        /// turn.
-        estimated_tokens: u64,
+        /// turn. A JS number: negative or fractional values decode too.
+        estimated_tokens: f64,
         /// Growth since the previous event in the same thinking block,
         /// and equal to `estimated_tokens` on a block's first event
         /// rather than stepping backwards. The CLI emits roughly every
-        /// 50 tokens.
-        estimated_tokens_delta: i64,
+        /// 50 tokens. A JS number: fractional values decode too.
+        estimated_tokens_delta: f64,
         /// Unique identifier for this thinking-tokens event.
         uuid: String,
         /// Session id the event applies to.
@@ -812,8 +812,7 @@ pub struct AssistantEnvelope {
 
 /// Classification of a failure the CLI attributes to an assistant turn.
 /// `AssistantMessageError` union.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssistantMessageError {
     /// The model couldn't be reached because authentication failed.
     AuthenticationFailed,
@@ -825,9 +824,50 @@ pub enum AssistantMessageError {
     InvalidRequest,
     /// Generic server-side error.
     ServerError,
-    /// Fallback for error classes forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// The selected model does not exist or is not accessible.
+    ModelNotFound,
+    /// The API is overloaded; retrying later may succeed.
+    Overloaded,
+    /// Fallback for error classes forge-sdk doesn't yet recognise. The raw
+    /// wire value crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl AssistantMessageError {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::BillingError => "billing_error",
+            Self::RateLimit => "rate_limit",
+            Self::InvalidRequest => "invalid_request",
+            Self::ServerError => "server_error",
+            Self::ModelNotFound => "model_not_found",
+            Self::Overloaded => "overloaded",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for AssistantMessageError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for AssistantMessageError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "authentication_failed" => Self::AuthenticationFailed,
+            "billing_error" => Self::BillingError,
+            "rate_limit" => Self::RateLimit,
+            "invalid_request" => Self::InvalidRequest,
+            "server_error" => Self::ServerError,
+            "model_not_found" => Self::ModelNotFound,
+            "overloaded" => Self::Overloaded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Envelope inside a `User` message.
@@ -863,8 +903,7 @@ where
 }
 
 /// Anthropic API's stop-reason enum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopReason {
     /// Model finished its turn naturally.
     EndTurn,
@@ -874,9 +913,48 @@ pub enum StopReason {
     StopSequence,
     /// Model is requesting a tool call; expect a `tool_use` block in content.
     ToolUse,
-    /// A stop reason forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// The model refused the request.
+    Refusal,
+    /// A tool call was deferred for later execution.
+    ToolDeferred,
+    /// A stop reason forge-sdk doesn't yet recognise. The raw wire value
+    /// crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl StopReason {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::MaxTokens => "max_tokens",
+            Self::StopSequence => "stop_sequence",
+            Self::ToolUse => "tool_use",
+            Self::Refusal => "refusal",
+            Self::ToolDeferred => "tool_deferred",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for StopReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for StopReason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "end_turn" => Self::EndTurn,
+            "max_tokens" => Self::MaxTokens,
+            "stop_sequence" => Self::StopSequence,
+            "tool_use" => Self::ToolUse,
+            "refusal" => Self::Refusal,
+            "tool_deferred" => Self::ToolDeferred,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Rate-limit window status. Wire literal:
@@ -896,8 +974,7 @@ pub enum RateLimitStatus {
 }
 
 /// Which rate-limit window applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RateLimitType {
     /// Five-hour rolling window.
     FiveHour,
@@ -909,9 +986,46 @@ pub enum RateLimitType {
     SevenDaySonnet,
     /// Pay-as-you-go overage window.
     Overage,
-    /// A rate-limit window forge-sdk doesn't yet recognise.
-    #[serde(other)]
-    Unknown,
+    /// Seven-day window including overage usage.
+    SevenDayOverageIncluded,
+    /// A rate-limit window forge-sdk doesn't yet recognise. The raw wire
+    /// value crosses so a re-encode emits the original string.
+    Unknown(String),
+}
+
+impl RateLimitType {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::FiveHour => "five_hour",
+            Self::SevenDay => "seven_day",
+            Self::SevenDayOpus => "seven_day_opus",
+            Self::SevenDaySonnet => "seven_day_sonnet",
+            Self::Overage => "overage",
+            Self::SevenDayOverageIncluded => "seven_day_overage_included",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for RateLimitType {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for RateLimitType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "five_hour" => Self::FiveHour,
+            "seven_day" => Self::SevenDay,
+            "seven_day_opus" => Self::SevenDayOpus,
+            "seven_day_sonnet" => Self::SevenDaySonnet,
+            "overage" => Self::Overage,
+            "seven_day_overage_included" => Self::SevenDayOverageIncluded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 /// Rate-limit snapshot emitted inside a [`Message::RateLimitEvent`].
@@ -950,39 +1064,124 @@ pub struct RateLimitInfo {
 }
 
 /// Token-usage accounting.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
-    /// Input tokens this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub input_tokens: u64,
+    /// Input tokens this turn. A JS number on the wire: an integral,
+    /// fractional or numeric-string value all decode, and a null reads as
+    /// zero.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub input_tokens: f64,
     /// Output tokens this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub output_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub output_tokens: f64,
     /// Tokens written to the prompt cache this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub cache_creation_input_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub cache_creation_input_tokens: f64,
     /// Tokens read from the prompt cache this turn.
-    #[serde(default, deserialize_with = "null_as_zero")]
-    pub cache_read_input_tokens: u64,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_usage_counter",
+        serialize_with = "serialize_usage_counter"
+    )]
+    pub cache_read_input_tokens: f64,
     /// Fields of the usage block forge does not count (`service_tier`,
     /// `inference_geo`, the thinking-token detail), kept verbatim.
     #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub extras: Extras,
 }
 
-/// Read a counter that may arrive as an explicit `null`.
+/// Read one usage counter: a JSON number, a numeric string, or `null` (and
+/// an absent key, through `serde(default)`) read as zero.
 ///
-/// `serde(default)` covers an absent key and not a present-but-null
-/// one, so a backend that reports "no caching happened" as `null`
-/// rather than `0` fails the whole frame - and a frame that fails to
-/// decode ends the session's event stream, not just that message.
-/// Measured: OpenRouter sends `"cache_creation_input_tokens": null`
-/// for a model with no prompt cache.
-fn null_as_zero<'de, D>(deserializer: D) -> Result<u64, D::Error>
+/// `serde(default)` covers an absent key and not a present-but-null one, so
+/// a backend that reports "no caching happened" as `null` rather than `0`
+/// fails the whole frame - and a frame that fails to decode ends the
+/// session's event stream, not just that message. Measured: OpenRouter sends
+/// `"cache_creation_input_tokens": null` for a model with no prompt cache.
+/// The port likewise accepts string and fractional counters the reference
+/// coerces as JavaScript numbers.
+fn deserialize_usage_counter<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
+    use serde::de::Error as _;
+    match Option::<Value>::deserialize(deserializer)? {
+        None | Some(Value::Null) => Ok(0.0),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .ok_or_else(|| D::Error::custom(format!("usage counter out of range: {number}"))),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(0.0);
+            }
+            trimmed
+                .parse::<f64>()
+                .map_err(|_| D::Error::custom(format!("usage counter is not numeric: {text:?}")))
+        }
+        Some(other) => {
+            Err(D::Error::custom(format!("usage counter must be a number or string, got {other}")))
+        }
+    }
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
+fn serialize_usage_counter<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    serialize_js_number(value, serializer)
+}
+
+/// Read a thinking-token estimate, a JS number the reference may emit as
+/// negative or fractional.
+fn deserialize_thinking_number<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_f64().ok_or_else(|| {
+            D::Error::custom(format!("thinking token count out of range: {number}"))
+        }),
+        other => {
+            Err(D::Error::custom(format!("thinking token count must be a number, got {other}")))
+        }
+    }
+}
+
+/// Write a JS number the way `JSON.stringify` renders it: an integral value
+/// as an integer and a fraction as a float, with non-finite values as null.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's serialize_with passes the field by reference"
+)]
+fn serialize_js_number<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    use serde::ser::Error as _;
+    let value = *value;
+    if !value.is_finite() {
+        return serializer.serialize_unit();
+    }
+    let text = if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value}")
+    };
+    let number: serde_json::Number =
+        text.parse().map_err(|error| S::Error::custom(format!("number {text}: {error}")))?;
+    number.serialize(serializer)
 }
 
 /// Per-hook entry inside a `stop_hook_summary` system event (#273).
@@ -1361,8 +1560,16 @@ enum TypedSystemRepr {
         extras: Extras,
     },
     ThinkingTokens {
-        estimated_tokens: u64,
-        estimated_tokens_delta: i64,
+        #[serde(
+            deserialize_with = "deserialize_thinking_number",
+            serialize_with = "serialize_js_number"
+        )]
+        estimated_tokens: f64,
+        #[serde(
+            deserialize_with = "deserialize_thinking_number",
+            serialize_with = "serialize_js_number"
+        )]
+        estimated_tokens_delta: f64,
         uuid: String,
         session_id: String,
         #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -2544,9 +2751,51 @@ mod tests_message_extras {
         let usage: crate::cli::messages::Usage =
             serde_json::from_value(measured).expect("a null cache counter must not fail the frame");
 
-        assert_eq!(usage.cache_creation_input_tokens, 0, "a null cache counter reads as zero");
-        assert_eq!(usage.input_tokens, 13, "and the counters beside it still decode");
-        assert_eq!(usage.output_tokens, 24, "and the counters beside it still decode");
+        assert_eq!(usage.cache_creation_input_tokens, 0.0, "a null cache counter reads as zero");
+        assert_eq!(usage.input_tokens, 13.0, "and the counters beside it still decode");
+        assert_eq!(usage.output_tokens, 24.0, "and the counters beside it still decode");
+    }
+
+    /// Counters that arrive as strings or fractions decode to their numeric
+    /// value and serialize canonically: an integral value is a JSON integer,
+    /// a fraction keeps its fraction, and a null is zero.
+    #[test]
+    fn usage_counters_decode_strings_and_fractions_and_serialize_canonically() {
+        let raw = serde_json::json!({
+            "input_tokens": "13",
+            "output_tokens": 24.5,
+            "cache_creation_input_tokens": null,
+            "cache_read_input_tokens": "7.25",
+            "service_tier": "standard"
+        });
+        let usage: crate::cli::messages::Usage =
+            serde_json::from_value(raw).expect("string, fractional and null counters decode");
+        assert_eq!(usage.input_tokens, 13.0);
+        assert_eq!(usage.output_tokens, 24.5);
+        assert_eq!(usage.cache_creation_input_tokens, 0.0);
+        assert_eq!(usage.cache_read_input_tokens, 7.25);
+
+        let encoded = serde_json::to_value(&usage).expect("serialize");
+        assert_eq!(
+            serde_json::to_string(&encoded["input_tokens"]).expect("encode"),
+            "13",
+            "an integral counter prints as a JSON integer"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["output_tokens"]).expect("encode"),
+            "24.5",
+            "a fractional counter keeps its fraction"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["cache_creation_input_tokens"]).expect("encode"),
+            "0",
+            "a null counter reads as zero"
+        );
+        assert_eq!(
+            serde_json::to_string(&encoded["cache_read_input_tokens"]).expect("encode"),
+            "7.25"
+        );
+        assert_eq!(encoded["service_tier"], "standard", "unmodelled keys still cross");
     }
 
     #[test]
@@ -2558,14 +2807,54 @@ mod tests_message_extras {
             (AssistantMessageError::RateLimit, "rate_limit"),
             (AssistantMessageError::InvalidRequest, "invalid_request"),
             (AssistantMessageError::ServerError, "server_error"),
-            (AssistantMessageError::Unknown, "unknown"),
+            (AssistantMessageError::ModelNotFound, "model_not_found"),
+            (AssistantMessageError::Overloaded, "overloaded"),
+            (AssistantMessageError::Unknown("unknown".to_owned()), "unknown"),
         ] {
-            let encoded = serde_json::to_value(variant).expect("serialize");
+            let encoded = serde_json::to_value(&variant).expect("serialize");
             assert_eq!(encoded, json!(wire), "{variant:?} must wire as '{wire}'");
             let decoded: AssistantMessageError =
                 serde_json::from_value(json!(wire)).expect("deserialize");
             assert_eq!(decoded, variant);
         }
+    }
+
+    /// The new stop-reason and rate-limit window variants decode from and
+    /// encode to the reference wire literals.
+    #[test]
+    fn new_stop_reason_and_rate_limit_type_variants_round_trip() {
+        for (wire, expected) in
+            [("refusal", StopReason::Refusal), ("tool_deferred", StopReason::ToolDeferred)]
+        {
+            let decoded: StopReason = serde_json::from_value(json!(wire)).expect("decode");
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!(wire));
+        }
+        let decoded: RateLimitType =
+            serde_json::from_value(json!("seven_day_overage_included")).expect("decode");
+        assert_eq!(decoded, RateLimitType::SevenDayOverageIncluded);
+        assert_eq!(
+            serde_json::to_value(&decoded).expect("encode"),
+            json!("seven_day_overage_included")
+        );
+    }
+
+    /// An unrecognised enum value crosses as its original string instead of
+    /// re-serializing as the literal `"unknown"`.
+    #[test]
+    fn unknown_enum_values_round_trip_their_original_string() {
+        let foreign = "some_future_value_forge_does_not_know";
+        let stop: StopReason = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(stop, StopReason::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&stop).expect("encode"), json!(foreign));
+
+        let error: AssistantMessageError = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(error, AssistantMessageError::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&error).expect("encode"), json!(foreign));
+
+        let limit: RateLimitType = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(limit, RateLimitType::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&limit).expect("encode"), json!(foreign));
     }
 
     #[test]
@@ -2751,19 +3040,20 @@ mod tests_message_extras {
 
     #[test]
     fn unknown_wire_values_decode_to_the_catch_all_variant() {
-        // serde(other) on these wire enums must absorb a value the CLI
-        // adds later so a new literal degrades to Unknown instead of
-        // failing the whole frame decode. Feed a genuinely-foreign
-        // string: a tautological `"unknown"` would round-trip by name
-        // even without the catch-all, so it wouldn't guard the attribute.
-        let foreign = || json!("some_future_value_forge_does_not_know");
+        // These wire enums must absorb a value the CLI adds later so a new
+        // literal degrades to Unknown instead of failing the whole frame
+        // decode. Feed a genuinely-foreign string: a tautological `"unknown"`
+        // would round-trip by name even without the catch-all, so it
+        // wouldn't guard the mapping.
+        let foreign_text = "some_future_value_forge_does_not_know";
+        let foreign = || json!(foreign_text);
         assert_eq!(
             serde_json::from_value::<AssistantMessageError>(foreign()).expect("decode"),
-            AssistantMessageError::Unknown
+            AssistantMessageError::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<StopReason>(foreign()).expect("decode"),
-            StopReason::Unknown
+            StopReason::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<RateLimitStatus>(foreign()).expect("decode"),
@@ -2771,7 +3061,7 @@ mod tests_message_extras {
         );
         assert_eq!(
             serde_json::from_value::<RateLimitType>(foreign()).expect("decode"),
-            RateLimitType::Unknown
+            RateLimitType::Unknown(foreign_text.to_owned())
         );
         assert_eq!(
             serde_json::from_value::<TaskNotificationStatus>(foreign()).expect("decode"),
@@ -2780,7 +3070,7 @@ mod tests_message_extras {
         assert_eq!(
             serde_json::from_value::<crate::cli::runtime::TerminalReason>(foreign())
                 .expect("decode"),
-            crate::cli::runtime::TerminalReason::Unknown
+            crate::cli::runtime::TerminalReason::Unknown(foreign_text.to_owned())
         );
     }
 
@@ -2813,20 +3103,64 @@ mod tests_message_extras {
         else {
             panic!("expected ThinkingTokens, got {msg:?}");
         };
-        assert_eq!(estimated_tokens, 1234);
-        assert_eq!(estimated_tokens_delta, 56);
+        assert_eq!(estimated_tokens, 1234.0);
+        assert_eq!(estimated_tokens_delta, 56.0);
         assert_eq!(uuid, "tt-uuid");
         assert_eq!(session_id, "sess-tt");
         // Roundtrip: re-serialize and confirm the wire-shape JSON matches.
         let encoded = serde_json::to_value(&Message::ThinkingTokens {
-            estimated_tokens: 1234,
-            estimated_tokens_delta: 56,
+            estimated_tokens: 1234.0,
+            estimated_tokens_delta: 56.0,
             uuid: "tt-uuid".to_owned(),
             session_id: "sess-tt".to_owned(),
             extras: Extras::new(),
         })
         .expect("encode");
         assert_eq!(encoded, raw);
+    }
+
+    /// A thinking estimate is a JS number: negative and fractional values
+    /// decode and re-encode without loss, and an integral value still prints
+    /// without a decimal point.
+    #[test]
+    fn thinking_tokens_accept_negative_and_fractional_numbers() {
+        let raw = json!({
+            "type": "system",
+            "subtype": "thinking_tokens",
+            "estimated_tokens": -2.5,
+            "estimated_tokens_delta": -1.25,
+            "uuid": "tt-uuid",
+            "session_id": "sess-tt",
+        });
+        let msg: Message = serde_json::from_value(raw.clone()).expect("decode");
+        let Message::ThinkingTokens { estimated_tokens, estimated_tokens_delta, .. } = &msg else {
+            panic!("expected ThinkingTokens, got {msg:?}");
+        };
+        assert_eq!(*estimated_tokens, -2.5);
+        assert_eq!(*estimated_tokens_delta, -1.25);
+
+        let encoded = serde_json::to_value(&msg).expect("encode");
+        assert_eq!(serde_json::to_string(&encoded["estimated_tokens"]).expect("encode"), "-2.5");
+        assert_eq!(
+            serde_json::to_string(&encoded["estimated_tokens_delta"]).expect("encode"),
+            "-1.25"
+        );
+
+        let integral = json!({
+            "type": "system",
+            "subtype": "thinking_tokens",
+            "estimated_tokens": 40,
+            "estimated_tokens_delta": 40,
+            "uuid": "tt-uuid",
+            "session_id": "sess-tt",
+        });
+        let decoded: Message = serde_json::from_value(integral).expect("decode");
+        let encoded = serde_json::to_value(&decoded).expect("encode");
+        assert_eq!(
+            serde_json::to_string(&encoded["estimated_tokens"]).expect("encode"),
+            "40",
+            "an integral estimate prints without a decimal point"
+        );
     }
 
     #[test]

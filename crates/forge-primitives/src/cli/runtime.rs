@@ -3,6 +3,8 @@
 //! records. Wire-shape state the agent ↔ UI channel passes around to
 //! describe "what's the live session doing right now".
 
+use serde::de::Deserializer;
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,8 +226,7 @@ impl CurrentModel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiRetryError {
     AuthenticationFailed,
     BillingError,
@@ -233,8 +234,47 @@ pub enum ApiRetryError {
     InvalidRequest,
     ServerError,
     MaxOutputTokens,
-    #[serde(other)]
-    Unknown,
+    Overloaded,
+    /// A retry class forge does not recognise, carrying the wire value so a
+    /// re-encode emits the original string.
+    Unknown(String),
+}
+
+impl ApiRetryError {
+    fn as_wire(&self) -> &str {
+        match self {
+            Self::AuthenticationFailed => "authentication_failed",
+            Self::BillingError => "billing_error",
+            Self::RateLimit => "rate_limit",
+            Self::InvalidRequest => "invalid_request",
+            Self::ServerError => "server_error",
+            Self::MaxOutputTokens => "max_output_tokens",
+            Self::Overloaded => "overloaded",
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+impl Serialize for ApiRetryError {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for ApiRetryError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "authentication_failed" => Self::AuthenticationFailed,
+            "billing_error" => Self::BillingError,
+            "rate_limit" => Self::RateLimit,
+            "invalid_request" => Self::InvalidRequest,
+            "server_error" => Self::ServerError,
+            "max_output_tokens" => Self::MaxOutputTokens,
+            "overloaded" => Self::Overloaded,
+            _ => Self::Unknown(raw),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,8 +296,7 @@ pub struct ApiRetryUpdate {
 
 /// Why a turn ended - surfaced by `AgentEvent::TurnComplete` /
 /// `TurnError` to the UI for status-line classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalReason {
     BlockingLimit,
     RapidRefillBreaker,
@@ -271,12 +310,16 @@ pub enum TerminalReason {
     ToolDeferred,
     MaxTurns,
     Completed,
-    #[serde(other)]
-    Unknown,
+    ApiError,
+    MalformedToolUseExhausted,
+    ToolDeferredUnavailable,
+    /// A reason forge does not recognise, carrying the wire value so a
+    /// re-encode emits the original string.
+    Unknown(String),
 }
 
 impl TerminalReason {
-    pub const fn as_stored(self) -> &'static str {
+    pub fn as_stored(&self) -> &str {
         match self {
             Self::BlockingLimit => "blocking_limit",
             Self::RapidRefillBreaker => "rapid_refill_breaker",
@@ -290,7 +333,75 @@ impl TerminalReason {
             Self::ToolDeferred => "tool_deferred",
             Self::MaxTurns => "max_turns",
             Self::Completed => "completed",
-            Self::Unknown => "unknown",
+            Self::ApiError => "api_error",
+            Self::MalformedToolUseExhausted => "malformed_tool_use_exhausted",
+            Self::ToolDeferredUnavailable => "tool_deferred_unavailable",
+            Self::Unknown(raw) => raw,
         }
+    }
+}
+
+impl Serialize for TerminalReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_stored())
+    }
+}
+
+impl<'de> Deserialize<'de> for TerminalReason {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Ok(match raw.as_str() {
+            "blocking_limit" => Self::BlockingLimit,
+            "rapid_refill_breaker" => Self::RapidRefillBreaker,
+            "prompt_too_long" => Self::PromptTooLong,
+            "image_error" => Self::ImageError,
+            "model_error" => Self::ModelError,
+            "aborted_streaming" => Self::AbortedStreaming,
+            "aborted_tools" => Self::AbortedTools,
+            "stop_hook_prevented" => Self::StopHookPrevented,
+            "hook_stopped" => Self::HookStopped,
+            "tool_deferred" => Self::ToolDeferred,
+            "max_turns" => Self::MaxTurns,
+            "completed" => Self::Completed,
+            "api_error" => Self::ApiError,
+            "malformed_tool_use_exhausted" => Self::MalformedToolUseExhausted,
+            "tool_deferred_unavailable" => Self::ToolDeferredUnavailable,
+            _ => Self::Unknown(raw),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests_runtime_wire_enums {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn new_terminal_and_retry_error_variants_round_trip() {
+        for (wire, expected) in [
+            ("api_error", TerminalReason::ApiError),
+            ("malformed_tool_use_exhausted", TerminalReason::MalformedToolUseExhausted),
+            ("tool_deferred_unavailable", TerminalReason::ToolDeferredUnavailable),
+        ] {
+            let decoded: TerminalReason = serde_json::from_value(json!(wire)).expect("decode");
+            assert_eq!(decoded, expected);
+            assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!(wire));
+        }
+
+        let decoded: ApiRetryError = serde_json::from_value(json!("overloaded")).expect("decode");
+        assert_eq!(decoded, ApiRetryError::Overloaded);
+        assert_eq!(serde_json::to_value(&decoded).expect("encode"), json!("overloaded"));
+    }
+
+    #[test]
+    fn unknown_terminal_and_retry_error_strings_round_trip() {
+        let foreign = "some_future_value_forge_does_not_know";
+        let terminal: TerminalReason = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(terminal, TerminalReason::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&terminal).expect("encode"), json!(foreign));
+
+        let retry: ApiRetryError = serde_json::from_value(json!(foreign)).expect("decode");
+        assert_eq!(retry, ApiRetryError::Unknown(foreign.to_owned()));
+        assert_eq!(serde_json::to_value(&retry).expect("encode"), json!(foreign));
     }
 }

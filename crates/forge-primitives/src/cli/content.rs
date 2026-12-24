@@ -119,6 +119,28 @@ pub enum ContentBlock {
         extras: Extras,
     },
 
+    /// Server-side web search result (wire type `web_search_tool_result`).
+    /// `content` is a results array, or a `web_search_tool_result_error`
+    /// object when the search failed.
+    WebSearchToolResult {
+        /// The `id` from the corresponding `server_tool_use` block.
+        tool_use_id: String,
+        /// Raw result payload: the results array or the error object.
+        content: Value,
+        /// Fields of the block's own object that forge does not model.
+        extras: Extras,
+    },
+
+    /// Server-side web fetch result (wire type `web_fetch_tool_result`).
+    WebFetchToolResult {
+        /// The `id` from the corresponding `server_tool_use` block.
+        tool_use_id: String,
+        /// Raw result payload: the fetched page envelope.
+        content: Value,
+        /// Fields of the block's own object that forge does not model.
+        extras: Extras,
+    },
+
     /// Document attachment (PDF, etc.) inlined into a user turn. The
     /// Anthropic API supports these directly - when the user attaches
     /// a file to a Claude Code conversation, the CLI emits
@@ -261,6 +283,22 @@ impl Serialize for ContentBlock {
                 }),
                 extras,
             ),
+            ContentBlock::WebSearchToolResult { tool_use_id, content, extras } => with_extras(
+                serde_json::json!({
+                    "type": "web_search_tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                }),
+                extras,
+            ),
+            ContentBlock::WebFetchToolResult { tool_use_id, content, extras } => with_extras(
+                serde_json::json!({
+                    "type": "web_fetch_tool_result",
+                    "tool_use_id": tool_use_id,
+                    "content": content,
+                }),
+                extras,
+            ),
             ContentBlock::Document { source, extras } => with_extras(
                 serde_json::json!({
                     "type": "document",
@@ -381,6 +419,24 @@ impl<'de> Deserialize<'de> for ContentBlock {
                 extras: extras_of(&raw, &["type", "id", "name", "input"]),
             }),
             "advisor_tool_result" => Ok(ContentBlock::ServerToolResult {
+                tool_use_id: raw
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                content: raw.get("content").cloned().unwrap_or(Value::Null),
+                extras: extras_of(&raw, &["type", "tool_use_id", "content"]),
+            }),
+            "web_search_tool_result" => Ok(ContentBlock::WebSearchToolResult {
+                tool_use_id: raw
+                    .get("tool_use_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                content: raw.get("content").cloned().unwrap_or(Value::Null),
+                extras: extras_of(&raw, &["type", "tool_use_id", "content"]),
+            }),
+            "web_fetch_tool_result" => Ok(ContentBlock::WebFetchToolResult {
                 tool_use_id: raw
                     .get("tool_use_id")
                     .and_then(Value::as_str)
@@ -551,6 +607,52 @@ mod tests_content_roundtrip {
         let block: ContentBlock = serde_json::from_value(non_string.clone()).expect("parse");
         assert!(matches!(block, ContentBlock::Unknown { .. }));
         assert_eq!(serde_json::to_value(&block).expect("serialize"), non_string);
+    }
+
+    /// The server-side web tool result blocks decode to their own variants
+    /// and round-trip byte for byte, keeping unmodelled keys.
+    #[test]
+    fn web_tool_result_blocks_roundtrip() {
+        let search = json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "srvtoolu_1",
+            "content": [
+                {"type": "web_search_result", "title": "Forge", "url": "https://example.com"},
+            ],
+        });
+        let block: ContentBlock = serde_json::from_value(search.clone()).expect("parse");
+        let ContentBlock::WebSearchToolResult { tool_use_id, content, .. } = &block else {
+            panic!("expected WebSearchToolResult, got {block:?}");
+        };
+        assert_eq!(tool_use_id, "srvtoolu_1");
+        assert!(content.is_array());
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), search);
+
+        let search_error = json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "srvtoolu_2",
+            "content": {"type": "web_search_tool_result_error", "error_code": "max_uses_exceeded"},
+        });
+        let block: ContentBlock = serde_json::from_value(search_error.clone()).expect("parse");
+        assert!(matches!(block, ContentBlock::WebSearchToolResult { .. }));
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), search_error);
+
+        let fetch = json!({
+            "type": "web_fetch_tool_result",
+            "tool_use_id": "srvtoolu_3",
+            "content": {
+                "type": "web_fetch_result",
+                "url": "https://example.com",
+                "content": {"type": "document", "source": {"type": "text", "data": "hi"}},
+            },
+            "caller": {"type": "direct"},
+        });
+        let block: ContentBlock = serde_json::from_value(fetch.clone()).expect("parse");
+        let ContentBlock::WebFetchToolResult { tool_use_id, .. } = &block else {
+            panic!("expected WebFetchToolResult, got {block:?}");
+        };
+        assert_eq!(tool_use_id, "srvtoolu_3");
+        assert_eq!(serde_json::to_value(&block).expect("serialize"), fetch);
     }
 
     #[test]

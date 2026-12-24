@@ -24197,8 +24197,8 @@ mod thread_activity_tests {
     #[test]
     fn a_frame_that_proves_a_turn_maps_to_working() {
         let counter = forge_primitives::Message::ThinkingTokens {
-            estimated_tokens: 40,
-            estimated_tokens_delta: 40,
+            estimated_tokens: 40.0,
+            estimated_tokens_delta: 40.0,
             uuid: "tokens-1".to_owned(),
             session_id: "s".to_owned(),
             extras: serde_json::Map::new(),

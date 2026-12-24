@@ -5728,8 +5728,8 @@ async fn a_seats_reconnect_answer_carries_the_running_turn() {
         key: seat.clone(),
         source: None,
         msg: forge_primitives::Message::ThinkingTokens {
-            estimated_tokens: 24,
-            estimated_tokens_delta: 24,
+            estimated_tokens: 24.0,
+            estimated_tokens_delta: 24.0,
             uuid: "t1".to_owned(),
             session_id: "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45".to_owned(),
             extras: serde_json::Map::new(),
@@ -11454,10 +11454,10 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     // has to account for: a fold that lost a frame would show up as a short
     // total rather than as a missing name, the run's name being one either
     // way.
-    let grown: i64 = turn
+    let grown: f64 = turn
         .iter()
         .filter_map(|(_, value)| {
-            value.get("estimated_tokens_delta").and_then(serde_json::Value::as_i64)
+            value.get("estimated_tokens_delta").and_then(serde_json::Value::as_f64)
         })
         .sum();
     for (_, value) in turn {
@@ -11474,7 +11474,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     fleet.emit(SessionUpdate::TurnCancelled { key: orchestrator_seat() });
 
     let mut seen: Vec<String> = Vec::new();
-    let mut heard: i64 = 0;
+    let mut heard: f64 = 0.0;
     loop {
         match next_server(&mut watched).await {
             ServerMessage::Update { update, .. } => match *update {

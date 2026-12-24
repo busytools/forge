@@ -478,7 +478,7 @@ impl TurnTrace {
         match message {
             Message::Assistant { message: envelope, timestamp, .. } => {
                 self.worked = true;
-                self.stopped = envelope.stop_reason;
+                self.stopped.clone_from(&envelope.stop_reason);
                 self.clock(timestamp.as_deref());
             }
             Message::User { timestamp, .. } => self.clock(timestamp.as_deref()),
@@ -516,7 +516,7 @@ impl TurnTrace {
     /// needs this: a turn the next prompt closed is over whatever its last
     /// frame stopped for.
     fn stopped_of_its_own_accord(&self) -> bool {
-        self.stopped.is_some_and(|stop| stop != StopReason::ToolUse)
+        self.stopped.as_ref().is_some_and(|stop| stop != &StopReason::ToolUse)
     }
 }
 

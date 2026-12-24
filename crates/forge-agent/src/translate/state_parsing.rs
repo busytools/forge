@@ -76,14 +76,16 @@ fn parse_clamped_u16_optional(message: &Map<String, Value>, keys: &[&str]) -> Op
 }
 
 fn parse_api_retry_error(value: Option<&Value>) -> ApiRetryError {
-    match value.and_then(Value::as_str) {
-        Some("authentication_failed") => ApiRetryError::AuthenticationFailed,
-        Some("billing_error") => ApiRetryError::BillingError,
-        Some("rate_limit") => ApiRetryError::RateLimit,
-        Some("invalid_request") => ApiRetryError::InvalidRequest,
-        Some("server_error") => ApiRetryError::ServerError,
-        Some("max_output_tokens") => ApiRetryError::MaxOutputTokens,
-        _ => ApiRetryError::Unknown,
+    let raw = value.and_then(Value::as_str).unwrap_or("unknown");
+    match raw {
+        "authentication_failed" => ApiRetryError::AuthenticationFailed,
+        "billing_error" => ApiRetryError::BillingError,
+        "rate_limit" => ApiRetryError::RateLimit,
+        "invalid_request" => ApiRetryError::InvalidRequest,
+        "server_error" => ApiRetryError::ServerError,
+        "max_output_tokens" => ApiRetryError::MaxOutputTokens,
+        "overloaded" => ApiRetryError::Overloaded,
+        _ => ApiRetryError::Unknown(raw.to_owned()),
     }
 }
 
@@ -122,7 +124,7 @@ mod tests {
 
     #[test]
     fn api_retry_error_falls_back_to_unknown() {
-        assert!(matches!(parse_api_retry_error(None), ApiRetryError::Unknown));
+        assert!(matches!(parse_api_retry_error(None), ApiRetryError::Unknown(_)));
         assert!(matches!(
             parse_api_retry_error(Some(&json!("rate_limit"))),
             ApiRetryError::RateLimit
