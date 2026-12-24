@@ -80,9 +80,12 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
   plus the `runtime` module's skill catalogue, prompt derivation,
   materialisation, listing renderer, command rows and overrides that the
-  bundled engine calls. It depends on serde_json only and stays a leaf
+  claude-headless port consumes (the port pins this crate; the consumer
+  lands with the port round); its materialisation reads
+  `CLAUDE_CODE_TMPDIR`/the temp dir and the clock, and its repository
+  check runs `git`. It depends on serde_json only and stays a leaf
   with no forge-* dependency, no installation, no path policy and no
-  runtime state, so a crate that only needs to name an asset can depend
+  persistent state, so a crate that only needs to name an asset can depend
   on it without dragging the workspace in. `forge-workspace` carries the
   installer and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
@@ -403,8 +406,8 @@ Work top-down; first match wins.
     machinery?** (a skill, an agent definition, the wizard's template, the
     review loop, the orchestrator charter, or the catalogue, prompt
     derivation, materialisation, listing, command rows and overrides the
-    bundled engine calls) -> `forge-skills`. A leaf with serde_json as its
-    only dependency: it may not depend on any forge-* crate, and the
+    claude-headless port consumes) -> `forge-skills`. A leaf with serde_json
+    as its only dependency: it may not depend on any forge-* crate, and the
     installer, the install paths and the byte comparison stay in
     `forge-workspace`.
 17. **A machine-local path helper?** (forge's app-support base, a

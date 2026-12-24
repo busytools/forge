@@ -40,7 +40,8 @@ scripts were adapted for forge, with the licence each work carries.
 - Source: the bundled skill text shipped in the reference `claude` CLI, version 2.1.280,
   extracted through the certified port's skill-asset probe.
 - Retrieved: 2026-12-24
-- Licence: Apache License 2.0 (full text below)
+- Licence: no licence file accompanies those bundled assets in the 2.1.280 CLI
+  distribution; this entry records provenance only and asserts no licence.
 - Skills adapted under forge-* names (5): forge-dataviz (method, references and palette
   validator scripts, with the palette rewritten to forge's `[client] theme` tokens),
   forge-code-refinement (the four-angle taxonomy from the `simplify` built-in, made
