@@ -2603,16 +2603,19 @@ fn build_permission_options(
                 // `auto` (bypassPermissions) - the user has a global
                 // Auto/Ask toggle, so the partial-auto stepping stone
                 // is confusing. Other SetMode targets pass through.
-                let target_mode =
-                    if matches!(mode, forge_primitives::permission::PermissionMode::AcceptEdits) {
-                        forge_primitives::permission::PermissionMode::Auto
-                    } else {
-                        *mode
-                    };
+                use forge_primitives::permission::PermissionMode;
+                let (target_mode, label) = match PermissionMode::from_wire(mode) {
+                    Some(PermissionMode::AcceptEdits) => (
+                        PermissionMode::Auto.as_wire().to_owned(),
+                        PermissionMode::Auto.display_name().to_owned(),
+                    ),
+                    Some(parsed) => (mode.clone(), parsed.display_name().to_owned()),
+                    None => (mode.clone(), mode.clone()),
+                };
                 let swapped_update =
                     PermissionUpdate::SetMode { mode: target_mode, destination: *destination };
                 (
-                    format!("Allow always & switch to {} mode", target_mode.display_name()),
+                    format!("Allow always & switch to {label} mode"),
                     PermissionAction::AllowWithUpdates { updates: vec![swapped_update] },
                 )
             }
@@ -6660,7 +6663,7 @@ mod tests_permission_options {
                 rule_content: Some("//tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Read", vec![suggestion]));
         // Order: allow_once, allow_always_0 (rules), deny, tell_claude.
@@ -6680,7 +6683,7 @@ mod tests_permission_options {
                 rule_content: Some("//tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let suggestion_b = PermissionUpdate::AddRules {
             rules: vec![PermissionRuleValue {
@@ -6688,7 +6691,7 @@ mod tests_permission_options {
                 rule_content: Some("//private/tmp/**".into()),
             }],
             behavior: PermissionBehavior::Allow,
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Read", vec![suggestion_a, suggestion_b]));
         // ONE "Allow always" option whose action carries BOTH rules - not
@@ -6722,7 +6725,7 @@ mod tests_permission_options {
     fn add_directories_suggestion_yields_allow_always_option() {
         let suggestion = PermissionUpdate::AddDirectories {
             directories: vec!["/tmp".into(), "/private/tmp".into()],
-            destination: Some(PermissionUpdateDestination::Session),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let ids: Vec<&str> = opts.iter().map(|o| o.option_id.as_str()).collect();
@@ -6737,8 +6740,8 @@ mod tests_permission_options {
         // to `auto` so the user sees a single coherent Auto/Ask toggle
         // instead of a partial-auto stepping stone.
         let suggestion = PermissionUpdate::SetMode {
-            mode: PermissionMode::AcceptEdits,
-            destination: Some(PermissionUpdateDestination::Session),
+            mode: PermissionMode::AcceptEdits.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
         };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let switch_mode =
@@ -6755,15 +6758,17 @@ mod tests_permission_options {
         let PermissionUpdate::SetMode { mode, .. } = &updates[0] else {
             panic!("expected SetMode update");
         };
-        assert_eq!(*mode, PermissionMode::Auto);
+        assert_eq!(mode, PermissionMode::Auto.as_wire());
     }
 
     #[test]
     fn set_mode_suggestion_keeps_non_accept_edits_modes() {
         // Plan / Ask / Auto / BypassPermissions targets pass through
         // unchanged - only acceptEdits is promoted.
-        let suggestion =
-            PermissionUpdate::SetMode { mode: PermissionMode::Plan, destination: None };
+        let suggestion = PermissionUpdate::SetMode {
+            mode: PermissionMode::Plan.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
+        };
         let opts = build_permission_options(&mk_ctx("Write", vec![suggestion]));
         let switch_mode =
             opts.iter().find(|o| o.option_id == "allow_always_0").expect("allow_always_0 present");
@@ -6773,7 +6778,7 @@ mod tests_permission_options {
         let PermissionUpdate::SetMode { mode, .. } = &updates[0] else {
             panic!("expected SetMode");
         };
-        assert_eq!(*mode, PermissionMode::Plan);
+        assert_eq!(mode, PermissionMode::Plan.as_wire());
     }
 
     #[test]
@@ -6790,8 +6795,10 @@ mod tests_permission_options {
         let reason = decision.reason().expect("deny carries reason");
         assert_eq!(reason, "Denied by user");
 
-        let updates =
-            vec![PermissionUpdate::SetMode { mode: PermissionMode::Auto, destination: None }];
+        let updates = vec![PermissionUpdate::SetMode {
+            mode: PermissionMode::Auto.as_wire().to_owned(),
+            destination: PermissionUpdateDestination::Session,
+        }];
         let decision = dispatch_permission_action(
             PermissionAction::AllowWithUpdates { updates: updates.clone() },
             "",

@@ -223,7 +223,7 @@ async fn handle_line_with_abandoned(
                 let dispatch = dispatch.clone();
                 let reason = reason.clone();
                 tokio::spawn(async move {
-                    dispatch.write_error_response(&request_id, &reason).await;
+                    dispatch.write_error_response(Some(&request_id), &reason).await;
                 });
             }
             let raw = excerpt(line, 160);
@@ -254,7 +254,7 @@ async fn handle_line_with_abandoned(
             let dispatch_clone = dispatch.clone();
             let inflight_clone = Arc::clone(inflight);
             let req = *req;
-            let request_id = req.request_id.clone();
+            let request_id = req.request_id.clone().unwrap_or_default();
             let request_id_for_task = request_id.clone();
             // Park the task on a oneshot before doing work so the
             // parent can register the JoinHandle in `inflight` before
