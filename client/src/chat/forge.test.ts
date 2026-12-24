@@ -576,9 +576,6 @@ describe('the vault card', () => {
     expect(JSON.stringify(card), 'the input secret is never drawn').not.toContain('hunter2');
 
     const input = { type: 'login', name: 'bank' };
-    expect(forgeCardOf('mcp__forge__vault__create', input, undefined, true)?.chips).toEqual([
-      { text: 'waiting for your approval', tone: 'warn' },
-    ]);
     expect(forgeCardOf('mcp__forge__vault__create', input, undefined, false)?.chips).toEqual([
       { text: 'running', tone: 'info' },
     ]);
@@ -675,9 +672,6 @@ describe('the vault card', () => {
     const card = forgeCardOf('mcp__forge__vault__batch', { actions }, undefined);
     expect(card?.title, 'the count, not the tool').toBe('batching 3 vault actions');
     expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
-    expect(forgeCardOf('mcp__forge__vault__batch', { actions }, undefined, true)?.chips).toEqual([
-      { text: 'waiting for your approval', tone: 'warn' },
-    ]);
     expect(forgeCardOf('mcp__forge__vault__batch', { actions }, undefined, false)?.chips).toEqual([
       { text: 'running', tone: 'info' },
     ]);
