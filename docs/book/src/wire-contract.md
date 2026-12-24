@@ -119,7 +119,7 @@ carry.
 `chat.json` carries the key set of the `Message` shapes in the harness's
 own representative sample set (`CHAT_SAMPLES` in `tests/socket_replay.rs`).
 The samples cover every documented wire variant of `Message`, whose shapes
-and variants are defined in `crates/forge-primitives/src/messages.rs`,
+and variants are defined in `crates/forge-primitives/src/cli/messages.rs`,
 leaving out only the forward-compat `Unknown` fallback that deserialization
 never produces - the system init, status, commands_changed,
 compact_boundary, notification, permission_denied, vcs_state_changed,

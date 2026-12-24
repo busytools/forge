@@ -12,10 +12,18 @@
 //!   payload structs.
 //! - [`outputs`] - the `PreToolUse` / `UserPromptSubmit`
 //!   `hookSpecificOutput` wrappers and their `hookEventName` tag ZSTs.
+//! - [`decision`] - `HookDecision`, the callback's allow / deny /
+//!   replace-input / passthrough / defer verdict.
+//! - [`initialize`] - the `hooks` field of the `initialize`
+//!   `control_request` and its deliberate default timeout.
 
+pub mod decision;
+pub mod initialize;
 pub mod inputs;
 pub mod outputs;
 
+pub use decision::HookDecision;
+pub use initialize::{DEFAULT_HOOK_TIMEOUT_SECS, HookInitializeEntry, HookInitializePayload};
 pub use inputs::{
     BaseHookInput, NotificationInput, PermissionRequestInput, PostToolUseFailureInput,
     PostToolUseInput, PreCompactInput, PreToolUseInput, StopInput, SubagentContext,

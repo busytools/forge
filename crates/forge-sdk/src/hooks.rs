@@ -13,9 +13,9 @@
 pub mod callback;
 pub mod registry;
 
-pub use callback::{ErasedHookCallback, HookCallback, HookDecision};
+pub use callback::{ErasedHookCallback, HookCallback};
 pub use forge_primitives::hooks::{
-    BaseHookInput, HookContext, HookKind, NotificationInput, PermissionRequestInput,
+    BaseHookInput, HookContext, HookDecision, HookKind, NotificationInput, PermissionRequestInput,
     PostToolUseFailureInput, PostToolUseInput, PreCompactInput, PreToolUseHookSpecificOutput,
     PreToolUseInput, StopInput, SubagentContext, SubagentStartInput, SubagentStopInput,
     UserPromptSubmitHookSpecificOutput, UserPromptSubmitInput,

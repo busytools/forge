@@ -11,9 +11,12 @@
 //! behaviour does not change; they are the CLI subtree's only non-wire
 //! dependency.
 
+pub mod codec;
 pub mod content;
+pub mod control;
 pub mod hooks;
 pub mod image;
+pub mod mcp_protocol;
 pub mod messages;
 pub mod options;
 pub mod permission;
