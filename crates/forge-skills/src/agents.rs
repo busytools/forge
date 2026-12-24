@@ -1,9 +1,8 @@
 //! The agent definitions forge ships, one catalogue entry per asset.
 //!
-//! **The embedded asset is the source of truth**, the same discipline the
-//! shipped skills follow (hard rule 28): the installer compares the installed
-//! copy byte for byte and rewrites only what differs. The installer itself
-//! lives in `forge-workspace`.
+//! **The embedded asset is the source of truth** (hard rule 28): the
+//! installer compares the installed copy byte for byte and rewrites only
+//! what differs. The installer itself lives in `forge-workspace`.
 
 /// One agent definition forge ships: its type name, the file it installs
 /// as, and the embedded markdown.

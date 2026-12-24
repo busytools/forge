@@ -1,7 +1,7 @@
 //! Runtime behaviour tests for the shipped office scripts.
 //!
 //! Each skill's files are materialized from `shipped_skills()` (the bytes the
-//! installer writes) into a temp dir, then executed with `python3` against
+//! port serves) into a temp dir, then executed with `python3` against
 //! fixture packages under temp dirs. A pure-stdlib `defusedxml` shim plus
 //! `lxml` and `PIL` import poisons on PYTHONPATH keep CI pip-free.
 

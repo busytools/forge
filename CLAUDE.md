@@ -80,14 +80,13 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
   plus the `runtime` module's skill catalogue, prompt derivation,
   materialisation, listing renderer, command rows and overrides that the
-  claude-headless port consumes (the port pins this crate; the consumer
-  lands with the port round); its materialisation reads
-  `CLAUDE_CODE_TMPDIR`/the temp dir and the clock, and its repository
-  check runs `git`. It depends on serde_json only and stays a leaf
-  with no forge-* dependency, no installation, no path policy and no
-  persistent state, so a crate that only needs to name an asset can depend
-  on it without dragging the workspace in. `forge-workspace` carries the
-  installer and re-exports the tables.
+  claude-headless port consumes (the port pins this crate); its
+  materialisation reads `CLAUDE_CODE_TMPDIR`/the temp dir and the clock,
+  and its repository check runs `git`. It depends on serde_json only and
+  stays a leaf with no forge-* dependency, no installation, no path policy
+  and no persistent state, so a crate that only needs to name an asset can
+  depend on it without dragging the workspace in. `forge-workspace` carries
+  the agent installer and the skill sweep and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
   provider token (credential resolution, the usage probe's HTTP +
   payload mapping), plus account selection by declared
@@ -408,8 +407,8 @@ Work top-down; first match wins.
     derivation, materialisation, listing, command rows and overrides the
     claude-headless port consumes) -> `forge-skills`. A leaf with serde_json
     as its only dependency: it may not depend on any forge-* crate, and the
-    installer, the install paths and the byte comparison stay in
-    `forge-workspace`.
+    agent installer, the install paths, the byte comparison and the skill
+    sweep stay in `forge-workspace`.
 17. **A machine-local path helper?** (forge's app-support base, a
     config-dir digest, the CLI's `projects/` join) -> `forge-paths`. A
     leaf: it may not depend on any forge-* crate, and nothing there may
@@ -1240,19 +1239,30 @@ socket's contract is recorded under
     sweep found a dozen issues whose subject had died with the terminal
     removal and stayed open because no closer named them.
 
-28. **A skill forge ships is part of the binary: change the ASSET, and leave the
-    installed copy byte-identical.** The handoff skill is
-    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!` and
-    written to `<config_dir>/skills/forge-handoff/SKILL.md`; `install_skill` compares the
-    two byte for byte and REWRITES the installed copy whenever they differ. So
-    editing the installed file alone is not a fix - the next server start, or any
-    install, replaces it with the embedded copy and the change vanishes. Every
-    skill forge ships follows the same rule: the asset under `crates/` is the
-    source of truth and moves in the same change, the installed copy is brought
-    to the same bytes in that pass, and any test that pins the shipped text
-    moves with it; pins guard clauses that must not silently drop, while new
-    prose is guarded by the shipped-surface and reachability rules or by a
-    behavioural check, not by asserting every sentence. **The shipped agent definitions follow the same rule**:
+28. **A skill forge ships is part of the binary: change the ASSET, and leave
+    what the engine serves byte-identical.** The handoff skill is
+    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!`.
+    The claude-headless port pins `forge-skills` at a git rev and serves the
+    105 shipped skills as built-ins, materialising them under its own temp
+    base, so on that built-in engine forge installs no skill directories at
+    boot. A session on `engine = "cli"` runs the reference `claude` CLI
+    instead and gets no shipped `forge-*` skills on disk: forge writes none,
+    and the sweep removes earlier copies. The sweep runs at every boot: it
+    removes any directory at `<config_dir>/skills/<name>/` for a name in the
+    shipped and retired catalogues (the 105 shipped names plus the 19
+    retired names) whole, including anything inside it, and leaves entries
+    at another name and symlinked or non-directory entries at a catalogue
+    name alone; if `<config_dir>/skills` itself is a symlink or not a
+    directory, nothing is swept and one warning names it. Editing one of
+    those on-disk copies is not a fix: the engine serves the embedded
+    catalogue instead, and the copy is swept. Every skill forge ships follows
+    the same rule: the asset under `crates/` is the source of truth and moves
+    in the same change, and a skill-text change in this repo reaches the
+    engine when the port moves that pin and the binary is rebuilt and
+    installed; any test that pins the shipped text moves with it; pins guard
+    clauses that must not silently drop, while new prose is guarded by the
+    shipped-surface and reachability rules or by a behavioural check, not by
+    asserting every sentence. **The shipped agent definitions follow the same rule**:
     `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an
