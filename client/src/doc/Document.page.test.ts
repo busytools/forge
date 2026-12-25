@@ -4574,6 +4574,138 @@ describe("the block's own take", () => {
     }
   });
 
+  it('keeps the truncated deep-link feedback warning in the bottom box', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the second line reads well',
+          truncated: true,
+          generation: 1,
+        },
+      }),
+    );
+    flushSync();
+    expect(document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value).toBe(
+      'the second line reads well',
+    );
+    const warn = document.querySelector('.doc-bottom .hf-line.warn');
+    expect(warn?.textContent, 'the truncated take warns in the box').toContain(TRUNCATED);
+  });
+
+  it('draws the deep-link feedback opening line in the bottom box', async () => {
+    const pending = new Promise<never>(() => {});
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+      if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+      mic.click();
+      flushSync();
+      expect(document.querySelector('.doc-bottom .hf-line')?.textContent ?? '').not.toContain(
+        'opening the microphone',
+      );
+      await vi.advanceTimersByTimeAsync(260);
+      flushSync();
+      const status = document.querySelector('.doc-bottom .hf-line');
+      expect(status?.textContent).toContain('opening the microphone...');
+      expect(status?.classList.contains('muted'), 'the opening line uses muted').toBe(true);
+      expect(document.querySelector('.doc-bottom .hf-line .hf-ring')).not.toBeNull();
+      const line = document.querySelector('.doc-bottom .line');
+      expect(
+        status !== null &&
+          line !== null &&
+          (status.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+        'the status line stands above the box row',
+      ).toBe(true);
+      expect(buttonByText('done (1)').disabled, 'and the done row stands down').toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps an edit take line in the edit box', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    addDraft(docScope(PATH), {
+      id: 'd-edit-line',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+        'the failed edit take draws its line in the edit box',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the composer does not draw it',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the deep-link box does not draw it',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask .hf-line'), 'the deck does not draw it').toBeNull();
+  });
+
+  it('keeps a block take line out of the deep-link feedback box', async () => {
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-compose .doc-dictateline')?.textContent).toContain(
+        'the mic is gone',
+      );
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the deep-link box does not repeat it',
+    ).toBeNull();
+    expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+  });
+
   /** Write one draft through the page's own comment box. */
   function draftOneComment(): void {
     blockTarget('line two').click();
@@ -12648,9 +12780,9 @@ describe('the HTML and SVG document viewer', () => {
     ).toBe('');
   });
 
-  /** **A failed deep-link feedback take's line belongs to its document.** The
-   *  bottom box has no line of its own, so the stale sentence would draw
-   *  under the next document's composer; a path change clears it. */
+  /** **A failed deep-link feedback take's line belongs to its box.** The bottom
+   *  feedback box draws its own status line; a block composer opened afterwards
+   *  does not borrow it, and a path change clears it with its document. */
   it('clears a failed deep-link feedback take line when the route moves to another document', async () => {
     vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
     addDraft(docScope(PATH), {
@@ -12694,14 +12826,19 @@ describe('the HTML and SVG document viewer', () => {
     const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
     if (mic === null) throw new Error('the deep-link feedback box drew no mic');
     mic.click();
-    blockTarget('line two').click();
-    flushSync();
     await vi.waitFor(() => {
       expect(
-        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
-        'the failed feedback take draws its line in the composer',
+        document.querySelector('.doc-bottom .hf-line')?.textContent,
+        'the failed feedback take draws its line in the box',
       ).toContain('the mic is gone');
     });
+    blockTarget('line two').click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box is open').not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the feedback failure is not the block composer to draw',
+    ).toBeNull();
 
     props.path = HTML_PATH;
     flushSync();
@@ -12717,6 +12854,10 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the old document failure line is gone',
+    ).toBeNull();
     blockTarget('line two').click();
     flushSync();
     expect(

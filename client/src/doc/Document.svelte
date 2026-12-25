@@ -1159,6 +1159,9 @@
   /** The route hand-off id the feedback take was spoken into, so neither its
    *  card nor its landed words ever reach another ask's box. */
   let takeAsk = $state<string | null>(null);
+  /** The box the page's own take line is drawn in: the box the attempt was
+   *  made in, so a failed take shows there and nowhere else. */
+  let lineIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
   /** Whether a feedback take just landed in the deck's box, so its status
    *  line (a truncated take's warning) outlives the take's binding. */
   let feedbackLanded = $state(false);
@@ -1328,6 +1331,7 @@
       takeIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : (composing?.row ?? null);
       takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
+      lineIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : 'composing';
       takeTarget = composing?.target ?? 'block';
       takeAt = htmlKind !== null && composingHtml !== null ? composingHtml : null;
       takeAnchor = takeAt === null ? null : captureAnchor(takeAt, htmlTargets);
@@ -1351,12 +1355,15 @@
     // it, and the stored proof is the reload path.
     onDropped: () => landing.drop(),
     onLine: (line) => {
-      // No landing is coming for a take that drew a line: the arm goes with
-      // the failure.
+      // The take's own line belongs to the box it began in, and no landing is
+      // coming for it: the arm goes with the failure.
+      lineIn = takeIn === 'feedback' ? 'feedback' : takeIn === 'edit' ? 'edit' : 'composing';
       dictateLine = line;
       landing.drop();
     },
     onRefused: (line) => {
+      // A refused press belongs to the box that was pressed.
+      lineIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : 'composing';
       dictateLine = line;
     },
   });
@@ -1382,11 +1389,11 @@
   /** What the deck's take row is doing: only a take the deck itself began. */
   const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
-  const deckOpening = $derived(takeIn === 'feedback' && openingShown);
+  const feedbackOpening = $derived(takeIn === 'feedback' && openingShown);
   /** Whether a feedback take owns the box: its card is drawn, or the
    *  microphone open is in flight or past its drawn delay. */
   const feedbackTakeOpen = $derived(
-    takeIn === 'feedback' && (rowPhase !== null || deckOpening || dictate.opening),
+    takeIn === 'feedback' && (rowPhase !== null || feedbackOpening || dictate.opening),
   );
   const rowWire = $derived(takeCounts(dictate, slot));
   /** What the row says when the device is feeding this page's capture nothing. */
@@ -1465,7 +1472,7 @@
     edit.wire = rowWire;
     edit.phase = takeIn === 'edit' ? rowPhase : null;
     edit.panel = dictate.panel && pressedEdit;
-    edit.line = pressedEdit || takeIn === 'edit' ? blockLine : null;
+    edit.line = editTakeLine;
   });
 
   /** Drop an unplaceable take's binding: the box is not reopened and no
@@ -1746,11 +1753,34 @@
     }
   });
 
-  // The line a take owes - this page's own about the attempt, or the record's
-  // about a take the page watched - under the box it belongs to.
-  const blockLine = $derived(
-    dictateLine ?? noticeLine(composer.notice, landing.holds(composer.notice)),
+  /**
+   * The box that owns the record's notice line: the take's box, or the
+   * feedback box after its landing (a landing clears feedback's take binding
+   * and leaves `feedbackLanded`). A composer take owns its box only while that
+   * box still stands on the taken target.
+   */
+  const noticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
+    takeIn === 'feedback' || (takeIn === null && feedbackLanded)
+      ? 'feedback'
+      : takeIn === 'edit'
+        ? 'edit'
+        : composerOwnsTake()
+          ? 'composing'
+          : null,
   );
+  const noticeTakeLine = $derived(noticeLine(composer.notice, landing.holds(composer.notice)));
+
+  /** The line drawn in `box`. A non-null `dictateLine` belongs only to
+   *  `lineIn`'s box and hides every record notice line while it stands; once
+   *  it is null, the record's notice line shows only in the box that owns the
+   *  take. */
+  function boxLine(box: 'composing' | 'feedback' | 'edit'): TakeLine | null {
+    if (dictateLine !== null) return lineIn === box ? dictateLine : null;
+    return noticeBox === box ? noticeTakeLine : null;
+  }
+  const composerLine = $derived(boxLine('composing'));
+  const editTakeLine = $derived(boxLine('edit'));
+  const feedbackLine = $derived(boxLine('feedback'));
 
   /**
    * The box a key-begun take belongs to: the one the reader's caret is in,
@@ -2003,9 +2033,7 @@
         ? { tone: 'muted', text: 'sending...' }
         : finishState.kind === 'refused'
           ? { tone: 'bad', text: finishState.why }
-          : takeIn === 'feedback' || (takeIn === null && feedbackLanded)
-            ? handoffLine(blockLine)
-            : null),
+          : handoffLine(feedbackLine)),
   );
 
   /** A new parked ask starts with an empty note and no carried line. */
@@ -3403,8 +3431,8 @@
         />
       {/if}
     </div>
-    {#if blockLine !== null}
-      <div class="doc-dictateline {blockLine.tone}">{blockLine.text}</div>
+    {#if composerLine !== null}
+      <div class="doc-dictateline {composerLine.tone}">{composerLine.text}</div>
     {/if}
     {#if dictate.panel && !pressedFeedback && !pressedEdit}
       <DictationPanel
@@ -4014,7 +4042,7 @@
       phase={deckPhase}
       wire={rowWire}
       silent={rowSilent}
-      opening={deckOpening}
+      opening={feedbackOpening}
       answers={!feedbackTakeOpen}
       line={deckStatusLine}
       hint={handoffHint}
@@ -4066,6 +4094,12 @@
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
         <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
+      {:else if feedbackBox && feedbackLine !== null}
+        <div class="hf-line {feedbackLine.tone}">{feedbackLine.text}</div>
+      {:else if feedbackBox && feedbackOpening}
+        <div class="hf-line muted">
+          <span class="hf-ring" aria-hidden="true"></span>opening the microphone...
+        </div>
       {/if}
       {#if held.path !== null && drafts.length > 0}
         <div class="line" class:takeline={takeIn === 'feedback' && rowPhase !== null}>
