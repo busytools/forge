@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 64;
+export const PROTOCOL_VERSION = 65;
 
 /**
  * The server's bookkeeping error for a read cancelled by an unsubscribe,
@@ -580,7 +580,43 @@ export type ClientMessage =
    * A state assertion, not a request: set semantics per `(connection,
    * session, call_id)`. Nothing answers it.
    */
-  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean };
+  | { kind: 'call_output_watch'; session: SessionSlot; call_id: string; watch: boolean }
+  /**
+   * Ask for one dispatch's own transcript, newest page or the page above a
+   * cursor, for an agent row that is open.
+   *
+   * `before` is the cursor a page answered with (`u:<uuid>`), or `null` for
+   * the newest page. `turns` is clamped to `1..=SUBSCRIBE_TURNS` like a `more`
+   * ask; it sizes the sidecar row read (`turns * 150` rows), and both the store
+   * and the sidecar pages are cut under `[server] more_page_cap_kb`.
+   */
+  | {
+      kind: 'dispatch';
+      conversation: SessionSlot;
+      dispatch: string;
+      before: string | null;
+      turns: number;
+    }
+  /**
+   * Start or stop tailing one dispatch's new frames on this connection.
+   *
+   * A state assertion, not a request: set semantics per `(connection, seat,
+   * dispatch)`. Nothing answers it; new frames arrive as `dispatch_frame`.
+   */
+  | { kind: 'watch_dispatch'; conversation: SessionSlot; dispatch: string; watch: boolean };
+
+/**
+ * What a `dispatch_page` read found: the frames it carries, no frames at all,
+ * or a dispatch that could not be read.
+ *
+ * `empty` means the answer carries no frames: a dispatch the server knows with
+ * none yet (a sidecar meta exists for it with no frames; a store entry with no
+ * frames is treated as absent and falls through), or an older-page ask that
+ * reached the start of what the store or sidecar kept. On an earlier `empty`
+ * answer the client keeps its drawn timeline and drops its Load earlier
+ * control.
+ */
+export type DispatchPageState = 'frames' | 'empty' | 'unavailable';
 
 /** What the server sends. */
 export type ServerMessage =
@@ -675,6 +711,40 @@ export type ServerMessage =
    * a client stitching half a turn to the other half.
    */
   | { kind: 'page'; conversation: SessionSlot; turns: unknown[]; cursor: string | null }
+  /**
+   * A page of one dispatch's transcript, in answer to `dispatch`.
+   *
+   * `messages` carry the dispatch's own frames first - the `Task`/`Agent` call
+   * frame plus the own task lifecycle frames the store kept (`task_started`,
+   * `task_progress` coalesced to the newest or dropped, `task_notification`; a
+   * sidecar page prepends the call frame alone) - then the page slice of its
+   * parented frames, oldest first within the page. The own frames count
+   * against the page budget (`more_page_cap_kb`) and sit outside the cursor
+   * and cut arithmetic. `cursor` is the `u:<uuid>` ask for the page above when
+   * the server holds older frames, else `null`. `state` says what the read
+   * found: `frames` when messages are carried, `empty` when the answer carries
+   * no frames (a dispatch the server knows with none yet (a sidecar meta exists
+   * for it with no frames; a store entry with no frames is treated as absent
+   * and falls through), or an older-page ask that reached the start of what
+   * the store or sidecar kept), `unavailable` when the dispatch could not be
+   * read.
+   */
+  | {
+      kind: 'dispatch_page';
+      conversation: SessionSlot;
+      dispatch: string;
+      messages: unknown[];
+      cursor: string | null;
+      state: DispatchPageState;
+    }
+  /**
+   * One new frame of an open, watched dispatch, pushed while its row is open.
+   *
+   * `msg` is one of the CLI's frames, the same shape a turn's `messages` hold:
+   * the dispatch's parented frames and its own task lifecycle frames minted
+   * live (never the call frame).
+   */
+  | { kind: 'dispatch_frame'; conversation: SessionSlot; dispatch: string; msg: unknown }
   /**
    * The turns a turn end settled, in the server's own fold: the delta that
    * replaced the newest-page `more` a `turn_complete` or `turn_cancelled`

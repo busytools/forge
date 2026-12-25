@@ -33,7 +33,6 @@ import Chat from './Chat.svelte';
 import { installResizeObserver } from './testing/viewport';
 import { subagents } from './subagents.svelte';
 import { fold, turnFold } from './units';
-import { dispatchTimeline } from './timeline';
 
 installResizeObserver();
 
@@ -45,10 +44,10 @@ vi.mock('virtua/svelte', async () => {
 /**
  * What a dispatch row's timeline reader is handed.
  *
- * The seam catches a copy made BETWEEN the page and here, whatever its
- * spelling (`flatMap`, a spread, `concat`, `Array.from`) - it would arrive as
- * a flattened messages array rather than the page's turns. What the reader
- * does with it is pinned where it lives (`timeline.test.ts`).
+ * The seam catches the page's frames reaching the timeline, whatever the
+ * spelling: a dispatch's frames are served by its own read and watch, never
+ * carried from the chat page. What the reader does with its frames is pinned
+ * where it lives (`timeline.test.ts`).
  */
 const seam = vi.hoisted(() => ({ seen: [] as unknown[] }));
 
@@ -56,12 +55,14 @@ vi.mock('./timeline', async (importOriginal) => {
   const real = await importOriginal<typeof import('./timeline')>();
   return {
     ...real,
-    dispatchTimeline: (turns: Parameters<typeof real.dispatchTimeline>[0], id: string) => {
-      seam.seen.push(turns);
-      if (!turns.every((turn) => Array.isArray(turn.messages))) {
-        throw new Error('the timeline reader was handed a flattened history, not the page turns');
-      }
-      return real.dispatchTimeline(turns, id);
+    dispatchFrames: (
+      messages: Parameters<typeof real.dispatchFrames>[0],
+      id: string,
+      live?: boolean,
+      vaultAskPending?: boolean,
+    ) => {
+      seam.seen.push(messages);
+      return real.dispatchFrames(messages, id, live, vaultAskPending);
     },
   };
 });
@@ -225,12 +226,18 @@ describe('the live turn fold cost', () => {
 function stub() {
   const listeners = new Set<(message: ServerMessage) => void>();
   const stores = new Stores();
+  const dispatchPage: { dispatch: string; before: string | null }[] = [];
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
     unsubscribe: () => undefined,
     refresh: () => undefined,
     dispatch: (_message: ClientMessage) => null,
     more: () => true,
+    dispatchPage: (_conversation: SessionSlot, dispatch: string, before: string | null) => {
+      dispatchPage.push({ dispatch, before });
+      return true;
+    },
+    watchDispatch: () => true,
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -243,6 +250,7 @@ function stub() {
   } as unknown as Connection;
   return {
     connection,
+    dispatchPage,
     send(message: ServerMessage): void {
       for (const fn of listeners) fn(message);
       flushSync();
@@ -373,18 +381,15 @@ describe('the column as the frames arrive', () => {
 });
 
 /**
- * The page's history, as a SEAM (#2354).
+ * The dispatch timeline, as a SEAM (#2354).
  *
- * `Chat.svelte` held `held.turns.flatMap((one) => one.messages)`: every message
- * the page held, rebuilt into one array. The derived was invalidated on EVERY
- * arriving frame, so the copy never waited on the page changing - only on a
- * read, an open dispatch row's timeline being the one this test drives. A copy
- * reintroduced between the page and the reader pays the whole page per frame,
- * whatever its spelling (`flatMap`, a spread, `concat`, `Array.from`), and
- * shows up here as a flattened argument. The reader's own cost is pinned
- * beside it, in `the dispatch timeline a page is walked for`.
+ * The chat page carries main frames only; an open dispatch row's timeline is
+ * built from the dispatch store's own fetched and watched frames, never from
+ * the page's turns. The seam catches the page's frames reaching it, whatever
+ * the spelling. The reader's own cost is pinned beside it, in `the dispatch
+ * timeline a row is walked for`.
  */
-describe('the page history a turn is handed', () => {
+describe('the dispatch timeline a row reads', () => {
   /** A page of `turns` turns of `size` frames each, the first opening a dispatch. */
   function page(turns: number, size: number): unknown[] {
     const rows: unknown[] = [];
@@ -426,7 +431,7 @@ describe('the page history a turn is handed', () => {
     return rows;
   }
 
-  it('hands the dispatch timeline the page turns, not a rebuilt history', async () => {
+  it('reads only the dispatch frames it fetched, never the page turns', async () => {
     const TURNS = 60;
     const SIZE = 20;
     const rows = page(TURNS, SIZE);
@@ -439,8 +444,6 @@ describe('the page history a turn is handed', () => {
     flushSync();
     server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: rows, cursor: null });
     await painted();
-    // A dispatch row opened the way a reader opens one: its timeline is where
-    // the page history is read at all.
     subagents.sync([
       {
         name: 'review the fold',
@@ -458,58 +461,96 @@ describe('the page history a turn is handed', () => {
     flushSync();
     const dispatchRow = document.querySelector('details[data-sg="toolu_task"]');
     if (!(dispatchRow instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
-    // A shut row reads no history, and an arriving frame does not make it -
-    // a read hoisted out of the opened branch would show up here.
+    // A shut row reads no frames, and a page frame arriving does not make it.
     seam.seen = [];
-    expect(seam.seen, 'a shut dispatch row reads no history').toEqual([]);
+    expect(seam.seen, 'a shut dispatch row reads no frames').toEqual([]);
     server.send(appended(counter(4999)));
     await painted();
-    expect(seam.seen, 'a frame arriving at a shut dispatch row reads no history').toEqual([]);
+    expect(seam.seen, 'a page frame arriving at a shut dispatch row reads no frames').toEqual([]);
     dispatchRow.open = true;
     dispatchRow.dispatchEvent(new Event('toggle'));
     flushSync();
-    expect(dispatchRow.open, 'the row whose timeline reads the history is open').toBe(true);
+    expect(dispatchRow.open, 'the row is open').toBe(true);
+    expect(server.dispatchPage.at(-1), 'opening asks for the dispatch newest page').toEqual({
+      dispatch: 'toolu_task',
+      before: null,
+    });
+    expect(seam.seen, 'no timeline is built before the page answers').toEqual([]);
 
-    const FRAMES = 8;
-    for (let at = 0; at < FRAMES; at += 1) {
-      server.send(appended(counter(5000 + at)));
-      await painted();
-    }
-    // A probe that saw nothing would pass the shape checks below vacuously,
-    // so the reader has to have run on the arriving frames at all.
-    expect(
-      seam.seen.length,
-      'the timeline reader ran on every arriving frame',
-    ).toBeGreaterThanOrEqual(FRAMES);
-    // The page the test sent, and the arrays in it, as the identity the reader
-    // must be handed: a per-turn copy (`{...turn, messages: [...]}`) is the
-    // same shape and the same values, and would defeat the carry - so the
-    // guard is identity, not `Array.isArray`. The arriving counters grow the
-    // NEWEST turn, so its array is the store's own by design; every other
-    // turn's must be the page's.
-    const sent = rows as { messages: unknown[] }[];
+    // The dispatch's own page: the brief frame and one line the instance wrote.
+    const own: unknown[] = [
+      {
+        type: 'assistant',
+        uuid: 'a-task',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'toolu_task', name: 'Task', input: { prompt: 'read' } },
+          ],
+        },
+      },
+      {
+        type: 'assistant',
+        uuid: 'a-child',
+        parent_tool_use_id: 'toolu_task',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'own-work' }] },
+      },
+    ];
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages: own,
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+    expect(seam.seen.length, 'the answered page builds the timeline').toBeGreaterThanOrEqual(1);
     for (const seen of seam.seen) {
-      const turns = seen as { messages?: unknown }[];
-      expect(Array.isArray(seen), 'the reader is handed an array').toBe(true);
-      expect(turns.length, 'the turns, not their messages').toBe(TURNS);
+      expect(Array.isArray(seen), 'the reader is handed a frame array').toBe(true);
       expect(
-        turns.slice(0, -1).every((turn, at) => turn.messages === sent[at]?.messages),
-        "the page's own turns and message arrays, not copies of them",
+        (seen as unknown[]).every((frame) => own.includes(frame)),
+        "only the dispatch's own frames, never the page's turns",
       ).toBe(true);
     }
+
+    // A live frame while the row is open appends to the dispatch store and the
+    // reader sees it; the page's held turns still never reach it.
+    const late = {
+      type: 'assistant',
+      uuid: 'a-late',
+      parent_tool_use_id: 'toolu_task',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'late-work' }] },
+    };
+    const before = seam.seen.length;
+    server.send({
+      kind: 'dispatch_frame',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      msg: late,
+    });
+    await painted();
+    expect(seam.seen.length, 'the live frame re-reads the dispatch timeline').toBeGreaterThan(
+      before,
+    );
+    const latest = seam.seen.at(-1) as unknown[];
+    expect(latest.includes(late), 'the live frame is in the frames it reads').toBe(true);
+    expect(
+      latest.every((frame) => own.includes(frame) || frame === late),
+      'and no page frame rides along',
+    ).toBe(true);
   });
 });
 
 /**
  * The timeline's own walk, as a COUNT (#2354's leftover).
  *
- * The flattening cut took the array copy out; the walk under it stayed. A
- * dispatch row that is open read every message of the page on every arriving
- * frame - the page is thousands of frames and a dispatch's own are tens. The
- * carry answers each turn from what it folded before, so a frame costs its own
- * worth; a miss folds that turn again, which is always correct.
+ * A dispatch row that is open reads its own fetched frames on every arriving
+ * live frame - tens, not the page's thousands. The timeline is fed from the
+ * dispatch store, so an arriving dispatch frame walks the dispatch's frames
+ * and no page frame: the page's held turns are never its input.
  */
-describe('the dispatch timeline a page is walked for', () => {
+describe('the dispatch timeline a row is walked for', () => {
   /** A page of `turns` turns of `size` counted frames, the first opening a dispatch. */
   function page(turns: number, size: number): { messages: unknown[] }[] {
     const rows: { messages: unknown[] }[] = [];
@@ -537,41 +578,102 @@ describe('the dispatch timeline a page is walked for', () => {
     return rows;
   }
 
-  /**
-   * The carry may read a turn it has not folded yet, and the arriving frame -
-   * and nothing else.
-   *
-   * **The bound is the arriving turn's own size, not a share of the page.** A
-   * share of the page lets the very re-walk this pins through: with twenty
-   * turns on the page, one whole turn per frame stays under a twentieth of the
-   * page's whole walk. A frame costs a lookup per turn and its own property
-   * reads, so half a turn is orders of magnitude of room - and a re-walk of the
-   * grown turn is over it.
-   *
-   * **Opening the row is not measured.** The first read folds the page once,
-   * which is the price of showing a timeline at all; what this pins is what
-   * each ARRIVING frame costs after it.
-   */
-  it('reads the arriving frame rather than the page', () => {
+  it('walks the dispatch frames and never the page when a live frame arrives', async () => {
     const TURNS = 20;
     const SIZE = 200;
     const rows = page(TURNS, SIZE);
-    // The row opens: the carry folds the page once.
-    dispatchTimeline(rows, 'toolu_task');
+    const server = stub();
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: rows, cursor: null });
+    await painted();
+    subagents.sync([
+      {
+        name: 'review the fold',
+        dispatch_id: 'toolu_task',
+        agent_type: 'code-reviewer',
+        running: true,
+        failed: false,
+        backgrounded: false,
+        ended_at: null,
+        calls: 1,
+        tail: [],
+        usage: null,
+      },
+    ]);
+    flushSync();
+    const dispatchRow = document.querySelector('details[data-sg="toolu_task"]');
+    if (!(dispatchRow instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+    dispatchRow.open = true;
+    dispatchRow.dispatchEvent(new Event('toggle'));
+    flushSync();
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages: [
+        {
+          type: 'assistant',
+          uuid: 'a-task',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 'toolu_task', name: 'Task', input: { prompt: 'read' } },
+            ],
+          },
+        },
+      ],
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+
+    // Guard the instrument: the page's frames are counted proxies, so a fold
+    // of them spends reads - which is what makes the zero below evidence that
+    // the reader walked the dispatch store's frames instead.
+    const pageFrames = new Set(rows.flatMap((turn) => turn.messages));
+    reads = 0;
+    fold(
+      rows.flatMap((turn) => turn.messages),
+      null,
+      false,
+      true,
+    );
+    expect(reads, 'control: folding the page frames would spend reads').toBeGreaterThan(0);
+
+    seam.seen = [];
     const STEPS = 12;
-    let spent = 0;
-    let turns = rows;
+    reads = 0;
     for (let at = 0; at < STEPS; at += 1) {
-      // The store's growth: the newest turn replaced, its array extended.
-      const last = turns[turns.length - 1] as { messages: unknown[] };
-      turns = [...turns.slice(0, -1), { messages: [...last.messages, counter(9000 + at)] }];
-      reads = 0;
-      dispatchTimeline(turns, 'toolu_task');
-      spent += reads;
+      server.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: {
+          type: 'assistant',
+          uuid: `a-live-${at}`,
+          parent_tool_use_id: 'toolu_task',
+          message: { role: 'assistant', content: [{ type: 'text', text: `live-${at}` }] },
+        },
+      });
+      await painted();
     }
-    // A probe that recorded nothing would pass the bound vacuously.
-    expect(spent, 'the timeline reads its frames').toBeGreaterThan(0);
-    expect(spent / STEPS, 'property reads per arriving frame').toBeLessThan(SIZE / 2);
+    expect(
+      seam.seen.length,
+      'the reader ran on every arriving dispatch frame',
+    ).toBeGreaterThanOrEqual(STEPS);
+    for (const seen of seam.seen) {
+      expect(Array.isArray(seen), 'the reader is handed a frame array').toBe(true);
+      expect(
+        (seen as unknown[]).every((frame) => !pageFrames.has(frame)),
+        "only the dispatch's own frames, never the page's turns",
+      ).toBe(true);
+    }
+    expect(reads, 'and walked none of the page frames').toBe(0);
+    expect(dispatchRow.textContent ?? '', 'the last live frame drew').toContain('live-11');
   });
 });
 

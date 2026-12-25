@@ -115,7 +115,8 @@ export interface Turn {
    */
   held?: boolean;
   /**
-   * The `more` cursor that fetched the page this turn arrived on.
+   * The `more` cursor the page this turn arrived on answered with - the ask
+   * for the page above it.
    *
    * **What makes a trimmed history reachable again**: the held window drops its
    * oldest turns as the reader returns to the latest, and the first turn left
@@ -2377,6 +2378,19 @@ export class Chat {
    */
   private pageCut: string | null = null;
   /**
+   * The cursor a trim just dropped a page for, or `null`.
+   *
+   * **The one cursor an automatic fill would re-ask.** When a trim drops rows
+   * under the kept top, the kept top's `before` names the page the trim just
+   * dropped; the zero-row and fitting-room fills would ask it straight back,
+   * land that page, trim it again and spin. The automatic fill stops while the
+   * held cursor still equals this one (see [`automaticOlder`]); a landing whose
+   * new held cursor differs, `showing()`, the reconnect's open branch,
+   * `replaced()` and `refresh()` clear it because each proves the window moved
+   * on. A standing `pageCut` stops the automatic fill on its own.
+   */
+  private trimmedCursor: string | null = null;
+  /**
    * The newest page's own handle, kept from the landing that placed it.
    *
    * **The floor row's `before` is not the floor's cursor.** A newest page
@@ -3017,6 +3031,9 @@ export class Chat {
         // already idle has nothing to forget.
         if (held) this.forgot();
       } else {
+        // The reconnect is a new read of the seat: the trim guard goes with
+        // the window the dead socket left behind.
+        this.trimmedCursor = null;
         // **The reconnect reseeds through a page ask** (#2420): the subscribe's
         // snapshot cannot be the answer to an older ask that may be in flight
         // when it lands, so the newest page is asked for as it was before this
@@ -3176,6 +3193,23 @@ export class Chat {
   }
 
   /**
+   * Ask for the turns above from the automatic fill, answering whether it
+   * asked.
+   *
+   * **The fill stops where the trim just cut.** A standing `pageCut` is the
+   * newest page re-fetched whole by the reader's own pull, not by a fill that
+   * would pay the cut and arm another one; and a cursor a trim just dropped
+   * would land the same page back over the window to be dropped again. A
+   * reader's pull still calls [`older`], which pays a cut and walks the
+   * trimmed cursor; only the automatic fill is gated here.
+   */
+  automaticOlder(turns: number = MORE_TURNS): boolean {
+    if (this.pageCut !== null) return false;
+    if (this.trimmedCursor !== null && this.held.cursor === this.trimmedCursor) return false;
+    return this.older(turns);
+  }
+
+  /**
    * Ask again for a cut page whose re-fetch came back empty, answering
    * whether the ask went.
    *
@@ -3202,7 +3236,9 @@ export class Chat {
    */
   refresh(): boolean {
     if (!this.held.loaded) return false;
-    return this.ask(null);
+    if (!this.ask(null)) return false;
+    this.trimmedCursor = null;
+    return true;
   }
 
   /**
@@ -3335,6 +3371,7 @@ export class Chat {
    * for that snapshot instead (`snapshotExpected`).
    */
   showing(): void {
+    this.trimmedCursor = null;
     if (this.shown) return;
     this.shown = true;
     const owed = this.deferredAsk;
@@ -3649,6 +3686,10 @@ export class Chat {
         top !== undefined && top.key === this.pageFloor && this.pageCursor !== null
           ? this.pageCursor
           : (top?.before ?? held.cursor);
+      // **The cursor an automatic fill must not ask straight back.** The trim
+      // just dropped the page it names; the fill stays stopped while the held
+      // cursor still equals it (see `automaticOlder`).
+      if (dropped) this.trimmedCursor = cursor;
       // **The trim is written as it happens.** A window that keeps cutting
       // while a walk keeps feeding it is the 2026-12-06 storm, and without
       // this line the client half of it is only inferable from the server's
@@ -4996,16 +5037,16 @@ export class Chat {
         }
       }
       // **Every row this page carried names the page above it, and the landing
-      // it came from.** `before` is what re-fetches a trimmed stretch - for a
-      // page the walk asked for it is the ask's own cursor, which returns that
-      // page again, and for the newest page it is the page's handle, which
-      // names the place above it - and `page` makes the block a run a trim can
+      // it came from.** `before` is the landing page's own response cursor -
+      // the ask that returns the page above this one - for both directions, so
+      // a trimmed stretch re-fetches from its first kept row without repeating
+      // the page that row came from. `page` makes the block a run a trim can
       // drop whole (#2532 review). A turn already stamped keeps the first page
       // that fetched it: asking for the page that held it re-reads a turn or
       // two already held, which the merge reconciles by key, and never skips
       // the stretch between. The block is re-labelled as this landing's because
       // the rows are placed as one contiguous run.
-      const above = direction === 'older' ? askedBefore : cursor;
+      const above = cursor;
       const block = (this.landing += 1);
       for (let at = 0; at < drawn.length; at += 1) {
         const row = drawn[at];
@@ -5342,7 +5383,7 @@ export class Chat {
         direction === 'newest' &&
         pageRows.length === 0 &&
         (held.cursor !== null || held.turns.length === 0);
-      return this.answered({
+      const landed = this.answered({
         ...healed,
         loaded: true,
         turns,
@@ -5415,6 +5456,14 @@ export class Chat {
         newestAskInFlight:
           this.inFlight !== null && (this.inFlight === 'newest' || held.refused !== null),
       });
+      // **A landing that moves the window on retires the trim guard.** While
+      // the held cursor still names the page the trim dropped, the automatic
+      // fill stays stopped (see `automaticOlder`); any other cursor is a
+      // different window.
+      if (this.trimmedCursor !== null && landed.cursor !== this.trimmedCursor) {
+        this.trimmedCursor = null;
+      }
+      return landed;
     });
     // The below-floor read is the evicted return's catch-up read: once it
     // lands while the window was floor-waiting, the newest-page debt is spent.
@@ -6093,6 +6142,7 @@ export class Chat {
     this.pageFloor = null;
     this.pageCursor = null;
     this.pageCut = null;
+    this.trimmedCursor = null;
     this.seedFloor = null;
     // **A swap opens a new chat.** The successor's transcript is its own, so
     // nothing the previous occupant drew is carried across. The settlement and

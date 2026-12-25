@@ -3,6 +3,7 @@
   import Card from './Card.svelte';
   import CompactionPoint from './CompactionPoint.svelte';
   import { inFlight, type Turn as HeldTurn } from './conversation';
+  import type { DispatchAccess } from './dispatches.svelte';
   import Leaves from './Leaves.svelte';
   import { arrival, land, lastDrawn, rise } from './motion';
   import Notice from './Notice.svelte';
@@ -30,7 +31,7 @@
     turn,
     part = null,
     slot = null,
-    turns = null,
+    dispatch = null,
     carried = null,
     onreadoutput = null,
     onwatchoutput = null,
@@ -49,18 +50,8 @@
      */
     part?: Part | null;
     slot?: Self | null;
-    /**
-     * The page's turns, for a dispatch row's own timeline.
-     *
-     * **The turns rather than their messages flattened.** A backgrounded
-     * instance runs on past the turn that dispatched it, so its calls arrive
-     * in LATER turns - and flattening them here would copy the page's whole
-     * history into a fresh array on every read of this row's timeline. This
-     * page invalidates its turns on every arriving frame, so a read under an
-     * open dispatch row is every frame; an eager read anywhere would make it
-     * unconditional.
-     */
-    turns?: readonly { messages: readonly unknown[] }[] | null;
+    /** Passed straight through: a dispatch row's on-demand transcript. */
+    dispatch?: DispatchAccess | null;
     /**
      * The key of this turn's report row that the pin above the box is drawing,
      * or `null` where the pin is drawing none of them.
@@ -216,7 +207,7 @@
           {:else if unit.kind === 'leaves'}
             <Leaves
               rows={unit.rows}
-              turns={turns ?? [turn]}
+              {dispatch}
               vaultAskPending={facts.vaultAskPending}
               {onreadoutput}
               {onwatchoutput}

@@ -23,7 +23,8 @@
   import { firstLine, searchHits, stripEscapes, withoutLineNumbers } from './text';
   import Thought from './Thought.svelte';
   import { subagents } from './subagents.svelte';
-  import { dispatchTimeline } from './timeline';
+  import type { DispatchAccess } from './dispatches.svelte';
+  import { dispatchFrames } from './timeline';
 
   /**
    * One call: what it was, whether it came back, and what it came back with.
@@ -42,7 +43,7 @@
     call,
     open = false,
     k,
-    turns = null,
+    dispatch = null,
     vaultAskPending = true,
     onreadoutput = null,
     onwatchoutput = null,
@@ -50,17 +51,14 @@
     call: ToolLeaf;
     open?: boolean;
     /**
-     * The page's turns, as the wire carried them.
+     * The column's dispatch binding: the open row's own transcript read,
+     * watch and drop, over the connection the column holds.
      *
-     * Read only by a dispatch row that is open: the instance's own frames
-     * (its calls, their results, the prose between them) carry the parent id
-     * that names the dispatch, and the row's timeline is read from them here
-     * rather than from the card, whose tail caps at four. Every turn rather
-     * than the row's own, because a backgrounded instance's frames arrive in
-     * LATER turns than the dispatch that opened it - and the turns rather than
-     * one flattened array, so reading them costs no copy of the whole page.
+     * `null` for a row drawn without a column (a fixture, another view): it
+     * draws no dispatch body and asks nothing, the same way a backgrounded
+     * row without a column invents no output ask.
      */
-    turns?: readonly { messages: readonly unknown[] }[] | null;
+    dispatch?: DispatchAccess | null;
     /**
      * Whether the seat holds a vault ask, which decides an in-flight vault
      * call's waiting-versus-running chip, dispatching calls included.
@@ -564,16 +562,83 @@
   );
 
   /**
-   * The dispatch's own frames, read only while the row is open: a shut row
-   * pays nothing for a timeline nobody is looking at. The page is read through
-   * the carried turns, so an arriving frame costs its own worth rather than
-   * the page's (#2354).
+   * The open row's own dispatch transcript, fetched on expand and watched
+   * while the row is open (`dispatches.svelte.ts`). A shut row reads nothing
+   * and holds no entry; the store's frames are the only input the timeline
+   * reads, so an arriving page frame never feeds it.
    */
+  const isDispatch = $derived(card !== undefined);
+  const hasDispatch = $derived(dispatch !== null);
+  /** The call id as a value: a re-fold hands a new leaf object with the same id. */
+  const callId = $derived(call.id);
+  const view = $derived(
+    card !== undefined && opened && dispatch !== null ? dispatch.view(callId) : undefined,
+  );
   const sub = $derived(
-    card !== undefined && opened
-      ? dispatchTimeline(turns ?? [], call.id, running, vaultAskPending)
+    view?.state === 'ready'
+      ? dispatchFrames(view.messages, callId, running, vaultAskPending)
       : null,
   );
+
+  /**
+   * Open the dispatch while the row is open and close it on collapse or
+   * unmount. A closed row holds no entry and sends nothing; a re-expand opens
+   * fresh and asks for the newest page again.
+   *
+   * The binding is read untracked so a parent re-render that hands a new
+   * binding object does not close and refetch a row the reader has open; the
+   * binding snapshots its seat and connection at creation, so its teardown
+   * closes the entry that binding opened even after a seat switch. The effect
+   * tracks whether the row IS a dispatch row, whether it is open, and the call
+   * id (a string, so a re-fold with the same id changes nothing).
+   */
+  $effect(() => {
+    if (!isDispatch || !opened || !hasDispatch) return;
+    const rows = untrack(() => dispatch);
+    if (rows === null) return;
+    const id = callId;
+    untrack(() => rows.open(id));
+    return () => untrack(() => rows.close(id));
+  });
+
+  /**
+   * The row's own summary and the Load earlier control, plus whether that
+   * control holds keyboard focus.
+   *
+   * **The control goes when the last earlier page leaves no cursor**, taking
+   * the focused button out of the DOM and letting Chromium drop focus to the
+   * document body - the next Tab then lands in the composer. When the cursor
+   * is spent while the control held focus, focus moves to the row's own
+   * `<summary>`, a stable focusable element in the same `<details>`, so the
+   * keyboard stays on the row. A trimmed page that still leaves an earlier
+   * one keeps the button and its focus.
+   */
+  let rowSummary = $state<HTMLElement | null>(null);
+  let olderButton = $state<HTMLButtonElement | null>(null);
+  let olderFocused = $state(false);
+
+  $effect(() => {
+    if (!olderFocused) return;
+    const current = view;
+    const button = olderButton;
+    if (button !== null && button.isConnected) return;
+    olderFocused = false;
+    if (!opened || current === undefined || current.cursor !== null) return;
+    if (rowSummary !== null) rowSummary.focus({ preventScroll: true });
+  });
+
+  /**
+   * Retry the failed earlier page, keeping keyboard focus in the row.
+   *
+   * **The pressed Retry button is swapped out for the in-flight status**, so
+   * without a handoff focus would drop to the document body and the next Tab
+   * would land in the composer. Load earlier stays mounted and focusable
+   * beside it, so focus moves there before the branch swaps.
+   */
+  function retryEarlier(): void {
+    if (olderButton !== null) olderButton.focus({ preventScroll: true });
+    dispatch?.earlier(call.id);
+  }
 
   /** Whether this dispatch owns its RESULT text on the row: only a foreground
    * one does. A backgrounded instance's result is the launch ack, so neither
@@ -604,7 +669,7 @@
   data-callid={call.id === '' ? undefined : call.id}
   data-sg={card?.dispatch_id}
 >
-  <summary>
+  <summary bind:this={rowSummary}>
     <Icon name={card === undefined ? glyph : 'subagents'} class={`gl${shownTone}`} />
     {#if card !== undefined && card.failed}
       <!-- A shape, not the glyph's tint alone: a failed instance and a clean
@@ -633,14 +698,18 @@
            (#2764). -->
       <span class="fam-chip bad">{call.denied.mark}</span>
     {/if}
-    {#if card !== undefined && card.agent_type !== null}
-      <span class="sg-ty">{card.agent_type}</span>
-    {/if}
-    {#if card !== undefined && card.backgrounded}
-      <span class="sg-chip">background</span>
-    {/if}
-    {#if figures !== null}
-      <span class="sg-fig">{figures}</span>
+    {#if card !== undefined && (card.agent_type !== null || card.backgrounded || figures !== null)}
+      <span class="sg-fields">
+        {#if card.agent_type !== null}
+          <span class="sg-ty">{card.agent_type}</span>
+        {/if}
+        {#if card.backgrounded}
+          <span class="sg-chip">background</span>
+        {/if}
+        {#if figures !== null}
+          <span class="sg-fig">{figures}</span>
+        {/if}
+      </span>
     {/if}
     {#if meter !== null}
       <!-- The one proportion a card can carry, drawn where the number it is
@@ -684,8 +753,50 @@
     <!-- The instance's own expansion: the brief it was given, what it is
          doing now, and every call it has made with what each came back with.
          The frames carry the instance's work in full; the card's tail caps at
-         four, and the record's usage covers the figures. -->
+         four, and the record's usage covers the figures. An earlier page of
+         frames is asked for by the load-earlier control above them. -->
     <div class="body">
+      {#if view !== undefined && view.cursor !== null}
+        <div class="sg-older-row">
+          <button
+            class="sg-older"
+            type="button"
+            bind:this={olderButton}
+            aria-disabled={view.earlierInFlight || undefined}
+            onfocus={() => {
+              olderFocused = true;
+            }}
+            onblur={(event) => {
+              const button = event.currentTarget;
+              if (event.relatedTarget !== null) {
+                olderFocused = false;
+                return;
+              }
+              // Chromium fires blur with a null relatedTarget while removing a
+              // focused node, before it disconnects; jsdom fires none. Defer
+              // the clear and keep the flag while the button stays connected,
+              // so the effect above sees it go with the cursor instead.
+              queueMicrotask(() => {
+                if (button.isConnected && document.activeElement !== button) {
+                  olderFocused = false;
+                }
+              });
+            }}
+            onclick={() => {
+              if (view.earlierInFlight) return;
+              dispatch?.earlier(call.id);
+            }}
+          >
+            Load earlier
+          </button>
+          {#if view.earlierInFlight}
+            <span class="sg-pr" role="status">Loading earlier...</span>
+          {:else if view.earlierError !== null}
+            <span class="sg-older-err" role="alert">{view.earlierError}</span>
+            <button class="sg-retry" type="button" onclick={retryEarlier}> Retry </button>
+          {/if}
+        </div>
+      {/if}
       {#if sub.brief !== null}
         <!-- The brief is markdown, as prompts are: rendered, not spooned out
              as raw text with its structure collapsed. -->
@@ -697,7 +808,7 @@
 
       {#if sub.lines.length > 0}
         <div class="sg-tl">
-          {#each sub.lines as line, at (at)}
+          {#each sub.lines as line (line.key)}
             {#if line.kind === 'call'}
               <!-- The instance's calls are the session's own tool rows: the
                    same component, the same glyph and body, because a second
@@ -738,6 +849,10 @@
             {/if}
           {/each}
         </div>
+      {:else}
+        <!-- A ready page whose only frames are the dispatch's own carries no
+             transcript line: say so under the brief, as the empty state does. -->
+        <div class="sg-pr">No agent transcript yet</div>
       {/if}
 
       <!-- The task facts, for both carriers: only the transcript PATH is
@@ -754,18 +869,29 @@
         </div>
       {/if}
 
-      {#if grounded && call.body.length > 0}
-        <!-- A dispatch's own result text - the launch ack, the hand-back, the
-             notification's report - is prose, so it renders as markdown here
-             rather than as a terminal box: the report is a list and its
-             backticks are code, and spooning it out raw showed both. One
-             wrapper for the row's own prose voice, so it never reads in the
-             conversation's. -->
-        <div class="sg-result">
-          <span class="sg-lb">output</span>
-          {@render pieces(rest, true)}
-        </div>
-      {/if}
+      {@render dispatchResult()}
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'empty'}
+    <div class="body">
+      <div class="sg-pr">No agent transcript yet</div>
+      {@render dispatchResult()}
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'unavailable'}
+    <div class="body">
+      <div class="sg-pr">Agent transcript not available</div>
+      {@render dispatchResult()}
+    </div>
+  {:else if opened && card !== undefined && view !== undefined && view.state === 'failed'}
+    <div class="body">
+      <div class="sg-pr">Could not load the agent transcript</div>
+      {@render dispatchResult()}
+    </div>
+  {:else if opened && card !== undefined && hasDispatch}
+    <!-- The dispatch row is open and its page has not answered yet: the facts
+         the row was opened for are still on their way. -->
+    <div class="body">
+      <div class="sg-pr" role="status">Loading agent transcript...</div>
+      {@render dispatchResult()}
     </div>
   {:else if opened && call.image !== null}
     <!-- The picture the call read, drawn only while the row is open: decoding
@@ -910,6 +1036,22 @@
   {/if}
 </details>
 
+<!-- A dispatch's own result text - the launch ack, the hand-back, the
+     notification's report - is prose, so it renders as markdown rather than
+     as a terminal box: the report is a list and its backticks are code, and
+     spooning it out raw showed both. One wrapper for the row's own prose
+     voice, so it never reads in the conversation's. It draws whatever the
+     transcript state is: a missing sidecar or an empty dispatch must not take
+     the Task report away. -->
+{#snippet dispatchResult()}
+  {#if grounded && call.body.length > 0}
+    <div class="sg-result">
+      <span class="sg-lb">output</span>
+      {@render pieces(rest, true)}
+    </div>
+  {/if}
+{/snippet}
+
 <!-- One statement of how a result's pieces draw, so the picture's branch and
      the body's branch cannot drift apart. -->
 {#snippet pieces(parts: RunPiece[], asProse = false)}
@@ -974,3 +1116,60 @@
     {/if}
   {/each}
 {/snippet}
+
+<style>
+  /* The load-earlier control inside an expanded dispatch: a quiet text button
+     above the timeline, in the row's own tokens. `sg-` namespaced like the
+     row's own fields; global selectors keep the rest of this component's
+     markup unscoped. A finger's target takes the 44 px minimum under a coarse
+     pointer. */
+  :global(.sg-older-row) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  :global(.sg-older) {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-data);
+    cursor: pointer;
+  }
+  :global(.sg-older:hover) {
+    color: var(--text);
+  }
+  :global(.sg-older[aria-disabled='true']) {
+    color: var(--dim);
+    cursor: default;
+  }
+  :global(.sg-older-err) {
+    color: var(--bad);
+    font-size: var(--fs-data);
+  }
+  :global(.sg-retry) {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-data);
+    cursor: pointer;
+  }
+  :global(.sg-retry:hover) {
+    color: var(--text);
+  }
+  @media (pointer: coarse) {
+    :global(.sg-older),
+    :global(.sg-retry) {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+</style>

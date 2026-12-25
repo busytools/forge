@@ -6,12 +6,13 @@ import { pendingAsksFor } from '../ask-ledger.testing';
 import { scrollAsk } from '../session/scroll-ask';
 import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
+import { dispatches } from './dispatches.svelte';
 import parityEvents from './testing/parity-events.json';
 import { fold, pageFactsOf } from './units';
 import { echoes } from './echoes.svelte';
 import { git } from './git.svelte';
 import { freeze } from './testing/frozen';
-import { subjectKey } from '../protocol';
+import { MORE_TURNS, subjectKey } from '../protocol';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection } from '../socket';
 import { Stores, type Store } from '../stores';
@@ -28,6 +29,7 @@ import { installResizeObserver, resized } from './testing/viewport';
 import {
   clear,
   gate,
+  list,
   measured as listMeasured,
   moved,
   moves,
@@ -126,6 +128,7 @@ function stub() {
   const watchers = new Set<(status: 'closed' | 'open') => void>();
   let open = true;
   const asks: ClientMessage[] = [];
+  const dispatchAsks: ClientMessage[] = [];
   const dispatched: ClientMessage[] = [];
   const stores = new Stores();
   /**
@@ -156,6 +159,16 @@ function stub() {
       asks.push({ kind: 'more', conversation, before, turns });
       return true;
     },
+    dispatchPage: (conversation: SessionSlot, dispatch: string, before: string | null) => {
+      if (!open) return false;
+      dispatchAsks.push({ kind: 'dispatch', conversation, dispatch, before, turns: MORE_TURNS });
+      return true;
+    },
+    watchDispatch: (conversation: SessionSlot, dispatch: string, watch: boolean) => {
+      if (!open) return false;
+      dispatchAsks.push({ kind: 'watch_dispatch', conversation, dispatch, watch });
+      return true;
+    },
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -174,6 +187,7 @@ function stub() {
   return {
     connection,
     asks,
+    dispatchAsks,
     dispatched,
     unsubscribed,
     released,
@@ -394,6 +408,45 @@ const subAgentOnlyTurn = (): unknown[] => {
     },
   ];
 };
+
+/**
+ * A zero-row turn whose JSON still counts against the held window: one
+ * dispatched assistant frame, parented so the chat fold draws no row for it.
+ */
+const bigZeroRowTurn = (name: string, chars: number): unknown => ({
+  key: name,
+  messages: [
+    {
+      type: 'assistant',
+      uuid: `a-${name}`,
+      parent_tool_use_id: 'call-dispatch',
+      message: {
+        id: `m-${name}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'x'.repeat(chars) }],
+      },
+    },
+  ],
+});
+
+/** A drawable turn whose text sizes the held window, stamped so turns order. */
+const bigRowTurn = (name: string, chars: number): unknown => ({
+  key: name,
+  messages: [
+    {
+      type: 'assistant',
+      uuid: `a-${name}`,
+      timestamp: '2026-10-01T06:00:00Z',
+      message: {
+        id: `m-${name}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'x'.repeat(chars) }],
+      },
+    },
+  ],
+});
 
 /**
  * The parity event list, shared with the read fold: one background story.
@@ -1797,12 +1850,10 @@ describe('the chat column as it draws', () => {
     ).toBe(false);
   });
 
-  it("draws a dispatch's own frames from a turn later than its dispatch", async () => {
-    // A backgrounded instance runs on past the turn that dispatched it, so its
-    // calls arrive in LATER turns - the row's timeline reads the page's turns,
-    // never only the turn the dispatch sits in. That is the prop path #2354
-    // moved from one flattened array to the turns themselves; nothing may drop
-    // the frames that made the read worth doing.
+  it('asks its connection for a dispatch transcript when the row expands, and draws it', async () => {
+    // An expanded agent row pays for its own transcript: the chat window
+    // carries main frames only, so the row asks its connection for the
+    // dispatch's newest page and draws the frames that answer carries.
     const dispatch = {
       type: 'assistant',
       uuid: 'a-dispatch',
@@ -1827,7 +1878,7 @@ describe('the chat column as it draws', () => {
         content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'launched' }],
       },
     };
-    /** One call the instance made, in whichever turn its frame landed. */
+    /** One call the instance made. */
     const instanceCall = (id: string, command: string) => ({
       type: 'assistant',
       parent_tool_use_id: 'toolu_task',
@@ -1836,10 +1887,8 @@ describe('the chat column as it draws', () => {
         content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
       },
     });
-    // One in the dispatch's OWN turn and one in a later turn: both have to
-    // draw, which is what rules out newest-only as well as own-turn-only.
-    const inOwnTurn = instanceCall('child-1', 'own-turn-work');
-    const inLaterTurn = instanceCall('child-2', 'later-turn-work');
+    const firstCall = instanceCall('child-1', 'first-call-work');
+    const laterCall = instanceCall('child-2', 'later-call-work');
 
     const between = {
       type: 'user',
@@ -1850,7 +1899,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     draw({}, server);
     server.answer([
-      { key: 't1', messages: [dispatch, inOwnTurn, ack] },
+      { key: 't1', messages: [dispatch, ack] },
       { key: 't2', messages: [between] },
     ]);
     subagents.sync([
@@ -1867,13 +1916,8 @@ describe('the chat column as it draws', () => {
         usage: null,
       },
     ]);
-    // The instance's own frame lands in the newest turn, which is NOT the one
-    // its dispatch drew in.
-    server.send({
-      kind: 'update',
-      update: { chat_appended: { key: ORCHESTRATOR, msg: inLaterTurn } },
-    });
     await painted();
+    expect(server.dispatchAsks, 'a shut dispatch row asks for nothing').toEqual([]);
 
     const row = document.querySelector('details[data-sg="toolu_task"]');
     if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
@@ -1881,13 +1925,115 @@ describe('the chat column as it draws', () => {
     row.dispatchEvent(new Event('toggle'));
     flushSync();
 
-    // Both turns contribute: the dispatch's own and the later one. A read of
-    // the newest turn alone, or of the dispatch's turn alone, loses one. The
-    // assertions read the opened row, so a surface drawing child frames
-    // elsewhere cannot keep them green.
+    expect(
+      server.dispatchAsks,
+      'the expand registers the watch first and then asks for the newest page',
+    ).toEqual([
+      {
+        kind: 'watch_dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: true,
+      },
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+        turns: MORE_TURNS,
+      },
+    ]);
+    expect(row.textContent ?? '', 'the row loads until the page answers').toContain(
+      'Loading agent transcript...',
+    );
+
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      messages: [dispatch, firstCall, laterCall],
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+
     const timeline = row.textContent ?? '';
-    expect(timeline, "the dispatch's own turn draws").toContain('own-turn-work');
-    expect(timeline, 'the later turn draws').toContain('later-turn-work');
+    expect(timeline, 'the first call draws').toContain('first-call-work');
+    expect(timeline, 'and the later call draws').toContain('later-call-work');
+  });
+
+  it('ends an open dispatch entry and its watch when the column switches seats', async () => {
+    const server = stub();
+    setMeasured(1_005, 1_005);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+
+    const dispatch = {
+      type: 'assistant',
+      uuid: 'a-dispatch',
+      message: {
+        id: 'm-dispatch',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_task',
+            name: 'Task',
+            input: { description: 'review', subagent_type: 'code-reviewer', prompt: 'read' },
+          },
+        ],
+      },
+    };
+    server.answer([{ key: 't1', messages: [dispatch] }]);
+    subagents.sync([
+      {
+        name: 'review',
+        dispatch_id: 'toolu_task',
+        agent_type: 'code-reviewer',
+        running: true,
+        failed: false,
+        backgrounded: false,
+        ended_at: null,
+        calls: 1,
+        tail: [],
+        usage: null,
+      },
+    ]);
+    await painted();
+    const row = document.querySelector('details[data-sg="toolu_task"]');
+    if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(
+      dispatches.view(ORCHESTRATOR, 'toolu_task'),
+      'precondition: the row opened its entry',
+    ).toBeDefined();
+
+    column.flip();
+    flushSync();
+    await painted();
+
+    const watches = server.dispatchAsks.filter((ask) => ask.kind === 'watch_dispatch');
+    expect(watches.at(-1), 'the old seat watch ends').toEqual({
+      kind: 'watch_dispatch',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      watch: false,
+    });
+    expect(
+      dispatches.view(ORCHESTRATOR, 'toolu_task'),
+      'no entry is left on the old seat',
+    ).toBeUndefined();
+    expect(
+      dispatches.view(W1, 'toolu_task'),
+      'and none was opened on the new seat',
+    ).toBeUndefined();
+    subagents.sync(null);
   });
 
   it('draws a peer message the socket sends live, through the frame the server forges', async () => {
@@ -2221,6 +2367,271 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('stops the zero-row fill re-asking a page the trim dropped', async () => {
+    // AC1, the page/trim storm. Three zero-row pages of 3 MiB cross the 8 MiB
+    // window, so the third landing's trim drops the oldest run. The fill must
+    // stop on the cursor whose page the trim just dropped rather than ask the
+    // kept top page and the trimmed page again.
+    const server = stub();
+    // An empty seat record makes the mount ask its newest page, so the first
+    // landing answers that ask and one fill follows each landing.
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    draw({}, server);
+    server.answer([bigZeroRowTurn('n0', 3 << 20)], 'c1');
+    await painted();
+    server.answer([bigZeroRowTurn('n1', 3 << 20)], 'c2');
+    await painted();
+    server.answer([bigZeroRowTurn('n2', 3 << 20)], 'c3');
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    let value: Conversation | undefined;
+    const stopReading = held.chat.value.subscribe((next) => {
+      value = next;
+    });
+    stopReading();
+    if (value === undefined) throw new Error('the conversation published no record');
+    expect(
+      value.bytes,
+      'precondition: the trim brought the window back inside 8 MiB',
+    ).toBeLessThanOrEqual(HISTORY_WINDOW_BYTES);
+    expect(value.turns.length, 'precondition: the trim dropped the oldest page').toBe(2);
+
+    const more = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(more[0], 'precondition: the mount asked the newest page').toMatchObject({
+      kind: 'more',
+      before: null,
+    });
+    const asked = more
+      .map((ask) => ask.before)
+      .filter((before): before is string => before !== null);
+    expect(asked, 'every cursor the fill asked for is distinct').toEqual([...new Set(asked)]);
+    expect(
+      more.length,
+      'the asks are the newest page plus one fill per pre-trim landing',
+    ).toBeLessThanOrEqual(3);
+  });
+
+  it('does not auto-ask a standing pageCut while the reader can still re-fetch it', () => {
+    // AC3: a trim inside the newest page arms pageCut; the automatic fill
+    // stops, while the reader's own pull still asks for the newest page.
+    const server = stub();
+    const chat = new HandedChat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // A newest page whose floor (n0) is not its newest row (n1): the floor is
+    // over the window, so the trim cuts it and arms pageCut.
+    server.answer([bigZeroRowTurn('n0', 9 << 20), bigZeroRowTurn('n1', 1024)], 'c1');
+    chat.trim();
+
+    // Move the window on with an untracked landing whose cursor differs: the
+    // trim guard retires, while the standing cut stays armed for the reader's
+    // pull. A pageCut guard that was missing would let the fill ask here.
+    server.answer([bigZeroRowTurn('older', 1024)], 'c2');
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    const before = more().length;
+    expect(chat.automaticOlder(), 'the automatic fill stops on a standing cut').toBe(false);
+    expect(more().length, 'and asks nothing').toBe(before);
+    expect(chat.older(), 'the reader can still re-fetch the cut page').toBe(true);
+    expect(more().length, 'one ask went out').toBe(before + 1);
+    expect(more().at(-1), 'for the newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
+  });
+
+  it('keeps the automatic fill stopped when the cut page lands still over the window', () => {
+    const server = stub();
+    const chat = new HandedChat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const page = (): unknown[] => [bigZeroRowTurn('n0', 9 << 20), bigZeroRowTurn('n1', 1024)];
+    server.answer(page(), 'c1');
+    chat.trim();
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    expect(chat.automaticOlder(), 'the initial trim stops the fill').toBe(false);
+    expect(more().length, 'and the fill asks nothing').toBe(0);
+    for (let round = 0; round < 3; round += 1) {
+      expect(chat.older(), `round ${round}: the reader pulls the cut page`).toBe(true);
+      server.answer(page(), 'c1');
+      chat.trim();
+      expect(chat.automaticOlder(), `round ${round}: the fill stays stopped`).toBe(false);
+      expect(more().length, `round ${round}: only the reader's asks went out`).toBe(round + 1);
+    }
+    stop();
+  });
+
+  it('stops the fitting-column fill on a trim guard after drawable rows trim', async () => {
+    // A fitting column whose rows drew and trimmed its oldest page: the
+    // fitting branch of fillFittingRoom must go through automaticOlder, not
+    // the reader's pull, or the guard is bypassed and the page comes back.
+    const turnOf = (key: string, chars: number): unknown => ({
+      key,
+      messages: [
+        {
+          type: 'assistant',
+          uuid: `a-${key}`,
+          timestamp: '2026-10-01T06:00:00Z',
+          message: {
+            id: `m-${key}`,
+            role: 'assistant',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'x'.repeat(chars) }],
+          },
+        },
+      ],
+    });
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(1_000, 400);
+    draw({}, server);
+    server.answer([turnOf('n0', 9 << 20), turnOf('n1', 2048)], 'c1');
+    await painted();
+    expect(document.querySelector('[data-t="n0"]'), 'precondition: the trim dropped n0').toBeNull();
+    expect(
+      document.querySelector('[data-t="n1"]'),
+      'precondition: the kept row drew',
+    ).not.toBeNull();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    const before = more().length;
+    setMeasured(300, 400);
+    resized(120);
+    await painted();
+    expect(more().length, 'the fitting fill asks nothing while the trim guard stands').toBe(before);
+    const asked = more()
+      .map((ask) => ask.before)
+      .filter((value): value is string => value !== null);
+    expect(asked, 'the asks it made name distinct cursors').toEqual([...new Set(asked)]);
+    expect(more().length, 'and the total asks stay bounded').toBeLessThanOrEqual(2);
+  });
+
+  it('keeps machine reach asks off a standing trim guard while the reader pull pays it', async () => {
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(600, 300);
+    scrollMark.mockClear();
+    draw({}, server);
+    server.answer([bigRowTurn('n0', 9 << 20), bigRowTurn('n1', 2048)], 'c1');
+    await painted();
+
+    expect(document.querySelector('[data-t="n0"]'), 'precondition: the trim dropped n0').toBeNull();
+    expect(
+      document.querySelector('[data-t="n1"]'),
+      'precondition: the kept row drew',
+    ).not.toBeNull();
+    const moves = scrollMark.mock.calls.map(
+      (call) => call[0] as { pin?: boolean; to?: number } | undefined,
+    );
+    expect(
+      moves.some((move) => move?.pin === true && move.to === 300),
+      'precondition: the landing pin echo ran inside the reach',
+    ).toBe(true);
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    expect(
+      more().map((ask) => ask.before),
+      'the landing echo did not re-ask the cut page',
+    ).toEqual([null]);
+
+    // A machine move - no hand behind it - leaves the column near the top; the
+    // reach ask is automatic and the trim guard stops it.
+    list()?.scrolledTo(50, 600, 300);
+    flushSync();
+    await painted();
+    expect(more().length, 'the machine reach ask stops on the trim guard').toBe(1);
+
+    // The reader's own up-wheel remains the pull that pays a standing cut.
+    document.querySelector('.conv')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    list()?.scrolledTo(40, 600, 300);
+    flushSync();
+    await painted();
+    expect(more().length, 'the reader pull asks for the cut page').toBe(2);
+    expect(more().at(-1), 'as the newest page').toMatchObject({ kind: 'more', before: null });
+  });
+
+  it('pays a hidden trim cut once on returning to a fitting column', async () => {
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(300, 300);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.answer([bigRowTurn('t0', 100)], null);
+    await painted();
+    // Measure the first row, so the return's fill has every kept row's size
+    // and does not stop on an unmeasured turn.
+    resized(120);
+    await painted();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> =>
+          ask.kind === 'more' && subjectKey({ session: ask.conversation }) === PIN,
+      );
+    expect(more().length, 'the first page came off the mount ask').toBe(1);
+
+    // The seat is left; its trim runs while hidden against the huge catch-up
+    // page and arms the newest-page cut.
+    column.flip();
+    flushSync();
+    await painted();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      push: 'session',
+      data: {
+        header: {},
+        conversation: {
+          turns: [bigRowTurn('n0', 9 << 20), bigRowTurn('n1', 1024)],
+          cursor: 'c1',
+          compaction_count: 0,
+        },
+      },
+    });
+    flushSync();
+    expect(more().length, 'the hidden trim asked nothing').toBe(1);
+
+    // The return into a fitting column pays the cut once through the reader's
+    // own return reach ask; the fill that runs beside it does not ask again.
+    const beforeReturn = more().length;
+    column.flip();
+    flushSync();
+    await painted();
+    expect(more().length, 'the return pays the cut once').toBe(beforeReturn + 1);
+    expect(more().at(-1), 'by asking the newest page').toMatchObject({
+      kind: 'more',
+      before: null,
+    });
+
+    resized(120);
+    await painted();
+    expect(more().length, 'the fill beside the return does not pay it again').toBe(
+      beforeReturn + 1,
+    );
+  });
+
   it('draws no item for a zero-row newest turn, and pins no row for it', async () => {
     // The newest turn here is a settled page turn (`live` false, `running`
     // unset), so `newestRow` finds no report unit and the pin holds nothing.
@@ -2272,10 +2683,10 @@ describe('the chat column as it draws', () => {
     ).not.toHaveBeenCalledWith('empty', undefined);
   });
 
-  it('keeps the sub-agent frames of a turn the list does not draw', async () => {
-    // Dropping the item must not drop the frames: the dispatch row's own
-    // timeline and the agents strip read the raw messages of every held
-    // turn, not the list rows.
+  it('draws a dispatch page for a row whose turn draws no list item', async () => {
+    // A newest page whose only frames are a sub-agent's draws no list item;
+    // the dispatch row still exists, and reaches that work through its own
+    // dispatch read rather than through the turns the list does not draw.
     const dispatch = {
       type: 'assistant',
       uuid: 'a-dispatch',
@@ -2357,7 +2768,18 @@ describe('the chat column as it draws', () => {
     row.open = true;
     row.dispatchEvent(new Event('toggle'));
     flushSync();
-    expect(row.textContent ?? '', 'the expansion still reaches the sub-agent work').toContain(
+    server.send({
+      kind: 'dispatch_page',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      // Server-shaped: the dispatch's own unparented frame first, then the
+      // parented frames the instance wrote.
+      messages: [dispatch, ...childOnly],
+      cursor: null,
+      state: 'frames',
+    });
+    await painted();
+    expect(row.textContent ?? '', 'the expansion reaches the sub-agent work').toContain(
       'hidden-work',
     );
   });

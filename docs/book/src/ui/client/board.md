@@ -143,10 +143,19 @@ past the drive's reminder says `seen, forgotten`; one they deferred says
 deciding for the person. The footer is one row of small quiet controls:
 `discuss` and `open the row` stay the quietest, `mark seen` is the ghost of
 the pair and turns into a pressed `seen` pill with a tick once pressed, and
-`snooze` is one control whose small menu offers `1h` and `until it moves` -
-once chosen it reads the deferral it wrote. Acknowledging and snoozing are
-the reader's own acts: no agent has a verb for either, so the press that
-writes them is always the person's.
+`snooze` is one control whose picker opens the shared bottom sheet (described
+under [The pickers](#the-pickers)) headed `snooze` with `1h` and `until it
+moves`; its trigger reads `snooze` while the card is not snoozed, and while
+it is snoozed it reads the chosen deferral's own label while this page still
+holds that choice for the card, or `snoozed` otherwise. A choice is cleared
+when the card leaves the window's needs list, or when a confirmed snooze is
+drawn unsnoozed; so a reloaded card, a deferral the page recorded no choice
+for, or one arriving after this page's own snooze ended reads `snoozed`. A
+card carries only whether it is snoozed, not which deferral. That word
+matches no option, so no option row is marked current and the sheet opens
+on its first option row.
+Acknowledging and snoozing are the reader's own acts: no agent has a verb for
+either, so the press that writes them is always the person's.
 
 Where a card carries evidence, it is one summary line: the gate's own word
 (`evidence verified`, `evidence unchecked`, `evidence refused`) and either
@@ -172,7 +181,7 @@ button rather than an underline. The row's own doors are not actions: they
 sit in a hairline-separated footer as content-sized pills at a full pill
 radius, one 8px gap, folding onto a second row on a narrow card rather than
 splitting a label - `discuss`, `open the row`, `mark seen` (or the pressed
-`seen`), and the `snooze` menu.
+`seen`), and the `snooze` control.
 
 ### In flight
 
@@ -239,7 +248,7 @@ The lanes face, under the `full board` toggle.
 | The switch | `window`, `full board`, `archived` | the page's own state |
 | Waiting on you | the rows whose wait is on the person - a look, or one of the four asks - each card leading with the wait's ask, with the row's links and a look's artifact beside it; the verify gate (`approve`, a words box, `send back`), or the ask's own door: the option pills, a free-text answer, the four disposals, or the lesson box; a root whose children are not all done draws the count and the send-back instead of `approve` | `waiting_on`, the request's kind and options, the row's anchored wait age, the row's links, and the row's `rollup` |
 | Lanes | every LIVE card, in its state's lane, with the Backlog folded to its ten | the board's `projects[].rows` |
-| Create | a subject box, an epic picker and `+ add`, which files the row at the queue's end | `task_create` |
+| Create | a subject box, an epic picker (`the epic` sheet, described under [The pickers](#the-pickers)) and `+ add`, which files the row at the queue's end | `task_create` |
 
 Three lanes, drawn in this order: **Backlog** (pending), **Waiting**,
 **In progress**. A terminal row leaves the bulk board the moment it ends -
@@ -378,6 +387,39 @@ references, the door is its only showing and the links line keeps the others.
 The links come off the row's own list: a URL follows in a new tab under its
 label, and a path or a branch draws as text rather than a dead anchor.
 
+## The pickers
+
+The board draws all three of its choices through the shared `Picker`
+(`client/src/components/Picker.svelte`), never a native `<select>`: the
+owner trigger on every lane card of the full board, the epic picker on the
+create line, and the snooze pill in a need card's footer. The component is
+shared with the share sheet's seat picker ([the share sheet](./share.md)),
+which uses it as the boxed `field` variant: a visible uppercase label beside
+a boxed trigger. The board keeps the compact triggers instead: `inline` for
+the owner and epic triggers, which read as inline mono text (12.5px,
+`--dim`, a 12px chevron, no visible label), and `pill` for the snooze
+trigger, the 24px pill (`--s3` fill and `--text` when the card is snoozed).
+The readable sentence is the trigger's `aria-label` - `the seat holding
+<subject>`, `the epic it belongs under`, `snooze this ask` - never a visible
+uppercase label.
+
+The open surface is the shared bottom sheet: a 62% veil over the board, the
+grab bar at the top of the sheet, a short uppercase heading (`the owner`,
+`the epic`, `snooze`), 48px option rows with the current option row filled
+`--sel` and ticked `--accent`, and `cancel`. It opens focused on the current
+option row when one matches, else the first option row (an unsnoozed or
+reloaded-snoozed card, or an owner or epic value absent from its options).
+It takes a history entry so
+the hardware Back closes it, keeps Tab inside the sheet, and returns focus
+to the trigger; choosing an option row closes the sheet, as do Escape, a
+veil tap, `cancel` and the hardware Back. Choosing an owner dispatches
+`task_assign`; choosing an epic sets the create line's parent, which `+ add`
+sends with `task_create`; choosing a deferral dispatches `task_snooze`.
+
+Compact triggers take a 44px target under `@media (pointer: coarse)`; the
+sheet's option rows are 48px and its cancel 44px. The desktop app, the
+Android app and the web client all draw this one page and the same sheet.
+
 ## The archive
 
 The `archived` toggle reads the closed view and is where finished work
@@ -496,7 +538,9 @@ because the seat that clears the wait sits at their end and an ellipsis there
 would cut the fact the row exists to name. Elsewhere at 430 the title
 ellipsizes and its owner and age keep their cells, so a row never wraps into
 the paragraph it replaced. Every control on the window takes
-a 44px target under `@media (pointer: coarse)` - the full board's owner and
-reference links are the pre-existing exception, and nothing here claims
+a 44px target under `@media (pointer: coarse)` - the full board's owner link
+and reference links are the pre-existing exception, and nothing here claims
 them - and the drag is a pointer gesture, so it is the same one under a
-finger.
+finger. The board's pickers follow the same coarse-pointer rule (44px
+targets), and the sheet holds a min(78% of the viewport, 640px) cap with its
+rows scrolling inside it.
