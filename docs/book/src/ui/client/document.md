@@ -82,7 +82,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | The answer            | **Approve** and **send feedback**, with the one feedback box beside them in the row. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; approve or send feedback files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts with the feedback box's words as the round's summary, pushes the review-ready line and returns; the button stands disabled while a take owns the box (as it does while sending) | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
-| A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call; a refused deep-link read whose route's `doc:<path>` scope holds drafts still draws the feedback box and `done (n)` row, and done files those drafts under that scope | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
+| A refusal             | the server's sentence as its own line - missing, unreadable, over the `[documents] max_size_mib` ceiling, outside the session's tree, a commentable kind (markdown, text, HTML, SVG or a commentable code extension such as `.rs` or `.toml`) that is not UTF-8 - or a standalone `.svg` whose markup does not parse or has no `<svg>` root drawing its own refusal; the parked deck still draws for a parked call; a refused deep-link read whose route's `doc:<path>` scope holds drafts still draws the feedback box and `done (n)` row, and done files those drafts under that scope; a refused deep-link read with no drafts still draws the `done` row with no count, and done sends nothing | the `error` naming `document_read`, or the sanitizer's refusal                                                               |
 | Opening               | `Opening <path>...` while the read is out                                                                                                                                                                                                                   | the page's own state                                                                                                         |
 | Empty                 | its own line, before any kind is drawn                                                                                                                                                                                                                      | an answer with zero bytes                                                                                                    |
 
@@ -651,7 +651,8 @@ no call to leave parked, the refusal's words are what the page draws, the
 drafts stay where they were, and the `done (n)` row stays to press again.
 A refused deep-link read whose route's `doc:<path>` scope holds drafts still
 draws the feedback box and `done (n)` row, and done files those drafts under
-that scope.
+that scope; a refused deep-link read with no drafts still draws the `done`
+row with no count, and done sends nothing.
 
 ## The states the page can be in
 
@@ -881,7 +882,9 @@ that scope.
   and the parked deck still draws for a parked call, so a refused read
   returns like any other state; a refused deep-link read whose route's
   `doc:<path>` scope holds drafts still draws the feedback box and `done (n)`
-  row, and done files those drafts under that scope.
+  row, and done files those drafts under that scope; a refused deep-link read
+  with no drafts still draws the `done` row with no count, and done sends
+  nothing.
 - **A read that could not be sent**: the connection is down, in the page's
   own words - a silence that reads as still loading is worse.
 - **A connection that dropped mid-read**: the reopen asks again rather than
