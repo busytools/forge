@@ -5051,14 +5051,35 @@ process.stdin.on("data", (chunk) => {
 
     /// An unknown operation is refused rather than falling back to a
     /// definition request: the schema refuses it first, and a direct caller
-    /// of `execute` gets a failed result without starting a server.
+    /// of `execute` gets a failed result without starting a configured
+    /// server.
     #[test]
     fn an_unknown_lsp_operation_is_refused() {
         let _manager = manager_test_lock();
         let root = std::env::temp_dir().join(format!("hp-lsp-unknown-op-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        std::fs::write(
+            root.join(".claude/lsp.json"),
+            json!({
+                "srv": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
         std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
         let host = MockHost::new(&root);
+        let configs = server_configs(&host);
+        assert_eq!(
+            config_for(Path::new("x.rs"), &configs).map(|config| config.key()),
+            Some(project_key("srv")),
+            "the fixture config resolves a server for the file"
+        );
         let input = json!({"operation": "explode", "filePath": "x.rs", "line": 1, "character": 1});
         let validated = validate(&input, &host).expect("the file validates");
         let executed = execute(&input, &validated, &host);
@@ -5070,6 +5091,11 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(result.text(), "Unknown LSP operation: 'explode'");
         assert_eq!(request_for("explode", "file:///x.rs", &json!({})), None);
         assert!(!manager_guard().servers.contains_key(&project_key("srv")));
+        assert!(
+            !log.exists(),
+            "the unknown operation must not start the configured server: {:?}",
+            read_json_log(&log)
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
