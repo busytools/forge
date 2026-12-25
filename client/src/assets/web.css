@@ -2435,8 +2435,10 @@ details.leaf > summary .sg-chip { font-family: var(--mono); font-size: var(--fs-
 details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
   font-family: var(--mono); font-size: var(--fs-data); }
 /* The figures take the free space when they are there, so the chevron tucks in
-   behind them instead of splitting the gap with them. */
-details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
+   behind them instead of splitting the gap with them. The fields ride one
+   wrapper (`.sg-fields`), so the sibling the arrow sees is the wrapper, not the
+   figure inside it. */
+details.leaf > summary .sg-fields:has(.sg-fig) + .arw { margin-left: 8px; }
 /* **A narrow agent row keeps its name and wraps its fields onto a second
    line** (the chat-page-trim-loop design review, 2026-12-25). On one line the
    fixed type, chip and figures took the whole row at phone width, leaving the
