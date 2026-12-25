@@ -3,9 +3,7 @@
 
   /**
    * The send-back line a held card opens when the reader wants to hand it to
-   * the agent with words. Slack's draft and the vault's held call share it:
-   * the shape is one row of words and the button that sends them, and two
-   * copies of it would drift.
+   * the agent with words: one row of words and the button that sends them.
    */
   let {
     value = $bindable(),
