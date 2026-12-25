@@ -560,6 +560,7 @@ fn a_binary_body_persists_with_the_reference_name_and_sentence() {
 /// no network.
 struct MockWebHost {
     env: std::collections::HashMap<String, String>,
+    settings_env: std::collections::HashMap<String, String>,
     month: String,
     session_id: String,
     requests: Mutex<Vec<Value>>,
@@ -574,6 +575,7 @@ impl MockWebHost {
     fn new() -> Self {
         Self {
             env: std::collections::HashMap::new(),
+            settings_env: std::collections::HashMap::new(),
             month: "December 2026".to_owned(),
             session_id: "session-id".to_owned(),
             requests: Mutex::new(Vec::new()),
@@ -650,6 +652,10 @@ impl WebHost for MockWebHost {
         self.env.get(name).cloned()
     }
 
+    fn settings_env_value(&self, name: &str) -> Option<String> {
+        self.settings_env.get(name).cloned()
+    }
+
     fn current_month(&self) -> String {
         self.month.clone()
     }
@@ -677,7 +683,7 @@ fn web_tool_descriptions_carry_the_live_month_and_cache_ttl() {
     assert_eq!(search.input_schema["properties"]["query"]["minLength"], 2);
 
     let mut host = MockWebHost::new();
-    host.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "1".to_owned());
+    host.settings_env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "1".to_owned());
     let fetch_tool = web_fetch_tool(&host);
     assert!(
         fetch_tool.description.contains("Responses are cached for 1 minute per URL."),
@@ -685,6 +691,31 @@ fn web_tool_descriptions_carry_the_live_month_and_cache_ttl() {
         fetch_tool.description
     );
     assert_eq!(fetch_tool.input_schema["required"], json!(["url", "prompt"]));
+}
+
+#[test]
+fn the_webfetch_description_reads_the_settings_env_not_the_process_env() {
+    let mut host = MockWebHost::new();
+    host.settings_env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "2".to_owned());
+    host.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "9".to_owned());
+    let fetch_tool = web_fetch_tool(&host);
+    assert!(
+        fetch_tool.description.contains("Responses are cached for 2 minutes per URL."),
+        "{}",
+        fetch_tool.description
+    );
+    assert!(!fetch_tool.description.contains("9 minutes"), "{}", fetch_tool.description);
+    // The runtime TTL still reads the process environment.
+    assert_eq!(cache_ttl_ms(&host), 9);
+    // A process-environment value alone does not retime the description.
+    let mut process_only = MockWebHost::new();
+    process_only.env.insert("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS".to_owned(), "9".to_owned());
+    let fetch_tool = web_fetch_tool(&process_only);
+    assert!(
+        fetch_tool.description.contains("Responses are cached for 15 minutes per URL."),
+        "{}",
+        fetch_tool.description
+    );
 }
 
 #[tokio::test]

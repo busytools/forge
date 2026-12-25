@@ -83,10 +83,16 @@ pub trait WebHost: Send + Sync {
     /// truthiness.
     fn skip_web_fetch_preflight(&self) -> bool;
 
-    /// An environment variable read (`CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS`,
+    /// A process-environment read (`CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS`,
     /// `CLAUDE_CODE_WEBFETCH_DEADLINE_MS`,
     /// `CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION`).
     fn env_value(&self, name: &str) -> Option<String>;
+
+    /// The settings/child-env-aware read (the port's `settings::env_value`: a
+    /// value published for the session's child environment wins over the
+    /// process environment). The WebFetch description's cache-TTL line reads
+    /// this source.
+    fn settings_env_value(&self, name: &str) -> Option<String>;
 
     /// The prompts' current local month for the WebSearch description.
     fn current_month(&self) -> String;
@@ -104,7 +110,7 @@ pub fn tools(host: &dyn WebHost) -> Vec<NativeTool> {
 /// The WebFetch tool description and schema.
 pub fn web_fetch_tool(host: &dyn WebHost) -> NativeTool {
     let mut description = WEB_FETCH_DESCRIPTION.to_owned();
-    if let Some(ttl) = host.env_value("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS")
+    if let Some(ttl) = host.settings_env_value("CLAUDE_CODE_WEBFETCH_CACHE_TTL_MS")
         && let Ok(minutes) = ttl.trim().parse::<f64>()
         && minutes.is_finite()
     {
