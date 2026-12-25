@@ -3145,8 +3145,8 @@ fn dispatch_sidecar_rows_with_budget(
                 None => composed.len(),
             },
         };
-        // **A page never starts above a frontier or ends on one.** Its top
-        // boundary is never a frontier: the read grows across it first, and
+        // **A page never straddles a frontier, and its top boundary is never
+        // a frontier.** The read grows across a touched frontier first, and
         // refuses when growth cannot proceed.
         if composition.frontiers.binary_search(&candidate_len).is_ok() {
             if can_grow {
