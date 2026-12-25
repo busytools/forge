@@ -1,9 +1,10 @@
 # forge workspace task runner.
 # Most recipes are thin wrappers over cargo; see CLAUDE.md for policy.
 
-# sccache, when installed, shares compiled objects across worktrees and
-# branches. Empty is what cargo treats as no wrapper, so a machine without
-# it builds normally.
+# sccache, when installed, caches compiled objects; Rust hits across
+# worktrees stay low because sccache 0.17 hashes the compiler working
+# directory, CARGO_* env vars and Rust command-line paths. Empty is what
+# cargo treats as no wrapper, so a machine without it builds normally.
 sccache := `command -v sccache || true`
 export RUSTC_WRAPPER := sccache
 
