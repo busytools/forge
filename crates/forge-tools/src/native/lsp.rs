@@ -52,7 +52,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -451,6 +451,8 @@ struct ServerConfig {
     settings: Option<Value>,
     startup_timeout: Option<Duration>,
     shutdown_timeout: Option<Duration>,
+    restart_on_crash: Option<bool>,
+    max_restarts: Option<u64>,
 }
 
 impl ServerConfig {
@@ -794,6 +796,8 @@ fn load_lsp_config_file(path: &Path, host: &dyn LspHost, scope: ConfigScope) -> 
                 .get("shutdownTimeout")
                 .and_then(Value::as_f64)
                 .map(millis_from_f64),
+            restart_on_crash: value.get("restartOnCrash").and_then(Value::as_bool),
+            max_restarts: value.get("maxRestarts").and_then(Value::as_u64),
         });
     }
     configs
@@ -1894,11 +1898,51 @@ fn next_version(server: &str, uri: &str) -> u64 {
     *version
 }
 
+/// The manager's view of one server's lifecycle (`Dqt`'s `s`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServerState {
+    Starting,
+    Running,
+    Error,
+}
+
+/// The exit watcher's classification of one server process.
+struct CrashSignal {
+    /// A non-zero exit or signal: the reference marks the client errored and
+    /// disposes pending requests.
+    crashed: std::sync::atomic::AtomicBool,
+    /// The crash sentence the reference builds, e.g. `LSP server good crashed
+    /// with exit code 1` (unquoted name, proven 2026-12-25).
+    message: Mutex<Option<String>>,
+    /// Exit code zero: the process stopped without a crash; the reference
+    /// leaves pending requests unresolved.
+    exited_zero: std::sync::atomic::AtomicBool,
+    /// The watcher classified the process exit.
+    classified: std::sync::atomic::AtomicBool,
+    /// A deliberate stop is in progress, which suppresses crash handling.
+    stopping: std::sync::atomic::AtomicBool,
+    /// Stops the watcher and helper threads when the process is replaced.
+    stop_monitor: std::sync::atomic::AtomicBool,
+}
+
+impl Default for CrashSignal {
+    fn default() -> Self {
+        Self {
+            crashed: std::sync::atomic::AtomicBool::new(false),
+            message: Mutex::new(None),
+            exited_zero: std::sync::atomic::AtomicBool::new(false),
+            classified: std::sync::atomic::AtomicBool::new(false),
+            stopping: std::sync::atomic::AtomicBool::new(false),
+            stop_monitor: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
 /// A running language server. All writes to its stdin go through the writer
 /// thread's channel, so a reader-thread reply and a request cannot interleave
 /// mid-frame.
 struct Server {
-    child: Child,
+    child: std::sync::Arc<Mutex<Child>>,
     /// The process-group leader's pid while it is unreaped; zero once a stop
     /// has reaped it. A second stop must not signal a freed pid, whose group
     /// id may now name a stranger (the MCP group guard's rule).
@@ -1908,13 +1952,23 @@ struct Server {
     /// only this for its exchange, so a blocked request never freezes the
     /// document state or a teardown.
     requests: std::sync::Arc<Mutex<Requests>>,
-    /// Set by the reader thread when the stream ended, so a pending request
-    /// reports the disposed connection and the server is evicted.
+    /// Set when the connection is disposed: a pending request reports the
+    /// disposed connection.
     dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crash: std::sync::Arc<CrashSignal>,
     documents: HashMap<String, Document>,
     /// Document URIs in least-recently-used order, for the 50-document cap.
     order: std::collections::VecDeque<String>,
     config: ServerConfig,
+    state: ServerState,
+    /// Crashes since the last successful start (`y`; reset to 0 on start).
+    crashes: u64,
+    /// Whether the exceeded-max-restarts error was reported (`w`).
+    max_reported: bool,
+    /// The last start/crash error (`g`).
+    last_error: Option<String>,
+    /// Whether this process's crash already moved into `crashes`.
+    crash_recorded: bool,
 }
 
 /// The reply queue and the next request id, serialized by their own lock.
@@ -2367,6 +2421,184 @@ fn shutdown_timeout(configured: Option<Duration>) -> Duration {
     configured.unwrap_or(Duration::from_millis(500)).min(Duration::from_secs(5))
 }
 
+fn lock_child(child: &std::sync::Arc<Mutex<Child>>) -> std::sync::MutexGuard<'_, Child> {
+    child.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn signal_name(signal: i32) -> String {
+    match signal {
+        1 => "SIGHUP",
+        2 => "SIGINT",
+        3 => "SIGQUIT",
+        4 => "SIGILL",
+        5 => "SIGTRAP",
+        6 => "SIGABRT",
+        8 => "SIGFPE",
+        9 => "SIGKILL",
+        10 => "SIGUSR1",
+        11 => "SIGSEGV",
+        12 => "SIGUSR2",
+        13 => "SIGPIPE",
+        14 => "SIGALRM",
+        15 => "SIGTERM",
+        _ => return signal.to_string(),
+    }
+    .to_owned()
+}
+
+/// Watches the server process's exit status. A non-zero exit or signal is a
+/// crash (`LSP server <name> crashed with exit code <code>`) that disposes
+/// pending requests; exit code zero leaves pending requests unresolved.
+fn spawn_exit_watch(
+    name: String,
+    child: std::sync::Arc<Mutex<Child>>,
+    dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crash: std::sync::Arc<CrashSignal>,
+) {
+    std::thread::spawn(move || {
+        loop {
+            if crash.stop_monitor.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            let status = lock_child(&child).try_wait();
+            match status {
+                Ok(Some(status)) => {
+                    if crash.stopping.load(std::sync::atomic::Ordering::SeqCst)
+                        || crash.stop_monitor.load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    if status.success() {
+                        crash.exited_zero.store(true, std::sync::atomic::Ordering::SeqCst);
+                    } else {
+                        let detail = if let Some(code) = status.code() {
+                            format!("exit code {code}")
+                        } else if let Some(signal) = status.signal() {
+                            format!("killed by signal {}", signal_name(signal))
+                        } else {
+                            "unknown status".to_owned()
+                        };
+                        let message = format!("LSP server {name} crashed with {detail}");
+                        *crash.message.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(message);
+                        crash.crashed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    crash.classified.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
+/// One spawned server process with its I/O threads and exit watcher, before
+/// the initialize handshake runs.
+struct SpawnedProcess {
+    child: std::sync::Arc<Mutex<Child>>,
+    pid: u32,
+    writer: std::sync::mpsc::Sender<Value>,
+    requests: std::sync::Arc<Mutex<Requests>>,
+    dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crash: std::sync::Arc<CrashSignal>,
+}
+
+fn spawn_process(config: &ServerConfig, host: &dyn LspHost) -> Result<SpawnedProcess, String> {
+    let cwd = host.cwd();
+    let working = match config.workspace_folder.clone() {
+        Some(folder) if folder.is_absolute() => folder,
+        // A relative `workspaceFolder` resolves against the session's
+        // working directory, matching the reference whose session cwd is
+        // the process cwd.
+        Some(folder) => cwd.join(folder),
+        None => cwd.to_path_buf(),
+    };
+    // This spawn inherits the process environment and only overrides what
+    // the published map and `config.env` carry; a `PATH` in either makes
+    // std see the environment changed, so a bare command resolves against
+    // the child's `PATH` first to keep it on the `posix_spawn` path.
+    let published = host.child_env();
+    let published_path = published
+        .iter()
+        .rev()
+        .find(|(name, _)| name.as_str() == "PATH")
+        .map(|(_, value)| value.clone());
+    let configured_path = config
+        .env
+        .iter()
+        .rev()
+        .find(|(name, _)| name.as_str() == "PATH")
+        .map(|(_, value)| std::ffi::OsString::from(value.as_str()));
+    let program = match configured_path.or(published_path) {
+        Some(path) => host
+            .resolve_program(&config.command, Some(path.as_os_str()), Some(&working))
+            .map_err(|error| spawn_failure(config, &error))?,
+        None => std::path::PathBuf::from(&config.command),
+    };
+    let mut command = Command::new(&program);
+    command.arg0(&config.command);
+    command.args(&config.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Its own process group, so a stop kills the server's children too,
+    // as the hooks runner's does.
+    command.process_group(0);
+    // The reference builds the language server's environment as
+    // `env: {...Zs(), ...config.env}, extendEnv: false` (its LSP client's
+    // start; measured 2026-12-09): the session's own map, never the `dNe`
+    // scrub, so no name is removed. `CLAUDECODE` and
+    // `CLAUDE_CODE_SESSION_ID` exist only on a `vxe` tool child and are
+    // absent from the reference's server child; every other published
+    // value models a reference process-env write and reaches it. The
+    // configured env below still wins.
+    for (name, value) in published {
+        if name == "CLAUDECODE" || name == "CLAUDE_CODE_SESSION_ID" {
+            continue;
+        }
+        command.env(name, value);
+    }
+    for (name, value) in &config.env {
+        command.env(name, value);
+    }
+    command.current_dir(&working);
+    let mut child = command.spawn().map_err(|error| spawn_failure(config, &error))?;
+    // The server's stderr is discarded: the reference surfaces none of it
+    // on either stream (measured 2026-11-19), and the drain still runs so
+    // a chatty server cannot fill the pipe and block.
+    if let Some(mut stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        });
+    }
+    // A spawn whose pipes cannot be taken must not leave the child
+    // running: stop and reap it before answering.
+    let missing_stdio = || "LSP server process stdio not available".to_owned();
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(missing_stdio());
+    };
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(missing_stdio());
+    };
+    let pid = child.id();
+    let (writer, messages, dead) = spawn_io(stdout, stdin, config.settings.clone());
+    let crash = std::sync::Arc::new(CrashSignal::default());
+    let child = std::sync::Arc::new(Mutex::new(child));
+    spawn_exit_watch(config.name.clone(), child.clone(), dead.clone(), crash.clone());
+    Ok(SpawnedProcess {
+        child,
+        pid,
+        writer,
+        requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
+        dead,
+        crash,
+    })
+}
+
 impl Server {
     /// Whether this live server was started from exactly `config`; a
     /// same-name server whose launch fields changed is stale and replaced
@@ -2375,109 +2607,140 @@ impl Server {
         self.config == *config
     }
 
+    /// Folds the watcher's crash classification into the reference's crash
+    /// state (`s=error`, `y++`, `g=crash message`) once per process.
+    fn sync_crash(&mut self) -> bool {
+        if self.crash.crashed.load(std::sync::atomic::Ordering::SeqCst) && !self.crash_recorded {
+            self.crash_recorded = true;
+            self.crashes += 1;
+            self.state = ServerState::Error;
+            self.last_error = self.crash_message();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn crash_message(&self) -> Option<String> {
+        self.crash.message.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Waits briefly for the exit watcher to classify a dead connection, so a
+    /// crash that raced a disposed request still reports the crash state.
+    fn wait_classified(&self, max: Duration) {
+        if !self.dead.load(std::sync::atomic::Ordering::SeqCst)
+            || self.crash.classified.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let deadline = Instant::now() + max;
+        while !self.crash.classified.load(std::sync::atomic::Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn start(config: &ServerConfig, host: &dyn LspHost) -> Result<Server, String> {
-        let cwd = host.cwd();
-        let working = match config.workspace_folder.clone() {
-            Some(folder) if folder.is_absolute() => folder,
-            // A relative `workspaceFolder` resolves against the session's
-            // working directory, matching the reference whose session cwd is
-            // the process cwd.
-            Some(folder) => cwd.join(folder),
-            None => cwd.to_path_buf(),
-        };
-        // This spawn inherits the process environment and only overrides what
-        // the published map and `config.env` carry; a `PATH` in either makes
-        // std see the environment changed, so a bare command resolves against
-        // the child's `PATH` first to keep it on the `posix_spawn` path.
-        let published = host.child_env();
-        let published_path = published
-            .iter()
-            .rev()
-            .find(|(name, _)| name.as_str() == "PATH")
-            .map(|(_, value)| value.clone());
-        let configured_path = config
-            .env
-            .iter()
-            .rev()
-            .find(|(name, _)| name.as_str() == "PATH")
-            .map(|(_, value)| std::ffi::OsString::from(value.as_str()));
-        let spawn_error = |error: std::io::Error| spawn_failure(config, &error);
-        let program = match configured_path.or(published_path) {
-            Some(path) => host
-                .resolve_program(&config.command, Some(path.as_os_str()), Some(&working))
-                .map_err(spawn_error)?,
-            None => std::path::PathBuf::from(&config.command),
-        };
-        let mut command = Command::new(&program);
-        command.arg0(&config.command);
-        command
-            .args(&config.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // Its own process group, so a stop kills the server's children too,
-        // as the hooks runner's does.
-        command.process_group(0);
-        // The reference builds the language server's environment as
-        // `env: {...Zs(), ...config.env}, extendEnv: false` (its LSP client's
-        // start; measured 2026-12-09): the session's own map, never the `dNe`
-        // scrub, so no name is removed. `CLAUDECODE` and
-        // `CLAUDE_CODE_SESSION_ID` exist only on a `vxe` tool child and are
-        // absent from the reference's server child; every other published
-        // value models a reference process-env write and reaches it. The
-        // configured env below still wins.
-        for (name, value) in published {
-            if name == "CLAUDECODE" || name == "CLAUDE_CODE_SESSION_ID" {
-                continue;
-            }
-            command.env(name, value);
-        }
-        for (name, value) in &config.env {
-            command.env(name, value);
-        }
-        command.current_dir(&working);
-        let mut child = command.spawn().map_err(spawn_error)?;
-        // The server's stderr is discarded: the reference surfaces none of it
-        // on either stream (measured 2026-11-19), and the drain still runs so
-        // a chatty server cannot fill the pipe and block.
-        if let Some(mut stderr) = child.stderr.take() {
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-            });
-        }
-        // A spawn whose pipes cannot be taken must not leave the child
-        // running: stop and reap it before answering.
-        let missing_stdio = || "LSP server process stdio not available".to_owned();
-        let Some(stdin) = child.stdin.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(missing_stdio());
-        };
-        let Some(stdout) = child.stdout.take() else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(missing_stdio());
-        };
-        let pid = child.id();
-        let (writer, messages, dead) = spawn_io(stdout, stdin, config.settings.clone());
+        let spawned = spawn_process(config, host)?;
         let mut server = Server {
-            child,
-            pid,
-            writer,
-            requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
-            dead,
+            child: spawned.child,
+            pid: spawned.pid,
+            writer: spawned.writer,
+            requests: spawned.requests,
+            dead: spawned.dead,
+            crash: spawned.crash,
             documents: HashMap::new(),
             order: std::collections::VecDeque::new(),
             config: config.clone(),
+            state: ServerState::Starting,
+            crashes: 0,
+            max_reported: false,
+            last_error: None,
+            crash_recorded: false,
         };
         // The reference's start catch stops the server; a child left running
-        // here would leak on every retry (the pipes are owned by the I/O
-        // threads, so dropping the Server alone never kills it).
-        if let Err(error) = server.initialize(host) {
-            server.shutdown();
-            return Err(error);
-        }
+        // here would leak on every retry (initialize cleans up on failure).
+        server.initialize(host)?;
         Ok(server)
+    }
+
+    /// The reference's `start()`: returns immediately for a running server;
+    /// otherwise applies `restartOnCrash` / `maxRestarts` to an errored
+    /// server and starts a replacement process (measured 2026-12-25, F631).
+    fn ensure_started(&mut self, host: &dyn LspHost) -> Result<(), String> {
+        self.sync_crash();
+        match self.state {
+            ServerState::Running | ServerState::Starting => return Ok(()),
+            ServerState::Error => {}
+        }
+        if self.config.restart_on_crash == Some(false) && self.crashes > 0 {
+            return Err(self.last_error.clone().unwrap_or_else(|| {
+                format!("LSP server '{}' crashed (restartOnCrash is false)", self.config.name)
+            }));
+        }
+        let max = self.config.max_restarts.unwrap_or(3);
+        if self.crashes > max {
+            if !self.max_reported {
+                self.max_reported = true;
+                let prefix = format!(
+                    "LSP server '{}' exceeded max crash recovery attempts ({max})",
+                    self.config.name
+                );
+                self.last_error = Some(match &self.last_error {
+                    Some(previous) => format!("{prefix}; last crash: {previous}"),
+                    None => prefix,
+                });
+            }
+            return Err(self.last_error.clone().unwrap_or_default());
+        }
+        self.restart(host)
+    }
+
+    fn restart(&mut self, host: &dyn LspHost) -> Result<(), String> {
+        self.dispose_process();
+        let spawned = match spawn_process(&self.config, host) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                self.state = ServerState::Error;
+                self.last_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        self.child = spawned.child;
+        self.pid = spawned.pid;
+        self.writer = spawned.writer;
+        self.requests = spawned.requests;
+        self.dead = spawned.dead;
+        self.crash = spawned.crash;
+        self.documents.clear();
+        self.order.clear();
+        self.state = ServerState::Starting;
+        self.crash_recorded = false;
+        self.initialize(host)
+    }
+
+    /// Releases the current process's resources before a replacement start.
+    fn dispose_process(&mut self) {
+        self.crash.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.crash.stop_monitor.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.pid != 0 {
+            let mut child = lock_child(&self.child);
+            let already_reaped = matches!(child.try_wait(), Ok(Some(_)));
+            if !already_reaped {
+                if let Ok(raw) = i32::try_from(self.pid)
+                    && let Some(pgid) = rustix::process::Pid::from_raw(raw)
+                {
+                    let _ =
+                        rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            drop(child);
+            self.pid = 0;
+        }
+        self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn initialize(&mut self, host: &dyn LspHost) -> Result<(), String> {
@@ -2508,17 +2771,36 @@ impl Server {
             }
         });
         let timeout = startup_guard(self.config.startup_timeout);
-        self.request_with_timeout("initialize", &params, timeout).map_err(|failure| {
-            if failure.timed_out {
-                format!(
-                    "LSP server '{}' timed out after {}ms during initialization",
-                    self.config.name,
-                    timeout.as_millis()
-                )
+        if let Err(failure) = self.request_with_timeout("initialize", &params, timeout) {
+            self.wait_classified(Duration::from_millis(200));
+            self.sync_crash();
+            let message = if self.crash_recorded {
+                self.crash_message().unwrap_or_else(|| failure.message.clone())
             } else {
-                failure.message
-            }
-        })?;
+                let message = if failure.timed_out {
+                    format!(
+                        "LSP server '{}' timed out after {}ms during initialization",
+                        self.config.name,
+                        timeout.as_millis()
+                    )
+                } else {
+                    failure.message.clone()
+                };
+                self.state = ServerState::Error;
+                self.last_error = Some(message.clone());
+                message
+            };
+            self.shutdown();
+            return Err(message);
+        }
+        self.sync_crash();
+        if self.crash_recorded {
+            let message = self
+                .crash_message()
+                .unwrap_or_else(|| "LSP server crashed during startup".to_owned());
+            self.shutdown();
+            return Err(message);
+        }
         self.notify("initialized", &json!({}))?;
         if let Some(settings) = &self.config.settings {
             // Measured 2026-11-20 in the extracted reference: the
@@ -2528,6 +2810,10 @@ impl Server {
             // turned a dead notify into a startup abort.
             let _ = self.notify("workspace/didChangeConfiguration", &json!({"settings": settings}));
         }
+        self.state = ServerState::Running;
+        self.crashes = 0;
+        self.max_reported = false;
+        self.crash_recorded = false;
         Ok(())
     }
 
@@ -2651,6 +2937,7 @@ impl Server {
         if self.pid == 0 {
             return;
         }
+        self.crash.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
         let timeout = shutdown_timeout(self.config.shutdown_timeout);
         // A request in flight owns the reply queue. The graceful exchange is
         // skipped rather than queued behind it: a stop must never wait on a
@@ -2692,9 +2979,14 @@ impl Server {
         {
             let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        {
+            let mut child = lock_child(&self.child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         self.pid = 0;
+        self.crash.stop_monitor.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -3078,22 +3370,24 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     // (the probe's NON_SERVER list), so no server frame is possible either
     // way. Without a live instance the document cannot be open.
     let existing = {
-        let server = manager_guard().servers.get(&config.key()).cloned();
-        match server {
-            Some(server)
-                if {
-                    let server = lock_server(&server);
-                    server.matches_config(&config)
-                        && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
-                } =>
-            {
-                Some(server)
+        let candidate = manager_guard().servers.get(&config.key()).cloned();
+        match candidate {
+            Some(server) => {
+                let is_current = {
+                    let mut locked = lock_server(&server);
+                    locked.wait_classified(Duration::from_millis(200));
+                    locked.sync_crash();
+                    locked.matches_config(&config)
+                };
+                if is_current { Some(server) } else { None }
             }
-            _ => None,
+            None => None,
         }
     };
-    let already_open =
-        existing.as_ref().is_some_and(|server| lock_server(server).is_file_open(&lexical));
+    let already_open = existing.as_ref().is_some_and(|server| {
+        let server = lock_server(server);
+        server.state == ServerState::Running && server.is_file_open(&lexical)
+    });
     if !already_open && metadata_len > MAX_FILE_SIZE {
         return oversize(metadata_len);
     }
@@ -3121,7 +3415,23 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     // outside the registry lock: the lock only publishes the instance, so a
     // slow handshake never blocks another server.
     let server_arc = match existing {
-        Some(server) => server,
+        Some(server) => {
+            let started = {
+                let mut locked = lock_server(&server);
+                locked.ensure_started(host)
+            };
+            match started {
+                Ok(()) => server,
+                Err(error) => {
+                    return result(
+                        &operation,
+                        format!("Error performing {operation}: {error}"),
+                        raw_path,
+                        None,
+                    );
+                }
+            }
+        }
         None => match acquire(&config, host) {
             Ok(server) => server,
             Err(error) => {
@@ -3246,7 +3556,13 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             if failure.interrupted {
                 return NativeOutcome::Interrupted { message: failure.message, kind: failure.kind };
             }
-            let dead = lock_server(&server_arc).dead.load(std::sync::atomic::Ordering::SeqCst);
+            let dead = {
+                let mut server = lock_server(&server_arc);
+                server.wait_classified(Duration::from_millis(200));
+                server.sync_crash();
+                let crashed = server.crash.crashed.load(std::sync::atomic::Ordering::SeqCst);
+                server.dead.load(std::sync::atomic::Ordering::SeqCst) && !crashed
+            };
             let message =
                 recover_failed_operation(&config.key(), &server_arc, dead, &operation, &failure);
             return result(&operation, message, raw_path, None);
@@ -3285,10 +3601,12 @@ fn lock_server(server: &std::sync::Arc<Mutex<Server>>) -> std::sync::MutexGuard<
     server.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The scoped server, started when absent. A dead instance or one whose
-/// launch config changed is evicted and replaced; two callers that race both
-/// start, and the loser is stopped and dropped in favour of the published
-/// one when it still matches the config.
+/// The scoped server, started when absent. An errored instance follows the
+/// reference's `restartOnCrash` / `maxRestarts` policy (restart in place or
+/// answer its crash/exceeded sentence); one whose launch config changed is
+/// evicted and replaced; two callers that race both start, and the loser is
+/// stopped and dropped in favour of the published one when it still matches
+/// the config.
 fn acquire(
     config: &ServerConfig,
     host: &dyn LspHost,
@@ -3296,22 +3614,31 @@ fn acquire(
     let key = config.key();
     let existing = manager_guard().servers.get(&key).cloned();
     if let Some(existing) = existing {
-        let usable = {
-            let server = lock_server(&existing);
-            server.matches_config(config) && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
+        let outcome = {
+            let mut server = lock_server(&existing);
+            server.wait_classified(Duration::from_millis(200));
+            server.sync_crash();
+            if server.matches_config(config) {
+                server.ensure_started(host).map(|()| true)
+            } else {
+                Ok(false)
+            }
         };
-        if usable {
-            return Ok(existing);
+        match outcome {
+            Ok(true) => return Ok(existing),
+            Ok(false) => evict_server(&key, Some(&existing)),
+            Err(error) => return Err(error),
         }
-        evict_server(&key, Some(&existing));
     }
     // Spawn and handshake outside the registry lock.
     let started = std::sync::Arc::new(Mutex::new(Server::start(config, host)?));
     let mut manager = manager_guard();
     if let Some(existing) = manager.servers.get(&key).cloned() {
         let usable = {
-            let server = lock_server(&existing);
-            server.matches_config(config) && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
+            let mut server = lock_server(&existing);
+            server.wait_classified(Duration::from_millis(200));
+            server.sync_crash();
+            server.matches_config(config) && server.state == ServerState::Running
         };
         if usable {
             drop(manager);
@@ -3387,15 +3714,7 @@ pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), Str
         return Ok(());
     };
     let lexical = resolve_path(&path.to_string_lossy(), host.cwd());
-    let key = config.key();
-    let existing = manager_guard().servers.get(&key).cloned();
-    let server = match existing {
-        Some(server) => {
-            let matches = lock_server(&server).matches_config(&config);
-            if matches { server } else { acquire(&config, host)? }
-        }
-        None => acquire(&config, host)?,
-    };
+    let server = acquire(&config, host)?;
     let mut server = lock_server(&server);
     server.change_file(&lexical, text)
 }
@@ -3866,11 +4185,12 @@ mod tests {
         let (writer, _writer_rx) = std::sync::mpsc::channel();
         let (replies, messages) = std::sync::mpsc::channel();
         let server = std::sync::Arc::new(Mutex::new(Server {
-            child,
+            child: std::sync::Arc::new(Mutex::new(child)),
             pid,
             writer,
             requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
             dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            crash: std::sync::Arc::new(CrashSignal::default()),
             documents: HashMap::new(),
             order: std::collections::VecDeque::new(),
             config: ServerConfig {
@@ -3885,7 +4205,14 @@ mod tests {
                 settings: None,
                 startup_timeout: None,
                 shutdown_timeout: Some(Duration::from_millis(1)),
+                restart_on_crash: None,
+                max_restarts: None,
             },
+            state: ServerState::Running,
+            crashes: 0,
+            max_reported: false,
+            last_error: None,
+            crash_recorded: false,
         }));
         manager_guard().servers.insert(project_key(&name), server.clone());
         let failure = lock_server(&server)
@@ -4191,11 +4518,12 @@ setTimeout(() => {}, 10000);
         let (writer, writer_rx) = std::sync::mpsc::channel();
         let (_replies, messages) = std::sync::mpsc::channel();
         let mut server = Server {
-            child,
+            child: std::sync::Arc::new(Mutex::new(child)),
             pid,
             writer,
             requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
             dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            crash: std::sync::Arc::new(CrashSignal::default()),
             documents: HashMap::new(),
             order: std::collections::VecDeque::new(),
             config: ServerConfig {
@@ -4210,7 +4538,14 @@ setTimeout(() => {}, 10000);
                 settings: None,
                 startup_timeout: None,
                 shutdown_timeout: Some(Duration::from_millis(1)),
+                restart_on_crash: None,
+                max_restarts: None,
             },
+            state: ServerState::Running,
+            crashes: 0,
+            max_reported: false,
+            last_error: None,
+            crash_recorded: false,
         };
         server.shutdown();
         assert_eq!(server.pid, 0, "the first stop reaped the leader");
@@ -4245,11 +4580,12 @@ setTimeout(() => {}, 10000);
         let (writer, writer_rx) = std::sync::mpsc::channel();
         let (replies, messages) = std::sync::mpsc::channel();
         let server = std::sync::Arc::new(Mutex::new(Server {
-            child,
+            child: std::sync::Arc::new(Mutex::new(child)),
             pid,
             writer,
             requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
             dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            crash: std::sync::Arc::new(CrashSignal::default()),
             documents: HashMap::new(),
             order: std::collections::VecDeque::new(),
             config: ServerConfig {
@@ -4264,7 +4600,14 @@ setTimeout(() => {}, 10000);
                 settings: None,
                 startup_timeout: None,
                 shutdown_timeout: Some(Duration::from_millis(1)),
+                restart_on_crash: None,
+                max_restarts: None,
             },
+            state: ServerState::Running,
+            crashes: 0,
+            max_reported: false,
+            last_error: None,
+            crash_recorded: false,
         }));
         (server, replies, writer_rx)
     }
@@ -4660,6 +5003,151 @@ process.stdin.on("data", (chunk) => {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// A fake language server that logs each startup and exits its process on
+    /// the first (or every) request after initialize, optionally answering a
+    /// definition result instead.
+    fn write_crash_lsp_script(dir: &Path) -> PathBuf {
+        let script = dir.join("crash-lsp.mjs");
+        std::fs::write(
+            &script,
+            r#"import fs from "node:fs";
+const log = process.argv[2];
+const mode = process.argv[3] ?? "normal";
+fs.appendFileSync(log, JSON.stringify({ startup: true, pid: process.pid }) + "\n");
+let crashed = false;
+function send(message) {
+  const body = Buffer.from(JSON.stringify(message));
+  process.stdout.write("Content-Length: " + body.length + "\r\n\r\n");
+  process.stdout.write(body);
+}
+function handle(message) {
+  if (message.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: message.id, result: { capabilities: { textDocumentSync: 1, definitionProvider: true } } });
+  }
+  if (message.method === "shutdown") {
+    return send({ jsonrpc: "2.0", id: message.id, result: null });
+  }
+  if (message.method === "exit") {
+    process.exit(0);
+  }
+  if (message.id !== undefined) {
+    if (mode === "exit-always") process.exit(1);
+    if (mode === "exit-once" && !crashed) {
+      crashed = true;
+      process.exit(1);
+    }
+    if (message.method === "textDocument/definition") {
+      const uri = message.params.textDocument.uri;
+      return send({ jsonrpc: "2.0", id: message.id, result: [{ uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] });
+    }
+    return send({ jsonrpc: "2.0", id: message.id, result: null });
+  }
+}
+let buffer = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const headEnd = buffer.indexOf("\r\n\r\n");
+    if (headEnd < 0) return;
+    const head = buffer.subarray(0, headEnd).toString("latin1");
+    const length = Number(head.match(/content-length:\s*(\d+)/i)?.[1] ?? 0);
+    if (buffer.length < headEnd + 4 + length) return;
+    const body = buffer.subarray(headEnd + 4, headEnd + 4 + length).toString("utf8");
+    buffer = buffer.subarray(headEnd + 4 + length);
+    handle(JSON.parse(body));
+  }
+});
+"#,
+        )
+        .expect("crash LSP server script");
+        script
+    }
+
+    fn startup_count(log: &Path) -> usize {
+        read_json_log(log).iter().filter(|entry| entry["startup"] == true).count()
+    }
+
+    fn definition_text(outcome: NativeOutcome) -> String {
+        match outcome {
+            NativeOutcome::Answered(result) => result.text(),
+            other => panic!("the LSP answer is a successful result, got {other:?}"),
+        }
+    }
+
+    /// Measured 2026-12-25 (F631): restartOnCrash:false and maxRestarts
+    /// govern an errored server; the crash and exceeded sentences name the
+    /// server exactly as the reference does.
+    #[test]
+    fn crash_restart_policy_matches_the_reference() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-crash-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let script = write_crash_lsp_script(&root);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("source file");
+        let run_case = |name: &str, fields: Value, mode: &str, calls: usize| {
+            let log = root.join(format!("{name}.log"));
+            let mut server = serde_json::Map::new();
+            server.insert("command".to_owned(), json!("node"));
+            server.insert(
+                "args".to_owned(),
+                json!([script.to_string_lossy(), log.to_string_lossy(), mode]),
+            );
+            server.insert("extensionToLanguage".to_owned(), json!({".rs": "rust"}));
+            if let Some(fields) = fields.as_object() {
+                for (key, value) in fields {
+                    server.insert(key.clone(), value.clone());
+                }
+            }
+            std::fs::write(
+                project.join(".claude/lsp.json"),
+                json!({"good": Value::Object(server)}).to_string(),
+            )
+            .expect("lsp config");
+            let host = MockHost::new(&project);
+            let input = json!({"operation": "goToDefinition", "filePath": "x.rs", "line": 1, "character": 1});
+            let mut results = Vec::new();
+            for _ in 0..calls {
+                results.push(definition_text(run_operation(&host, &input)));
+            }
+            (results, startup_count(&log))
+        };
+        // restartOnCrash:false, crash-once, two calls: one startup, the
+        // second call answers the crash sentence.
+        let (results, startups) =
+            run_case("restart-off", json!({"restartOnCrash": false}), "exit-once", 2);
+        assert_eq!(startups, 1);
+        assert!(
+            results[0].contains(
+                "Error performing goToDefinition: LSP request 'textDocument/definition' failed for server 'good': Pending response rejected since connection got disposed"
+            ),
+            "{}",
+            results[0]
+        );
+        assert_eq!(
+            results[1],
+            "Error performing goToDefinition: LSP server good crashed with exit code 1"
+        );
+        // maxRestarts:0, crash-always, three calls: one startup, calls 2-3
+        // answer the exceeded sentence with the last crash.
+        let (results, startups) = run_case("max-zero", json!({"maxRestarts": 0}), "exit-always", 3);
+        assert_eq!(startups, 1);
+        let exceeded = "Error performing goToDefinition: LSP server 'good' exceeded max crash recovery attempts (0); last crash: LSP server good crashed with exit code 1";
+        assert_eq!(results[1], exceeded);
+        assert_eq!(results[2], exceeded);
+        // Controls: default restart on exit-once (two startups; the new
+        // process's first request crashes too, measured on the reference);
+        // maxRestarts:1 restarts on each exit-always call.
+        let (results, startups) = run_case("default-once", json!({}), "exit-once", 2);
+        assert_eq!(startups, 2);
+        assert!(results[1].contains("Pending response rejected"), "{}", results[1]);
+        let (results, startups) = run_case("max-one", json!({"maxRestarts": 1}), "exit-always", 3);
+        assert_eq!(startups, 3);
+        assert!(results[2].contains("Pending response rejected"), "{}", results[2]);
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     /// A stop kills the process group without waiting for a pending request:
     /// the graceful exchange is skipped when the reply queue is held.
     #[test]
@@ -5045,6 +5533,8 @@ process.stdin.resume();
             settings: None,
             startup_timeout: Some(Duration::from_millis(50)),
             shutdown_timeout: Some(Duration::from_millis(200)),
+            restart_on_crash: None,
+            max_restarts: None,
         };
         let started = Instant::now();
         let failure = match Server::start(&config, &MockHost::new(&dir)) {
@@ -5098,6 +5588,8 @@ process.stdin.resume();
             settings: None,
             startup_timeout: None,
             shutdown_timeout: Some(Duration::from_millis(200)),
+            restart_on_crash: None,
+            max_restarts: None,
         };
         TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(50))));
         TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(200))));
@@ -5185,6 +5677,8 @@ process.stdin.on("data", (chunk) => {
             settings: None,
             startup_timeout: Some(Duration::from_secs(5)),
             shutdown_timeout: Some(Duration::from_millis(200)),
+            restart_on_crash: None,
+            max_restarts: None,
         };
         let mut server =
             Server::start(&config, &MockHost::new(&dir)).expect("the fake server starts");
@@ -5442,6 +5936,8 @@ process.stdin.on("data", (chunk) => {
             settings: None,
             startup_timeout: None,
             shutdown_timeout: None,
+            restart_on_crash: None,
+            max_restarts: None,
         };
         let enoent = std::io::Error::from_raw_os_error(libc::ENOENT);
         let missing = config("/nonexistent/hp-lsp-missing-binary", &["--one", "--two"]);
