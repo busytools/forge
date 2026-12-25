@@ -2435,6 +2435,41 @@ describe('the conversation the chat draws', () => {
     }
   });
 
+  it('keeps the trim guard when a landing answers with the trimmed cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      const guard = get(chat.value).cursor;
+      expect(guard, 'precondition: the trimmed cursor is held').not.toBeNull();
+      const asked = server.more().length;
+      expect(chat.older(), 'the reader pulls the trimmed page').toBe(true);
+      expect(server.more().length, 'the pull asks from the guard cursor').toBe(asked + 1);
+      server.send(page([turn('same', big('same', 0.1))], guard ?? null));
+      expect(chat.automaticOlder(), 'a landing on the trimmed cursor keeps the fill stopped').toBe(
+        false,
+      );
+      expect(server.more().length, 'and asks nothing').toBe(asked + 1);
+    } finally {
+      stop();
+    }
+  });
+
+  /**
+   * **A null cursor is not a trim guard match.** With no trim cursor and no
+   * history above, the fill still consults `older` rather than short-circuiting
+   * on a null comparison.
+   */
+  it('consults the older ask when both trim cursors are null', () => {
+    const { chat, stop } = startedChat();
+    const older = vi.spyOn(chat, 'older').mockReturnValue(true);
+    try {
+      expect(chat.automaticOlder(), 'the fill asks when both cursors are null').toBe(true);
+      expect(older, 'through older rather than the null guard').toHaveBeenCalledTimes(1);
+    } finally {
+      older.mockRestore();
+      stop();
+    }
+  });
+
   /**
    * **The newest turn is the floor**, even when it alone is over the window:
    * the bound gives way to the live end, and a turn trim is cross-turn only.
