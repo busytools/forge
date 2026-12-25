@@ -1348,6 +1348,85 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('ignores a stale earlier-page answer after collapse and re-expand', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      m.collapse();
+      m.open();
+
+      answer(m, [dispatchFrame(), prose('p-old', 'stale-older')], 'u:c0');
+      const waiting = m.row().textContent ?? '';
+      expect(waiting, 'the fresh entry still waits for its own page').toContain(
+        'Loading agent transcript...',
+      );
+      expect(waiting, 'the stale earlier answer does not seed it').not.toContain('stale-older');
+
+      answer(m, [dispatchFrame(), prose('p-new', 'fresh-new')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the fresh page draws').toContain('fresh-new');
+      expect(text, 'and the stale answer never lands').not.toContain('stale-older');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('ignores a stale first-page answer after collapse and re-expand', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.collapse();
+      m.open();
+
+      answer(m, [dispatchFrame(), prose('p-stale', 'stale-first')], 'u:c-stale');
+      const waiting = m.row().textContent ?? '';
+      expect(waiting, 'the fresh entry keeps loading').toContain('Loading agent transcript...');
+      expect(waiting, 'the stale first-page answer never lands').not.toContain('stale-first');
+
+      answer(m, [dispatchFrame(), prose('p-fresh', 'fresh-first')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the fresh first page draws').toContain('fresh-first');
+      expect(text, 'and the stale page stays out').not.toContain('stale-first');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('clears an old cursor while a reconnect refetch is in flight', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      m.stub.status('closed');
+      m.stub.status('open');
+
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.cursor, 'no old cursor is active during the refetch').toBeNull();
+      expect(view?.earlierInFlight, 'and nothing earlier is in flight').toBe(false);
+      expect(view?.loaded, 'the refetch is the first page again').toBe(false);
+      expect(
+        m.row().querySelector('button.sg-older'),
+        'Load earlier is not drawn from the old cursor',
+      ).toBeNull();
+
+      answer(m, [dispatchFrame(), prose('p2', 'refetched-line')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the refetched page draws').toContain('refetched-line');
+      expect(text, 'and replaces the old timeline').not.toContain('first-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('refetches every watched dispatch when the connection opens again', () => {
     const m = mounted();
     try {

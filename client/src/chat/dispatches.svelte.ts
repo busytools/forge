@@ -58,9 +58,22 @@ interface Entry extends DispatchEntryView {
   dispatch: string;
   /** `subjectKey({ session: slot })`, for matching a refused seat's error. */
   seat: string;
+  /** The entry incarnation asks are matched against; a new open or reconnect bumps it. */
+  generation: number;
   /** Live frames that landed before the first page answered. */
   buffered: unknown[];
 }
+
+/** One dispatch ask in flight on a connection, in the order it was sent. */
+interface PendingAsk {
+  slot: SessionSlot;
+  dispatch: string;
+  before: string | null;
+  generation: number;
+}
+
+/** The next generation number a new entry incarnation takes. */
+let nextGeneration = 0;
 
 function keyOf(slot: SessionSlot, dispatch: string): string {
   return `${subjectKey({ session: slot })}|${dispatch}`;
@@ -132,6 +145,33 @@ class Dispatches {
   #entries = new SvelteMap<string, Entry>();
   /** The onMessage/onStatus unsubscribers, one per connection with an entry. */
   #stops = new Map<Connection, () => void>();
+  /**
+   * Each connection's dispatch asks still awaiting an answer, oldest first.
+   *
+   * **Answers arrive in ask order**, and no page answer echoes its ask; the
+   * queue is how the store tells a page for the ask in flight from a stale
+   * answer to an ask whose entry was closed or replaced.
+   */
+  #pending = new WeakMap<Connection, PendingAsk[]>();
+
+  #enqueue(connection: Connection, ask: PendingAsk): void {
+    const queue = this.#pending.get(connection) ?? [];
+    queue.push(ask);
+    this.#pending.set(connection, queue);
+  }
+
+  #takeAsk(connection: Connection, match: (ask: PendingAsk) => boolean): PendingAsk | null {
+    const queue = this.#pending.get(connection);
+    if (queue === undefined) return null;
+    const at = queue.findIndex(match);
+    if (at < 0) return null;
+    const [ask] = queue.splice(at, 1);
+    if (queue.length === 0) {
+      this.#pending.delete(connection);
+      this.#detachIfIdle(connection);
+    }
+    return ask ?? null;
+  }
 
   /**
    * Open a row's dispatch: a loading entry, the newest page, and a watch.
@@ -143,11 +183,13 @@ class Dispatches {
   open(connection: Connection, slot: SessionSlot, dispatch: string): void {
     const key = keyOf(slot, dispatch);
     const previous = this.#entries.get(key);
+    const generation = ++nextGeneration;
     this.#entries.set(key, {
       connection,
       slot,
       dispatch,
       seat: subjectKey({ session: slot }),
+      generation,
       messages: [],
       cursor: null,
       state: 'loading',
@@ -162,6 +204,9 @@ class Dispatches {
       this.#detachIfIdle(previous.connection);
     }
     const sent = askPage(connection, slot, dispatch, null);
+    if (sent) {
+      this.#enqueue(connection, { slot, dispatch, before: null, generation });
+    }
     askWatch(connection, slot, dispatch, true);
     if (!sent) {
       const current = this.#entries.get(key);
@@ -191,10 +236,16 @@ class Dispatches {
   earlier(connection: Connection, slot: SessionSlot, dispatch: string): void {
     const key = keyOf(slot, dispatch);
     const entry = this.#entries.get(key);
-    if (entry === undefined || entry.cursor === null || entry.earlierInFlight) return;
+    if (
+      entry === undefined ||
+      entry.connection !== connection ||
+      entry.cursor === null ||
+      entry.earlierInFlight
+    )
+      return;
     const cursor = entry.cursor;
     this.#entries.set(key, { ...entry, earlierInFlight: true, earlierError: null });
-    if (!askPage(connection, slot, dispatch, cursor)) {
+    if (!askPage(entry.connection, entry.slot, entry.dispatch, cursor)) {
       const current = this.#entries.get(key);
       if (current !== undefined) {
         this.#entries.set(key, {
@@ -203,7 +254,14 @@ class Dispatches {
           earlierError: EARLIER_ERROR,
         });
       }
+      return;
     }
+    this.#enqueue(entry.connection, {
+      slot: entry.slot,
+      dispatch: entry.dispatch,
+      before: cursor,
+      generation: entry.generation,
+    });
   }
 
   /** What an open row's dispatch currently holds, or `undefined` when closed. */
@@ -223,10 +281,18 @@ class Dispatches {
   }
 
   #page(connection: Connection, message: Extract<ServerMessage, { kind: 'dispatch_page' }>): void {
+    const seat = subjectKey({ session: message.conversation });
+    // Consume the ask this answer belongs to first, so a stale answer whose
+    // entry is gone leaves the queue aligned for the asks behind it.
+    const ask = this.#takeAsk(
+      connection,
+      (one) => one.dispatch === message.dispatch && subjectKey({ session: one.slot }) === seat,
+    );
     const key = keyOf(message.conversation, message.dispatch);
     const entry = this.#entries.get(key);
     if (entry === undefined || entry.connection !== connection) return;
-    if (!entry.loaded) {
+    if (ask === null || ask.generation !== entry.generation) return;
+    if (ask.before === null) {
       const messages = joinFrames(message.messages, entry.buffered);
       this.#entries.set(key, {
         ...entry,
@@ -308,6 +374,9 @@ class Dispatches {
   #refusal(connection: Connection, message: Extract<ServerMessage, { kind: 'error' }>): void {
     if (message.what !== 'dispatch' || message.seat === null || message.seat === undefined) return;
     const seat = subjectKey({ session: message.seat });
+    // The refusal answers the oldest dispatch ask for the seat; consuming it
+    // keeps the queue aligned for the asks behind it.
+    this.#takeAsk(connection, (ask) => subjectKey({ session: ask.slot }) === seat);
     for (const [key, entry] of [...this.#entries]) {
       if (entry.seat !== seat || entry.connection !== connection) continue;
       if (!entry.loaded) {
@@ -331,25 +400,47 @@ class Dispatches {
 
   /**
    * A reconnect is a new server-side watch list: every watched entry asks for
-   * its newest page and its watch again, and the next page answers as the
-   * first.
+   * its newest page and its watch again under a fresh generation, and the
+   * next page answers as the first.
    */
   #status(connection: Connection, status: ConnectionStatus): void {
-    if (status !== 'open') return;
+    if (status !== 'open') {
+      // A dead socket takes every answer its asks were owed, and the
+      // reconnect asks again; leaving them queued would let an old answer
+      // consume the new ask.
+      this.#pending.delete(connection);
+      this.#detachIfIdle(connection);
+      return;
+    }
     for (const [key, entry] of [...this.#entries]) {
       if (entry.connection !== connection || !entry.watched) continue;
+      const generation = ++nextGeneration;
       this.#entries.set(key, {
         ...entry,
+        generation,
         loaded: false,
         earlierInFlight: false,
         earlierError: null,
+        cursor: null,
       });
       const sent = askPage(connection, entry.slot, entry.dispatch, null);
+      if (sent) {
+        this.#enqueue(connection, {
+          slot: entry.slot,
+          dispatch: entry.dispatch,
+          before: null,
+          generation,
+        });
+      }
       askWatch(connection, entry.slot, entry.dispatch, true);
       if (!sent) {
         const current = this.#entries.get(key);
-        if (current !== undefined) {
-          this.#entries.set(key, { ...current, state: 'failed', earlierInFlight: false });
+        if (current !== undefined && current.generation === generation) {
+          this.#entries.set(key, {
+            ...current,
+            state: current.messages.length > 0 ? 'ready' : 'failed',
+            earlierInFlight: false,
+          });
         }
       }
     }
@@ -371,6 +462,10 @@ class Dispatches {
     for (const entry of this.#entries.values()) {
       if (entry.connection === connection) return;
     }
+    // An outstanding ask's answer still needs the listener that consumes it,
+    // or a reopen on this connection would pair a live answer with a stale
+    // ask.
+    if ((this.#pending.get(connection)?.length ?? 0) > 0) return;
     const stop = this.#stops.get(connection);
     if (stop === undefined) return;
     this.#stops.delete(connection);
