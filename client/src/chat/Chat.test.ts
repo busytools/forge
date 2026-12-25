@@ -2529,6 +2529,7 @@ describe('the chat column as it draws', () => {
     const server = stub();
     server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
     setMeasured(600, 300);
+    scrollMark.mockClear();
     draw({}, server);
     server.answer([bigRowTurn('n0', 9 << 20), bigRowTurn('n1', 2048)], 'c1');
     await painted();
@@ -2538,6 +2539,13 @@ describe('the chat column as it draws', () => {
       document.querySelector('[data-t="n1"]'),
       'precondition: the kept row drew',
     ).not.toBeNull();
+    const moves = scrollMark.mock.calls.map(
+      (call) => call[0] as { pin?: boolean; to?: number } | undefined,
+    );
+    expect(
+      moves.some((move) => move?.pin === true && move.to === 300),
+      'precondition: the landing pin echo ran inside the reach',
+    ).toBe(true);
 
     const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
       server.asks.filter(
