@@ -345,7 +345,7 @@
   </div>
 
   <div class="tile">
-    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - pressing the row's action swaps it to the form inside the same row card: full width, capped at 640px, fields side by side on one baseline</div>
+    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press that gets no material opens the form inside the same row card with the retry refusal; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
     <main class="wrap vault-page">
       <header class="top pagetop">
         <div class="brand">
@@ -394,6 +394,7 @@
               <button class="btn go" type="button">Unlock and enrol</button>
               <button class="btn link" type="button">cancel</button>
             </div>
+            <p class="refusal" role="alert">the vault session has no enrolment material to hand over; retry</p>
           </div>
         </div>
       </section>
@@ -413,7 +414,7 @@
         </div>
       </section>
     </main>
-    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; the form opens only when the vault is locked, and its submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
+    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no enrolment material opens the form with the retry refusal drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
   </div>
 
   <div class="tile">

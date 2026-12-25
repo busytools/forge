@@ -69,8 +69,10 @@ key and sends `biometric_enrol`; on success the row moves to `enrolled`, the
 minted id is kept on this machine, and the connection claims it. While the
 vault is locked, the same action opens the enrol form inside the row card,
 whose submit unlocks the session through `vault_unlock` and then runs the
-same flow. The outcomes the row draws: a core that answers no material keeps
-the form open with `the vault session has no enrolment material to hand
+same flow. An unlocked press that answers no material opens the enrol form
+with the retry refusal `the vault session has no enrolment material to hand
+over; retry`. The outcomes the row draws: a core that answers no material
+keeps the form open with `the vault session has no enrolment material to hand
 over; retry`, or `the vault locked again; unlock it to enrol` when the
 session locked again in the meantime; a focus refusal keeps an already-enrolled
 client's `enrolled` (or `enrolled here`) state and draws its note, while a
@@ -79,8 +81,10 @@ did not land: <reason>`; any other failure moves the row to `failed` with
 the reason; a device that cannot hold a key moves it to `unavailable` with
 the reason.
 
-**The enrol form.** It opens when the vault is locked and the action is
-`enrol this client` or `enrol again`, inside the this-client row card. Its
+**The enrol form.** It opens inside the this-client row card when the vault
+is locked and the action is `enrol this client` or `enrol again`, or when an
+unlocked press gets no material, carrying the retry refusal `the vault
+session has no enrolment material to hand over; retry`. Its
 title is `unlock to enrol this client` and its body is `Enrolling binds a
 key to this device, and the vault must be open to read its material. Enter
 the Vaultwarden master password; add the 2FA code when your account asks for
