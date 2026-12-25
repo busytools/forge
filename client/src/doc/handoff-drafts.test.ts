@@ -1217,18 +1217,22 @@ describe('the document filing path', () => {
   });
 
   /** **The in-flight entry clears when its filing settles.** A later press
-   *  with a fresh draft dispatches its own round instead of joining a
-   *  resolved promise. */
+   *  naming the same draft dispatches its own round instead of joining the
+   *  settled entry and answering its old review. */
   it('removes the in-flight entry when a filing settles', async () => {
     const scope = docScope('/unit/settle.md');
     const one = { id: 'e1', line: 1, text: 'one', context: ['line one'] };
-    const two = { id: 'e2', line: 2, text: 'two', context: ['line two'] };
     addDraft(scope, one);
     const sent: unknown[] = [];
+    let submits = 0;
     const connection = {
       dispatch: (command: unknown): Promise<unknown> => {
         sent.push(command);
-        return Promise.resolve({ id: 'r9', number: 4 });
+        if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+          submits += 1;
+          return Promise.resolve(submits === 1 ? { id: 'r9', number: 4 } : { id: 'r2', number: 2 });
+        }
+        return Promise.resolve(null);
       },
     };
     try {
@@ -1236,20 +1240,20 @@ describe('the document filing path', () => {
         ok: true,
         review: { reviewId: 'r9', number: 4 },
       });
-      addDraft(scope, two);
-      expect(await fileDocumentDrafts(connection, SLOT, scope, [two], null)).toEqual({
-        ok: true,
-        review: { reviewId: 'r9', number: 4 },
-      });
-      const submits = sent
+      addDraft(scope, one);
+      expect(
+        await fileDocumentDrafts(connection, SLOT, scope, [one], null),
+        'the settled entry is not joined',
+      ).toEqual({ ok: true, review: { reviewId: 'r2', number: 2 } });
+      const submitsOf = sent
         .filter(
           (c): c is { submit_review: { thread_ids: string[] } } =>
             typeof c === 'object' && c !== null && 'submit_review' in c,
         )
         .map((c) => c.submit_review.thread_ids);
-      expect(submits, 'the second round dispatched fresh').toEqual([['e1'], ['e2']]);
+      expect(submitsOf, 'the second press dispatched fresh').toEqual([['e1'], ['e1']]);
     } finally {
-      clearDrafts(scope, ['e1', 'e2']);
+      clearDrafts(scope, ['e1']);
       resetFilings();
     }
   });
