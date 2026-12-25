@@ -40,6 +40,7 @@
   } from './conversations';
   import { pileExtent } from './pile-extent.svelte';
   import { callOutputWatches, readCallOutput } from './call-read';
+  import { dispatches, type DispatchAccess } from './dispatches.svelte';
   import { followBottom } from './follow-lift';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -385,6 +386,28 @@
    * effect has handed any conversation over).
    */
   const shownSeat = $derived(heldSeat ?? seat);
+
+  /**
+   * The column's dispatch binding: an expanded agent row asks for its own
+   * transcript over this connection and this seat, watches it while open, and
+   * drops it on collapse (`dispatches.svelte.ts`).
+   *
+   * **The seat and connection are snapshotted into the closures.** A row that
+   * opened under one binding keeps that binding through a seat switch, and
+   * its teardown must close the entry the binding opened - reading the live
+   * props there named the new seat and left the old entry and server watch
+   * behind.
+   */
+  const dispatch: DispatchAccess = $derived.by(() => {
+    const conn = connection;
+    const at = slot;
+    return {
+      open: (id: string) => dispatches.open(conn, at, id),
+      close: (id: string) => dispatches.close(conn, at, id),
+      earlier: (id: string) => dispatches.earlier(conn, at, id),
+      view: (id: string) => dispatches.view(at, id),
+    };
+  });
 
   /**
    * Watches the column's open running call rows hold on its connection.
@@ -2191,10 +2214,13 @@
           entering = false;
           if (deadline !== null) clearTimeout(deadline);
           deadline = null;
-          // **The lift pays both automatic triggers the hold refused.** The
-          // fit, and the pin echo's reach ask - that band is serviced by no
-          // other ask, so the offset is read again here and the page still
-          // owed. Whichever goes first, the other finds the ask in flight.
+          // **The lift pays both automatic triggers the hold refused as the
+          // reader's return.** The fit, and the reach ask - that band is
+          // serviced by no other ask, so the offset is read again here and the
+          // page still owed. The reach ask here stays the reader's own pull
+          // (`loadOlder`), not the fill's guarded ask, so a return into a
+          // fitting column with a standing trim cut pays that cut once.
+          // Whichever goes first, the other finds the ask in flight.
           if (viewport !== null && viewport.scrollTop < REACH) loadOlder(pageTurns());
           fillFittingRoom();
         };
@@ -3579,7 +3605,7 @@
     // (a newest page holding only zero-row turns), ask for it directly rather
     // than stranding the column on its hold line.
     if (rows.length === 0) {
-      loadOlder(pageTurns());
+      fillOlder(pageTurns());
       return;
     }
     if (viewport === null || viewport.scrollHeight === 0) return;
@@ -3599,7 +3625,7 @@
       if (!listed.has(turn.key)) continue;
       if (rowSizes.sizeOf(turn.key) === undefined) return;
     }
-    loadOlder(pageTurns());
+    fillOlder(pageTurns());
   }
 
   /**
@@ -3895,8 +3921,10 @@
         // in the base app, and a history shorter than the room would otherwise
         // never ask for what is above it. **The entry's own pin echo is the
         // one exception** (`entering`): it is the machine's event, not a
-        // reader's, and the lift runs the ask it refuses.
-        if (offset < REACH && !entering) loadOlder(pageTurns());
+        // reader's, and the lift runs the ask it refuses. **The echo's ask is
+        // automatic**, so it goes through the fill's trim guard: a trim cut
+        // left standing is not re-asked by the machine.
+        if (offset < REACH && !entering) fillOlder(pageTurns());
         return;
       }
     }
@@ -4091,7 +4119,15 @@
       // once the list has re-windowed.
       else retryCapture();
     }
-    if (offset < REACH) loadOlder(pageTurns());
+    // **The reach ask is automatic unless the reader's own hand asked for it.**
+    // A machine move - a clamp, a tail landing, a list correction that leaves
+    // the offset near the top - goes through the fill's trim guard so a trim
+    // cut is not re-asked; a scroll the reader's own input caused keeps the
+    // pull that pays a standing cut once.
+    if (offset < REACH) {
+      if (byReader || aimed) loadOlder(pageTurns());
+      else fillOlder(pageTurns());
+    }
   }
 
   /**
@@ -4153,6 +4189,21 @@
   function loadOlder(turns: number): boolean {
     const chat = working;
     if (chat === null || chat.older(turns) !== true) return false;
+    // **The ask is the column's own**, marked before any answer can land so
+    // its settlement is the one that drains `outstanding`.
+    chat.markColumnAsk();
+    outstanding += 1;
+    return true;
+  }
+
+  /**
+   * Ask for the turns above from the automatic fill, which stops on a page
+   * the trim just dropped (`Chat#automaticOlder`). The column ask is marked
+   * only when the fill actually asked.
+   */
+  function fillOlder(turns: number): boolean {
+    const chat = working;
+    if (chat === null || chat.automaticOlder(turns) !== true) return false;
     // **The ask is the column's own**, marked before any answer can land so
     // its settlement is the one that drains `outstanding`.
     chat.markColumnAsk();
@@ -4321,7 +4372,7 @@
             turn={row.turn}
             part={row.part}
             {slot}
-            turns={held.turns}
+            {dispatch}
             {facts}
             carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}

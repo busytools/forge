@@ -51,7 +51,8 @@ describe('the protocol version', () => {
    * document kinds and the additive anchor `html` field bumped the protocol
    * to 61; the CLI version view removal took the next free number, 62; the
    * document hand-off ask gaining a `reason` moved it to 63; removing the
-   * client-driven model lifecycle commands moved it to 64.
+   * client-driven model lifecycle commands moved it to 64; the dispatch
+   * transcript read and live watch moved it to 65.
    */
   it("agrees with the server's", () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());

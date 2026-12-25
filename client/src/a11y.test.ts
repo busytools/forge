@@ -4,6 +4,9 @@ import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import Board from './board/Board.svelte';
+import Call from './chat/Call.svelte';
+import type { DispatchAccess, DispatchEntryView } from './chat/dispatches.svelte';
+import type { ToolLeaf } from './chat/leaves';
 import { connectors } from './chat/connectors.svelte';
 import { files } from './chat/files.svelte';
 import { git } from './chat/git.svelte';
@@ -38,6 +41,7 @@ import {
 import Turn from './chat/Turn.svelte';
 import Connect from './connect/Connect.svelte';
 import { boardWire, homeWire } from './dev/fixture.data';
+import type { SubagentCard } from './session/wire';
 import type { BoardWire } from './wire/board';
 import Document from './doc/Document.svelte';
 import Files from './files/Files.svelte';
@@ -647,6 +651,154 @@ describe('axe over the rendered pages', () => {
     // Inside the landmark the session page puts it in: the column is a region
     // of that page rather than a page, and axe reports content outside one.
     expect(await idsOf(`<main>${html}</main>`)).toEqual([]);
+  });
+
+  it('draws an open dispatch row in each state with no violations', async () => {
+    const leaf: ToolLeaf = {
+      id: 'toolu_task',
+      row: { kind: 'family', family: 'tool' },
+      name: 'Task',
+      title: 'review the fold',
+      command: null,
+      status: 'completed',
+      backgrounded: false,
+      note: null,
+      stop: null,
+      body: [{ kind: 'text', text: 'Report: **closed**.' }],
+      mutation: null,
+      decision: null,
+      forge: null,
+      skill: null,
+      image: null,
+      imageNote: null,
+    };
+    const card: SubagentCard = {
+      name: 'review the fold',
+      dispatch_id: 'toolu_task',
+      agent_type: 'code-reviewer',
+      running: true,
+      failed: false,
+      backgrounded: false,
+      ended_at: null,
+      calls: 1,
+      tail: [],
+      usage: null,
+    };
+    const ownCall = {
+      type: 'assistant',
+      uuid: 'a-dispatch',
+      parent_tool_use_id: null,
+      message: {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_task',
+            name: 'Task',
+            input: { description: 'review the fold', prompt: 'do the thing' },
+          },
+        ],
+      },
+    };
+    const started = {
+      type: 'system',
+      subtype: 'task_started',
+      uuid: 'own-started',
+      tool_use_id: 'toolu_task',
+      task_id: 'task-9',
+      spawn_depth: 1,
+      task_type: 'local_agent',
+    };
+    const line = {
+      type: 'assistant',
+      uuid: 'p1',
+      parent_tool_use_id: 'toolu_task',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'the line' }] },
+    };
+    const call = {
+      type: 'assistant',
+      uuid: 'a-call',
+      parent_tool_use_id: 'toolu_task',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'echo hi' } }],
+      },
+    };
+    const result = {
+      type: 'user',
+      uuid: 'r-call',
+      parent_tool_use_id: 'toolu_task',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'hi' }],
+      },
+    };
+    const ended = {
+      type: 'system',
+      subtype: 'task_notification',
+      uuid: 'own-ended',
+      tool_use_id: 'toolu_task',
+      task_id: 'task-9',
+      output_file: '/tmp/out.jsonl',
+      status: 'completed',
+      summary: 'done',
+    };
+    const messages = [ownCall, started, line, call, result, ended];
+    const view = (over: Partial<DispatchEntryView>): DispatchEntryView => ({
+      messages: [],
+      cursor: null,
+      state: 'loading',
+      earlierInFlight: false,
+      loaded: false,
+      earlierError: null,
+      ...over,
+    });
+    const cases: [string, DispatchEntryView, string][] = [
+      ['loading', view({}), 'Loading agent transcript...'],
+      ['ready', view({ messages, cursor: 'u:c1', state: 'ready', loaded: true }), 'Load earlier'],
+      [
+        'earlier in flight',
+        view({ messages, cursor: 'u:c1', state: 'ready', loaded: true, earlierInFlight: true }),
+        'Loading earlier...',
+      ],
+      [
+        'earlier error',
+        view({
+          messages,
+          cursor: 'u:c1',
+          state: 'ready',
+          loaded: true,
+          earlierError: 'Could not load earlier frames',
+        }),
+        'Could not load earlier frames',
+      ],
+      ['empty', view({ state: 'empty', loaded: true }), 'No agent transcript yet'],
+      [
+        'unavailable',
+        view({ state: 'unavailable', loaded: true }),
+        'Agent transcript not available',
+      ],
+      ['failed', view({ state: 'failed', loaded: true }), 'Could not load the agent transcript'],
+    ];
+    subagents.sync([card]);
+    try {
+      for (const [name, entry, marker] of cases) {
+        const binding: DispatchAccess = {
+          open: () => undefined,
+          close: () => undefined,
+          earlier: () => undefined,
+          view: () => entry,
+        };
+        const html = render(Call, {
+          props: { k: `dispatch-${name}`, call: leaf, open: true, dispatch: binding },
+        }).body;
+        expect(html, `${name} drew the open row`).toContain('review the fold');
+        expect(html, `${name} drew its state, so axe saw it`).toContain(marker);
+        expect(await idsOf(`<main>${html}</main>`), `${name} has no axe violations`).toEqual([]);
+      }
+    } finally {
+      subagents.sync(null);
+    }
   });
 
   it('draws the session page with no violations', async () => {

@@ -30,6 +30,7 @@ import {
 import { onRefusal, NOT_SENT, type Refusal } from './refusals';
 import { openJournal, takeJournal } from './eviction-journal';
 import {
+  MORE_TURNS,
   PROTOCOL_VERSION,
   RELEASED_BEFORE_ANSWER,
   slotOf,
@@ -1472,6 +1473,53 @@ describe('the connection', () => {
       before: null,
       turns: 20,
     });
+  });
+
+  /**
+   * **A dispatch read and watch cross as their own frames.** The dispatch id
+   * and cursor cross untouched, the page ask carries the same turn count
+   * (MORE_TURNS), clamped like a `more` ask, and a closed socket sends neither.
+   */
+  it('asks for a dispatch page and watches one dispatch', async () => {
+    const { server, conn } = await connected();
+
+    expect(conn.dispatchPage(ORCHESTRATOR, 'toolu_task', 'u:abc'), 'the cursor ask went').toBe(
+      true,
+    );
+    expect(conn.dispatchPage(ORCHESTRATOR, 'toolu_task', null), 'the newest-page ask went').toBe(
+      true,
+    );
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', true), 'the watch went').toBe(true);
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', false), 'the unwatch went').toBe(true);
+    await until(() => server.received.length === 4, 'the dispatch frames');
+    expect(server.received).toEqual([
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: 'u:abc',
+        turns: MORE_TURNS,
+      },
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+        turns: MORE_TURNS,
+      },
+      { kind: 'watch_dispatch', conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      { kind: 'watch_dispatch', conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: false },
+    ]);
+
+    conn.close();
+    const before = server.received.length;
+    expect(
+      conn.dispatchPage(ORCHESTRATOR, 'toolu_task', null),
+      'a closed socket refuses the read',
+    ).toBe(false);
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', true), 'and the watch').toBe(false);
+    await quiet(50);
+    expect(server.received.length, 'a closed socket sent a dispatch frame').toBe(before);
   });
 
   /**
