@@ -91,7 +91,7 @@ impl Workspace {
     /// is not. **The person's press on the vault page is this command's only
     /// caller**; a rotation rewrite goes through [`Self::rewrite_biometric`],
     /// which cannot create.
-    pub fn enrol_biometric(
+    pub(crate) fn enrol_biometric(
         &self,
         id: Uuid,
         device: &str,
@@ -215,7 +215,7 @@ impl Workspace {
     /// Drop one purpose's blob, or `None` for the device's whole enrolment.
     /// Revoking the last purpose drops the enrolment with it: a device holding
     /// nothing is a row with no meaning.
-    pub fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<(), String> {
+    pub(crate) fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<(), String> {
         {
             let db = self.db.lock();
             let Some(db) = db.as_ref() else {

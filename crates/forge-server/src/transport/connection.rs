@@ -12042,7 +12042,13 @@ mod tests {
         let enrolment = uuid::Uuid::new_v4();
         let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
         workspace
-            .enrol_biometric(enrolment, "this device", "vault", &blob)
+            .dispatch(Command::BiometricEnrol {
+                enrolment,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: blob.clone(),
+                respond: None,
+            })
             .expect("the enrolment lands");
         assert!(
             answers_through_a_reply(&Command::BiometricRelease {
@@ -14051,12 +14057,13 @@ mod tests {
         let id = uuid::Uuid::new_v4();
         fleet
             .workspace()
-            .enrol_biometric(
-                id,
-                "this device",
-                "vault",
-                &forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
-            )
+            .dispatch(Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
             .expect("the enrol lands");
         (fleet, id)
     }
@@ -14189,7 +14196,9 @@ mod tests {
             "the claimed connection heard the first rotation",
         );
 
-        workspace.revoke_biometric(id, None).expect("the revoke lands");
+        workspace
+            .dispatch(Command::BiometricRevoke { enrolment: id, purpose: None })
+            .expect("the revoke lands");
         fleet.emit(SessionUpdate::VaultRotated { refresh_token: "second".to_owned() });
         // **The ordering fence**: a lock is every view's news and rides the
         // same stream, so once it is written, every update ahead of it -
