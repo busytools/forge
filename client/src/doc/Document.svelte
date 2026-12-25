@@ -1162,6 +1162,10 @@
   /** The box the page's own take line is drawn in: the box the attempt was
    *  made in, so a failed take shows there and nowhere else. */
   let lineIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
+  /** The box the last attempt began in, stamped when the take starts so a
+   *  late microphone failure still names its box after a reset cleared the
+   *  take binding. */
+  let startedIn = $state<'composing' | 'feedback' | 'edit' | null>(null);
   /** Whether a feedback take just landed in the deck's box, so its status
    *  line (a truncated take's warning) outlives the take's binding. */
   let feedbackLanded = $state(false);
@@ -1332,6 +1336,7 @@
       takeAsk = takeIn === 'feedback' ? handoff : null;
       takeLine = composing?.line ?? null;
       lineIn = pressedEdit ? 'edit' : pressedFeedback ? 'feedback' : 'composing';
+      startedIn = lineIn;
       takeTarget = composing?.target ?? 'block';
       takeAt = htmlKind !== null && composingHtml !== null ? composingHtml : null;
       takeAnchor = takeAt === null ? null : captureAnchor(takeAt, htmlTargets);
@@ -1356,9 +1361,22 @@
     onDropped: () => landing.drop(),
     onLine: (line) => {
       // The take's own line belongs to the box it began in, and no landing is
-      // coming for it: the arm goes with the failure.
-      lineIn = takeIn === 'feedback' ? 'feedback' : takeIn === 'edit' ? 'edit' : 'composing';
-      dictateLine = line;
+      // coming for it: the arm goes with the failure. A reset that already
+      // cleared that box's binding owns nothing here, so the late failure is
+      // dropped rather than stamped into whatever box is now on screen.
+      const box = startedIn;
+      const owns =
+        box === 'feedback'
+          ? takeIn === 'feedback'
+          : box === 'edit'
+            ? takeIn === 'edit' && (edit.thread !== null || edit.draftId !== null)
+            : box === 'composing'
+              ? composerOwnsTake()
+              : false;
+      if (owns) {
+        lineIn = box;
+        dictateLine = line;
+      }
       landing.drop();
     },
     onRefused: (line) => {
@@ -1551,7 +1569,10 @@
       feedbackHint = false;
       feedbackLanded = false;
     }
-    if (!deckFeedback) dictateLine = null;
+    if (!deckFeedback) {
+      dictateLine = null;
+      lineIn = null;
+    }
     if (!pressedEdit && !pressedFeedback) dictate.panel = false;
   }
 

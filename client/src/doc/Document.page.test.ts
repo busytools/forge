@@ -13069,6 +13069,105 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A microphone open left pending across a route move belongs to the
+   *  document it was pressed on.** Its late failure must not be stamped into
+   *  the new document's block composer, where the reader never pressed it. */
+  it('drops a late microphone-open failure after the route moves to another document', async () => {
+    let rejectOpen: (why: unknown) => void = () => {};
+    const pending = new Promise<OpenedMic>((_resolve, reject) => {
+      rejectOpen = reject;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(pending);
+    addDraft(docScope(PATH), {
+      id: 'd-late-open-old',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-late-open-new',
+      line: 2,
+      text: 'a note on the new document',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    flushSync();
+
+    // The route moves to another document while the microphone open is pending.
+    props.path = HTML_PATH;
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: HTML_PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# other\n\nline two\n\nmore words'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom'),
+      'precondition: the new document draws its own feedback box',
+    ).not.toBeNull();
+
+    rejectOpen('the mic is gone');
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the new document draws no failure of its own',
+    ).toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open on the new document',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      "the old document's late failure is not drawn in the new composer",
+    ).toBeNull();
+  });
+
   /** **A composer take's failure line is not the feedback box's to clear.**
    *  A re-hand's reading gap takes the deep-link bottom box off the page
    *  while the open composer keeps its failed take's line; the line is still
