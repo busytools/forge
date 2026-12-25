@@ -15186,11 +15186,12 @@ mod tests {
         let main_uuids: Vec<&str> = frames
             .iter()
             .filter_map(|frame| match &frame.update {
-                SessionUpdate::ChatAppended { msg, .. } => match msg {
-                    forge_primitives::Message::Assistant { uuid, .. } => uuid.as_deref(),
-                    forge_primitives::Message::User { uuid, .. } => uuid.as_deref(),
-                    _ => None,
-                },
+                SessionUpdate::ChatAppended {
+                    msg:
+                        forge_primitives::Message::Assistant { uuid, .. }
+                        | forge_primitives::Message::User { uuid, .. },
+                    ..
+                } => uuid.as_deref(),
                 _ => None,
             })
             .collect();
@@ -36864,20 +36865,30 @@ mod tests {
             "the read answered once the fold caught up",
         )
         .await;
-        let frames = written.lock().expect("the frame log");
-        let page = frames
-            .iter()
-            .find_map(|frame| match frame {
-                ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } => {
-                    Some((messages.clone(), cursor.clone(), *state_word))
-                }
-                _ => None,
-            })
-            .expect("the dispatch page crossed");
-        assert_eq!(page.2, DispatchPageState::Frames, "the page carries the frame");
-        let uuids: Vec<&str> = page.0.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
-        assert_eq!(uuids, vec!["d-1"], "the frame emitted before the watch is in the page");
-        drop(frames);
+        let (uuids, state_word) = {
+            let frames = written.lock().expect("the frame log");
+            let page = frames
+                .iter()
+                .find_map(|frame| match frame {
+                    ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } => {
+                        Some((messages.clone(), cursor.clone(), *state_word))
+                    }
+                    _ => None,
+                })
+                .expect("the dispatch page crossed");
+            let uuids: Vec<String> = page
+                .0
+                .iter()
+                .filter_map(|frame| frame["uuid"].as_str().map(str::to_owned))
+                .collect();
+            (uuids, page.2)
+        };
+        assert_eq!(state_word, DispatchPageState::Frames, "the page carries the frame");
+        assert_eq!(
+            uuids,
+            vec!["d-1".to_owned()],
+            "the frame emitted before the watch is in the page"
+        );
         assert!(
             !written
                 .lock()

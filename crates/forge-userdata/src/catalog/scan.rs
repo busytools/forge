@@ -2556,11 +2556,11 @@ pub fn dispatch_sidecar_rows(
             // **Own frames are prepended to every page that carries any**;
             // an earlier-page ask that reached the sidecar's start stays
             // empty (C5), so it carries none.
-            if before.is_none() || !rows.messages.is_empty() {
-                if let Some(frame) = &own_frame {
-                    rows.messages.insert(0, frame.clone());
-                    rows.own_count = 1;
-                }
+            if (before.is_none() || !rows.messages.is_empty())
+                && let Some(frame) = &own_frame
+            {
+                rows.messages.insert(0, frame.clone());
+                rows.own_count = 1;
             }
             return Some(rows);
         }
