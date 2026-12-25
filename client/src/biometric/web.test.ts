@@ -754,6 +754,30 @@ describe('the web gate', () => {
     expect(minted('vault')).toBe(true);
   });
 
+  /// **A corrupt record is dropped on a non-focus failure.** Once the
+  /// discover/create outcome answers anything other than a focus refusal, the
+  /// dead record goes so the next press can start clean.
+  it('drops a corrupt record when the ceremony fails without focus', async () => {
+    globalThis.localStorage.setItem(
+      'forge.biometric.web.vault',
+      JSON.stringify({ credential: 'not!base64!', wrapped: 'c2VhbGVk' }),
+    );
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: () => Promise.reject(aDismissal()),
+        get: () => noCredential(),
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('timed out or was not allowed');
+    expect(holds('vault'), 'the corrupt record is dropped on a non-focus failure').toBe(false);
+    expect(minted('vault'), 'the marker stays so the passkey can be found again').toBe(true);
+  });
+
   /// **The unlock gesture hits the same focus gate**, and a focus refusal is
   /// not a dead record: the words name the action and the record stays.
   it('draws a page-focus refusal on release in the card own words', async () => {
