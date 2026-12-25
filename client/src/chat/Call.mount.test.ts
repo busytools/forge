@@ -747,6 +747,7 @@ describe('the call row, mounted', () => {
         watched: false,
         earlierInFlight: false,
         loaded: true,
+        earlierError: null,
       }),
     };
     const chipsOf = (vaultAskPending: boolean | undefined): string[] => {
@@ -1110,6 +1111,120 @@ describe('the dispatch row, mounted', () => {
       expect(m.row().querySelector('[role="status"]'), 'and the loading line goes').toBeNull();
     } finally {
       void unmount(m.app);
+    }
+  });
+
+  it('keeps the drawn timeline and control when an earlier page answers unavailable, and retries', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      answer(m, [], 'u:c1', 'unavailable');
+      const text = m.row().textContent ?? '';
+      expect(text, 'the drawn timeline stays').toContain('newer-line');
+      expect(text, 'the reason draws beside the control').toContain(
+        'Could not load earlier frames',
+      );
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'the entry stays ready').toBe('ready');
+      expect(view?.cursor, 'the cursor stays askable').toBe('u:c1');
+      expect(view?.earlierInFlight, 'nothing is in flight').toBe(false);
+      expect(m.row().querySelector('button.sg-older'), 'Load earlier stays').not.toBeNull();
+
+      const retry = [...m.row().querySelectorAll('button')].find(
+        (candidate) => candidate.textContent?.trim() === 'Retry',
+      );
+      if (!(retry instanceof HTMLButtonElement)) throw new Error('no retry button');
+      retry.click();
+      flushSync();
+      expect(m.stub.asks.dispatchPage.at(-1), 'the retry asks for the same page').toEqual({
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: 'u:c1',
+      });
+      expect(m.row().querySelector('[role="status"]')?.textContent, 'and says it is loading').toBe(
+        'Loading earlier...',
+      );
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps the drawn timeline when an earlier answer reaches the start', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      answer(m, [], null, 'empty');
+      const text = m.row().textContent ?? '';
+      expect(text, 'the drawn timeline stays').toContain('newer-line');
+      expect(m.row().querySelector('button.sg-older'), 'the control goes at the start').toBeNull();
+      expect(text, 'and no failure draws').not.toContain('Could not load earlier frames');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps the timeline when the earlier ask cannot go out or the seat is refused', () => {
+    const unsent = mounted();
+    try {
+      unsent.open();
+      answer(unsent, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      unsent.stub.status('closed');
+      const button = unsent.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'an unsent earlier ask keeps the entry ready').toBe('ready');
+      expect(view?.cursor, 'and its cursor').toBe('u:c1');
+      expect(view?.earlierInFlight, 'with nothing left in flight').toBe(false);
+      const text = unsent.row().textContent ?? '';
+      expect(text, 'the drawn timeline stays').toContain('newer-line');
+      expect(text, 'and the failure draws beside the control').toContain(
+        'Could not load earlier frames',
+      );
+    } finally {
+      void unmount(unsent.app);
+    }
+
+    const refused = mounted();
+    try {
+      refused.open();
+      answer(refused, [dispatchFrame(), prose('p2', 'newer-line')], 'u:c1');
+      const button = refused.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      refused.stub.send({
+        kind: 'error',
+        what: 'dispatch',
+        why: 'forge holds no session for this seat',
+        seat: ORCHESTRATOR,
+      });
+      const view = dispatches.view(ORCHESTRATOR, 'toolu_task');
+      expect(view?.state, 'a refused earlier ask keeps the entry ready').toBe('ready');
+      expect(view?.cursor, 'and its cursor').toBe('u:c1');
+      expect(view?.earlierInFlight, 'and clears the in-flight flag').toBe(false);
+      const text = refused.row().textContent ?? '';
+      expect(text, 'the drawn timeline stays').toContain('newer-line');
+      expect(text, 'and the failure draws beside the control').toContain(
+        'Could not load earlier frames',
+      );
+      expect(
+        refused.row().querySelector('[role="status"]'),
+        'the loading status is gone',
+      ).toBeNull();
+    } finally {
+      void unmount(refused.app);
     }
   });
 

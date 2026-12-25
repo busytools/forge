@@ -751,6 +751,7 @@ describe('the dispatch row, joined to its instance', () => {
       watched: false,
       earlierInFlight: false,
       loaded: true,
+      earlierError: null,
     }),
   });
 

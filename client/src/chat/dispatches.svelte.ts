@@ -36,7 +36,12 @@ export interface DispatchEntryView {
   earlierInFlight: boolean;
   /** Whether the first page has answered (and a page has replaced the entry). */
   loaded: boolean;
+  /** Why the last earlier-page ask failed, drawn beside Load earlier; `null` when none. */
+  earlierError: string | null;
 }
+
+/** The words an earlier-page failure draws beside the control. */
+const EARLIER_ERROR = 'Could not load earlier frames';
 
 /** The four things a row's column hands it for its dispatch. */
 export interface DispatchAccess {
@@ -147,6 +152,7 @@ class Dispatches {
       watched: true,
       earlierInFlight: false,
       loaded: false,
+      earlierError: null,
       buffered: [],
     });
     this.#attach(connection);
@@ -183,11 +189,15 @@ class Dispatches {
     const entry = this.#entries.get(key);
     if (entry === undefined || entry.cursor === null || entry.earlierInFlight) return;
     const cursor = entry.cursor;
-    this.#entries.set(key, { ...entry, earlierInFlight: true });
+    this.#entries.set(key, { ...entry, earlierInFlight: true, earlierError: null });
     if (!askPage(connection, slot, dispatch, cursor)) {
       const current = this.#entries.get(key);
       if (current !== undefined) {
-        this.#entries.set(key, { ...current, state: 'failed', earlierInFlight: false });
+        this.#entries.set(key, {
+          ...current,
+          earlierInFlight: false,
+          earlierError: EARLIER_ERROR,
+        });
       }
     }
   }
@@ -204,7 +214,7 @@ class Dispatches {
     } else if (message.kind === 'dispatch_frame') {
       this.#frame(connection, message);
     } else if (message.kind === 'error') {
-      this.#refusal(message);
+      this.#refusal(connection, message);
     }
   }
 
@@ -221,17 +231,19 @@ class Dispatches {
         state: firstState(message.state, messages.length),
         loaded: true,
         earlierInFlight: false,
+        earlierError: null,
         buffered: [],
       });
       return;
     }
     if (message.state === 'unavailable') {
+      // An earlier page that could not be read keeps the drawn timeline and
+      // its cursor: the reader's control stays and the reason draws beside it.
       this.#entries.set(key, {
         ...entry,
-        state: 'unavailable',
-        cursor: message.cursor,
-        loaded: true,
+        state: 'ready',
         earlierInFlight: false,
+        earlierError: EARLIER_ERROR,
       });
       return;
     }
@@ -243,6 +255,7 @@ class Dispatches {
         cursor: null,
         loaded: true,
         earlierInFlight: false,
+        earlierError: null,
       });
       return;
     }
@@ -253,6 +266,7 @@ class Dispatches {
       state: 'ready',
       loaded: true,
       earlierInFlight: false,
+      earlierError: null,
     });
   }
 
@@ -279,12 +293,27 @@ class Dispatches {
   }
 
   /** A refused seat fails every loading entry for that seat. */
-  #refusal(message: Extract<ServerMessage, { kind: 'error' }>): void {
+  #refusal(connection: Connection, message: Extract<ServerMessage, { kind: 'error' }>): void {
     if (message.what !== 'dispatch' || message.seat === null || message.seat === undefined) return;
     const seat = subjectKey({ session: message.seat });
     for (const [key, entry] of [...this.#entries]) {
-      if (entry.seat !== seat || entry.state !== 'loading') continue;
-      this.#entries.set(key, { ...entry, state: 'failed', earlierInFlight: false });
+      if (entry.seat !== seat || entry.connection !== connection) continue;
+      if (!entry.loaded) {
+        this.#entries.set(key, {
+          ...entry,
+          state: 'failed',
+          earlierInFlight: false,
+          earlierError: null,
+        });
+      } else if (entry.earlierInFlight) {
+        // A refused earlier-page ask keeps the drawn timeline and cursor; the
+        // failure draws beside the control instead of replacing the row.
+        this.#entries.set(key, {
+          ...entry,
+          earlierInFlight: false,
+          earlierError: EARLIER_ERROR,
+        });
+      }
     }
   }
 
@@ -297,7 +326,12 @@ class Dispatches {
     if (status !== 'open') return;
     for (const [key, entry] of [...this.#entries]) {
       if (entry.connection !== connection || !entry.watched) continue;
-      this.#entries.set(key, { ...entry, loaded: false, earlierInFlight: false });
+      this.#entries.set(key, {
+        ...entry,
+        loaded: false,
+        earlierInFlight: false,
+        earlierError: null,
+      });
       const sent = askPage(connection, entry.slot, entry.dispatch, null);
       askWatch(connection, entry.slot, entry.dispatch, true);
       if (!sent) {

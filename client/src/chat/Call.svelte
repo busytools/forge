@@ -727,6 +727,11 @@
           </button>
           {#if view.earlierInFlight}
             <span class="sg-pr" role="status">Loading earlier...</span>
+          {:else if view.earlierError !== null}
+            <span class="sg-older-err" role="alert">{view.earlierError}</span>
+            <button class="sg-retry" type="button" onclick={() => dispatch?.earlier(call.id)}>
+              Retry
+            </button>
           {/if}
         </div>
       {/if}
@@ -1067,8 +1072,27 @@
     color: var(--dim);
     cursor: default;
   }
+  :global(.sg-older-err) {
+    color: var(--bad);
+    font-size: var(--fs-data);
+  }
+  :global(.sg-retry) {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--fs-data);
+    cursor: pointer;
+  }
+  :global(.sg-retry:hover) {
+    color: var(--text);
+  }
   @media (pointer: coarse) {
-    :global(.sg-older) {
+    :global(.sg-older),
+    :global(.sg-retry) {
       min-height: 44px;
       min-width: 44px;
     }
