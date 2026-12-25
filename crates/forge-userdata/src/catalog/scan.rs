@@ -7040,6 +7040,38 @@ mod tests {
         );
     }
 
+    /// **The public dispatch sidecar read spends the shipped aggregate
+    /// budget**: nine bodies past one read window refuse under
+    /// [`SIDECAR_BUDGET_BYTES`], which admits eight first windows.
+    #[test]
+    fn dispatch_sidecar_rows_refuses_at_the_shipped_aggregate_budget() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440027";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        for at in 0..9 {
+            let stem = format!("agent-{at}");
+            fs::write(
+                sidecars.join(format!("{stem}.meta.json")),
+                "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+            )
+            .unwrap();
+            let body = fs::File::create(sidecars.join(format!("{stem}.jsonl"))).unwrap();
+            body.set_len(SPAN_STEP_BYTES + 1).unwrap();
+        }
+        assert!(
+            dispatch_sidecar_rows(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                50,
+            )
+            .is_none(),
+            "nine bodies past one read window exceed the shipped aggregate budget and refuse",
+        );
+    }
+
     /// **A uuid-less served page grows back until it serves a row that can
     /// name the cursor**, so the walk reaches every older row.
     #[test]
