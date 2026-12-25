@@ -918,14 +918,17 @@
   /* A muted line a row draws where there is no output to show. */
   .sg-pr { color: var(--muted); font-size: var(--fs-base); padding: 3px 0;
     max-width: 72ch; }
-  /* The dispatch row's own fields, the sheet's `.sg-` names: the agent type
-     after the title, the figures at the right, the load-earlier control above
-     the expansion's timeline, and the brief the timeline opens with. */
+  /* The dispatch row's own fields, the sheet's `.sg-` names: the agent type,
+     the background chip and the figures at the right, the load-earlier control
+     above the expansion's timeline, and the brief the timeline opens with. */
   details.leaf > summary .sg-fields { display: contents; }
   details.leaf > summary .sg-ty { color: var(--dim); font-size: var(--fs-data);
     flex: none; }
   details.leaf > summary .sg-ty::before { content: '\00b7'; color: var(--line);
     margin-right: 6px; }
+  details.leaf > summary .sg-chip { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--warn); border: 1px solid rgba(201,161,59,.4); border-radius: 99px;
+    padding: 0 7px; flex: none; }
   details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
     font-family: var(--mono); font-size: var(--fs-data); }
   details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
@@ -938,6 +941,7 @@
       order: 1; min-width: 0; flex-wrap: wrap; align-items: center;
       gap: 2px 8px; padding-left: 22px; }
     details.leaf > summary .sg-fields .sg-ty,
+    details.leaf > summary .sg-fields .sg-chip,
     details.leaf > summary .sg-fields .sg-fig { flex: 0 1 auto; margin-left: 0;
       min-width: 0; }
     details.leaf > summary .sg-fields .sg-ty { overflow: hidden;
@@ -4084,7 +4088,13 @@ branch main, nothing to commit</div>
   until a trim drops the cursor the fill would ask, or a newest-page cut stands: the
   zero-row fill then stops and the column rests on its
   <span class="mono">Nothing to show here</span> hold line, while the reader's own pull
-  or scroll-back still re-fetches the trimmed stretch.</p>
+  or scroll-back still re-fetches the trimmed stretch. A zero-row tail is a newest
+  page whose held turns fold to no rows while a cursor for older history remains, and
+  the zero-row fill is the automatic ask for the page above that starts on it; a trim
+  drops the oldest held rows when the held set passes its 8 MiB window, and a
+  newest-page cut is the trim cutting inside the newest page. The
+  <a href="./session.html#the-run-of-rows" style="color:var(--dim)">session.md</a>
+  page defines the tail window, the trim and the automatic fill's guard.</p>
   <div class="stage">
     <div class="row">
       <div class="col">
@@ -4122,16 +4132,34 @@ branch main, nothing to commit</div>
 <div class="piece">
   <h2>The expanded agent row</h2>
   <p class="note"><b>An agent call's row draws its card live, and expanding it
-  fetches that dispatch's own transcript.</b> The collapsed row carries the card's
-  liveness, call count and figures; the expansion asks for the dispatch's newest
-  page - bounded by the same <span class="mono">more_page_cap_kb</span> budget as any
-  page, a call and its result kept together (the cut steps back up to 8 frames past
-  the budget for the call, which may exceed the budget, and a call further than 8
-  frames back leaves the result served alone) - and watches the dispatch while the row
-  stays open. A frame the fetched page and the watch both carry joins by identity,
-  so one line draws once. Collapsing sends the watch false and drops the fetched
-  frames; reopening asks for the newest page again, and a reconnect refetches every
-  open row. The expanded row's states are drawn below.</p>
+  fetches that dispatch's own transcript.</b> A dispatch is the sub-agent run its
+  <span class="mono">Task</span>/<span class="mono">Agent</span> call started, keyed by
+  the call's tool-use id. The collapsed row carries the card's liveness, call count
+  and figures; the expansion asks for the dispatch's newest page - bounded by the same
+  <span class="mono">more_page_cap_kb</span> budget as any page, a call and its result
+  kept together (the cut steps back up to 8 frames past the budget for the call, which
+  may exceed the budget, and a call further than 8 frames back leaves the result served
+  alone) - and watches the dispatch while the row stays open. The page carries the
+  dispatch's own frames first - the call frame and its own
+  <span class="mono">task_started</span> and <span class="mono">task_notification</span>
+  frames when present - then its parented frames; the brief, the prompt the call
+  carried, draws from the own frames, which sit outside the cursor. A frame the
+  fetched page and the watch both carry joins by identity, so one line draws once, and
+  the watch carries parented frames only. Each open row holds one entry shared by any
+  two rows naming the same tool-use id: collapsing sends the watch false and drops the
+  fetched frames only when the last of them closes; reopening asks for the newest page
+  again, and a reconnect refetches every open row. The expanded row's states are drawn
+  below: a dispatch with no frames draws
+  <span class="mono">No agent transcript yet</span>, a cold seat (the server holds no
+  copy of the seat's conversation) with no sidecar - the sub-agent's transcript on
+  disk - naming it or an unreadable sidecar draws
+  <span class="mono">Agent transcript not available</span>, and a dispatch error for the
+  seat on a page still loading, or a send the connection could not take, draws
+  <span class="mono">Could not load the agent transcript</span>. An empty answer to an
+  earlier-page ask keeps the timeline and drops
+  <span class="mono">Load earlier</span>. The
+  <a href="./session.html" style="color:var(--dim)">session.md</a> page defines the
+  dispatch store, the sidecar and its meta, and the earlier-page failure.</p>
   <div class="stage">
     <div class="row">
       <div class="col">
