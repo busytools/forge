@@ -2498,34 +2498,46 @@ fn configuration_section(
 
 /// The `workspace/configuration` reply frame. A malformed request errors with
 /// `-32603` and the reference's `Request workspace/configuration failed with
-/// message: <JS message>` (measured 2026-12-25, F634).
+/// message: <JS message>` (measured 2026-12-25, F634; present-and-null
+/// `params`/`items` and a null item keep the distinct JSC messages).
 fn configuration_reply(id: &Value, settings: Option<&Value>, params: Option<&Value>) -> Value {
-    let items = params.and_then(Value::as_object).and_then(|params| params.get("items"));
-    let outcome = match items {
-        Some(Value::Array(items)) => {
-            let mut values = Vec::with_capacity(items.len());
-            let mut failure = None;
-            for item in items {
-                let section = item.as_object().and_then(|item| item.get("section"));
-                match configuration_section(settings, section) {
-                    Ok(value) => values.push(value),
-                    Err(message) => {
-                        failure = Some(message);
-                        break;
-                    }
+    let outcome = (|| -> Result<Value, String> {
+        let items: &[Value] = match params {
+            Some(Value::Null) => {
+                return Err("null is not an object (evaluating 'pt.items.map')".to_owned());
+            }
+            Some(Value::Object(map)) => match map.get("items") {
+                None => {
+                    return Err("undefined is not an object (evaluating 'pt.items.map')".to_owned());
                 }
+                Some(Value::Null) => {
+                    return Err("null is not an object (evaluating 'pt.items.map')".to_owned());
+                }
+                Some(Value::Array(items)) => items.as_slice(),
+                Some(_) => {
+                    return Err(
+                        "pt.items.map is not a function. (In 'pt.items.map((_t)=>_t.section??\"<root>\")', 'pt.items.map' is undefined)"
+                            .to_owned(),
+                    );
+                }
+            },
+            None | Some(_) => {
+                return Err("undefined is not an object (evaluating 'pt.items.map')".to_owned());
             }
-            match failure {
-                Some(message) => Err(message),
-                None => Ok(Value::Array(values)),
-            }
+        };
+        let mut values = Vec::with_capacity(items.len());
+        // The reference's diagnostic map reads `_t.section` over every item
+        // before any `qWr` lookup runs, so a null entry wins over a malformed
+        // section earlier in the array.
+        if items.iter().any(Value::is_null) {
+            return Err("null is not an object (evaluating '_t.section')".to_owned());
         }
-        Some(_) => Err(
-            "pt.items.map is not a function. (In 'pt.items.map((_t)=>_t.section??\"<root>\")', 'pt.items.map' is undefined)"
-                .to_owned(),
-        ),
-        None => Err("undefined is not an object (evaluating 'pt.items.map')".to_owned()),
-    };
+        for item in items {
+            let section = item.get("section");
+            values.push(configuration_section(settings, section)?);
+        }
+        Ok(Value::Array(values))
+    })();
     match outcome {
         Ok(values) => json!({"jsonrpc": "2.0", "id": id, "result": values}),
         Err(message) => json!({
@@ -6346,8 +6358,24 @@ process.stdin.on("data", (chunk) => {
             "undefined is not an object (evaluating 'pt.items.map')"
         );
         assert_eq!(
-            error_message(Some(json!({"items": "x"})), Some(settings)),
+            error_message(Some(json!({"items": "x"})), Some(settings.clone())),
             "pt.items.map is not a function. (In 'pt.items.map((_t)=>_t.section??\"<root>\")', 'pt.items.map' is undefined)"
+        );
+        assert_eq!(
+            error_message(Some(Value::Null), Some(settings.clone())),
+            "null is not an object (evaluating 'pt.items.map')"
+        );
+        assert_eq!(
+            error_message(Some(json!({"items": null})), Some(settings.clone())),
+            "null is not an object (evaluating 'pt.items.map')"
+        );
+        assert_eq!(
+            error_message(params(json!([null])), Some(settings.clone())),
+            "null is not an object (evaluating '_t.section')"
+        );
+        assert_eq!(
+            error_message(params(json!([{"section": "section"}, null])), Some(settings)),
+            "null is not an object (evaluating '_t.section')"
         );
     }
 
