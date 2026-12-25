@@ -847,8 +847,9 @@ v1.2.40` and `./scripts/install.sh` to build and install that server (`just
 install` runs `scripts/require-main.sh`, which refuses a detached tag or
 any branch other than `main`), then restart forge. For the desktop app,
 quit it, replace `/Applications/forge.app` with the `forge.app` unpacked
-from the v1.2.40 GitHub release's `forge.app.tar.gz`, and decline the
-newer-release update offer the app shows again at its next launch. For the web image, run
+from the v1.2.40 GitHub release's `forge.app.tar.gz`, and do not click the
+newer-release update offer the app shows again at its next launch (the
+header's `↑ v... available` button). For the web image, run
 `ghcr.io/busytools/forge-web:v1.2.40` with `FORGE_LATEST_URL` set to the
 v1.2.40 release's own manifest
 (`https://github.com/busytools/forge/releases/download/v1.2.40/latest.json`),
