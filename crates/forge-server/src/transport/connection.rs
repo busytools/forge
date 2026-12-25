@@ -38618,7 +38618,8 @@ mod tests {
     }
 
     /// **Own frames are serialised only when the store answers Frames**: an
-    /// empty or fall-through answer decides first and carries no own values.
+    /// empty or fall-through answer decides first and carries no own values,
+    /// including a retained cut whose rows carry no cursor-grammar uuid.
     #[tokio::test]
     async fn a_dispatch_store_page_serialises_own_frames_only_on_frames() {
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
@@ -38676,25 +38677,49 @@ mod tests {
         );
         assert!(!serialised("probe-own-18"), "a FallThrough answer serialised no own frame");
 
-        // A trimmed store whose served cut has no cursor-grammar uuid also
-        // falls through, before its own frames are serialised either.
-        state.conversations.apply(
-            &a_chat_update(&seat, a_dispatch_start("toolu_dispatch_trimmed", "probe-own-19")),
-            Some(3),
+        // A retained cut whose served rows carry only cursor-ungrammatical
+        // uuids has older rows to walk to but no cursor to name them, so it
+        // falls through before its own frames are serialised either. The 1 KB
+        // page cap cuts between the two rows so the older one stays unserved.
+        let capped_dir = tempfile::tempdir().expect("a config dir of its own");
+        let capped_fleet = crate::testing::Fleet::in_dir_with_server(
+            capped_dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let capped_state = Arc::new(a_transport(&capped_fleet.workspace()));
+        let capped_seat = orchestrator();
+        capped_state.conversations.insert(
+            &capped_seat,
+            crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
+        );
+        capped_state.conversations.apply(
+            &a_chat_update(
+                &capped_seat,
+                a_dispatch_start("toolu_dispatch_trimmed", "probe-own-19"),
+            ),
+            Some(1),
         );
         for uuid in ["queue-remove-1:2", "queue-remove-2:3"] {
-            state.conversations.dispatch_append_with(
-                &seat,
+            capped_state.conversations.dispatch_append_with(
+                &capped_seat,
                 "toolu_dispatch_trimmed",
-                &a_parented_frame("toolu_dispatch_trimmed", uuid, "child"),
-                1,
+                &a_parented_frame("toolu_dispatch_trimmed", uuid, &"x".repeat(600)),
+                10,
                 usize::MAX,
                 usize::MAX,
             );
         }
-        let missing_cursor =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch_trimmed".to_owned(), None, 1, 0)
-                .await;
+        let missing_cursor = dispatch_page(
+            &capped_state,
+            capped_seat.clone(),
+            "toolu_dispatch_trimmed".to_owned(),
+            None,
+            1,
+            0,
+        )
+        .await;
         assert!(
             matches!(
                 missing_cursor,
