@@ -24,6 +24,12 @@
 //! `forge-system-one`'s (leaves but for their seam crates); `review` and
 //! `voice` stay in the workspace until their own crates land.
 //!
+//! [`native`] is the seam for the tools the engine runs in-process rather
+//! than over MCP: the moved families own their descriptions, validation,
+//! execution and formatting behind a host port, and the connector keeps the
+//! permission gate, the hooks and the session wiring. LSP and the web tools
+//! are there today.
+//!
 //! Four integrations exist today, and there is still deliberately no generic
 //! connector trait: the ports differ because what each integration needs
 //! differs.
@@ -31,6 +37,7 @@
 pub mod cron;
 pub mod documents;
 pub mod gotify;
+pub mod native;
 pub mod settings;
 pub mod slack;
 #[cfg(test)]
