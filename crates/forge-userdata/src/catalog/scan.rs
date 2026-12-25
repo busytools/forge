@@ -2247,9 +2247,10 @@ fn dispatch_sidecar_files(
 /// The aggregate byte budget one dispatch sidecar read spends across every
 /// selected body. **Reuses the resume read's [`SIDECAR_BUDGET_BYTES`]**: a
 /// dispatch tree holds as many sidecars as it likes, and N bodies reading
-/// their own `SPAN_CAP_BYTES` would multiply that bound by N. Selection and
-/// growth stop when the budget is spent, and the spent budget becomes the
-/// read's cut floor.
+/// their own `SPAN_CAP_BYTES` would multiply that bound by N. Every selected
+/// body's first window is admitted up front or the read refuses rather than
+/// serving a partial tree; growth of the selected bodies stops when the
+/// budget is spent, and the spent budget becomes the read's cut floor.
 struct DispatchSidecarBudget {
     remaining: u64,
 }
@@ -2289,8 +2290,8 @@ struct SidecarWindowReader {
 
 impl SidecarWindowReader {
     /// Open a selected body, reserving its first window from `budget`.
-    /// Answers `None` when the budget cannot admit a byte of it, which stops
-    /// selection at the spent budget.
+    /// Answers `None` when the budget cannot admit a byte of it, which refuses
+    /// the read rather than serving a partial tree.
     fn open(file: fs::File, len: u64, budget: &mut DispatchSidecarBudget) -> Option<Self> {
         let started = len == 0;
         if started {
@@ -2874,17 +2875,20 @@ fn scan_dispatch_call_row(
 /// files.
 ///
 /// **The selected bodies share one aggregate byte budget**
-/// ([`SIDECAR_BUDGET_BYTES`]): selection and window growth stop when it is
-/// spent, and a spent budget is a cut floor rather than a claimed start.
+/// ([`SIDECAR_BUDGET_BYTES`]): every selected body's first window must be
+/// admitted or the read refuses rather than serving a partial tree, and
+/// window growth stops when the budget is spent. A spent budget is a cut
+/// floor for the unread portions of the selected bodies rather than a claimed
+/// start.
 ///
 /// `None` when the session id is not a valid uuid, `before` is empty, the
-/// session transcript is missing, no meta names `dispatch`, a selected meta
-/// or body is unreadable, or older rows remain but no cursor-bearing row can
-/// be reached within the windows and the aggregate budget (a refusal rather
-/// than a page that looks complete). A `before` the sidecars cannot resolve
-/// serves the newest sidecar rows rather than failing: a wire-only store
-/// frame or an unknown uuid falls back to the newest page, and the client's
-/// identity join deduplicates the overlap.
+/// session transcript is missing, no meta names `dispatch`, a selected meta,
+/// body or body's first window is unreadable, or older rows remain but no
+/// cursor-bearing row can be reached within the windows and the aggregate
+/// budget (a refusal rather than a page that looks complete). A `before` the
+/// sidecars cannot resolve serves the newest sidecar rows rather than
+/// failing: a wire-only store frame or an unknown uuid falls back to the
+/// newest page, and the client's identity join deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
     session_id: &str,
@@ -2905,7 +2909,8 @@ pub fn dispatch_sidecar_rows(
 }
 
 /// [`dispatch_sidecar_rows`] with the aggregate byte budget given, so the
-/// bound is drivable at a size a test can build.
+/// bound is drivable at a size a test can build. A budget too small to admit
+/// every selected body's first window refuses the read.
 fn dispatch_sidecar_rows_with_budget(
     config_dir: &Path,
     session_id: &str,
@@ -2927,7 +2932,6 @@ fn dispatch_sidecar_rows_with_budget(
     let own_frame =
         dispatch_own_call_frame(&transcript, session_id, dispatch, Some(&selection.metas));
     let mut budget = DispatchSidecarBudget::new(budget_bytes);
-    let mut selection_truncated = false;
     let mut sources: Vec<DispatchSidecarSource> = Vec::with_capacity(files.len());
     for body in files {
         let meta_path = sidecar_meta_path(&body)?;
@@ -2959,18 +2963,18 @@ fn dispatch_sidecar_rows_with_budget(
             }
         };
         let Some(reader) = SidecarWindowReader::open(file, len, &mut budget) else {
-            // **Selection stops at the spent budget.** The sources already
-            // selected keep their windows; the remaining sidecars are older
-            // rows the page cannot reach, so the cut treats the budget as a
-            // floor rather than claiming the start.
-            selection_truncated = true;
+            // **A partial tree is never served.** Every selected body's first
+            // window must be admitted; a body the budget cannot admit refuses
+            // the read so the skipped descendants' inline rows are never
+            // silently dropped from every page.
             tracing::debug!(
-                event_name = "dispatch_sidecar_budget_spent",
+                event_name = "dispatch_sidecar_selection_truncated",
                 session = %session_id,
+                dispatch = %dispatch,
                 sidecar = %body.display(),
-                "dispatch sidecar selection stopped: the aggregate byte budget is spent",
+                "dispatch sidecar read refused: the aggregate byte budget cannot admit every selected body",
             );
-            break;
+            return None;
         };
         sources.push(DispatchSidecarSource {
             path: body,
@@ -3007,8 +3011,7 @@ fn dispatch_sidecar_rows_with_budget(
                 None => composed.len(),
             },
         };
-        let all_reached_start =
-            !selection_truncated && sources.iter().all(|source| source.reader.reached_start);
+        let all_reached_start = sources.iter().all(|source| source.reader.reached_start);
         if candidate_len < rows_wanted && !all_reached_start && can_grow {
             grow_dispatch_sources(&mut sources, session_id, &mut budget)?;
             continue;
@@ -6917,17 +6920,16 @@ mod tests {
     }
 
     /// **A multi-sidecar tree reads within the aggregate byte budget.**
-    /// Selection and window growth share one budget, the served rows fit it,
-    /// and the spent budget is a cut floor that still names a cursor rather
-    /// than claiming the tree's end.
+    /// A budget too small to admit every selected body's first window refuses
+    /// rather than serving a partial tree, a budget that admits the first
+    /// window but bounds growth serves a page that names its cursor, and a
+    /// large budget serves the whole tree.
     #[test]
     fn a_dispatch_sidecar_tree_reads_within_the_aggregate_budget() {
         use std::fmt::Write as _;
         let session_id = "550e8400-e29b-41d4-a716-446655440023";
         let directory = "/Users/me/Projects/playground";
         let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
-        let mut line_bytes: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
         for (name, dispatch, parent, prefix) in [
             ("root", "toolu_dispatch", None, "r"),
             ("child1", "toolu_child1", Some("root"), "c"),
@@ -6947,40 +6949,22 @@ mod tests {
                     "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}},\"uuid\":\"{uuid}\"}}",
                     "x".repeat(200),
                 );
-                line_bytes.insert(uuid, line.len() + 1);
                 let _ = writeln!(body, "{line}");
             }
             fs::write(sidecars.join(format!("agent-{name}.jsonl")), body).unwrap();
         }
-        let budget = 2500u64;
-        let bounded = dispatch_sidecar_rows_with_budget(
+        let refused = dispatch_sidecar_rows_with_budget(
             config_dir.path(),
             session_id,
             Some(directory),
             "toolu_dispatch",
             None,
             50,
-            budget,
-        )
-        .expect("the budgeted read");
-        let served_rows = bounded.messages.len() - bounded.own_count;
-        assert!(
-            served_rows < 15,
-            "the aggregate budget kept the read below the whole tree: {served_rows}",
+            2500,
         );
         assert!(
-            bounded.cursor.is_some(),
-            "the spent budget is a cut floor: older rows remain and a cursor is named",
-        );
-        let served_bytes: usize = bounded
-            .messages
-            .iter()
-            .skip(bounded.own_count)
-            .filter_map(|message| served_uuid(message).and_then(|uuid| line_bytes.get(uuid)))
-            .sum();
-        assert!(
-            served_bytes <= usize::try_from(budget).expect("the budget fits"),
-            "the served rows stay within the aggregate budget: {served_bytes} > {budget}",
+            refused.is_none(),
+            "a budget that cannot admit every selected body's first window refuses the read",
         );
         let whole = dispatch_sidecar_rows_with_budget(
             config_dir.path(),
@@ -6996,6 +6980,60 @@ mod tests {
             whole.messages.len() - whole.own_count,
             15,
             "control: the tree holds fifteen rows when the budget admits them",
+        );
+
+        let big_session = "550e8400-e29b-41d4-a716-446655440026";
+        let (big_config, big_sidecars) = dispatch_sidecar_fixture(big_session, directory);
+        fs::write(
+            big_sidecars.join("agent-big.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        let mut line_bytes: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for at in 0..1400 {
+            let uuid = format!("b{at}");
+            let line = format!(
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}},\"uuid\":\"{uuid}\"}}",
+                "x".repeat(700),
+            );
+            line_bytes.insert(uuid, line.len() + 1);
+            let _ = writeln!(body, "{line}");
+        }
+        assert!(
+            u64::try_from(body.len()).expect("the length fits") > SPAN_STEP_BYTES,
+            "precondition: the body spans more than one read window",
+        );
+        fs::write(big_sidecars.join("agent-big.jsonl"), body).unwrap();
+        let bounded = dispatch_sidecar_rows_with_budget(
+            big_config.path(),
+            big_session,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            50,
+            SPAN_STEP_BYTES,
+        )
+        .expect("a budget admitting the first window serves a bounded page");
+        let served_rows = bounded.messages.len() - bounded.own_count;
+        assert!(
+            served_rows < 1400,
+            "the spent budget bounded growth below the whole sidecar: {served_rows}",
+        );
+        assert!(
+            bounded.cursor.is_some(),
+            "unread older rows remain: the spent budget is a cut floor that names a cursor",
+        );
+        let served_bytes: usize = bounded
+            .messages
+            .iter()
+            .skip(bounded.own_count)
+            .filter_map(|message| served_uuid(message).and_then(|uuid| line_bytes.get(uuid)))
+            .sum();
+        assert!(
+            served_bytes <= usize::try_from(SPAN_STEP_BYTES).expect("the budget fits"),
+            "the served rows stay within the aggregate budget: {served_bytes} > {SPAN_STEP_BYTES}",
         );
     }
 
