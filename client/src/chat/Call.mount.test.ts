@@ -1164,6 +1164,64 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('draws the brief and No agent transcript yet for an own-only page', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame()], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the brief from the own call frame draws').toContain('do the thing');
+      expect(text, 'and the row says there is no transcript yet').toContain(
+        'No agent transcript yet',
+      );
+      expect(
+        m.row().querySelector('.sg-result')?.textContent ?? '',
+        'the foreground result prose still draws',
+      ).toContain('closed');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('keeps a backgrounded launch-ack result undrawn on an own-only page', () => {
+    const stub = chatStub(ORCHESTRATOR);
+    subagents.sync([{ ...card, backgrounded: true }]);
+    const binding: DispatchAccess = {
+      open: (id) => dispatches.open(stub.connection, ORCHESTRATOR, id),
+      close: (id) => dispatches.close(stub.connection, ORCHESTRATOR, id),
+      earlier: (id) => dispatches.earlier(stub.connection, ORCHESTRATOR, id),
+      view: (id) => dispatches.view(ORCHESTRATOR, id),
+    };
+    const app = mount(Call, {
+      target: document.body,
+      props: {
+        k: 'dispatch-bg',
+        call: { ...dispatchLeaf, backgrounded: true, body: [{ kind: 'text', text: 'launch ack' }] },
+        open: true,
+        dispatch: binding,
+      },
+    });
+    try {
+      flushSync();
+      stub.send({
+        kind: 'dispatch_page',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        messages: [dispatchFrame()],
+        cursor: null,
+        state: 'frames',
+      });
+      const text = document.body.textContent ?? '';
+      expect(text, 'the brief draws').toContain('do the thing');
+      expect(text, 'and the no-transcript line draws').toContain('No agent transcript yet');
+      expect(text, 'the launch ack stays undrawn').not.toContain('launch ack');
+    } finally {
+      void unmount(app);
+      subagents.sync(null);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('draws the unavailable state', () => {
     const m = mounted();
     try {

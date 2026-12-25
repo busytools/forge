@@ -849,6 +849,10 @@
             {/if}
           {/each}
         </div>
+      {:else}
+        <!-- A ready page whose only frames are the dispatch's own carries no
+             transcript line: say so under the brief, as the empty state does. -->
+        <div class="sg-pr">No agent transcript yet</div>
       {/if}
 
       <!-- The task facts, for both carriers: only the transcript PATH is
