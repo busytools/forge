@@ -587,7 +587,9 @@ above their row - a failed take's sentence, a refused mic press's sentence
 this or another seat - the busy sentence) or a landed take's truncation
 warning (`this is what fitted · part of the take is missing`, when the take
 hit its cap, a segment ran out of decode budget or stopped on a repetition
-loop, or a segment failed after words landed); the block composer
+loop, or a segment failed after words landed); while any box's failed or
+refused line stands it takes the page's one status slot and hides a landed
+warning in the other boxes until it clears; the block composer
 draws its line in its own `.doc-dictateline` and an edit take's in its
 `.rv-dictateline`, both below their acts; the opening line is the feedback
 boxes' only and wins while that box's own microphone opens (a repeat take in
@@ -884,7 +886,9 @@ row with no count, and done sends no command and returns to the session.
   document change); a landed take's truncation warning stays in the box that
   received the landing until a later take lands, that box closes, or the ask
   or document resets (a parked deck keeps its warning across a document
-  change).
+  change). While any box's failed or refused line stands it takes the page's
+  one status slot and hides a landed warning in the other boxes until it
+  clears.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
