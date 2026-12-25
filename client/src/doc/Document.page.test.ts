@@ -5981,7 +5981,9 @@ describe("the block's own take", () => {
 
   /** **A refused composer press line does not survive closing the box while
    *  another box's take is still on its way back.** The submitted feedback
-   *  take keeps its binding, but the composer line still goes with its box. */
+   *  take is left to finish (not cancelled) while the page forgets its
+   *  binding on the route change, and the composer line still goes with its
+   *  box. */
   it('clears a refused composer press line when closed over a submitted take', async () => {
     const SLOT2 = { ...SLOT, label: 'reviewer' };
     addDraft(docScope(PATH), {
