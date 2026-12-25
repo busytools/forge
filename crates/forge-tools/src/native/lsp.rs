@@ -2015,23 +2015,89 @@ fn read_frame(reader: &mut BufReader<std::process::ChildStdout>) -> Result<Value
     serde_json::from_slice(&body).map_err(|_| FrameError::Malformed)
 }
 
-/// `workspace/configuration`'s answer: the settings under a dotted section,
-/// `null` when the path does not exist.
-fn settings_section(settings: Option<&Value>, section: Option<&str>) -> Value {
-    let Some(settings) = settings else {
-        return Value::Null;
+/// `workspace/configuration`'s per-item answer: the settings under a dotted
+/// section, `null` when the path does not exist. The reference's `qWr`
+/// returns `null` when settings are absent, returns the whole settings for an
+/// undefined or empty section, and throws for a `null` or non-string section;
+/// the thrown message is what vscode-jsonrpc reports as `-32603` (measured
+/// 2026-12-25, F634).
+fn configuration_section(
+    settings: Option<&Value>,
+    section: Option<&Value>,
+) -> Result<Value, String> {
+    let Some(settings) = settings.filter(|settings| !settings.is_null()) else {
+        return Ok(Value::Null);
     };
-    let Some(section) = section.filter(|section| !section.is_empty()) else {
-        return settings.clone();
+    let Some(section) = section else {
+        return Ok(settings.clone());
     };
+    let Value::String(section) = section else {
+        return Err(match section {
+            Value::Null => "null is not an object (evaluating 'n.split')".to_owned(),
+            _ => "n.split is not a function. (In 'n.split(\".\")', 'n.split' is undefined)"
+                .to_owned(),
+        });
+    };
+    if section.is_empty() {
+        return Ok(settings.clone());
+    }
     let mut current = settings;
     for part in section.split('.') {
-        match current.get(part) {
+        if current.is_null() {
+            return Ok(Value::Null);
+        }
+        let Some(object) = current.as_object() else {
+            return Ok(Value::Null);
+        };
+        match object.get(part) {
             Some(next) => current = next,
-            None => return Value::Null,
+            None => return Ok(Value::Null),
         }
     }
-    current.clone()
+    Ok(if current.is_null() { Value::Null } else { current.clone() })
+}
+
+/// The `workspace/configuration` reply frame. A malformed request errors with
+/// `-32603` and the reference's `Request workspace/configuration failed with
+/// message: <JS message>` (measured 2026-12-25, F634).
+fn configuration_reply(id: Value, settings: Option<&Value>, params: Option<&Value>) -> Value {
+    let items = params.and_then(Value::as_object).and_then(|params| params.get("items"));
+    let outcome = match items {
+        Some(Value::Array(items)) => {
+            let mut values = Vec::with_capacity(items.len());
+            let mut failure = None;
+            for item in items {
+                let section = item.as_object().and_then(|item| item.get("section"));
+                match configuration_section(settings, section) {
+                    Ok(value) => values.push(value),
+                    Err(message) => {
+                        failure = Some(message);
+                        break;
+                    }
+                }
+            }
+            match failure {
+                Some(message) => Err(message),
+                None => Ok(Value::Array(values)),
+            }
+        }
+        Some(_) => Err(
+            "pt.items.map is not a function. (In 'pt.items.map((_t)=>_t.section??\"<root>\")', 'pt.items.map' is undefined)"
+                .to_owned(),
+        ),
+        None => Err("undefined is not an object (evaluating 'pt.items.map')".to_owned()),
+    };
+    match outcome {
+        Ok(values) => json!({"jsonrpc": "2.0", "id": id, "result": values}),
+        Err(message) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32603,
+                "message": format!("Request workspace/configuration failed with message: {message}"),
+            },
+        }),
+    }
 }
 
 /// The server-frame queue's bound: a bounded channel backpressures a server
@@ -2085,20 +2151,7 @@ fn spawn_io(
                     if let Some(method) = message.get("method").and_then(Value::as_str) {
                         if let Some(id) = message.get("id").cloned() {
                             let reply = if method == "workspace/configuration" {
-                                let items = message["params"]["items"]
-                                    .as_array()
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let values: Vec<Value> = items
-                                    .iter()
-                                    .map(|item| {
-                                        settings_section(
-                                            settings.as_ref(),
-                                            item["section"].as_str(),
-                                        )
-                                    })
-                                    .collect();
-                                json!({"jsonrpc": "2.0", "id": id, "result": values})
+                                configuration_reply(id, settings.as_ref(), message.get("params"))
                             } else {
                                 json!({
                                     "jsonrpc": "2.0",
@@ -4973,6 +5026,94 @@ process.stdin.on("data", (chunk) => {
             config.name == "proj" && config.command == "project-server-replacement"
         }));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Measured 2026-12-25 (F634): malformed `workspace/configuration`
+    /// requests error with `-32603` and the reference's JS messages
+    /// while valid section shapes resolve as `qWr` does.
+    #[test]
+    fn workspace_configuration_requests_match_the_reference_answers_and_errors() {
+        let reply = |settings: Option<Value>, params: Option<Value>| {
+            configuration_reply(json!(900), settings.as_ref(), params.as_ref())
+        };
+        let settings = json!({"section": {"a": 1}});
+        let params = |items: Value| Some(json!({"items": items}));
+        assert_eq!(
+            reply(Some(settings.clone()), params(json!([{"section": "section"}]))),
+            json!({"jsonrpc": "2.0", "id": 900, "result": [{"a": 1}]})
+        );
+        let dotted = json!({"a": {"b": {"c": 1}}});
+        assert_eq!(
+            reply(Some(dotted), params(json!([{"section": "a.b"}])))["result"],
+            json!([{"c": 1}])
+        );
+        let deep = json!({"a": {"b": 1}});
+        assert_eq!(
+            reply(Some(deep), params(json!([{"section": "a.b.c"}])))["result"],
+            json!([null])
+        );
+        let whole = json!({"a": 1});
+        assert_eq!(
+            reply(Some(whole.clone()), params(json!([{"section": ""}])))["result"],
+            json!([{"a": 1}])
+        );
+        assert_eq!(reply(Some(whole.clone()), params(json!([{}])))["result"], json!([{"a": 1}]));
+        let multi = json!({"a": {"b": 2}, "other": true});
+        assert_eq!(
+            reply(
+                Some(multi),
+                params(json!([{"section": "a"}, {"section": "missing"}, {"section": "a.b"}])),
+            )["result"],
+            json!([{"b": 2}, null, 2])
+        );
+        assert_eq!(reply(None, params(json!([{"section": "x"}])))["result"], json!([null]));
+        assert_eq!(reply(Some(whole.clone()), params(json!([])))["result"], json!([]));
+        assert_eq!(
+            configuration_reply(
+                json!("cfg-str"),
+                Some(&settings),
+                Some(&json!({"items": [{"section": "section"}]})),
+            ),
+            json!({"jsonrpc": "2.0", "id": "cfg-str", "result": [{"a": 1}]})
+        );
+        assert_eq!(
+            configuration_reply(
+                json!(0),
+                Some(&settings),
+                Some(&json!({"items": [{"section": "section"}]})),
+            ),
+            json!({"jsonrpc": "2.0", "id": 0, "result": [{"a": 1}]})
+        );
+        let error_message = |params: Option<Value>, settings: Option<Value>| {
+            let reply = configuration_reply(json!(900), settings.as_ref(), params.as_ref());
+            assert_eq!(reply["error"]["code"], json!(-32603), "{reply}");
+            reply["error"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .strip_prefix("Request workspace/configuration failed with message: ")
+                .unwrap_or_default()
+                .to_owned()
+        };
+        assert_eq!(
+            error_message(params(json!([{"section": null}])), Some(settings.clone())),
+            "null is not an object (evaluating 'n.split')"
+        );
+        assert_eq!(
+            error_message(params(json!([{"section": 5}])), Some(settings.clone())),
+            "n.split is not a function. (In 'n.split(\".\")', 'n.split' is undefined)"
+        );
+        assert_eq!(
+            error_message(Some(json!({})), Some(settings.clone())),
+            "undefined is not an object (evaluating 'pt.items.map')"
+        );
+        assert_eq!(
+            error_message(None, Some(settings.clone())),
+            "undefined is not an object (evaluating 'pt.items.map')"
+        );
+        assert_eq!(
+            error_message(Some(json!({"items": "x"})), Some(settings)),
+            "pt.items.map is not a function. (In 'pt.items.map((_t)=>_t.section??\"<root>\")', 'pt.items.map' is undefined)"
+        );
     }
 
     /// Measured 2026-12-25 (F629): spawn failure sentences carry the command
