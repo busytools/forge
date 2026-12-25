@@ -134,6 +134,9 @@ function str(value: unknown): string | null {
 /** One call the instance made, before its result has been folded in. */
 interface CallDraft {
   kind: 'call';
+  /** The line's key: its frame's identity plus its place in that frame, so a
+   * repeated `tool_use` id still keys uniquely and a prepend moves none. */
+  key: string;
   id: string;
   name: string;
   input: unknown;
@@ -323,6 +326,7 @@ export function dispatchFrames(
           if (id === null || name === null) continue;
           const draft: CallDraft = {
             kind: 'call',
+            key: nextKey(),
             id,
             name,
             input: block.input,
@@ -446,7 +450,7 @@ export function dispatchFrames(
       // The provider state the assistant message before this call carried,
       // anchored to the row the instance made.
       if (line.providerState !== undefined) leaf.providerState = line.providerState;
-      return { kind: 'call', key: line.id, leaf };
+      return { kind: 'call', key: line.key, leaf };
     }),
     beats,
   };

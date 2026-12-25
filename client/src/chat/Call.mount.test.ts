@@ -1859,6 +1859,64 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('draws repeated tool_use ids in one dispatch, keeping an open row across a prepend', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(
+        m,
+        [
+          dispatchFrame(),
+          callFrame('call-same', 'a-one', 'echo one'),
+          callFrame('call-same', 'a-two', 'echo two'),
+          resultFrame('call-same', 'r-two', 'second-output'),
+          prose('p2', 'newer-line'),
+        ],
+        'u:c1',
+      );
+      const rows = (): HTMLDetailsElement[] =>
+        [...m.row().querySelectorAll('details[data-callid="call-same"]')].filter(
+          (row): row is HTMLDetailsElement => row instanceof HTMLDetailsElement,
+        );
+      expect(rows(), 'both frames sharing the id drew a row').toHaveLength(2);
+      expect(m.row().textContent ?? '', 'the first call draws').toContain('echo one');
+      expect(m.row().textContent ?? '', 'the second call draws').toContain('echo two');
+
+      const opened = rows()[1];
+      if (opened === undefined) throw new Error('the second call sharing the id drew no row');
+      opened.open = true;
+      opened.dispatchEvent(new Event('toggle'));
+      flushSync();
+      expect(opened.open, 'precondition: the nested row is open').toBe(true);
+      expect(opened.textContent ?? '', 'precondition: its body drew').toContain('second-output');
+
+      const button = m.row().querySelector('button.sg-older');
+      if (!(button instanceof HTMLButtonElement)) throw new Error('no load-earlier button');
+      button.click();
+      flushSync();
+      answer(
+        m,
+        [
+          dispatchFrame(),
+          callFrame('call-same', 'a-zero', 'echo zero'),
+          resultFrame('call-same', 'r-zero', 'zero-output'),
+          prose('p0', 'older-line'),
+        ],
+        null,
+      );
+
+      const after = rows();
+      expect(after, 'the older page added its own row for the repeated id').toHaveLength(3);
+      expect(after[0]?.open, 'the older row opens no row').toBe(false);
+      expect(after[0]?.textContent ?? '', 'and draws its command').toContain('echo zero');
+      expect(after[2], 'the row the reader opened is the same node').toBe(opened);
+      expect(after[2]?.open, 'and stays open across the prepend').toBe(true);
+      expect(after[2]?.textContent ?? '', 'with its body still drawn').toContain('second-output');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('re-asks a shared terminal entry when another row expands on it', async () => {
     const stub = chatStub(ORCHESTRATOR);
     subagents.sync([card]);

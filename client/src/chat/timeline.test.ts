@@ -857,6 +857,33 @@ describe('the frames a dispatch timeline reads', () => {
     ]);
   });
 
+  /**
+   * **A repeated tool_use id draws beside its twin.** The CLI can repeat one
+   * id across two parented assistant frames of a dispatch; keying the lines
+   * by the bare id would make Svelte's keyed each throw `each_key_duplicate`
+   * and leave the timeline undrawn. A key comes from the carrying frame and
+   * the block's place in it, so a repeat draws, and a Load earlier prepend
+   * adds keys at the front without moving the ones already drawn.
+   */
+  it('keys repeated tool_use ids by frame and block, stable across a prepend', () => {
+    const repeated = (uuid: string, command: string) => ({
+      ...call('c1', 'Bash', { command }),
+      uuid,
+    });
+    const newer = [repeated('a-two', 'echo two'), repeated('a-three', 'echo three')];
+    const keys = (messages: unknown[]): string[] =>
+      dispatchFrames(messages, 'tu-task').lines.flatMap((line) =>
+        line.kind === 'call' ? [line.key] : [],
+      );
+
+    const before = keys(newer);
+    expect(new Set(before).size, 'the repeated id drew both calls under distinct keys').toBe(2);
+    expect(
+      keys([repeated('a-one', 'echo one'), ...newer]).slice(1),
+      'the prepend moves none',
+    ).toEqual(before);
+  });
+
   it('chips a pending vault call waiting while the ask is pending and running once it resolves', () => {
     const turns = [
       {
