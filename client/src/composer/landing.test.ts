@@ -769,9 +769,10 @@ describe('a landing', () => {
     ).toBe('this read is the whole input');
   });
 
-  /// **A bare value with no run heard is refused**: nothing attributes it to
-  /// a run, and a restart's reused number could otherwise match it.
-  it('refuses a bare generation before any run has been heard', () => {
+  /// **A bare value is refused under a known run**: the current format tags
+  /// every take with its run, so an untagged value cannot be matched to one.
+  it('refuses a bare generation under a known run', () => {
+    rememberBoot('run-a');
     globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
     const carried: Notice = {
       kind: 'landed',
