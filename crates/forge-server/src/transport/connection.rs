@@ -11577,13 +11577,22 @@ async fn dispatch_page(
     let before_for_read = before_uuid;
     let cwd_for_read = cwd;
     let rows = tokio::task::spawn_blocking(move || {
-        surface.dispatch_rows(
+        let rows = surface.dispatch_rows(
             &seat,
             &cwd_for_read,
             &wanted,
             before_for_read.as_deref(),
             rows_wanted,
-        )
+        )?;
+        // **The page cut runs on the blocking pool with the read**, not on a
+        // runtime worker: serialising and capping a page of sidecar rows is
+        // the same work the read just paid for.
+        let mut messages = rows.messages;
+        let own_count = rows.own_count.min(messages.len());
+        let own: Vec<forge_primitives::Message> = messages.drain(..own_count).collect();
+        let cut = (!messages.is_empty())
+            .then(|| page_dispatch_frames(&messages, messages.len(), budget, cap, &seat));
+        Some(DispatchSidecarCut { own, cut, scan_cursor: rows.cursor })
     })
     .await;
     let rows = match rows {
@@ -11605,20 +11614,18 @@ async fn dispatch_page(
     // **Own frames ride ahead of the page and never through its cut**: the
     // sidecar read puts them first and counts them, so the page budget and
     // cursor arithmetic see only the parented sidecar rows.
-    let mut messages = rows.messages;
-    let own_count = rows.own_count.min(messages.len());
     let own = dispatch_own_values(
-        messages.drain(..own_count).map(std::sync::Arc::new).collect(),
+        rows.own.into_iter().map(std::sync::Arc::new).collect(),
         cap,
         &conversation,
     );
-    if messages.is_empty() {
+    let Some(cut) = rows.cut else {
         if first_page && !own.is_empty() {
             return ServerMessage::DispatchPage {
                 conversation,
                 dispatch,
                 messages: own,
-                cursor: rows.cursor,
+                cursor: rows.scan_cursor,
                 state: DispatchPageState::Frames,
             };
         }
@@ -11629,9 +11636,8 @@ async fn dispatch_page(
             cursor: None,
             state: DispatchPageState::Empty,
         };
-    }
-    let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &conversation);
-    let cursor = if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.cursor };
+    };
+    let cursor = if cut.start > 0 { dispatch_cursor_for(&cut.messages) } else { rows.scan_cursor };
     let mut served = own;
     served.extend(cut.messages);
     ServerMessage::DispatchPage {
@@ -11641,6 +11647,15 @@ async fn dispatch_page(
         cursor,
         state: DispatchPageState::Frames,
     }
+}
+
+/// One dispatch sidecar read's page cut, computed on the blocking pool: the
+/// dispatch's own frames, the parented page cut (`None` when the sidecar
+/// carried no parented row) and the scan's own cursor.
+struct DispatchSidecarCut {
+    own: Vec<forge_primitives::Message>,
+    cut: Option<DispatchCut>,
+    scan_cursor: Option<String>,
 }
 
 /// The most tail watches one connection may hold at once.
