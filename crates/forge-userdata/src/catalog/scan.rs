@@ -2336,22 +2336,54 @@ fn grow_dispatch_sources(sources: &mut [DispatchSidecarSource], session_id: &str
 /// Stamp every row the sidecar read serves with the dispatch that owns it:
 /// the typed parent on the envelopes, the extras key on the system frames the
 /// task tracker stamps (the same split
-/// `forge-workspace`'s `attribute_dispatch` makes).
+/// `forge-workspace`'s `attribute_dispatch` makes), and the unmodelled
+/// payload key on a generic system frame or an unknown one - every place
+/// [`forge_primitives::messages::dispatch_parent`] reads the field. **No
+/// wildcard**: a variant added to `Message` has to decide where its parent
+/// lives here too.
 fn stamp_dispatch_parent(message: &mut forge_primitives::Message, dispatch: &str) {
+    use forge_primitives::Message as Frame;
     match message {
-        forge_primitives::Message::Assistant { parent_tool_use_id, .. }
-        | forge_primitives::Message::User { parent_tool_use_id, .. }
-        | forge_primitives::Message::StopHookSummary { parent_tool_use_id, .. } => {
+        Frame::Assistant { parent_tool_use_id, .. }
+        | Frame::User { parent_tool_use_id, .. }
+        | Frame::ToolProgress { parent_tool_use_id, .. }
+        | Frame::TurnDuration { parent_tool_use_id, .. }
+        | Frame::StopHookSummary { parent_tool_use_id, .. }
+        | Frame::StreamEvent { parent_tool_use_id, .. } => {
             *parent_tool_use_id = Some(dispatch.to_owned());
         }
-        forge_primitives::Message::PermissionDenied { extras, .. }
-        | forge_primitives::Message::TaskStarted { extras, .. }
-        | forge_primitives::Message::TaskProgress { extras, .. }
-        | forge_primitives::Message::TaskUpdated { extras, .. }
-        | forge_primitives::Message::TaskNotification { extras, .. } => {
+        Frame::PermissionDenied { extras, .. }
+        | Frame::TaskStarted { extras, .. }
+        | Frame::TaskProgress { extras, .. }
+        | Frame::TaskUpdated { extras, .. }
+        | Frame::TaskNotification { extras, .. }
+        | Frame::ThinkingTokens { extras, .. }
+        | Frame::BackgroundTasksChanged { extras, .. }
+        | Frame::CommandsChanged { extras, .. }
+        | Frame::HookStarted { extras, .. }
+        | Frame::HookResponse { extras, .. }
+        | Frame::HookProgress { extras, .. }
+        | Frame::Notification { extras, .. }
+        | Frame::CompactBoundary { extras, .. }
+        | Frame::VcsStateChanged { extras, .. }
+        | Frame::CodeChangePublished { extras, .. }
+        | Frame::RateLimitEvent { extras, .. }
+        | Frame::CommandLifecycle { extras, .. }
+        | Frame::Result { extras, .. }
+        | Frame::Error { extras, .. } => {
             extras.insert(DISPATCH_PARENT.to_owned(), Value::String(dispatch.to_owned()));
         }
-        _ => {}
+        Frame::System { data, .. } => stamp_value_parent(data, dispatch),
+        Frame::Unknown { raw, .. } => stamp_value_parent(raw, dispatch),
+    }
+}
+
+/// Stamp the top-level parent key into a raw payload object when it is one;
+/// the frames this walks carry JSON objects, and a non-object payload has no
+/// top-level field for `dispatch_parent` to read either.
+fn stamp_value_parent(payload: &mut Value, dispatch: &str) {
+    if let Value::Object(map) = payload {
+        map.insert(DISPATCH_PARENT.to_owned(), Value::String(dispatch.to_owned()));
     }
 }
 
@@ -5575,7 +5607,8 @@ mod tests {
             "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_r1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"reading\"}]},\"uuid\":\"r1\"}\n\
              {\"type\":\"user\",\"isSidechain\":true,\"message\":{\"role\":\"user\",\"content\":\"done\"},\"uuid\":\"r2\"}\n\
              {\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":1,\"hookInfos\":[],\"hookErrors\":[],\"hasOutput\":false,\"level\":\"suggestion\",\"preventedContinuation\":false,\"sessionId\":\"s1\",\"uuid\":\"r3\"}\n\
-             {\"type\":\"system\",\"subtype\":\"permission_denied\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_child\",\"message\":\"denied\",\"sessionId\":\"s1\",\"uuid\":\"r4\"}\n",
+             {\"type\":\"system\",\"subtype\":\"permission_denied\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_child\",\"message\":\"denied\",\"sessionId\":\"s1\",\"uuid\":\"r4\"}\n\
+             {\"type\":\"system\",\"subtype\":\"informational\",\"content\":\"note\",\"level\":\"info\",\"sessionId\":\"s1\",\"uuid\":\"r5\"}\n",
         )
         .unwrap();
 
@@ -5592,6 +5625,11 @@ mod tests {
         assert_eq!(uuids, vec!["r1", "r2", "r3", "r4"]);
         assert_eq!(rows.cursor, None, "the whole sidecar fits one page");
         for message in &rows.messages {
+            assert_eq!(
+                forge_primitives::messages::dispatch_parent(message),
+                Some("toolu_dispatch"),
+                "every served row is stamped where dispatch_parent reads the parent",
+            );
             match message {
                 forge_primitives::Message::Assistant {
                     parent_tool_use_id,
@@ -5611,6 +5649,14 @@ mod tests {
                     assert_eq!(
                         extras.get("parent_tool_use_id").and_then(Value::as_str),
                         Some("toolu_dispatch"),
+                    );
+                }
+                forge_primitives::Message::System { subtype, data, .. } => {
+                    assert_eq!(subtype, "informational");
+                    assert_eq!(
+                        data.get("parent_tool_use_id").and_then(Value::as_str),
+                        Some("toolu_dispatch"),
+                        "a generic system row is stamped in its payload",
                     );
                 }
                 other => panic!("unexpected frame: {other:?}"),
