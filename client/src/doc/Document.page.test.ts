@@ -5073,8 +5073,9 @@ describe("the block's own take", () => {
   });
 
   /** **An edit take binding goes when its take lands and its box closes.**
-   *  Once the edit take has landed in the draft and its box is closed, the
-   *  stale binding hides no feedback notice. */
+   *  Once the truncated edit take has landed in the draft and its box is
+   *  closed, reopening the box shows no stale warning and the stale binding
+   *  hides no feedback notice. */
   it('clears an edit take binding when its box closes and keeps feedback notices visible', async () => {
     addDraft(docScope(PATH), {
       id: 'd-edit-binding',
@@ -5086,6 +5087,14 @@ describe("the block's own take", () => {
     push(dictateSeat(DICTATE_IDLE));
     await landTruncatedFeedback();
 
+    const closeEdit = (): void => {
+      const cancel = [
+        ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+      ].find((button) => button.textContent?.trim() === 'cancel');
+      if (cancel === undefined) throw new Error('the edit box drew no cancel');
+      cancel.click();
+      flushSync();
+    };
     const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
       (button) => button.textContent?.trim() === 'edit',
     );
@@ -5115,7 +5124,7 @@ describe("the block's own take", () => {
         notice: {
           kind: 'landed',
           text: 'the edit words',
-          truncated: false,
+          truncated: true,
           generation: 2,
         },
       }),
@@ -5130,14 +5139,33 @@ describe("the block's own take", () => {
       },
       { timeout: 2000 },
     );
+    expect(
+      document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+      'the truncated edit take warns in its box',
+    ).toContain(TRUNCATED);
 
-    const cancel = [
-      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
-    ].find((button) => button.textContent?.trim() === 'cancel');
-    if (cancel === undefined) throw new Error('the edit box drew no cancel');
-    cancel.click();
-    flushSync();
+    closeEdit();
     expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the closed edit box takes its landed warning with it',
+    ).not.toContain(TRUNCATED);
+
+    const editAgain = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (editAgain === undefined) throw new Error('the draft drew no edit act');
+    editAgain.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box reopened on the same draft',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-editbox .rv-dictateline'),
+      'the closed edit box cleared its landed warning',
+    ).toBeNull();
+    closeEdit();
 
     // A fresh feedback take landing draws its own warning: the closed edit
     // binding neither captures feedback's landing nor hides its warning.
