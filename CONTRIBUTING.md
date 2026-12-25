@@ -70,27 +70,138 @@ other - and CI runs them in its `client shell and browser host (macOS)`
 job, on a runner of its own (they are macOS-only, so the ubuntu `cargo
 nextest` job cannot run them). A `just check-delta forge-browser` slice
 still boots them, so that one runs alone. When
-`sccache` is on `PATH`, the recipes export `RUSTC_WRAPPER=sccache` so
-compiled objects are shared across worktrees and branches; without it they
-build normally.
+`sccache` is on `PATH`, the recipes set `RUSTC_WRAPPER` to the PATH-resolved
+`command -v sccache` path (not a literal name); without
+it they build normally. sccache caches compiled objects, but its Rust hits
+across worktrees stay low: sccache 0.17 hashes the compiler working
+directory, CARGO_* env vars and Rust command-line paths, so the same crate
+compiled in two worktrees misses. `SCCACHE_BASEDIRS` (the absolute target
+dir, omitted when the path contains a colon because it is a colon-separated
+list) is exported only by `eval "$(just shell-env)"`, and only on macOS
+with a usable writable cache root (other hosts or roots export nothing),
+for C/C++ path normalization, and does not change that: exporting it
+changed measured cross-worktree Rust cache hits by zero (0 hits, 28
+misses before and after) in an isolated sccache - a private sccache
+directory and server building the same tree in two target dirs - while a
+same-tree control rebuild - cleaning and rebuilding one of those targets -
+gets 28 hits.
 
-On macOS the cargo recipes seed a worktree's target from a content-keyed
-template under `/private/tmp/forge-cache` (override with
+On macOS the recipes that eval `shell-env` seed a worktree's target from a
+content-keyed template under `/private/tmp/forge-cache` (override with
 `FORGE_CHECK_CACHE`; separate targets and keys for the root workspace and
 the shell crate), reusing dependencies and native build-script output while
 every workspace crate rebuilds from the worktree; `just check-cache-status`
-shows it. `just check-cache-gc` is manual - nothing runs it automatically -
-so run it after worktrees end: it reclaims dead worktree targets, result
-markers older than 14 days, templates no live seed references, stale
-staging dirs and node_modules templates beyond the newest two, and never
-removes live worktree targets or the current-key templates.
+shows it. The key covers rust-toolchain.toml, Cargo.toml, Cargo.lock,
+clippy.toml, .config/nextest.toml, .cargo/config.toml,
+client/src-tauri/Cargo.toml and client/src-tauri/Cargo.lock,
+crates/*/Cargo.toml, the vendor tree fingerprint, the rustc and cargo
+versions, RUSTFLAGS, CARGO_BUILD_TARGET, the resolved wrapper, the workspace
+tag and the OS (name, arch and kernel major). The first cold build promotes
+its target to the template for the next worktree, through a shell-env
+recipe or a later `eval "$(just shell-env)"`: the recipes that eval
+`shell-env` - clippy, test, test-all, doctest, conformance,
+conformance-record-socket, doc, check-release, client-tauri-clippy,
+client-tauri-test, client-android-warnings and
+check-feature-configs - call promote at the end of the recipe, and
+`scripts/check_delta.sh` promotes at the end of a green slice. `install`,
+`bench`, the sweep recipes, `client-tauri-bundle`, `client-release`,
+`client-android-release`, `client-dev`, `engine-parity` and
+`engine-parity-control` neither seed nor promote; the `npm` build step in
+`client-tauri-check` is unseeded, though it calls `client-tauri-test`,
+which seeds and promotes, and `client-android-check`'s tauri build is
+unseeded while its `client-android-warnings` dependency seeds and promotes.
+A raw cargo build into the exported `CARGO_TARGET_DIR` does not promote
+itself: a later `eval "$(just shell-env)"` promotes that already-built idle
+target at eval time, before the command that follows, and the eval that
+precedes a raw build stamps `keyed_at` first so its output is trusted; a
+target built after setting `CARGO_TARGET_DIR` by hand without an earlier
+shell-env has output older than the first stamp and is not trusted, so not
+a promotion source; a bare `cargo build` into `./target` lies outside the
+cache root and is never a promotion source.
+`eval "$(just shell-env)"` promotes to the template when the calling
+worktree's key has none, then seeds the worktree's target from the template
+if the target is empty; `just seed-target` runs the seed step alone without
+building. The promotion candidate pool is the own target first, only when
+it is this workspace's cache-root target and its recorded key is trusted
+for the template key; then every cached target under the cache root's
+`w/<hash>/target` (or `w/<hash>/shell/target`) whose `meta` file, written
+by `shell-env` or `seed`, records the same template key and workspace and
+whose recorded key is trusted, dead worktrees before live; a target at a
+custom `CARGO_TARGET_DIR` outside the cache root is never a promotion
+source. A target's recorded key is trusted when its seed marker
+`.forge-seed-key` (written by `seed`) names that key, or its `meta` records
+the key with a positive `keyed_at` epoch and some build output under a
+profile root was modified at or after `keyed_at` - the profile root itself
+or its `build`, `deps`, `.fingerprint` and `incremental` directories, any
+file under the profile root's `.fingerprint` tree, or any file under a
+`build/<pkg>/<digest>/fingerprint` tree; the seed marker wins over the
+build-output requirement, so a freshly seeded target is a source even though
+its copied output predates its `keyed_at` stamp; without a marker, a target
+whose build output does not reach `keyed_at` is not a source. A target is
+promotable when a profile root (`debug/` or `release/`, including
+`<triple>/debug` and
+`<triple>/release`) has a `build/` directory and cargo's profile lock files
+(`.cargo-lock`, `.cargo-build-lock`, `.cargo-artifact-lock`) plus any
+top-level `.cargo-lock` are not held by a running cargo build. A symlinked
+target or a symlinked or unopenable lock file rejects the target as not
+promotable. Symlinked profile directories are ignored: a target with no
+non-symlink profile root holding a `build/` directory is skipped with a
+symlinked-profile skip line if any profile root is a symlink, and with the
+no-build-output line otherwise. Promote
+takes a non-blocking lock on each cargo profile lock file that exists and
+treats a missing one as unlocked (it never creates lock files); after the
+copy it rejects the target if a new profile root appeared, an absent lock
+file appeared, or a held lock file was replaced. An idle partial or failed
+build that has a `build/` directory qualifies; a running build is skipped.
+Promotion is
+best-effort: a busy or output-less target prints a skip line and the next
+candidate is tried, an unkeyed target is not a candidate, a per-candidate
+copy failure prints a skip line and promote stops after two copy failures
+in a row, while a disk-full or I/O copy error ends the candidate loop at
+once as a global failure, and record, strip or install failures abort the
+loop; any promotion failure leaves no template and prints a warning; when
+no candidate qualifies, the command runs cold; shell-env still exports the
+environment so the command runs unseeded when the cache root is usable,
+and on an unsafe or read-only cache root it prints a warning and exports
+nothing. When the cache root is usable, `eval "$(just shell-env)"` exports
+`CARGO_TARGET_DIR`, `RUSTFLAGS`,
+`SCCACHE_BASEDIRS` (the absolute target dir; it is a colon-separated list,
+so it is omitted when the path contains a colon) and the symlink-resolved
+`RUSTC_WRAPPER` when a wrapper resolves (a bare name is looked up on
+`PATH`; an unset or missing wrapper is not exported and the key records
+none); the wrapper's resolved path is part of the template key, so two
+spellings of one sccache binary share one template and just and raw paths
+share a template. `just check-cache-gc` is manual - nothing runs it automatically -
+so run it after worktrees end: it reclaims dead worktree targets (a dead
+target kept by a busy promotion is kept until the next run), result markers
+older than 14 days (the `.ok` files under
+`<cache root>/results/<suite>/<key>.ok` written by the result gates),
+templates no live worktree target's `.forge-seed-key` names, stale staging
+dirs older than one day (`.tmp.*` under
+`t/` and `nm/`, and `.seed.*` under `w/*/` and `w/*/*/`, left behind by a
+promote, seed, gc rename or client npm copy killed mid-copy), lock-reclaim
+leftovers older than one day (`.lock.*.reclaim` and
+`.lock.*.stale.*` under `t/`, and `.lock.reclaim`, `.lock.stale.*` and
+`.lock.reclaim.stale.*` under `w/*/` and `w/*/*/`,
+left by an interrupted lock reclaim or seed lock), and
+node_modules templates beyond the newest two (the `nm/<key>` npm-install
+clones), and never
+removes live worktree targets or the current-key templates (when it cannot
+compute the current template keys, gc skips the unreferenced-template
+sweep with a warning).
 `FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live worktrees
 can exceed until they end: when gc finishes over it, it names the live
-worktree targets and current-key templates holding the space and exits
-non-zero. `just script-tests` and
+worktree targets and, when the current template keys can be computed, the
+current-key templates holding the space, and exits non-zero (the current-key
+holder line and the unreferenced-template sweep are skipped when the keys
+cannot be computed). `just script-tests` and
 `just client-test` reuse a green result only while their exact inputs are
-unchanged (`FORGE_NO_CHECK_CACHE=1` forces a run); none of this applies in
-CI. With several worktrees building at once, export `CARGO_BUILD_JOBS=4`
+unchanged (`FORGE_NO_CHECK_CACHE=1` forces a run). The cargo template
+cache, `shell-env` seeding and promotion, and the exported
+`SCCACHE_BASEDIRS` apply on macOS only; the result reuse applies on any
+non-CI host; none of it runs in CI (`GITHUB_ACTIONS=true` or `CI=true`),
+where CI keeps its own target dir and caches. With several worktrees
+building at once, export `CARGO_BUILD_JOBS=4`
 and `CMAKE_BUILD_PARALLEL_LEVEL=4` before running checks in parallel to
 share the cores instead of oversubscribing them.
 
@@ -235,7 +346,7 @@ hard rule 27).
 
 ## Where code goes
 
-The workspace is twenty-one crates with a strictly acyclic dependency graph,
+The workspace is twenty-two crates with a strictly acyclic dependency graph,
 and putting something in the wrong one is the most common structural
 review comment. The
 [architecture page](https://busytools.github.io/forge/architecture.html)
@@ -247,15 +358,19 @@ a shipped asset, the table that names one, or the skill runtime machinery
 goes in `forge-skills`,
 decision-model I/O goes in `forge-system-one`,
 a terminal's PTY, screen model and command marks go in `forge-terminal`,
+the durable redb store, its tables and their own row shapes go in `forge-store`,
 cross-crate types go in `forge-primitives`, machine-local path helpers go in
 `forge-paths`, live environment probes go in
 `forge-env`, on-disk Claude user data goes in `forge-userdata`,
 provider credentials, probes, account selection and account
 health go in `forge-gateway`,
 integration clients, matching, held asks and tools, inbound or outbound,
-and the cron scheduler's own state and policy, go in `forge-tools` (Gotify's
-tools are the exception and still live in the workspace; the moved families'
-tool descriptions are written against `forge-mcp`),
+and the cron scheduler's policy and fire pass, go in `forge-tools` (its
+durable schedules live in `forge-store`; Gotify's tools are the exception
+and still live in the workspace; the moved MCP families' tool descriptions
+are written against `forge-mcp`, while a native tool moved out of the
+claude-headless port goes in its `native` module behind a host port the
+connector implements),
 anything speaking stream-json goes in `forge-sdk`, OAuth and Anthropic
 API talk go in `forge-agent::cloud` (the rest of environment and I/O is
 split above between `forge-env` and `forge-userdata`), multi-session

@@ -769,36 +769,55 @@ async fn a_termination_sent_straight_at_the_child_marks_it() {
 #[tokio::test]
 async fn headless_boot_serves_the_home_and_stops_clean() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let shipped = forge_workspace::shipped_skills().first().expect("a shipped skill").name;
+    let retired = *forge_workspace::retired_skills().first().expect("a retired skill");
     let (mut server, port, Scratch { home, config, bin: _ }) = spawn_serving(
         two_free_ports,
         |port, gateway| {
             let (home, config) = write_fixture(dir.path(), port, gateway);
+            let skills = config.join("skills");
+            // A shipped name, a retired name and the user's own skill, as an
+            // upgrade from a version that installed skill directories leaves
+            // them.
+            for (name, body) in [(shipped, "old installed copy"), (retired, "old retired copy")] {
+                let root = skills.join(name);
+                std::fs::create_dir_all(root.join("scripts/office")).expect("seed installed skill");
+                std::fs::write(root.join("SKILL.md"), body).expect("seed SKILL.md");
+                std::fs::write(root.join("scripts/office/x.py"), "print(1)")
+                    .expect("seed nested file");
+            }
+            let own = skills.join("my-own-skill");
+            std::fs::create_dir_all(&own).expect("seed user skill");
+            std::fs::write(own.join("SKILL.md"), "mine").expect("seed user SKILL.md");
             Scratch { home, config, bin: None }
         },
         |_| {},
     )
     .await;
 
-    // **The boot installs every shipped skill.** The write is the boot's own
-    // act, so the binary is the only instrument that proves it happens; the
-    // expected bytes are whatever the installer writes into a scratch tree.
-    let scratch = tempfile::tempdir().expect("tempdir");
-    for shipped in forge_workspace::shipped_skills() {
-        forge_workspace::install_skill(scratch.path(), shipped).expect("install the shipped skill");
-        for (name, contents) in shipped.files {
-            let expected =
-                std::fs::read(forge_workspace::skill_dir(scratch.path(), shipped.name).join(name))
-                    .expect("read the shipped skill");
-            assert_eq!(expected, contents.as_bytes(), "the installer writes the asset");
-            let installed = config.join("skills").join(shipped.name).join(name);
-            assert_eq!(
-                std::fs::read(&installed)
-                    .unwrap_or_else(|_| panic!("the boot installs {}/{name}", shipped.name)),
-                expected,
-                "{}/{name} is the shipped one, byte for byte",
-                shipped.name,
-            );
-        }
+    // **The boot sweeps the skill directories earlier versions installed and
+    // installs no skill copy.** The seeded shipped and retired names go; the
+    // user's own skill stays; the agent definitions still install.
+    for name in [shipped, retired] {
+        assert!(
+            !config.join("skills").join(name).exists(),
+            "the boot removes the installed {name} skill directory",
+        );
+    }
+    assert_eq!(
+        std::fs::read(config.join("skills").join("my-own-skill").join("SKILL.md"))
+            .expect("the user's own skill survives"),
+        b"mine",
+    );
+    for agent in forge_workspace::shipped_agents() {
+        let installed = config.join("agents").join(agent.file);
+        assert_eq!(
+            std::fs::read(&installed)
+                .unwrap_or_else(|_| panic!("the boot installs the {} agent", agent.name)),
+            agent.contents.as_bytes(),
+            "{} is installed byte for byte",
+            agent.name,
+        );
     }
 
     let url = format!("ws://127.0.0.1:{port}/socket");
@@ -875,142 +894,6 @@ async fn an_idle_server_with_no_client_exits_on_sigterm() {
         .expect("the server finishes its stop within the deadline")
         .expect("the server is reaped");
     assert!(exit.success(), "an idle server exits clean on SIGTERM: {exit}");
-}
-
-/// One shipped file's bytes, for comparing what the boot wrote.
-fn shipped_file(skill: &str, name: &str) -> Vec<u8> {
-    forge_workspace::shipped_skills()
-        .iter()
-        .find(|shipped| shipped.name == skill)
-        .and_then(|shipped| shipped.files.iter().find(|(file, _)| *file == name))
-        .map(|(_, contents)| contents.as_bytes().to_vec())
-        .expect("the shipped skill carries the file")
-}
-
-/// **The upgrade path is the real first boot.** Handoff's bytes did not
-/// change in this release, so its install is `Unchanged`; a loop that took
-/// that as the end of the job would leave the wizard uninstalled in every
-/// existing config dir while every fresh-dir test stayed green.
-#[tokio::test]
-async fn the_boot_installs_the_wizard_over_an_existing_handoff_skill() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut server, _port, Scratch { home: _, config, bin: _ }) = spawn_serving(
-        two_free_ports,
-        |port, gateway| {
-            let (home, config) = write_fixture(dir.path(), port, gateway);
-            let handoff = forge_workspace::shipped_skills()
-                .iter()
-                .find(|skill| skill.name == "forge-handoff")
-                .expect("handoff ships");
-            forge_workspace::install_skill(&config, handoff).expect("pre-install handoff");
-            Scratch { home, config, bin: None }
-        },
-        |_| {},
-    )
-    .await;
-
-    let wizard = config.join("skills").join("forge-wizard");
-    assert_eq!(
-        std::fs::read(wizard.join("SKILL.md")).expect("the wizard lands over an unchanged handoff"),
-        shipped_file("forge-wizard", "SKILL.md"),
-        "the wizard's skill file is the shipped one",
-    );
-    assert_eq!(
-        std::fs::read(wizard.join("template.sh")).expect("the wizard's template lands"),
-        shipped_file("forge-wizard", "template.sh"),
-    );
-    assert_eq!(
-        std::fs::read(config.join("skills").join("forge-handoff").join("SKILL.md"))
-            .expect("handoff stays installed"),
-        shipped_file("forge-handoff", "SKILL.md"),
-        "handoff's installed bytes are untouched",
-    );
-
-    let holder = server.id().expect("the server has a pid while it runs");
-    terminate(holder).await;
-    let _ = tokio::time::timeout(stop_wait(), server.wait()).await;
-}
-
-/// **One skill's failure is its own line.** A handoff poisoned into a
-/// directory must not stop the wizard from installing, and the boot must
-/// still come up and serve.
-#[tokio::test]
-async fn a_poisoned_handoff_skill_does_not_stop_the_wizard() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut server, port, Scratch { home: _, config, bin: _ }) = spawn_serving(
-        two_free_ports,
-        |port, gateway| {
-            let (home, config) = write_fixture(dir.path(), port, gateway);
-            std::fs::create_dir_all(config.join("skills").join("forge-handoff").join("SKILL.md"))
-                .expect("poison handoff");
-            Scratch { home, config, bin: None }
-        },
-        |_| {},
-    )
-    .await;
-
-    let wizard = config.join("skills").join("forge-wizard");
-    assert_eq!(
-        std::fs::read(wizard.join("SKILL.md")).expect("the other skill still installs"),
-        shipped_file("forge-wizard", "SKILL.md"),
-    );
-    assert!(wizard.join("template.sh").exists(), "the whole wizard installs");
-
-    let url = format!("ws://127.0.0.1:{port}/socket");
-    let transcript = walk("subscribe home\n", &url).await;
-    assert!(
-        transcript
-            .iter()
-            .any(|message| message["kind"] == "snapshot" && message["subject"] == "home"),
-        "the boot still serves: {transcript:?}",
-    );
-
-    let holder = server.id().expect("the server has a pid while it runs");
-    terminate(holder).await;
-    let _ = tokio::time::timeout(stop_wait(), server.wait()).await;
-}
-
-/// **A failed install is one line, and it says what the failure leaves
-/// behind.** The wizard's template poisoned into a directory makes its
-/// install fail; handoff still installs, the boot still serves, and the log
-/// names the wizard's own consequence rather than handoff's.
-#[tokio::test]
-async fn a_failed_wizard_install_is_logged_with_its_consequence() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (mut server, _port, Scratch { home, config, bin: _ }) = spawn_serving(
-        two_free_ports,
-        |port, gateway| {
-            let (home, config) = write_fixture(dir.path(), port, gateway);
-            std::fs::create_dir_all(config.join("skills").join("forge-wizard").join("template.sh"))
-                .expect("poison the wizard's template");
-            Scratch { home, config, bin: None }
-        },
-        |_| {},
-    )
-    .await;
-
-    assert_eq!(
-        std::fs::read(config.join("skills").join("forge-handoff").join("SKILL.md"))
-            .expect("handoff still installs"),
-        shipped_file("forge-handoff", "SKILL.md"),
-    );
-
-    // **The log is read after the stop**, when the appender has flushed;
-    // the install line is written at boot but the file lags it.
-    let holder = server.id().expect("the server has a pid while it runs");
-    terminate(holder).await;
-    let _ = tokio::time::timeout(stop_wait(), server.wait()).await;
-    let log = std::fs::read_to_string(home.join("server.log")).expect("read the server log");
-    assert!(
-        log.contains("\"event_name\":\"wizard_skill_install_failed\""),
-        "the failed install is logged: {log}",
-    );
-    assert!(
-        log.contains(
-            "\"consequence\":\"the skill may be missing or partly updated until a later boot writes it\""
-        ),
-        "the wizard's own consequence is stated: {log}",
-    );
 }
 
 /// One forge per config dir, headless included: the second boot is refused

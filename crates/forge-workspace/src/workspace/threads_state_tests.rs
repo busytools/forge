@@ -1,0 +1,189 @@
+use super::*;
+use crate::threads::ThreadEntry;
+use forge_primitives::ThreadLiveness;
+use std::time::SystemTime;
+
+fn fake_entry(label: &str, key: &str) -> ThreadEntry {
+    ThreadEntry {
+        label: label.into(),
+        charter: "test charter".into(),
+        slot: SessionSlot::from_str_for_test(key),
+        session_id: None,
+        status: ThreadLiveness::Running,
+        spawned_at: SystemTime::UNIX_EPOCH,
+        spawned_by: SessionSlot::from_str_for_test("orchestrator-uuid"),
+        needs_tag: false,
+        is_git_repo_at_spawn: false,
+        cwd: None,
+        diagnostic: None,
+        kick: None,
+    }
+}
+
+#[test]
+fn live_threads_starts_empty() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    assert!(ws.list_live_threads(&project).is_empty());
+}
+
+/// A store that is not open is not "no rows": the collision guard
+/// refuses on the unknown rather than admitting another project's
+/// path.
+#[test]
+fn a_collision_refuses_when_a_projects_rows_cannot_be_read() {
+    let (ws, _rx) = Workspace::testing_stub();
+    ws.seed_test_project("proj-a", "/tmp/proj-a-unreadable");
+    ws.seed_test_project("proj-b", "/tmp/proj-b-unreadable");
+    let own = ws.project_key_for_name("proj-a").expect("proj-a");
+
+    let collision = ws.worktree_collision(
+        std::path::Path::new("/tmp/proj-b-unreadable/.claude/worktrees/shared"),
+        &own,
+        "shared",
+        WorktreeOp::Spawn,
+    );
+
+    let reason = collision.expect("an unreadable store refuses the path");
+    assert!(
+        reason.contains("could not read the thread rows"),
+        "the refusal names the unknown it is refusing on: {reason}",
+    );
+}
+
+/// The claim on a composed path is repository-wide and atomic: one
+/// owner at a time, re-entrant only for the same project and label.
+#[test]
+fn a_worktree_claim_admits_one_owner_across_projects() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let path = std::path::Path::new("/tmp/claimed-worktree");
+    let proj_a = ProjectKey::new("proj-a");
+    let proj_b = ProjectKey::new("proj-b");
+
+    let first =
+        ws.claim_worktree(path, &proj_a, "shared", WorktreeOp::Spawn).expect("the first claim");
+    let reentrant = ws
+        .claim_worktree(path, &proj_a, "shared", WorktreeOp::Spawn)
+        .expect("the same owner may claim twice: a resume's ensure and the core's insert");
+    let refused = ws
+        .claim_worktree(path, &proj_b, "shared", WorktreeOp::Spawn)
+        .expect_err("another project cannot claim the same path");
+    assert!(refused.contains("thread 'shared'"), "the refusal names the holder: {refused}");
+    assert!(refused.contains("proj-a"), "and its project: {refused}");
+    let despawn = ws
+        .claim_worktree(path, &proj_a, "shared", WorktreeOp::Despawn)
+        .expect_err("the same owner and label under another operation cannot enter");
+    assert!(
+        despawn.contains("is in use by the thread 'shared'"),
+        "the refusal says the spawn holds it: {despawn}",
+    );
+
+    drop(reentrant);
+    ws.claim_worktree(path, &proj_b, "shared", WorktreeOp::Spawn)
+        .expect_err("the first claim is still held");
+    drop(first);
+    ws.claim_worktree(path, &proj_b, "shared", WorktreeOp::Spawn)
+        .expect("free once every claim is released");
+}
+
+#[test]
+fn insert_then_list_returns_entry() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    ws.insert_live_thread(&project, fake_entry("reviewer", "abc"));
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "reviewer");
+}
+
+#[test]
+fn remove_latest_by_label_picks_most_recent_duplicate() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    ws.insert_live_thread(&project, fake_entry("dup", "old"));
+    ws.insert_live_thread(&project, fake_entry("dup", "new"));
+    let removed = ws.remove_latest_thread(&project, "dup");
+    assert_eq!(removed.unwrap().slot.label(), "new");
+    assert_eq!(ws.list_live_threads(&project).len(), 1);
+}
+
+#[test]
+fn remove_returns_none_when_missing() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    assert!(ws.remove_latest_thread(&project, "missing").is_none());
+}
+
+/// The atomic guard rejects a second insert for a live label (holding
+/// the lock across the check + push closes the concurrent-dispatch
+/// TOCTOU) and hands back the existing thread.
+#[test]
+fn insert_if_label_absent_rejects_duplicate_label() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    assert!(
+        ws.insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "first"), None)
+            .is_ok(),
+        "the first insert for a label wins",
+    );
+    let existing = ws
+        .insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "second"), None)
+        .expect_err("a second live thread for the same label is rejected");
+    let existing = match existing {
+        LiveThreadRefusal::LabelLive(session_key) => session_key,
+        LiveThreadRefusal::CleanupPending => panic!("no despawn cleanup is in flight"),
+        LiveThreadRefusal::AtCap { .. } => panic!("no cap was supplied"),
+    };
+    assert_eq!(existing.label(), "first", "the live holder is returned");
+    assert_eq!(ws.list_live_threads(&project).len(), 1, "no duplicate is inserted");
+}
+
+/// A `Failed` entry does not hold its label - the atomic guard lets
+/// its label be re-spawned (parity with `live_thread_with_label`).
+#[test]
+fn insert_if_label_absent_allows_reinsert_over_failed() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut failed = fake_entry("reviewer", "dead");
+    failed.status = ThreadLiveness::Failed;
+    ws.insert_live_thread(&project, failed);
+    assert!(
+        ws.insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "fresh"), None)
+            .is_ok(),
+        "a Failed entry does not block a re-spawn of its label",
+    );
+    assert_eq!(ws.list_live_threads(&project).len(), 2);
+}
+
+/// **A spawn supersedes a heal's tombstone rather than sitting beside
+/// it.** A same-label spawn is admitted because a `Restarting` entry is
+/// not live while the cap still counts it; leaving the tombstone would
+/// count the slot twice, and the heal's timer aborts on the live label,
+/// so it would hold a cap slot for the rest of the run.
+#[test]
+fn insert_if_label_absent_supersedes_a_restarting_tombstone() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    let mut tombstone = fake_entry("reviewer", "w1");
+    tombstone.status = ThreadLiveness::Restarting;
+    ws.insert_live_thread(&project, tombstone);
+
+    ws.insert_live_thread_if_label_absent(&project, fake_entry("reviewer", "w1"), None)
+        .expect("a Restarting tombstone does not hold the label");
+
+    let entries = ws.list_live_threads(&project);
+    assert_eq!(entries.len(), 1, "the tombstone went with the spawn that superseded it");
+    assert_eq!(entries[0].status, ThreadLiveness::Running, "the spawn's own entry is what remains");
+    assert_eq!(ws.count_live_threads(&project), 1, "and the cap counts the slot once");
+}
+
+#[test]
+fn drain_for_project_clears_and_returns_all() {
+    let (ws, _rx) = Workspace::testing_stub();
+    let project = ProjectKey::new("forge");
+    ws.insert_live_thread(&project, fake_entry("a", "k1"));
+    ws.insert_live_thread(&project, fake_entry("b", "k2"));
+    let drained = ws.drain_live_threads(&project);
+    assert_eq!(drained.len(), 2);
+    assert!(ws.list_live_threads(&project).is_empty());
+}

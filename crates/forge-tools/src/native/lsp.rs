@@ -1,0 +1,5370 @@
+//! The LSP tool: nine language-server operations over a stdio JSON-RPC
+//! client, as the reference's `chunk-9yybzjm7` tool and its server manager
+//! implement them.
+//!
+//! What the host provides comes through [`LspHost`]: the session's working
+//! directory, the Claude config directory whose `lsp.json` is the user
+//! scope, whether discovery is reduced (safe/simple mode), the host's
+//! `${NAME}` expansion and JS-compatible JSON parse, the published child
+//! environment and its program resolution. The module supplies the tool's
+//! name, description and input schema ([`tool`]); the connector keeps which
+//! tools are advertised and their order, the schema coercions, the tool-name
+//! dispatch into [`validate_input`], the permission gate (`validate` hands
+//! it the resolved path spellings; `execute` runs after the gate allows),
+//! the write-sync hook, the `ToolContext` and the engine dispatch.
+//!
+//! The interrupt scope travels with the tool because its waits are the
+//! tool's: the host creates one per turn, registers and fires it, and reads
+//! the signal flag; [`InterruptScope`], [`with_scope`] and the `interrupt_*`
+//! calls are that seam.
+//!
+//! The observable contract, measured against 2.1.280:
+//! - `validateInput` refuses a missing file (`File does not exist: <path>`),
+//!   a directory (`Path is not a file: <path>`) and a stat that fails for
+//!   any other reason (`Cannot access file: <path>. <message>`).
+//! - A file whose stat succeeds but whose read fails (mode 000) is not a
+//!   validation refusal: the call proceeds and answers Node's own sentence
+//!   as a successful result, `Error performing <operation>: EACCES:
+//!   permission denied, open '<path>'` (measured 2026-11-20).
+//! - The read permission check runs on the file path under the Read tool's
+//!   rules: a `Read(...)` rule refuses or asks an LSP call, an `LSP(<path>)`
+//!   rule does neither, and a deny refusal uses the LSP tool's own sentence
+//!   (`Permission to read <path> has been denied.`).
+//! - A file over 10 MB answers the size sentence instead of opening.
+//! - A file type no configured server handles answers
+//!   `No LSP server available for file type: <ext>`.
+//! - The nine operations map to their LSP methods, with `line` and
+//!   `character` converted from 1-based to 0-based. `workspaceSymbol` sends
+//!   the query. The two call-hierarchy calls run `prepareCallHierarchy`
+//!   first and then the incoming/outgoing request on the first item.
+//! - Definition, reference, implementation and workspace-symbol results drop
+//!   locations under a git-ignored path (`git check-ignore`).
+//! - Results are formatted by the reference's formatters, and the result
+//!   object is `{operation, result, filePath}` with `resultCount` and
+//!   `fileCount` when the operation counts locations.
+//! - For the nine schema-valid operations, failures are successful tool
+//!   results carrying `Error performing <operation>: <message>`, never
+//!   `is_error`. An operation outside the schema is refused by [`execute`]
+//!   with `is_error: true` and `Unknown LSP operation: '<operation>'`, as
+//!   defence in depth after [`validate_input`] refuses it.
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use crate::native::js::clone_deep;
+use crate::native::paths::resolve_path;
+use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
+
+/// What the moved LSP tool needs from its host: the session state the
+/// module no longer reads itself. Implemented by the connector.
+pub trait LspHost: Send + Sync {
+    /// The session's working directory: config discovery, `filePath`
+    /// resolution, git-ignore checks and the `workspaceFolder` fallback.
+    fn cwd(&self) -> &Path;
+
+    /// The Claude config directory whose `lsp.json` is the user scope
+    /// (`$CLAUDE_CONFIG_DIR`, else `~/.claude`).
+    fn config_dir(&self) -> Option<PathBuf>;
+
+    /// Whether safe or simple mode reduced discovery, so no server config
+    /// registers and the tool is not advertised.
+    fn discovery_reduced(&self) -> bool;
+
+    /// Expands the `${NAME}` environment pass on a server field (the host's
+    /// `env_expand::expand_env_vars`, with no missing-name log).
+    fn expand_env_vars(&self, text: &str) -> String;
+
+    /// The published child-environment entries a spawned server inherits.
+    fn child_env(&self) -> Vec<(String, OsString)>;
+
+    /// Resolves a configured command against the child `PATH` (the host's
+    /// `child_env::resolve_program`), with the spawn failure's `io::Error`.
+    fn resolve_program(
+        &self,
+        command: &str,
+        path: Option<&OsStr>,
+        working: Option<&Path>,
+    ) -> std::io::Result<PathBuf>;
+
+    /// Parses an `lsp.json` document with the host's JS-compatible JSON
+    /// parser (the port's `js_json::Document::parse` semantics).
+    fn parse_json(&self, text: &str) -> Option<Value>;
+}
+
+/// The LSP tool's advertisement: its captured name, description and input
+/// schema.
+pub fn tool() -> NativeTool {
+    NativeTool {
+        name: "LSP".to_owned(),
+        description: LSP_DESCRIPTION.to_owned(),
+        input_schema: json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "operation": {
+                    "description": "The LSP operation to perform",
+                    "type": "string",
+                    "enum": [
+                        "goToDefinition",
+                        "findReferences",
+                        "hover",
+                        "documentSymbol",
+                        "workspaceSymbol",
+                        "goToImplementation",
+                        "prepareCallHierarchy",
+                        "incomingCalls",
+                        "outgoingCalls"
+                    ]
+                },
+                "filePath": {
+                    "description": "The absolute or relative path to the file",
+                    "type": "string"
+                },
+                "line": {
+                    "description": "The line number (1-based, as shown in editors)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9_007_199_254_740_991_i64
+                },
+                "character": {
+                    "description": "The character offset (1-based, as shown in editors)",
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9_007_199_254_740_991_i64
+                },
+                "query": {
+                    "description": "The symbol name or partial name to search for (workspaceSymbol only). Most language servers return no results for an empty query, so always provide it when using workspaceSymbol.",
+                    "type": "string"
+                }
+            },
+            "required": [
+                "operation",
+                "filePath",
+                "line",
+                "character"
+            ],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// The captured LSP description; `\u{2014}` is the reference's em dash.
+const LSP_DESCRIPTION: &str = "Interact with Language Server Protocol (LSP) servers to get code intelligence features.\n\nSupported operations:\n- goToDefinition: Find where a symbol is defined\n- findReferences: Find all references to a symbol\n- hover: Get hover information (documentation, type info) for a symbol\n- documentSymbol: Get all symbols (functions, classes, variables) in a document\n- workspaceSymbol: Search for symbols matching a query across the entire workspace\n- goToImplementation: Find implementations of an interface or abstract method\n- prepareCallHierarchy: Get call hierarchy item at a position (functions/methods)\n- incomingCalls: Find all functions/methods that call the function at a position\n- outgoingCalls: Find all functions/methods called by the function at a position\n\nAll operations require:\n- filePath: The file to operate on\n- line: The line number (1-based, as shown in editors)\n- character: The character offset (1-based, as shown in editors)\n\nThe workspaceSymbol operation also takes:\n- query: The symbol name or partial name to search for. Always provide it \u{2014} most language servers return no results for an empty query.\n\nNote: LSP servers must be configured for the file type. If no server is available, an error will be returned.";
+
+/// The reference's maximum file size for LSP analysis.
+const MAX_FILE_SIZE: u64 = 10_000_000;
+/// A guard for a server that never answers: the reference has no request
+/// timeout, but a hung language server must not hang the session forever
+/// (recorded port guard; the initialize handshake has its own, shorter one).
+const REQUEST_GUARD: Duration = Duration::from_secs(600);
+/// The default bound on a server's `initialize` handshake. The reference has
+/// no startup timeout of its own, but a server that accepts the process and
+/// never answers must not hold a turn for the request guard's minutes.
+const STARTUP_GUARD: Duration = Duration::from_secs(30);
+#[cfg(test)]
+thread_local! {
+    /// A test's request guard, so a timeout can be driven through the real
+    /// operation path without waiting the production 600 s. Test builds only:
+    /// the release binary carries no seam.
+    static TEST_REQUEST_GUARD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// A test's default startup guard, so the `startup_timeout: None` call
+    /// site can be driven without waiting the production 30 s. Test builds
+    /// only: the release binary carries no seam.
+    static TEST_STARTUP_GUARD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+/// The guard an ordinary request uses: the test override when one is set.
+fn request_guard() -> Duration {
+    #[cfg(test)]
+    if let Some(guard) = TEST_REQUEST_GUARD.with(std::cell::Cell::get) {
+        return guard;
+    }
+    REQUEST_GUARD
+}
+
+/// The guard an `initialize` handshake uses: the configured startup timeout,
+/// else the shorter startup guard (the test override when one is set).
+fn startup_guard(configured: Option<Duration>) -> Duration {
+    if let Some(configured) = configured {
+        return configured;
+    }
+    #[cfg(test)]
+    if let Some(guard) = TEST_STARTUP_GUARD.with(std::cell::Cell::get) {
+        return guard;
+    }
+    STARTUP_GUARD
+}
+
+/// The synthetic denial a fire carries: the tool-result kind and content, and
+/// whether the close also emits the interrupt user line (the reference
+/// suppresses it for its `F7` reason set).
+#[derive(Clone, Copy)]
+pub struct Denial {
+    pub kind: &'static str,
+    pub content: &'static str,
+    pub show_line: bool,
+}
+
+impl Denial {
+    /// The default user-rejected denial with its interrupt line.
+    pub const DEFAULT: Denial =
+        Denial { kind: "user-rejected", content: INTERRUPT_SENTENCE, show_line: true };
+}
+
+/// One turn tree's interrupt scope: the turn that owns it and the subagent
+/// turns it spawns share it, and an interrupt aborts all of their waits while
+/// nothing outside the tree sees it (measured: the `-p` interrupt kills the
+/// background tasks it spawned). The first fire fixes the denial; later fires
+/// only advance the epoch.
+pub struct InterruptScope {
+    epoch: std::sync::atomic::AtomicU64,
+    /// The first fire's denial, stored under the same lock the check uses so
+    /// a reader that sees the epoch bumped always sees the stored denial;
+    /// later fires keep it (the reference's abort controller is a no-op once
+    /// aborted, so `signal.reason` is the first).
+    denial: std::sync::Mutex<Option<Denial>>,
+}
+
+impl InterruptScope {
+    /// A fresh per-turn interrupt scope.
+    pub fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            epoch: std::sync::atomic::AtomicU64::new(0),
+            denial: std::sync::Mutex::new(None),
+        })
+    }
+
+    /// Whether the scope fired since `baseline` was read.
+    pub fn fired_since(&self, baseline: u64) -> bool {
+        self.epoch() != baseline
+    }
+
+    /// The first fire's denial, readable outside the dispatch seam.
+    pub fn denial(&self) -> Denial {
+        match self.denial.lock() {
+            Ok(denial) => denial.unwrap_or(Denial::DEFAULT),
+            Err(poisoned) => poisoned.into_inner().unwrap_or(Denial::DEFAULT),
+        }
+    }
+
+    fn fire(&self, denial: Denial) {
+        // First abort wins: a later SIGINT or end_session does not overwrite a
+        // control reason's kind or line gate. The store happens under the
+        // lock before the epoch bumps, so a reader gating on `fired_since`
+        // cannot see the bump with the denial still default.
+        {
+            let mut slot = match self.denial.lock() {
+                Ok(slot) => slot,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if slot.is_none() {
+                *slot = Some(denial);
+            }
+        }
+        self.epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Bumped when the whole session ends, so every pending wait returns.
+static SHUTDOWN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+// The scope the executing turn installs around every tool dispatch. Tools run
+// synchronously on their turn's thread; a background subagent runs on its own
+// thread but carries the same tree scope in its options.
+thread_local! {
+    static CURRENT_SCOPE: std::cell::RefCell<Option<std::sync::Arc<InterruptScope>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs one tool dispatch under `scope`: an LSP wait it blocks in watches this
+/// turn's epoch rather than a process-global one. The previous scope returns
+/// however `run` ends - a normal return, a nested [`with_scope`], or a panic
+/// unwinding through it. The scope is thread-local, so `run` must do the
+/// tool's blocking work on this thread: [`execute`] blocks for up to the
+/// request guard, and a wait offloaded to another thread would see no scope.
+pub fn with_scope<T>(scope: &std::sync::Arc<InterruptScope>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<InterruptScope>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            let _ = CURRENT_SCOPE.try_with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+    let previous = CURRENT_SCOPE.with(|slot| slot.borrow_mut().replace(scope.clone()));
+    let _restore = Restore(previous);
+    run()
+}
+
+/// The epochs a wait samples before it blocks: its own turn's and the
+/// session-wide shutdown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InterruptBaseline {
+    turn: u64,
+    shutdown: u64,
+}
+
+fn interrupt_epoch() -> InterruptBaseline {
+    InterruptBaseline {
+        turn: CURRENT_SCOPE
+            .with(|slot| slot.borrow().as_ref().map(|scope| scope.epoch()))
+            .unwrap_or(0),
+        shutdown: SHUTDOWN_EPOCH.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+/// Abandons the pending language-server waits of one turn. The signal and
+/// control paths call this with the aborting turn's scope because the blocked
+/// turn cannot observe the interrupt itself; requests that start afterwards
+/// are unaffected, and other turns' waits never see it.
+pub fn interrupt(scope: &InterruptScope) {
+    scope.fire(Denial::DEFAULT);
+}
+
+/// Fires with the control request's reason: the reference maps `turn-abort`,
+/// `background` and the default to three denial kinds and contents, and
+/// suppresses the user line for its `turn-abort` family.
+pub fn interrupt_with(scope: &InterruptScope, denial: Denial) {
+    scope.fire(denial);
+}
+
+/// The denial the current thread's tree carries: the first fire's, or the
+/// default user-rejected shape outside any fire.
+pub fn current_denial() -> Denial {
+    CURRENT_SCOPE
+        .with(|slot| slot.borrow().as_ref().map_or(Denial::DEFAULT, |scope| scope.denial()))
+}
+
+/// Abandons every pending language-server wait: the session is ending.
+pub fn interrupt_all() {
+    SHUTDOWN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the last top-level fire came from SIGINT (exit 0) or a control
+/// interrupt (exit 1); the engine can abort first, so main reads it after.
+static TOP_SIGNALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that the fire came from SIGINT rather than a control interrupt.
+pub fn mark_top_signal() {
+    TOP_SIGNALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Clears the SIGINT mark for a new top-level turn.
+pub fn clear_top_signal() {
+    TOP_SIGNALLED.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the last top-level fire came from SIGINT.
+pub fn top_signalled() -> bool {
+    TOP_SIGNALLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The top-level turn in flight, for the SIGINT listener. The listener has no
+/// turn context of its own, and SIGINT aborts the query on screen: the tree
+/// scope registered here reaches that turn's subagents too.
+static TOP_SCOPE: std::sync::Mutex<Option<std::sync::Arc<InterruptScope>>> =
+    std::sync::Mutex::new(None);
+
+/// Registers the top-level turn a SIGINT aborts.
+pub fn set_top_scope(scope: std::sync::Arc<InterruptScope>) {
+    let mut top = match TOP_SCOPE.lock() {
+        Ok(top) => top,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *top = Some(scope);
+}
+
+/// Clears the registration a turn made, unless a newer turn has replaced it.
+pub fn clear_top_scope(scope: &std::sync::Arc<InterruptScope>) {
+    let mut top = match TOP_SCOPE.lock() {
+        Ok(top) => top,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if top.as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, scope)) {
+        *top = None;
+    }
+}
+
+/// Abandons the top-level turn's pending waits when SIGINT arrives.
+pub fn interrupt_top() {
+    let scope = match TOP_SCOPE.lock() {
+        Ok(top) => top.as_ref().cloned(),
+        Err(poisoned) => poisoned.into_inner().as_ref().cloned(),
+    };
+    if let Some(scope) = scope {
+        // A signal is the default user-rejected shape with its line.
+        scope.fire(Denial::DEFAULT);
+    }
+}
+
+/// How often a pending request re-checks the dead flag while it waits.
+const DEAD_CHECK_INTERVAL: Duration = Duration::from_millis(100);
+/// `git check-ignore`'s timeout in the reference.
+const GIT_IGNORE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How many paths one `git check-ignore` call receives.
+const GIT_IGNORE_CHUNK: usize = 50;
+
+/// Which config file declared a server: the shared user file or the
+/// project's own. A name in one file is independent of a same-named server
+/// in the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ConfigScope {
+    User,
+    Project,
+}
+
+/// The running-server registry key: the declaring scope plus the configured
+/// name. The scope stays in the key so a user and a project file can both
+/// define `rust` without sharing one process.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ServerKey {
+    scope: ConfigScope,
+    name: String,
+}
+
+/// One `lspServers` entry a filesystem config file declares.
+#[derive(Clone, Debug, PartialEq)]
+struct ServerConfig {
+    scope: ConfigScope,
+    name: String,
+    command: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    /// Extension (lowercase, with its dot) to the LSP language id.
+    languages: Vec<(String, String)>,
+    workspace_folder: Option<PathBuf>,
+    initialization_options: Value,
+    settings: Option<Value>,
+    startup_timeout: Option<Duration>,
+    shutdown_timeout: Option<Duration>,
+}
+
+impl ServerConfig {
+    fn key(&self) -> ServerKey {
+        ServerKey { scope: self.scope, name: self.name.clone() }
+    }
+}
+
+/// The reference's `lsp.json` server schema (`jPt`), the files the loader
+/// reads (`<config_dir>/lsp.json` and `<cwd>/.claude/lsp.json`): every value
+/// is a strict server config - `command` non-empty and free of spaces unless
+/// it is an absolute path, `extensionToLanguage` a non-empty string map,
+/// known keys only. One invalid entry invalidates the whole file, so the
+/// caller drops every server it declared (measured 2026-11-26: a valid
+/// server beside an invalid one advertises nothing on the reference, as do
+/// the strict-key, spaced-command and non-string-language cases).
+pub(crate) fn validate_config_file(servers: &serde_json::Map<String, Value>) -> Result<(), String> {
+    for (name, value) in servers {
+        validate_server(name, value)?;
+    }
+    Ok(())
+}
+
+/// One entry of the server schema, as the zod object checks it; the `lsp.json`
+/// loader validates every server in a file through it.
+pub(crate) fn validate_server(name: &str, value: &Value) -> Result<(), String> {
+    const KEYS: &[&str] = &[
+        "command",
+        "args",
+        "extensionToLanguage",
+        "transport",
+        "env",
+        "initializationOptions",
+        "settings",
+        "workspaceFolder",
+        "startupTimeout",
+        "shutdownTimeout",
+        "restartOnCrash",
+        "maxRestarts",
+        "diagnostics",
+    ];
+    let Some(fields) = value.as_object() else {
+        return Err(format!("server {name} is not an object"));
+    };
+    if let Some(unknown) = fields.keys().find(|key| !KEYS.contains(&key.as_str())) {
+        return Err(format!("server {name} has an unknown key {unknown}"));
+    }
+    let Some(command) = fields.get("command").and_then(Value::as_str) else {
+        return Err(format!("server {name} has no command"));
+    };
+    if command.is_empty() {
+        return Err(format!("server {name} has an empty command"));
+    }
+    // "Command should not contain spaces. Use args array for arguments." An
+    // absolute path may carry them.
+    if command.contains(' ') && !command.starts_with('/') {
+        return Err(format!("server {name} command contains a space; use the args array"));
+    }
+    if let Some(args) = fields.get("args")
+        && !args.as_array().is_some_and(|args| args.iter().all(Value::is_string))
+    {
+        return Err(format!("server {name} args is not an array of strings"));
+    }
+    let Some(languages) = fields.get("extensionToLanguage").and_then(Value::as_object) else {
+        return Err(format!("server {name} has no extensionToLanguage"));
+    };
+    if languages.is_empty() {
+        return Err(format!("server {name} has an empty extensionToLanguage"));
+    }
+    if languages.values().any(|language| !language.is_string()) {
+        return Err(format!("server {name} has a non-string language id"));
+    }
+    if let Some(transport) = fields.get("transport")
+        && !matches!(transport.as_str(), Some("stdio" | "socket"))
+    {
+        return Err(format!("server {name} has an unsupported transport"));
+    }
+    if let Some(env) = fields.get("env")
+        && !env.as_object().is_some_and(|env| env.values().all(Value::is_string))
+    {
+        return Err(format!("server {name} env is not an object of strings"));
+    }
+    if let Some(folder) = fields.get("workspaceFolder")
+        && !folder.is_string()
+    {
+        return Err(format!("server {name} workspaceFolder is not a string"));
+    }
+    for key in ["startupTimeout", "shutdownTimeout"] {
+        if let Some(timeout) = fields.get(key)
+            && timeout.as_u64().is_none_or(|timeout| timeout == 0)
+        {
+            return Err(format!("server {name} {key} is not a positive integer"));
+        }
+    }
+    if let Some(restarts) = fields.get("maxRestarts")
+        && restarts.as_u64().is_none()
+    {
+        return Err(format!("server {name} maxRestarts is not a non-negative integer"));
+    }
+    for key in ["restartOnCrash", "diagnostics"] {
+        if let Some(flag) = fields.get(key)
+            && !flag.is_boolean()
+        {
+            return Err(format!("server {name} {key} is not a boolean"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the manager's registered set is non-empty: the reference
+/// advertises the LSP tool once one server config registered, which is the
+/// same validated list execution uses.
+pub fn has_registered_servers(host: &dyn LspHost) -> bool {
+    let registered = !server_configs(host).is_empty();
+    record_registered_servers(host.cwd(), registered);
+    registered
+}
+
+/// Whether the advertised LSP tool was registered for `cwd` at the last
+/// advertisement read or applied reload. A reload compares this against a
+/// fresh config read to report whether the tool list would change.
+static REGISTERED_CONFIGS: OnceLock<Mutex<HashMap<PathBuf, bool>>> = OnceLock::new();
+
+fn registered_configs() -> &'static Mutex<HashMap<PathBuf, bool>> {
+    REGISTERED_CONFIGS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_registered_servers(cwd: &Path, registered: bool) {
+    let mut map = registered_configs().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if map.len() >= 64 && !map.contains_key(cwd) {
+        map.clear();
+    }
+    map.insert(cwd.to_path_buf(), registered);
+}
+
+/// The advertised-tool change a reload of the host's directory would make:
+/// compares the server registration recorded for that directory against a
+/// fresh read of both config files. `None` when the LSP tool's registration
+/// is unchanged, otherwise `"adds"` (none registered before, one now) or
+/// `"removes"` (one registered before, none now).
+pub fn reload_config_change(host: &dyn LspHost) -> Option<&'static str> {
+    let cwd = host.cwd();
+    let before = registered_configs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(cwd)
+        .copied();
+    let after = !server_configs(host).is_empty();
+    match (before, after) {
+        (None | Some(false), true) => Some("adds"),
+        (Some(true), false) => Some("removes"),
+        _ => None,
+    }
+}
+
+/// Records the config set an applied reload registers for the host's
+/// directory.
+pub fn record_reloaded_configs(host: &dyn LspHost) {
+    let registered = !server_configs(host).is_empty();
+    record_registered_servers(host.cwd(), registered);
+}
+
+/// A config file's cache identity: presence, length and modification time.
+/// A write changes one of these, so the next lookup re-parses the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStamp {
+    present: bool,
+    len: u64,
+    modified: Option<(u64, u32)>,
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|since| (since.as_secs(), since.subsec_nanos()));
+            FileStamp { present: true, len: metadata.len(), modified }
+        }
+        Err(_) => FileStamp { present: false, len: 0, modified: None },
+    }
+}
+
+/// The parsed config list for one (config dir, cwd) pair, with the stamps
+/// of the two files it came from.
+struct ConfigCacheEntry {
+    user: Option<FileStamp>,
+    project: FileStamp,
+    configs: Vec<ServerConfig>,
+}
+
+/// The two config files are parsed at most once per change: a single Write
+/// asks whether a server handles the file and then which one, and the file
+/// sync reads the configs again. Keyed by the config dir and cwd (which
+/// decide the paths and expanded values), with each file's mtime and size so
+/// an edited file re-parses on the next lookup.
+type ConfigCacheKey = (Option<PathBuf>, PathBuf);
+static CONFIG_CACHE: OnceLock<Mutex<HashMap<ConfigCacheKey, ConfigCacheEntry>>> = OnceLock::new();
+
+fn config_cache() -> &'static Mutex<HashMap<ConfigCacheKey, ConfigCacheEntry>> {
+    CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn read_server_configs(host: &dyn LspHost) -> Vec<ServerConfig> {
+    let cwd = host.cwd();
+    let config_dir = host.config_dir();
+    let user_path = config_dir.as_ref().map(|dir| dir.join("lsp.json"));
+    let project_path = cwd.join(".claude/lsp.json");
+    let user_stamp = user_path.as_deref().map(file_stamp);
+    let project_stamp = file_stamp(&project_path);
+    let key = (config_dir.clone(), cwd.to_path_buf());
+    {
+        let cache = config_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.get(&key)
+            && entry.user == user_stamp
+            && entry.project == project_stamp
+        {
+            return entry.configs.clone();
+        }
+    }
+    let mut configs = Vec::new();
+    if let Some(path) = &user_path {
+        configs.extend(load_lsp_config_file(path, host, ConfigScope::User));
+    }
+    configs.extend(load_lsp_config_file(&project_path, host, ConfigScope::Project));
+    let mut cache = config_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= 64 && !cache.contains_key(&key) {
+        cache.clear();
+    }
+    cache.insert(
+        key,
+        ConfigCacheEntry { user: user_stamp, project: project_stamp, configs: configs.clone() },
+    );
+    configs
+}
+
+/// The servers from the filesystem config files: the user scope first, then
+/// the project scope; an extension is handled by the first server that
+/// declares it.
+fn server_configs(host: &dyn LspHost) -> Vec<ServerConfig> {
+    // Safe and simple modes skip LSP discovery (the reference's reduced
+    // discovery gate): no config registers, so the tool is not advertised
+    // and execution and file sync resolve no server.
+    if host.discovery_reduced() {
+        return Vec::new();
+    }
+    read_server_configs(host)
+}
+
+/// The servers in one `lsp.json` file, or none when the file is missing,
+/// unreadable, malformed or fails the strict server schema. One bad file is
+/// skipped without dropping the other scope's file.
+fn load_lsp_config_file(path: &Path, host: &dyn LspHost, scope: ConfigScope) -> Vec<ServerConfig> {
+    let cwd = host.cwd();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Some(document) = host.parse_json(&text) else {
+        return Vec::new();
+    };
+    let Some(servers) = document.as_object() else {
+        return Vec::new();
+    };
+    if validate_config_file(servers).is_err() {
+        return Vec::new();
+    }
+    let mut configs = Vec::new();
+    for (name, value) in servers {
+        let Some(command) = value.get("command").and_then(Value::as_str) else {
+            continue;
+        };
+        let command = expand_lsp_env(command, host);
+        let args = value
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|args| {
+                args.iter().filter_map(Value::as_str).map(|arg| expand_lsp_env(arg, host)).collect()
+            })
+            .unwrap_or_default();
+        let mut env: Vec<(String, String)> =
+            vec![("CLAUDE_PROJECT_DIR".to_owned(), cwd.to_string_lossy().into_owned())];
+        if let Some(configured) = value.get("env").and_then(Value::as_object) {
+            for (key, entry) in configured {
+                if let Some(text) = entry.as_str() {
+                    env.push((key.clone(), expand_lsp_env(text, host)));
+                }
+            }
+        }
+        let languages: Vec<(String, String)> = value
+            .get("extensionToLanguage")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(extension, language)| {
+                        language
+                            .as_str()
+                            .map(|language| (extension.to_lowercase(), language.to_owned()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if languages.is_empty() {
+            continue;
+        }
+        let workspace_folder = value
+            .get("workspaceFolder")
+            .and_then(Value::as_str)
+            .map(|folder| PathBuf::from(expand_lsp_env(folder, host)));
+        configs.push(ServerConfig {
+            scope,
+            name: name.clone(),
+            command,
+            args,
+            env,
+            languages,
+            workspace_folder,
+            initialization_options: value
+                .get("initializationOptions")
+                .map_or_else(|| json!({}), clone_deep),
+            settings: value.get("settings").map(clone_deep),
+            startup_timeout: value
+                .get("startupTimeout")
+                .and_then(Value::as_f64)
+                .map(millis_from_f64),
+            shutdown_timeout: value
+                .get("shutdownTimeout")
+                .and_then(Value::as_f64)
+                .map(millis_from_f64),
+        });
+    }
+    configs
+}
+
+/// Expands a server field: `${CLAUDE_PROJECT_DIR}` for the session's
+/// directory first, then the host's `${NAME}` environment pass.
+/// `initializationOptions` and `settings` stay literal.
+fn expand_lsp_env(text: &str, host: &dyn LspHost) -> String {
+    let project_dir = host.cwd().to_string_lossy();
+    let resolved = text.replace("${CLAUDE_PROJECT_DIR}", &project_dir);
+    host.expand_env_vars(&resolved)
+}
+
+/// The reference's float millisecond timeout as a `Duration`: fractions
+/// truncate toward zero and NaN or negatives become zero.
+fn millis_from_f64(ms: f64) -> Duration {
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the reference's timeout is an untrusted JSON float clamped at 0 and truncated toward zero"
+    )]
+    Duration::from_millis(ms.max(0.0) as u64)
+}
+
+/// A document read failure as the reference's Node `fs` reports it:
+/// `<CODE>: <message>, open '<path>'` (measured 2026-11-20: an unreadable
+/// file answers `EACCES: permission denied, open '<path>'`).
+fn read_error(path: &Path, error: &std::io::Error) -> String {
+    let (code, message) = match error.raw_os_error() {
+        Some(libc::EACCES) => ("EACCES", "permission denied"),
+        Some(libc::EPERM) => ("EPERM", "operation not permitted"),
+        Some(libc::ENOENT) => ("ENOENT", "no such file or directory"),
+        Some(libc::EISDIR) => ("EISDIR", "illegal operation on a directory"),
+        Some(libc::ELOOP) => ("ELOOP", "too many symbolic links encountered"),
+        Some(libc::ENAMETOOLONG) => ("ENAMETOOLONG", "name too long"),
+        _ => return error.to_string(),
+    };
+    format!("{code}: {message}, open '{}'", path.display())
+}
+
+fn extension_of(path: &Path) -> String {
+    Path::new(path)
+        .extension()
+        .map(|extension| format!(".{}", extension.to_string_lossy().to_lowercase()))
+        .unwrap_or_default()
+}
+
+fn config_for(path: &Path, configs: &[ServerConfig]) -> Option<ServerConfig> {
+    let extension = extension_of(path);
+    configs.iter().find(|config| config.languages.iter().any(|(ext, _)| *ext == extension)).cloned()
+}
+
+fn language_for(config: &ServerConfig, path: &Path) -> String {
+    let extension = extension_of(path);
+    config
+        .languages
+        .iter()
+        .find(|(ext, _)| *ext == extension)
+        .map_or_else(|| "plaintext".to_owned(), |(_, language)| language.clone())
+}
+
+/// `pathToFileURL(resolve(path)).href` for the ordinary case: percent-encode
+/// everything outside the URI path-safe set. A `%` in the path is encoded,
+/// and spaces become `%20`; Node additionally leaves `!$&'()*+,;=:@` alone.
+/// The caller passes an absolute path (the module resolves relative paths
+/// against the host's working directory, never the launch directory).
+pub fn file_uri(path: &Path) -> String {
+    let absolute = path.to_path_buf();
+    let mut encoded = String::from("file://");
+    for byte in absolute.to_string_lossy().bytes() {
+        let safe = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'/'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            );
+        if safe {
+            encoded.push(byte as char);
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// `new URL(uri).pathname`'s file-path reading: strip the scheme, drop the
+/// Windows drive leading slash, percent-decode.
+fn uri_path(uri: &str) -> String {
+    let mut path = uri.strip_prefix("file://").unwrap_or(uri).to_owned();
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        path.remove(0);
+    }
+    percent_decode(&path)
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
+        {
+            out.push(high * 16 + low);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// `path.relative(cwd, path)`: component_diff without touching the disk.
+fn relative_path(cwd: &Path, path: &Path) -> PathBuf {
+    use std::path::Component;
+    let cwd_components: Vec<Component<'_>> = cwd.components().collect();
+    let path_components: Vec<Component<'_>> = path.components().collect();
+    let mut common = 0;
+    while common < cwd_components.len()
+        && common < path_components.len()
+        && cwd_components[common] == path_components[common]
+    {
+        common += 1;
+    }
+    let mut out = PathBuf::new();
+    for _ in common..cwd_components.len() {
+        out.push("..");
+    }
+    for component in &path_components[common..] {
+        out.push(component.as_os_str());
+    }
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+    out
+}
+
+/// The reference's `ti`: a URI as a display path, relative to `cwd` when
+/// that is shorter and stays inside it.
+fn display_uri(uri: &str, cwd: Option<&Path>) -> String {
+    let mut path = uri_path(uri);
+    if let Some(cwd) = cwd
+        && let relative = relative_path(cwd, Path::new(&path))
+    {
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if relative.len() < path.len() && !relative.starts_with("../../") {
+            return relative;
+        }
+    }
+    path = path.replace('\\', "/");
+    path
+}
+
+/// The reference's `sa`: `file:line:character`, 1-based.
+fn location_label(location: &Value, cwd: Option<&Path>) -> String {
+    let uri = location["uri"].as_str().unwrap_or_default();
+    let line = location["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
+    let character = location["range"]["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
+    format!("{}:{line}:{character}", display_uri(uri, cwd))
+}
+
+/// A Location or a LocationLink as a Location.
+fn as_location(value: &Value) -> Value {
+    if value.get("targetUri").is_some() {
+        let range = value
+            .get("targetSelectionRange")
+            .or_else(|| value.get("targetRange"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        json!({"uri": value.get("targetUri").cloned().unwrap_or(Value::Null), "range": range})
+    } else {
+        value.clone()
+    }
+}
+
+fn locations(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items.iter().map(as_location).collect(),
+        Some(single) => vec![as_location(single)],
+    }
+}
+
+fn plural(count: usize, word: &str) -> String {
+    if count == 1 { word.to_owned() } else { format!("{word}s") }
+}
+
+fn kind_name(kind: i64) -> &'static str {
+    match kind {
+        1 => "File",
+        2 => "Module",
+        3 => "Namespace",
+        4 => "Package",
+        5 => "Class",
+        6 => "Method",
+        7 => "Property",
+        8 => "Field",
+        9 => "Constructor",
+        10 => "Enum",
+        11 => "Interface",
+        12 => "Function",
+        13 => "Variable",
+        14 => "Constant",
+        15 => "String",
+        16 => "Number",
+        17 => "Boolean",
+        18 => "Array",
+        19 => "Object",
+        20 => "Key",
+        21 => "Null",
+        22 => "EnumMember",
+        23 => "Struct",
+        24 => "Event",
+        25 => "Operator",
+        26 => "TypeParameter",
+        _ => "Unknown",
+    }
+}
+
+/// Group locations or symbols by their display file, in first-seen order.
+fn grouped<'a, T: 'a>(
+    items: impl Iterator<Item = &'a T>,
+    uri: impl Fn(&'a T) -> &'a str,
+    cwd: Option<&Path>,
+) -> Vec<(String, Vec<&'a T>)> {
+    let mut groups: Vec<(String, Vec<&'a T>)> = Vec::new();
+    for item in items {
+        let file = display_uri(uri(item), cwd);
+        match groups.iter_mut().find(|(existing, _)| *existing == file) {
+            Some((_, entries)) => entries.push(item),
+            None => groups.push((file, vec![item])),
+        }
+    }
+    groups
+}
+
+fn unique_files(locations: &[Value], cwd: Option<&Path>) -> usize {
+    let mut files: Vec<String> = Vec::new();
+    for location in locations {
+        let file = display_uri(location["uri"].as_str().unwrap_or_default(), cwd);
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    files.len()
+}
+
+/// `formatGoToDefinitionResult` (`Zl`), shared with goToImplementation.
+fn format_definition(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server.";
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return NONE.to_owned();
+    };
+    if let Value::Array(_) = value {
+        let found = locations(Some(value));
+        if found.is_empty() {
+            return NONE.to_owned();
+        }
+        if found.len() == 1 {
+            return format!("Defined in {}", location_label(&found[0], cwd));
+        }
+        let lines: Vec<String> =
+            found.iter().map(|location| format!("  {}", location_label(location, cwd))).collect();
+        return format!("Found {} definitions:\n{}", found.len(), lines.join("\n"));
+    }
+    format!("Defined in {}", location_label(&as_location(value), cwd))
+}
+
+/// `formatFindReferencesResult` (`Pp`).
+fn format_references(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace.";
+    let found: Vec<Value> = value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter(|item| item.get("uri").is_some()).cloned().collect())
+        .unwrap_or_default();
+    if found.is_empty() {
+        return NONE.to_owned();
+    }
+    if found.len() == 1 {
+        return format!("Found 1 reference:\n  {}", location_label(&found[0], cwd));
+    }
+    let groups =
+        grouped(found.iter(), |location| location["uri"].as_str().unwrap_or_default(), cwd);
+    let mut lines =
+        vec![format!("Found {} references across {} files:", found.len(), groups.len())];
+    for (file, entries) in groups {
+        lines.push(format!("\n{file}:"));
+        for location in entries {
+            let line = location["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
+            let character =
+                location["range"]["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
+            lines.push(format!("  Line {line}:{character}"));
+        }
+    }
+    lines.join("\n")
+}
+
+/// The contents of a hover, rendered as text.
+fn hover_text(contents: &Value) -> String {
+    match contents {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) => text.clone(),
+                other => other["value"].as_str().unwrap_or_default().to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Value::Object(_) => contents["value"].as_str().unwrap_or_default().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// `formatHoverResult` (`Dp`).
+fn format_hover(value: Option<&Value>, _cwd: Option<&Path>) -> String {
+    const NONE: &str = "No hover information available. This may occur if the cursor is not on a symbol, or if the LSP server has not fully indexed the file.";
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return NONE.to_owned();
+    };
+    let text = hover_text(&value["contents"]);
+    if let Some(range) = value.get("range").filter(|range| !range.is_null()) {
+        let line = range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
+        let character = range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
+        return format!("Hover info at {line}:{character}:\n\n{text}");
+    }
+    text
+}
+
+/// The number of symbols a DocumentSymbol tree holds, children included.
+fn symbol_count(symbols: &[Value]) -> usize {
+    let mut count = symbols.len();
+    for symbol in symbols {
+        if let Some(children) = symbol["children"].as_array() {
+            count += symbol_count(children);
+        }
+    }
+    count
+}
+
+fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) {
+    let indent = "  ".repeat(depth);
+    let mut line = format!(
+        "{indent}{} ({})",
+        symbol["name"].as_str().unwrap_or_default(),
+        kind_name(symbol["kind"].as_i64().unwrap_or(0))
+    );
+    if let Some(detail) = symbol["detail"].as_str().filter(|detail| !detail.is_empty()) {
+        line.push(' ');
+        line.push_str(detail);
+    }
+    let start = symbol["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
+    let _ = write!(line, " - Line {start}");
+    out.push(line);
+    if let Some(children) = symbol["children"].as_array() {
+        for child in children {
+            symbol_lines(child, depth + 1, out);
+        }
+    }
+}
+
+/// `formatDocumentSymbolResult` (`Fp`); a SymbolInformation list renders as
+/// the workspace-symbol form.
+fn format_document_symbols(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file.";
+    let Some(items) = value.and_then(Value::as_array) else {
+        return NONE.to_owned();
+    };
+    if items.is_empty() {
+        return NONE.to_owned();
+    }
+    if items[0].get("location").is_some() {
+        return format_workspace_symbols(value, cwd);
+    }
+    let mut lines = vec!["Document symbols:".to_owned()];
+    for symbol in items {
+        symbol_lines(symbol, 0, &mut lines);
+    }
+    lines.join("\n")
+}
+
+/// `formatWorkspaceSymbolResult` (`eu`).
+fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project.";
+    let found: Vec<Value> = value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items.iter().filter(|item| item["location"].get("uri").is_some()).cloned().collect()
+        })
+        .unwrap_or_default();
+    if found.is_empty() {
+        return NONE.to_owned();
+    }
+    let mut lines =
+        vec![format!("Found {} {} in workspace:", found.len(), plural(found.len(), "symbol"))];
+    let groups =
+        grouped(found.iter(), |symbol| symbol["location"]["uri"].as_str().unwrap_or_default(), cwd);
+    for (file, entries) in groups {
+        lines.push(format!("\n{file}:"));
+        for symbol in entries {
+            let mut line = format!(
+                "  {} ({}) - Line {}",
+                symbol["name"].as_str().unwrap_or_default(),
+                kind_name(symbol["kind"].as_i64().unwrap_or(0)),
+                symbol["location"]["range"]["start"]["line"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            );
+            if let Some(container) = symbol["containerName"].as_str() {
+                let _ = write!(line, " in {container}");
+            }
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> String {
+    let Some(uri) = item["uri"].as_str() else {
+        return format!(
+            "{} ({}) - <unknown location>",
+            item["name"].as_str().unwrap_or_default(),
+            kind_name(item["kind"].as_i64().unwrap_or(0))
+        );
+    };
+    let mut label = format!(
+        "{} ({}) - {}:{}",
+        item["name"].as_str().unwrap_or_default(),
+        kind_name(item["kind"].as_i64().unwrap_or(0)),
+        display_uri(uri, cwd),
+        item["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
+    );
+    if let Some(detail) = item["detail"].as_str().filter(|detail| !detail.is_empty()) {
+        let _ = write!(label, " [{detail}]");
+    }
+    label
+}
+
+/// `formatCallHierarchyItemResult` (`Up`).
+fn format_call_hierarchy(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No call hierarchy item found at this position";
+    let Some(items) = value.and_then(Value::as_array) else {
+        return NONE.to_owned();
+    };
+    if items.is_empty() {
+        return NONE.to_owned();
+    }
+    if items.len() == 1 {
+        return format!("Call hierarchy item: {}", call_hierarchy_label(&items[0], cwd));
+    }
+    let mut lines = vec![format!("Found {} call hierarchy items:", items.len())];
+    for item in items {
+        lines.push(format!("  {}", call_hierarchy_label(item, cwd)));
+    }
+    lines.join("\n")
+}
+
+fn from_ranges(item: &Value) -> String {
+    item["fromRanges"]
+        .as_array()
+        .map(|ranges| {
+            ranges
+                .iter()
+                .map(|range| {
+                    format!(
+                        "{}:{}",
+                        range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1),
+                        range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// `formatIncomingCallsResult` (`Bp`).
+fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No incoming calls found (nothing calls this function)";
+    let Some(items) = value.and_then(Value::as_array) else {
+        return NONE.to_owned();
+    };
+    if items.is_empty() {
+        return NONE.to_owned();
+    }
+    let mut lines =
+        vec![format!("Found {} incoming {}:", items.len(), plural(items.len(), "call"))];
+    let groups =
+        grouped(items.iter(), |call| call["from"]["uri"].as_str().unwrap_or_default(), cwd);
+    for (file, entries) in groups {
+        lines.push(format!("\n{file}:"));
+        for call in entries {
+            let from = &call["from"];
+            let mut line = format!(
+                "  {} ({}) - Line {}",
+                from["name"].as_str().unwrap_or_default(),
+                kind_name(from["kind"].as_i64().unwrap_or(0)),
+                from["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
+            );
+            if let Some(ranges) = call["fromRanges"].as_array().filter(|ranges| !ranges.is_empty())
+            {
+                let places: Vec<String> = ranges
+                    .iter()
+                    .map(|range| {
+                        format!(
+                            "{}:{}",
+                            range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1),
+                            range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1)
+                        )
+                    })
+                    .collect();
+                let _ = write!(line, " [calls at: {}]", places.join(", "));
+            }
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+/// `formatOutgoingCallsResult` (`Np`).
+fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
+    const NONE: &str = "No outgoing calls found (this function calls nothing)";
+    let Some(items) = value.and_then(Value::as_array) else {
+        return NONE.to_owned();
+    };
+    if items.is_empty() {
+        return NONE.to_owned();
+    }
+    let mut lines =
+        vec![format!("Found {} outgoing {}:", items.len(), plural(items.len(), "call"))];
+    let groups = grouped(items.iter(), |call| call["to"]["uri"].as_str().unwrap_or_default(), cwd);
+    for (file, entries) in groups {
+        lines.push(format!("\n{file}:"));
+        for call in entries {
+            let to = &call["to"];
+            let mut line = format!(
+                "  {} ({}) - Line {}",
+                to["name"].as_str().unwrap_or_default(),
+                kind_name(to["kind"].as_i64().unwrap_or(0)),
+                to["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
+            );
+            let places = from_ranges(call);
+            if !places.is_empty() {
+                let _ = write!(line, " [called from: {places}]");
+            }
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
+}
+
+/// The formatting and counts `xS` returns.
+struct Formatted {
+    text: String,
+    result_count: Option<usize>,
+    file_count: Option<usize>,
+}
+
+fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Formatted {
+    let cwd = Some(cwd);
+    match operation {
+        "goToDefinition" | "goToImplementation" => {
+            let found = locations(value);
+            Formatted {
+                text: format_definition(value, cwd),
+                result_count: Some(found.len()),
+                file_count: Some(unique_files(&found, cwd)),
+            }
+        }
+        "findReferences" => {
+            let found: Vec<Value> = value
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items.iter().filter(|item| item.get("uri").is_some()).cloned().collect()
+                })
+                .unwrap_or_default();
+            Formatted {
+                text: format_references(value, cwd),
+                result_count: Some(found.len()),
+                file_count: Some(unique_files(&found, cwd)),
+            }
+        }
+        "hover" => Formatted {
+            text: format_hover(value, cwd),
+            result_count: Some(usize::from(value.is_some_and(|value| !value.is_null()))),
+            file_count: Some(usize::from(value.is_some_and(|value| !value.is_null()))),
+        },
+        "documentSymbol" => {
+            let items = value.and_then(Value::as_array);
+            let count = items.map_or(0, |items| {
+                if items.first().is_some_and(|first| first.get("range").is_some()) {
+                    symbol_count(items)
+                } else {
+                    items.len()
+                }
+            });
+            Formatted {
+                text: format_document_symbols(value, cwd),
+                result_count: Some(count),
+                file_count: Some(usize::from(items.is_some_and(|items| !items.is_empty()))),
+            }
+        }
+        "workspaceSymbol" => {
+            let found: Vec<Value> = value
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item["location"].get("uri").is_some())
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let places: Vec<Value> =
+                found.iter().map(|symbol| symbol["location"].clone()).collect();
+            Formatted {
+                text: format_workspace_symbols(value, cwd),
+                result_count: Some(found.len()),
+                file_count: Some(unique_files(&places, cwd)),
+            }
+        }
+        "prepareCallHierarchy" => {
+            let items = value.and_then(Value::as_array);
+            let count = items.map_or(0, Vec::len);
+            Formatted {
+                text: format_call_hierarchy(value, cwd),
+                result_count: Some(count),
+                file_count: Some(items.map_or(0, |items| {
+                    let mut files: Vec<&str> = Vec::new();
+                    for item in items {
+                        if let Some(uri) = item["uri"].as_str()
+                            && !files.contains(&uri)
+                        {
+                            files.push(uri);
+                        }
+                    }
+                    files.len()
+                })),
+            }
+        }
+        "incomingCalls" => {
+            let items = value.and_then(Value::as_array);
+            let count = items.map_or(0, Vec::len);
+            Formatted {
+                text: format_incoming_calls(value, cwd),
+                result_count: Some(count),
+                file_count: Some(items.map_or(0, |items| {
+                    let mut files: Vec<&str> = Vec::new();
+                    for item in items {
+                        if let Some(uri) = item["from"]["uri"].as_str()
+                            && !files.contains(&uri)
+                        {
+                            files.push(uri);
+                        }
+                    }
+                    files.len()
+                })),
+            }
+        }
+        "outgoingCalls" => {
+            let items = value.and_then(Value::as_array);
+            let count = items.map_or(0, Vec::len);
+            Formatted {
+                text: format_outgoing_calls(value, cwd),
+                result_count: Some(count),
+                file_count: Some(items.map_or(0, |items| {
+                    let mut files: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
+                    for item in items {
+                        if let Some(uri) = item["to"]["uri"].as_str() {
+                            files.insert(uri);
+                        }
+                    }
+                    files.len()
+                })),
+            }
+        }
+        _ => Formatted { text: String::new(), result_count: None, file_count: None },
+    }
+}
+
+/// The file paths a location-derived result refers to, for the git-ignore
+/// filter: definition results as locations, workspace symbols as their
+/// locations.
+fn result_paths(operation: &str, value: &Value) -> Vec<Value> {
+    match operation {
+        "goToDefinition" | "goToImplementation" | "findReferences" => locations(Some(value)),
+        "workspaceSymbol" => value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item["location"].get("uri").is_some())
+                    .map(|item| item["location"].clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
+/// `$p`: drop locations whose file is under a git-ignored path. Returns the
+/// number of dropped entries.
+fn drop_git_ignored(locations: &mut Vec<Value>, cwd: &Path) -> usize {
+    let mut paths: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for location in locations.iter() {
+        let uri = location["uri"].as_str().unwrap_or_default();
+        let path = uri_path(uri);
+        if !path.is_empty() && seen.insert(path.clone()) {
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        return 0;
+    }
+    let mut ignored: Vec<String> = Vec::new();
+    // Serial chunks of 50 with a 5 s timeout each is the reference's own
+    // loop (`$p` in chunk-9yybzjm7.js), so the worst-case latency is its
+    // own; running the calls concurrently would change nothing observable
+    // but would move away from the measured shape.
+    for chunk in paths.chunks(GIT_IGNORE_CHUNK) {
+        let mut command = Command::new("git");
+        command.arg("check-ignore").args(chunk).current_dir(cwd);
+        command.stdin(Stdio::null());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::null());
+        // A git that cannot run, answer or be read leaves the locations
+        // unfiltered.
+        let Ok(mut child) = command.spawn() else {
+            return 0;
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return 0;
+        };
+        let reader = std::thread::spawn(move || {
+            let mut buffer = String::new();
+            let mut reader = BufReader::new(stdout);
+            let _ = reader.read_to_string(&mut buffer);
+            buffer
+        });
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => {}
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+            if started.elapsed() >= GIT_IGNORE_TIMEOUT {
+                let _ = child.kill();
+                // Reap the killed child so it cannot linger as a zombie.
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let output = reader.join().unwrap_or_default();
+        // Exit 1 is git's ordinary "none of these are ignored".
+        if status.is_some_and(|status| status.success()) {
+            for line in output.lines() {
+                let line = line.trim();
+                if !line.is_empty() {
+                    ignored.push(line.to_owned());
+                }
+            }
+        }
+    }
+    if ignored.is_empty() {
+        return 0;
+    }
+    let before = locations.len();
+    locations.retain(|location| {
+        let path = uri_path(location["uri"].as_str().unwrap_or_default());
+        path.is_empty() || !ignored.contains(&path)
+    });
+    before - locations.len()
+}
+
+/// One open document: the text the server was last told about. The
+/// `didOpen`/`didChange` version counter lives in [`DOCUMENT_VERSIONS`] so it
+/// survives a server restart.
+struct Document {
+    text: String,
+}
+
+/// Per-server document versions that survive a server restart: the
+/// reference's manager keeps the same URI's counter, so the restarted
+/// server's `didOpen` carries the next version (measured 2026-11-19: a
+/// crashed server's replacement opens at version 2).
+#[derive(Default)]
+struct VersionState {
+    counts: HashMap<String, u64>,
+    /// Least-recently-used order: every open and every edit refreshes its
+    /// place, so a count that is still in use is never the one evicted.
+    order: std::collections::VecDeque<String>,
+}
+
+static DOCUMENT_VERSIONS: OnceLock<Mutex<VersionState>> = OnceLock::new();
+
+/// The counters survive restarts; past this many entries the least-recently
+/// used one is dropped rather than the map growing without bound.
+const DOCUMENT_VERSION_CAP: usize = 4096;
+
+fn next_version(server: &str, uri: &str) -> u64 {
+    let mut state = DOCUMENT_VERSIONS
+        .get_or_init(|| Mutex::new(VersionState::default()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = format!("{server}\n{uri}");
+    if let Some(index) = state.order.iter().position(|entry| entry == &key) {
+        state.order.remove(index);
+    }
+    state.order.push_back(key.clone());
+    while state.order.len() > DOCUMENT_VERSION_CAP {
+        if let Some(oldest) = state.order.pop_front() {
+            state.counts.remove(&oldest);
+        }
+    }
+    let version = state.counts.entry(key).or_insert(0);
+    *version += 1;
+    *version
+}
+
+/// A running language server. All writes to its stdin go through the writer
+/// thread's channel, so a reader-thread reply and a request cannot interleave
+/// mid-frame.
+struct Server {
+    child: Child,
+    /// The process-group leader's pid while it is unreaped; zero once a stop
+    /// has reaped it. A second stop must not signal a freed pid, whose group
+    /// id may now name a stranger (the MCP group guard's rule).
+    pid: u32,
+    writer: std::sync::mpsc::Sender<Value>,
+    /// The reply queue and id counter, behind its own lock. A request holds
+    /// only this for its exchange, so a blocked request never freezes the
+    /// document state or a teardown.
+    requests: std::sync::Arc<Mutex<Requests>>,
+    /// Set by the reader thread when the stream ended, so a pending request
+    /// reports the disposed connection and the server is evicted.
+    dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    documents: HashMap<String, Document>,
+    /// Document URIs in least-recently-used order, for the 50-document cap.
+    order: std::collections::VecDeque<String>,
+    config: ServerConfig,
+}
+
+/// The reply queue and the next request id, serialized by their own lock.
+struct Requests {
+    messages: Receiver<Value>,
+    next_id: u64,
+}
+
+impl Requests {
+    /// Sends one request and waits for its reply. The caller holds this
+    /// state's lock for the whole exchange, which serializes requests on one
+    /// server; the server's own lock is not held. `interrupted` is the epoch
+    /// the caller read before it waited for the lock, so a request queued
+    /// behind another abandons the exchange as soon as it acquires the lock
+    /// after an interrupt rather than sending a frame for a turn that has
+    /// already moved on.
+    fn request(
+        &mut self,
+        name: &str,
+        dead: &std::sync::atomic::AtomicBool,
+        writer: &std::sync::mpsc::Sender<Value>,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+        interrupted: InterruptBaseline,
+    ) -> Result<Value, RequestFailure> {
+        if interrupt_epoch() != interrupted {
+            return Err(interrupted_request(name, method));
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        writer
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .map_err(|_| format!("LSP server '{name}' stdin closed"))?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            // A signal or a control interrupt cannot reach the turn select
+            // while a tool blocks its future, so the wait watches the epoch
+            // itself.
+            if interrupt_epoch() != interrupted {
+                return Err(interrupted_request(name, method));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout_error(name, method, timeout));
+            }
+            // The dead flag is re-checked on a short tick, so a wedged
+            // writer fails the pending request instead of parking on the
+            // guard until the deadline.
+            let slice = remaining.min(DEAD_CHECK_INTERVAL);
+            match self.messages.recv_timeout(slice) {
+                Ok(message) => {
+                    if message.get("id").and_then(Value::as_u64) != Some(id) {
+                        continue;
+                    }
+                    // A reply that lands after the interrupt must not win the
+                    // race: the reference rejects the tool deterministically,
+                    // so the epoch is re-read after the receive as well as
+                    // before it (measured 2026-11-25: a hover released right
+                    // after the interrupt ack answered normally in some runs
+                    // and was rejected in others).
+                    if interrupt_epoch() != interrupted {
+                        return Err(interrupted_request(name, method));
+                    }
+                    if let Some(error) = message.get("error").filter(|error| !error.is_null()) {
+                        // The reference's server wrapper reports a failed
+                        // request with its method and server name.
+                        let cause = error["message"]
+                            .as_str()
+                            .map_or_else(|| error.to_string(), str::to_owned);
+                        return Err(format!(
+                            "LSP request '{method}' failed for server '{name}': {cause}"
+                        )
+                        .into());
+                    }
+                    return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if dead.load(std::sync::atomic::Ordering::SeqCst) {
+                        return Err(disposed(name, method));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(disposed(name, method)),
+            }
+        }
+    }
+}
+
+/// The synthetic result content an interrupted call carries, shared with the
+/// engine's per-call abort check.
+pub const INTERRUPT_SENTENCE: &str = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
+
+/// The `turn-abort` reason's synthetic content (`vv` in the reference).
+pub const TURN_ABORT_SENTENCE: &str = "[Tool call did not complete: the turn was ended to deliver the message that follows. Nothing refused it; re-run it if still needed.]";
+
+/// The `background` reason's synthetic content (`W_` in the reference).
+pub const BACKGROUND_SENTENCE: &str = "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+
+/// An interrupted exchange carries the reference's synthetic sentence: a
+/// request queued behind another reports what one whose wait the interrupt cut
+/// short reports, and the flag shapes the tool result at the seam.
+fn interrupted_request(_name: &str, _method: &str) -> RequestFailure {
+    let denial = current_denial();
+    RequestFailure {
+        message: denial.content.to_owned(),
+        timed_out: false,
+        interrupted: true,
+        kind: denial.kind,
+    }
+}
+
+/// vscode-jsonrpc's own sentence when the connection is gone under a pending
+/// request (measured 2026-11-19).
+fn disposed(name: &str, method: &str) -> RequestFailure {
+    format!(
+        "LSP request '{method}' failed for server '{name}': Pending response rejected since connection got disposed"
+    )
+    .into()
+}
+
+/// A guard timeout names the server, the method and the guard that expired.
+/// The server's stderr is never surfaced: the reference drops it entirely
+/// (measured 2026-11-19).
+fn timeout_error(name: &str, method: &str, timeout: Duration) -> RequestFailure {
+    RequestFailure {
+        message: format!(
+            "LSP request '{method}' timed out for server '{name}' after {}s",
+            timeout.as_secs()
+        ),
+        timed_out: true,
+        interrupted: false,
+        kind: "user-rejected",
+    }
+}
+
+/// A failed request: the sentence the tool result carries, whether the guard
+/// expired, and whether an interrupt abandoned it. A timeout evicts the
+/// server; an interrupt or a protocol error does not.
+struct RequestFailure {
+    message: String,
+    timed_out: bool,
+    interrupted: bool,
+    /// The synthetic result's denial kind when an interrupt abandoned it.
+    kind: &'static str,
+}
+
+impl From<String> for RequestFailure {
+    fn from(message: String) -> RequestFailure {
+        RequestFailure { message, timed_out: false, interrupted: false, kind: "user-rejected" }
+    }
+}
+
+/// The reference evicts the oldest document past this many open ones.
+const MAX_OPEN_DOCUMENTS: usize = 50;
+/// The largest frame the client buffers. The reference's decoder refuses a
+/// larger declared length and treats it as a protocol violation.
+const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// The header block's per-line and total-line bounds.
+const MAX_HEADER_LINE: usize = 8 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+
+/// The per-process server registry, keyed by the declaring scope and the
+/// configured server name. Each server carries its own lock, so a request on
+/// one server never holds the registry lock or blocks another server.
+struct Manager {
+    servers: HashMap<ServerKey, std::sync::Arc<Mutex<Server>>>,
+}
+
+static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
+
+fn manager() -> &'static Mutex<Manager> {
+    MANAGER.get_or_init(|| Mutex::new(Manager { servers: HashMap::new() }))
+}
+
+/// Servers a start, eviction or stop is working on, so a teardown's final
+/// sweep can join the stop worker and kill whatever is still alive.
+static IN_FLIGHT: OnceLock<Mutex<Vec<std::sync::Arc<Mutex<Server>>>>> = OnceLock::new();
+
+fn in_flight() -> &'static Mutex<Vec<std::sync::Arc<Mutex<Server>>>> {
+    IN_FLIGHT.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn track_in_flight(server: &std::sync::Arc<Mutex<Server>>) {
+    let mut in_flight = in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !in_flight.iter().any(|tracked| std::sync::Arc::ptr_eq(tracked, server)) {
+        in_flight.push(server.clone());
+    }
+}
+
+fn untrack_in_flight(server: &std::sync::Arc<Mutex<Server>>) {
+    in_flight()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|tracked| !std::sync::Arc::ptr_eq(tracked, server));
+}
+
+/// Stops one server and reaps it, tracked while the stop runs so a teardown
+/// that cuts the worker short can still reach it.
+fn stop_and_reap(server: &std::sync::Arc<Mutex<Server>>) {
+    track_in_flight(server);
+    lock_server(server).shutdown();
+    untrack_in_flight(server);
+}
+
+fn write_frame<W: Write>(writer: &mut W, message: &Value) -> std::io::Result<()> {
+    let body = serde_json::to_string(message).map_err(std::io::Error::other)?;
+    write!(writer, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    writer.flush()
+}
+
+/// Why a frame read stopped.
+enum FrameError {
+    /// The stream ended or desynchronised (a missing or oversized length, a
+    /// header block that never terminated, or a short body): the connection
+    /// is dead.
+    Closed,
+    /// The frame was read but its body is not JSON. The declared length was
+    /// consumed, so the stream is back in sync and the reader keeps going,
+    /// as vscode-jsonrpc does.
+    Malformed,
+}
+
+/// The base protocol's header parse: `Content-Length` only, other headers
+/// ignored, as vscode-jsonrpc reads them.
+fn read_frame(reader: &mut BufReader<std::process::ChildStdout>) -> Result<Value, FrameError> {
+    let mut length: Option<usize> = None;
+    let mut terminated = false;
+    for _ in 0..MAX_HEADER_LINES {
+        let mut line = String::new();
+        // The cap bounds the read itself, not just the buffer after it: a
+        // server that never sends a newline cannot grow the client.
+        match reader.by_ref().take((MAX_HEADER_LINE + 1) as u64).read_line(&mut line) {
+            Ok(0) | Err(_) => return Err(FrameError::Closed),
+            Ok(_) => {}
+        }
+        if line.len() > MAX_HEADER_LINE {
+            return Err(FrameError::Closed);
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            terminated = true;
+            break;
+        }
+        if let Some((name, value)) = trimmed.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    // A header block that hit the line cap without its blank line is a
+    // protocol violation; reading a body here would consume the leftover
+    // header as one.
+    if !terminated {
+        return Err(FrameError::Closed);
+    }
+    let Some(length) = length else {
+        return Err(FrameError::Closed);
+    };
+    if length > MAX_MESSAGE_BYTES {
+        return Err(FrameError::Closed);
+    }
+    let mut body = vec![0u8; length];
+    if reader.read_exact(&mut body).is_err() {
+        return Err(FrameError::Closed);
+    }
+    serde_json::from_slice(&body).map_err(|_| FrameError::Malformed)
+}
+
+/// `workspace/configuration`'s answer: the settings under a dotted section,
+/// `null` when the path does not exist.
+fn settings_section(settings: Option<&Value>, section: Option<&str>) -> Value {
+    let Some(settings) = settings else {
+        return Value::Null;
+    };
+    let Some(section) = section.filter(|section| !section.is_empty()) else {
+        return settings.clone();
+    };
+    let mut current = settings;
+    for part in section.split('.') {
+        match current.get(part) {
+            Some(next) => current = next,
+            None => return Value::Null,
+        }
+    }
+    current.clone()
+}
+
+/// The server-frame queue's bound: a bounded channel backpressures a server
+/// that streams responses nobody consumes (an idle session, or replies with
+/// ids no requester waits for) instead of growing the process without limit.
+/// The MCP client states the same rule at `MAX_MCP_EVENTS`.
+const MAX_LSP_EVENTS: usize = 1024;
+
+/// Send attempts and completions, so a test can prove the bound blocked the
+/// reader rather than merely observing a drained queue (draining frees slots
+/// and lets the reader finish, so a final count cannot see the bound).
+#[cfg(test)]
+static LSP_SENDS_ATTEMPTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static LSP_SENDS_COMPLETED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Starts the server's I/O threads. The writer thread owns stdin and is the
+/// only writer, so request frames and reader-thread replies cannot interleave
+/// mid-frame; the reader thread parses stdout, answers server-initiated
+/// requests (the reference registers `workspace/configuration` and refuses
+/// everything else with MethodNotFound), forwards responses to the requester
+/// and drops notifications (diagnostics).
+fn spawn_io(
+    stdout: std::process::ChildStdout,
+    stdin: ChildStdin,
+    settings: Option<Value>,
+) -> (std::sync::mpsc::Sender<Value>, Receiver<Value>, std::sync::Arc<std::sync::atomic::AtomicBool>)
+{
+    let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (writer, writer_rx) = std::sync::mpsc::channel::<Value>();
+    let mut stdin = stdin;
+    let writer_dead = dead.clone();
+    std::thread::spawn(move || {
+        for message in writer_rx {
+            if write_frame(&mut stdin, &message).is_err() {
+                // The connection is gone even if the server keeps stdout
+                // open: mark it so the next request evicts the instance.
+                writer_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+        }
+    });
+    let (sender, receiver) = std::sync::mpsc::sync_channel(MAX_LSP_EVENTS);
+    let replies = writer.clone();
+    let reader_dead = dead.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            match read_frame(&mut reader) {
+                Ok(message) => {
+                    if let Some(method) = message.get("method").and_then(Value::as_str) {
+                        if let Some(id) = message.get("id").cloned() {
+                            let reply = if method == "workspace/configuration" {
+                                let items = message["params"]["items"]
+                                    .as_array()
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let values: Vec<Value> = items
+                                    .iter()
+                                    .map(|item| {
+                                        settings_section(
+                                            settings.as_ref(),
+                                            item["section"].as_str(),
+                                        )
+                                    })
+                                    .collect();
+                                json!({"jsonrpc": "2.0", "id": id, "result": values})
+                            } else {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {"code": -32601, "message": format!("Unhandled method {method}")},
+                                })
+                            };
+                            if replies.send(reply).is_err() {
+                                reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                                return;
+                            }
+                        }
+                        // A notification (publishDiagnostics and friends) has
+                        // no requester; nothing in the tool path consumes it.
+                    } else {
+                        #[cfg(test)]
+                        LSP_SENDS_ATTEMPTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let sent = sender.send(message).is_ok();
+                        #[cfg(test)]
+                        if sent {
+                            LSP_SENDS_COMPLETED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        }
+                        if !sent {
+                            reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return;
+                        }
+                    }
+                }
+                // A malformed body is skipped; the stream is back in sync.
+                Err(FrameError::Malformed) => {}
+                Err(FrameError::Closed) => {
+                    reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return;
+                }
+            }
+        }
+    });
+    (writer, receiver, dead)
+}
+
+/// The shutdown request's timeout: the configured value (500 ms when absent),
+/// held to the session's bounded teardown. A configured shutdown timeout cannot
+/// keep the session open.
+fn shutdown_timeout(configured: Option<Duration>) -> Duration {
+    configured.unwrap_or(Duration::from_millis(500)).min(Duration::from_secs(5))
+}
+
+impl Server {
+    /// Whether this live server was started from exactly `config`; a
+    /// same-name server whose launch fields changed is stale and replaced
+    /// rather than reused.
+    fn matches_config(&self, config: &ServerConfig) -> bool {
+        self.config == *config
+    }
+
+    fn start(config: &ServerConfig, host: &dyn LspHost) -> Result<Server, String> {
+        let cwd = host.cwd();
+        let working = match config.workspace_folder.clone() {
+            Some(folder) if folder.is_absolute() => folder,
+            // A relative `workspaceFolder` resolves against the session's
+            // working directory, matching the reference whose session cwd is
+            // the process cwd.
+            Some(folder) => cwd.join(folder),
+            None => cwd.to_path_buf(),
+        };
+        // This spawn inherits the process environment and only overrides what
+        // the published map and `config.env` carry; a `PATH` in either makes
+        // std see the environment changed, so a bare command resolves against
+        // the child's `PATH` first to keep it on the `posix_spawn` path.
+        let published = host.child_env();
+        let published_path = published
+            .iter()
+            .rev()
+            .find(|(name, _)| name.as_str() == "PATH")
+            .map(|(_, value)| value.clone());
+        let configured_path = config
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name.as_str() == "PATH")
+            .map(|(_, value)| std::ffi::OsString::from(value.as_str()));
+        let spawn_error = |error: std::io::Error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                // Measured 2026-11-18 against the reference's Bun spawn:
+                // `Command failed with ENOENT: <command>` followed by
+                // Bun's own posix_spawn sentence.
+                format!(
+                    "Command failed with ENOENT: {}\nENOENT: no such file or directory, posix_spawn '{}'",
+                    config.command, config.command
+                )
+            } else {
+                error.to_string()
+            }
+        };
+        let program = match configured_path.or(published_path) {
+            Some(path) => host
+                .resolve_program(&config.command, Some(path.as_os_str()), Some(&working))
+                .map_err(spawn_error)?,
+            None => std::path::PathBuf::from(&config.command),
+        };
+        let mut command = Command::new(&program);
+        command.arg0(&config.command);
+        command
+            .args(&config.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Its own process group, so a stop kills the server's children too,
+        // as the hooks runner's does.
+        command.process_group(0);
+        // The reference builds the language server's environment as
+        // `env: {...Zs(), ...config.env}, extendEnv: false` (its LSP client's
+        // start; measured 2026-12-09): the session's own map, never the `dNe`
+        // scrub, so no name is removed. `CLAUDECODE` and
+        // `CLAUDE_CODE_SESSION_ID` exist only on a `vxe` tool child and are
+        // absent from the reference's server child; every other published
+        // value models a reference process-env write and reaches it. The
+        // configured env below still wins.
+        for (name, value) in published {
+            if name == "CLAUDECODE" || name == "CLAUDE_CODE_SESSION_ID" {
+                continue;
+            }
+            command.env(name, value);
+        }
+        for (name, value) in &config.env {
+            command.env(name, value);
+        }
+        command.current_dir(&working);
+        let mut child = command.spawn().map_err(spawn_error)?;
+        // The server's stderr is discarded: the reference surfaces none of it
+        // on either stream (measured 2026-11-19), and the drain still runs so
+        // a chatty server cannot fill the pipe and block.
+        if let Some(mut stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            });
+        }
+        // A spawn whose pipes cannot be taken must not leave the child
+        // running: stop and reap it before answering.
+        let missing_stdio = || "LSP server process stdio not available".to_owned();
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(missing_stdio());
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(missing_stdio());
+        };
+        let pid = child.id();
+        let (writer, messages, dead) = spawn_io(stdout, stdin, config.settings.clone());
+        let mut server = Server {
+            child,
+            pid,
+            writer,
+            requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
+            dead,
+            documents: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            config: config.clone(),
+        };
+        // The reference's start catch stops the server; a child left running
+        // here would leak on every retry (the pipes are owned by the I/O
+        // threads, so dropping the Server alone never kills it).
+        if let Err(error) = server.initialize(&working) {
+            server.shutdown();
+            return Err(error);
+        }
+        Ok(server)
+    }
+
+    fn initialize(&mut self, workspace: &Path) -> Result<(), String> {
+        let folder = workspace.to_string_lossy().into_owned();
+        let params = json!({
+            "processId": std::process::id(),
+            "clientInfo": {"name": "Forge"},
+            "initializationOptions": self.config.initialization_options,
+            "workspaceFolders": [{"uri": file_uri(workspace), "name": workspace.file_name().map_or_else(|| folder.clone(), |name| name.to_string_lossy().into_owned())}],
+            "rootPath": folder,
+            "rootUri": file_uri(workspace),
+            "capabilities": {
+                "workspace": {
+                    "configuration": self.config.settings.is_some(),
+                    "workspaceFolders": false
+                },
+                "textDocument": {
+                    "synchronization": {"dynamicRegistration": false, "willSave": false, "willSaveWaitUntil": false, "didSave": true},
+                    "publishDiagnostics": {"relatedInformation": true, "tagSupport": {"valueSet": [1, 2]}, "versionSupport": false, "codeDescriptionSupport": true, "dataSupport": false},
+                    "hover": {"dynamicRegistration": false, "contentFormat": ["markdown", "plaintext"]},
+                    "definition": {"dynamicRegistration": false, "linkSupport": true},
+                    "references": {"dynamicRegistration": false},
+                    "documentSymbol": {"dynamicRegistration": false, "hierarchicalDocumentSymbolSupport": true},
+                    "callHierarchy": {"dynamicRegistration": false}
+                },
+                "general": {"positionEncodings": ["utf-16"]}
+            }
+        });
+        let timeout = startup_guard(self.config.startup_timeout);
+        self.request_with_timeout("initialize", &params, timeout).map_err(|failure| {
+            if failure.timed_out {
+                format!(
+                    "LSP server '{}' timed out after {}ms during initialization",
+                    self.config.name,
+                    timeout.as_millis()
+                )
+            } else {
+                failure.message
+            }
+        })?;
+        self.notify("initialized", &json!({}))?;
+        if let Some(settings) = &self.config.settings {
+            // Measured 2026-11-20 in the extracted reference: the
+            // didChangeConfiguration notify is fire-and-forget; its rejection
+            // is ignored and startup continues. The next request reports the
+            // dead transport itself. Reverted from the round-11 `?`, which
+            // turned a dead notify into a startup abort.
+            let _ = self.notify("workspace/didChangeConfiguration", &json!({"settings": settings}));
+        }
+        Ok(())
+    }
+
+    fn request_with_timeout(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Duration,
+    ) -> Result<Value, RequestFailure> {
+        // Read before the lock waits: a request queued behind a wedged one
+        // abandons its exchange once the lock is released after an interrupt.
+        let interrupted = interrupt_epoch();
+        let mut requests = self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        requests.request(
+            &self.config.name,
+            &self.dead,
+            &self.writer,
+            method,
+            params,
+            timeout,
+            interrupted,
+        )
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) -> Result<(), String> {
+        self.writer
+            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            .map_err(|_| format!("LSP server '{}' stdin closed", self.config.name))
+    }
+
+    fn is_file_open(&self, path: &Path) -> bool {
+        self.documents.contains_key(&file_uri(path))
+    }
+
+    /// Moves a document to the recent end of the eviction order.
+    fn touch(&mut self, uri: &str) {
+        self.order.retain(|existing| existing != uri);
+        self.order.push_back(uri.to_owned());
+    }
+
+    fn open_file(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        let uri = file_uri(path);
+        match self.documents.get_mut(&uri) {
+            Some(document) if document.text == text => {
+                self.touch(&uri);
+                Ok(())
+            }
+            // A document whose disk text changed is refreshed with a
+            // `didChange`, not left at its pre-edit text for the session.
+            Some(document) => {
+                text.clone_into(&mut document.text);
+                let version = next_version(&self.config.name, &uri);
+                self.notify(
+                    "textDocument/didChange",
+                    &json!({
+                        "textDocument": {"uri": uri, "version": version},
+                        "contentChanges": [{"text": text}],
+                    }),
+                )?;
+                self.touch(&uri);
+                Ok(())
+            }
+            None => {
+                let language = language_for(&self.config, path);
+                let version = next_version(&self.config.name, &uri);
+                self.notify(
+                    "textDocument/didOpen",
+                    &json!({"textDocument": {"uri": uri, "languageId": language, "version": version, "text": text}}),
+                )?;
+                self.documents.insert(uri.clone(), Document { text: text.to_owned() });
+                self.touch(&uri);
+                // Past the cap, the oldest document is closed so the map
+                // cannot grow with the session.
+                while self.documents.len() > MAX_OPEN_DOCUMENTS {
+                    let Some(oldest) = self.order.pop_front() else {
+                        break;
+                    };
+                    if self.documents.remove(&oldest).is_some() {
+                        let _ = self.notify(
+                            "textDocument/didClose",
+                            &json!({"textDocument": {"uri": oldest}}),
+                        );
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// A file write told the server its document changed, when that document
+    /// is open on this server. The write is a change plus a save, as the
+    /// reference's file manager sends (`didChange`, then `didSave`).
+    fn did_change(&mut self, path: &Path, text: &str) -> Result<(), String> {
+        let uri = file_uri(path);
+        let Some(document) = self.documents.get_mut(&uri) else {
+            return Ok(());
+        };
+        if document.text == text {
+            return Ok(());
+        }
+        text.clone_into(&mut document.text);
+        let version = next_version(&self.config.name, &uri);
+        self.notify(
+            "textDocument/didChange",
+            &json!({
+                "textDocument": {"uri": uri, "version": version},
+                "contentChanges": [{"text": text}],
+            }),
+        )?;
+        self.notify("textDocument/didSave", &json!({"textDocument": {"uri": uri}}))?;
+        self.touch(&uri);
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        // A second stop after a completed one must not signal: the group's
+        // leader was reaped, so its pid may already name a stranger. The
+        // teardown drain can reach this after a worker's own stop was cut
+        // short at its bound (the lock joins the worker's call first).
+        if self.pid == 0 {
+            return;
+        }
+        let timeout = shutdown_timeout(self.config.shutdown_timeout);
+        // A request in flight owns the reply queue. The graceful exchange is
+        // skipped rather than queued behind it: a stop must never wait on a
+        // request's guard, and the group is signalled and reaped either way.
+        let waited = Instant::now() + DEAD_CHECK_INTERVAL;
+        let interrupted = interrupt_epoch();
+        let mut requests = loop {
+            if let Ok(requests) = self.requests.try_lock() {
+                break Some(requests);
+            }
+            // A held or poisoned queue is left to the kill below; a stop
+            // does not run the graceful exchange through a tainted one.
+            if Instant::now() >= waited {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        if let Some(requests) = requests.as_mut() {
+            let _ = requests.request(
+                &self.config.name,
+                &self.dead,
+                &self.writer,
+                "shutdown",
+                &Value::Null,
+                timeout,
+                interrupted,
+            );
+        }
+        drop(requests);
+        let _ = self.notify("exit", &Value::Null);
+        // The group is signalled while the leader is still unreaped: its pid
+        // cannot be reused before the reap, so the group id still names this
+        // server's group. The server's group is the spawn's own, so the
+        // sweep also takes a backgrounded child; a group that is already
+        // gone makes the call a no-op. The reap follows, and the pid drops
+        // to zero so no later call signals it.
+        if let Ok(raw) = i32::try_from(self.pid)
+            && let Some(pgid) = rustix::process::Pid::from_raw(raw)
+        {
+            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.pid = 0;
+    }
+}
+
+/// The LSP request for an operation: method and params, with the 1-based
+/// input position converted to 0-based. An unknown operation has no request.
+fn request_for(operation: &str, uri: &str, input: &Value) -> Option<(&'static str, Value)> {
+    let position = json!({
+        "line": input["line"].as_i64().unwrap_or(1).saturating_sub(1),
+        "character": input["character"].as_i64().unwrap_or(1).saturating_sub(1),
+    });
+    let document = json!({"uri": uri});
+    let request = match operation {
+        "goToDefinition" => {
+            ("textDocument/definition", json!({"textDocument": document, "position": position}))
+        }
+        "findReferences" => (
+            "textDocument/references",
+            json!({"textDocument": document, "position": position, "context": {"includeDeclaration": true}}),
+        ),
+        "hover" => ("textDocument/hover", json!({"textDocument": document, "position": position})),
+        "documentSymbol" => ("textDocument/documentSymbol", json!({"textDocument": document})),
+        "workspaceSymbol" => {
+            ("workspace/symbol", json!({"query": input["query"].as_str().unwrap_or_default()}))
+        }
+        "goToImplementation" => {
+            ("textDocument/implementation", json!({"textDocument": document, "position": position}))
+        }
+        "prepareCallHierarchy" | "incomingCalls" | "outgoingCalls" => (
+            "textDocument/prepareCallHierarchy",
+            json!({"textDocument": document, "position": position}),
+        ),
+        _ => return None,
+    };
+    Some(request)
+}
+
+/// The tool's success shape: a plain result object. A failed operation is
+/// still a successful tool result in the reference.
+fn result(
+    operation: &str,
+    text: String,
+    file: &str,
+    counts: Option<(usize, usize)>,
+) -> NativeOutcome {
+    let mut data = Map::new();
+    data.insert("operation".to_owned(), json!(operation));
+    data.insert("result".to_owned(), json!(text));
+    data.insert("filePath".to_owned(), json!(file));
+    if let Some((count, files)) = counts {
+        data.insert("resultCount".to_owned(), json!(count));
+        data.insert("fileCount".to_owned(), json!(files));
+    }
+    NativeOutcome::Answered(NativeResult::ok(text, Value::Object(data)))
+}
+
+/// A call that passed `validateInput`: the file's resolved paths, with the
+/// spellings the connector's read gate checks.
+pub struct Validated {
+    /// The resolved (lexically normalised) `filePath`.
+    pub lexical: PathBuf,
+    /// The canonical path when it resolves, else `lexical`.
+    pub check_path: PathBuf,
+    /// The displayed path the read gate's refusal sentences name.
+    pub shown_path: String,
+    /// The file's size in bytes, from the validation stat.
+    pub len: u64,
+}
+
+/// Wraps a validation message the way the reference's error block does.
+fn wrap_tool_error(message: &str) -> String {
+    format!("<tool_use_error>{message}</tool_use_error>")
+}
+
+/// The LSP tool's input schema: the nine-operation union, the file path, the
+/// 1-based positive safe integers and the optional query; unknown keys are
+/// refused. The messages and issue shapes are measured 2026-11-19 against
+/// the reference (a bad operation reports the bare union issue array; a
+/// fractional number reports `int`/`safeint`; a non-positive one is
+/// `too_small`; one past the safe-integer bound is `too_big` on the `int`
+/// origin; a non-object input is spread into an object first, so its
+/// characters or elements become unrecognized keys).
+pub fn validate_input(input: &Value) -> Option<NativeInvalid> {
+    const OPERATIONS: [&str; 9] = [
+        "goToDefinition",
+        "findReferences",
+        "hover",
+        "documentSymbol",
+        "workspaceSymbol",
+        "goToImplementation",
+        "prepareCallHierarchy",
+        "incomingCalls",
+        "outgoingCalls",
+    ];
+    /// Zod's safe-integer bound; the range is inclusive on both ends.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    // The tool input arrives as an object; any other JSON value is spread into
+    // one first (a string's characters become indexed keys, an array's
+    // elements indexes, null and numbers no keys), so the schema sees the
+    // same shape for every input (measured 2026-11-19).
+    let spread: Map<String, Value>;
+    let fields: &Map<String, Value> = match input {
+        Value::Object(fields) => fields,
+        Value::String(text) => {
+            // JavaScript spreads UTF-16 code units, so an astral character
+            // becomes two keys (measured 2026-11-19).
+            spread = text
+                .encode_utf16()
+                .enumerate()
+                .map(|(index, unit)| {
+                    let character = String::from_utf16(&[unit]).unwrap_or_default();
+                    (index.to_string(), Value::String(character))
+                })
+                .collect();
+            &spread
+        }
+        Value::Array(items) => {
+            spread = items
+                .iter()
+                .enumerate()
+                .map(|(index, value)| (index.to_string(), value.clone()))
+                .collect();
+            &spread
+        }
+        _ => {
+            spread = Map::new();
+            &spread
+        }
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut details: Vec<Value> = Vec::new();
+    // The reference's issue key order is `expected`, `format` (when present),
+    // `code`, `path`, `message`.
+    let type_issue = |field: &str, expected: &str, format: Option<&str>| match format {
+        Some(format) => json!({
+            "expected": expected,
+            "format": format,
+            "code": "invalid_type",
+            "path": [field],
+            "message": "Invalid input",
+        }),
+        None => json!({
+            "expected": expected,
+            "code": "invalid_type",
+            "path": [field],
+            "message": "Invalid input",
+        }),
+    };
+    // The operation enum reports one `invalid_value` issue for a missing, a
+    // wrong-typed or an unknown operation, and the other fields are still
+    // checked (measured 2026-11-19: an invalid operation beside a missing
+    // `line` reports both).
+    if !matches!(
+        fields.get("operation"),
+        Some(Value::String(text)) if OPERATIONS.contains(&text.as_str())
+    ) {
+        details.push(json!({
+            "code": "invalid_value",
+            "values": OPERATIONS,
+            "path": ["operation"],
+            "message": "Invalid input",
+        }));
+    }
+    if !matches!(fields.get("filePath"), Some(Value::String(_))) {
+        lines.push(
+            "The parameter `filePath` type is expected as `string` but provided as `unknown`"
+                .to_owned(),
+        );
+        details.push(type_issue("filePath", "string", None));
+    }
+    // `line` and `character` are required positive integers. Zod reports an
+    // absent value's base type as `number`, a fractional one as `int` with
+    // the `safeint` format, and a non-positive one as `too_small`.
+    for field in ["line", "character"] {
+        if let Some(Value::Number(number)) = fields.get(field) {
+            let value = number.as_f64().unwrap_or(0.0);
+            if value.fract() != 0.0 {
+                lines.push(format!(
+                    "The parameter `{field}` type is expected as `int` but provided as `unknown`"
+                ));
+                details.push(type_issue(field, "int", Some("safeint")));
+            } else if value.abs() > MAX_SAFE_INTEGER {
+                // Zod's `.safe()` bound is inclusive and reports a range
+                // issue on the int origin; a large negative value fails
+                // both bounds, safe first then positive (measured).
+                if value > 0.0 {
+                    details.push(json!({
+                        "code": "too_big",
+                        "maximum": 9_007_199_254_740_991_i64,
+                        "note": "Integers must be within the safe integer range.",
+                        "origin": "int",
+                        "inclusive": true,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                } else {
+                    details.push(json!({
+                        "code": "too_small",
+                        "minimum": -9_007_199_254_740_991_i64,
+                        "note": "Integers must be within the safe integer range.",
+                        "origin": "int",
+                        "inclusive": true,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                    details.push(json!({
+                        "origin": "number",
+                        "code": "too_small",
+                        "minimum": 0,
+                        "inclusive": false,
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
+                }
+            } else if value <= 0.0 {
+                details.push(json!({
+                    "origin": "number",
+                    "code": "too_small",
+                    "minimum": 0,
+                    "inclusive": false,
+                    "path": [field],
+                    "message": "Invalid input",
+                }));
+            }
+        } else {
+            lines.push(format!(
+                "The parameter `{field}` type is expected as `number` but provided as `unknown`"
+            ));
+            details.push(type_issue(field, "number", None));
+        }
+    }
+    if let Some(query) = fields.get("query")
+        && !query.is_string()
+    {
+        lines.push(
+            "The parameter `query` type is expected as `string` but provided as `unknown`"
+                .to_owned(),
+        );
+        details.push(type_issue("query", "string", None));
+    }
+    let allowed = ["operation", "filePath", "line", "character", "query"];
+    let unexpected: Vec<String> =
+        fields.keys().filter(|key| !allowed.contains(&key.as_str())).cloned().collect();
+    if !unexpected.is_empty() {
+        // The unexpected-parameter lines lead the message while their issue
+        // stays last in the array (measured on a spread non-object input).
+        let mut ordered: Vec<String> = unexpected
+            .iter()
+            .map(|key| format!("An unexpected parameter `{key}` was provided"))
+            .collect();
+        ordered.append(&mut lines);
+        lines = ordered;
+        details.push(json!({
+            "code": "unrecognized_keys",
+            "keys": unexpected,
+            "path": [],
+            "message": "Invalid input",
+        }));
+    }
+    if lines.is_empty() && details.is_empty() {
+        return None;
+    }
+    Some(render_lsp_validation(&lines, details))
+}
+
+/// The shared `InputValidationError` rendering: a bare issue array when no
+/// message line was produced, otherwise the tool's sentence over the lines.
+fn render_lsp_validation(lines: &[String], details: Vec<Value>) -> NativeInvalid {
+    let pretty =
+        serde_json::to_string_pretty(&Value::Array(details)).unwrap_or_else(|_| "[]".to_owned());
+    let tool_use_result = format!("InputValidationError: {pretty}");
+    let content = if lines.is_empty() {
+        format!("<tool_use_error>InputValidationError: {pretty}</tool_use_error>")
+    } else {
+        let plural = if lines.len() > 1 { "issues" } else { "issue" };
+        format!(
+            "<tool_use_error>InputValidationError: LSP failed due to the following {plural}:\n{}</tool_use_error>",
+            lines.join("\n")
+        )
+    };
+    NativeInvalid { content, tool_use_result }
+}
+
+/// `validateInput`: refuses a missing path, an unreadable one, or a
+/// directory. A refusal renders as a wrapped tool error with the `Error: `
+/// prefixed message as the event's `tool_use_result`. The connector runs its
+/// read permission gate on the returned path spellings before [`execute`].
+pub fn validate(input: &Value, host: &dyn LspHost) -> Result<Validated, NativeInvalid> {
+    let raw_path = input["filePath"].as_str().unwrap_or_default();
+    let lexical = resolve_path(raw_path, host.cwd());
+    let invalid = |message: String| NativeInvalid {
+        content: wrap_tool_error(&message),
+        tool_use_result: format!("Error: {message}"),
+    };
+    let metadata = match std::fs::metadata(&lexical) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(invalid(format!("File does not exist: {raw_path}")));
+        }
+        Err(error) => {
+            return Err(invalid(format!("Cannot access file: {raw_path}. {error}")));
+        }
+    };
+    if !metadata.is_file() {
+        return Err(invalid(format!("Path is not a file: {raw_path}")));
+    }
+    let canonical = lexical.canonicalize().ok();
+    let check_path = canonical.unwrap_or_else(|| lexical.clone());
+    let shown_path = check_path.to_string_lossy().into_owned();
+    Ok(Validated { lexical, check_path, shown_path, len: metadata.len() })
+}
+
+/// Runs one validated LSP call, after the connector's read permission gate
+/// allowed it.
+///
+/// `execute` blocks for up to the request guard while it waits on the
+/// server's replies, so the connector must call it on the thread that
+/// installed the turn's interrupt scope through [`with_scope`], never
+/// offloaded to another thread: the scope is a thread-local. A panic in
+/// `run` restores the previous scope.
+pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> NativeOutcome {
+    let cwd = host.cwd();
+    let operation = input["operation"].as_str().unwrap_or_default().to_owned();
+    let raw_path = input["filePath"].as_str().unwrap_or_default();
+    let lexical = validated.lexical.clone();
+    let metadata_len = validated.len;
+    let uri = file_uri(&lexical);
+    // `validate_input` refuses an unknown operation before execution, so this
+    // is defence in depth for a direct caller. The schema's enum closes the
+    // nine operations, so the reference has no sentence for any other name;
+    // this message is forge's own and cannot collide with a reference one.
+    let Some((method, params)) = request_for(&operation, &uri, input) else {
+        return NativeOutcome::Answered(NativeResult::failed(format!(
+            "Unknown LSP operation: '{operation}'"
+        )));
+    };
+    let oversize = |length: u64| {
+        result(
+            &operation,
+            format!(
+                "File too large for LSP analysis ({}MB exceeds 10MB limit)",
+                length.div_ceil(1_000_000)
+            ),
+            raw_path,
+            None,
+        )
+    };
+    let configs = server_configs(host);
+    let Some(config) = config_for(&lexical, &configs) else {
+        // A not-open file is checked for size before the no-server answer.
+        if metadata_len > MAX_FILE_SIZE {
+            return oversize(metadata_len);
+        }
+        let extension = extension_of(&lexical);
+        return result(
+            &operation,
+            format!("No LSP server available for file type: {extension}"),
+            raw_path,
+            None,
+        );
+    };
+    // A not-open file is checked for size before the server starts, so an
+    // oversized file never spawns one. The answer is decided before discovery
+    // (the probe's NON_SERVER list), so no server frame is possible either
+    // way. Without a live instance the document cannot be open.
+    let existing = {
+        let server = manager_guard().servers.get(&config.key()).cloned();
+        match server {
+            Some(server)
+                if {
+                    let server = lock_server(&server);
+                    server.matches_config(&config)
+                        && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
+                } =>
+            {
+                Some(server)
+            }
+            _ => None,
+        }
+    };
+    let already_open =
+        existing.as_ref().is_some_and(|server| lock_server(server).is_file_open(&lexical));
+    if !already_open && metadata_len > MAX_FILE_SIZE {
+        return oversize(metadata_len);
+    }
+    // The document's text is read before any server starts: the reference
+    // answers an unreadable file with Node's own sentence (measured
+    // 2026-11-20: `EACCES: permission denied, open '<path>'`). The answer is
+    // decided before discovery (the probe's NON_SERVER list), so no server
+    // frame is possible.
+    let pending_text = if already_open {
+        None
+    } else {
+        match std::fs::read(&lexical) {
+            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(error) => {
+                return result(
+                    &operation,
+                    format!("Error performing {operation}: {}", read_error(&lexical, &error)),
+                    raw_path,
+                    None,
+                );
+            }
+        }
+    };
+    // The server starts (and its `initialize` handshake runs) on first use,
+    // outside the registry lock: the lock only publishes the instance, so a
+    // slow handshake never blocks another server.
+    let server_arc = match existing {
+        Some(server) => server,
+        None => match acquire(&config, host) {
+            Ok(server) => server,
+            Err(error) => {
+                return result(
+                    &operation,
+                    format!("Error performing {operation}: {error}"),
+                    raw_path,
+                    None,
+                );
+            }
+        },
+    };
+    let outcome = (|| -> Result<Value, RequestFailure> {
+        // The document state is touched under the server's own lock; the
+        // request then runs on the reply queue's lock alone, so a request
+        // that blocks on a server reply freezes neither a file sync nor a
+        // teardown.
+        let (requests, dead, writer) = {
+            let mut server = lock_server(&server_arc);
+            if !server.is_file_open(&lexical) {
+                // The size check gates a document the server would have to
+                // read; an already-open document answers from its tracked
+                // text, which the reference does too (measured 2026-11-19).
+                if metadata_len > MAX_FILE_SIZE {
+                    return Ok(json!({
+                        "short": format!(
+                            "File too large for LSP analysis ({}MB exceeds 10MB limit)",
+                            metadata_len.div_ceil(1_000_000)
+                        )
+                    }));
+                }
+                // The text was read before the server started.
+                server.open_file(&lexical, pending_text.as_deref().unwrap_or_default())?;
+            }
+            (server.requests.clone(), server.dead.clone(), server.writer.clone())
+        };
+        // Both call-hierarchy requests share one queue lock, so another
+        // request cannot consume a reply between them. The baseline is read
+        // before the lock waits, so this call abandons its exchange once the
+        // lock is released after an interrupt instead of sending a frame and
+        // waiting out the guard.
+        let interrupted = interrupt_epoch();
+        let mut requests = requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut value = requests.request(
+            &config.name,
+            &dead,
+            &writer,
+            method,
+            &params,
+            request_guard(),
+            interrupted,
+        )?;
+        if operation == "incomingCalls" || operation == "outgoingCalls" {
+            let items = value.as_array().cloned().unwrap_or_default();
+            if items.is_empty() {
+                return Ok(json!({
+                    "short": "No call hierarchy item found at this position",
+                    "counts": [0, 0],
+                }));
+            }
+            let method = if operation == "incomingCalls" {
+                "callHierarchy/incomingCalls"
+            } else {
+                "callHierarchy/outgoingCalls"
+            };
+            value = requests.request(
+                &config.name,
+                &dead,
+                &writer,
+                method,
+                &json!({"item": items[0]}),
+                request_guard(),
+                interrupted,
+            )?;
+        }
+        // The git-ignore filter can take seconds; the reply queue is free
+        // while it runs.
+        drop(requests);
+        if matches!(
+            operation.as_str(),
+            "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
+        ) {
+            let mut paths = result_paths(&operation, &value);
+            if !paths.is_empty() {
+                drop_git_ignored(&mut paths, cwd);
+                let kept: Vec<String> = paths
+                    .iter()
+                    .map(|path| uri_path(path["uri"].as_str().unwrap_or_default()))
+                    .collect();
+                match operation.as_str() {
+                    "workspaceSymbol" => {
+                        if let Some(items) = value.as_array_mut() {
+                            items.retain(|item| {
+                                item["location"].get("uri").is_none()
+                                    || kept.contains(&uri_path(
+                                        item["location"]["uri"].as_str().unwrap_or_default(),
+                                    ))
+                            });
+                        }
+                    }
+                    _ => {
+                        if let Some(items) = value.as_array_mut() {
+                            items.retain(|item| {
+                                let location = as_location(item);
+                                location["uri"]
+                                    .as_str()
+                                    .is_none_or(|uri| kept.contains(&uri_path(uri)))
+                            });
+                        } else if value.get("uri").is_some() {
+                            let location = as_location(&value);
+                            if location["uri"]
+                                .as_str()
+                                .is_some_and(|uri| !kept.contains(&uri_path(uri)))
+                            {
+                                value = Value::Null;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(value)
+    })();
+    let value = match outcome {
+        Ok(value) => value,
+        Err(failure) => {
+            // An interrupt is not a server fault: the reference shapes it as a
+            // synthetic error result at the tool-result seam.
+            if failure.interrupted {
+                return NativeOutcome::Interrupted { message: failure.message, kind: failure.kind };
+            }
+            let dead = lock_server(&server_arc).dead.load(std::sync::atomic::Ordering::SeqCst);
+            let message =
+                recover_failed_operation(&config.key(), &server_arc, dead, &operation, &failure);
+            return result(&operation, message, raw_path, None);
+        }
+    };
+    if let Some(short) = value.get("short").and_then(Value::as_str) {
+        let counts = value.get("counts").and_then(Value::as_array).map(|counts| {
+            (
+                usize::try_from(counts.first().and_then(Value::as_u64).unwrap_or(0))
+                    .unwrap_or(usize::MAX),
+                usize::try_from(counts.get(1).and_then(Value::as_u64).unwrap_or(0))
+                    .unwrap_or(usize::MAX),
+            )
+        });
+        return result(&operation, short.to_owned(), raw_path, counts);
+    }
+    let formatted = format_result(&operation, Some(&value), cwd);
+    result(&operation, formatted.text, raw_path, formatted.result_count.zip(formatted.file_count))
+}
+
+/// The registry lock, tolerating a poisoned mutex (a panicked holder leaves
+/// the map in a readable state).
+fn manager_guard() -> std::sync::MutexGuard<'static, Manager> {
+    manager().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Serializes the tests that drive the process-wide manager against each
+/// other: a `reload_plugins` sweep drains every registered server, so a test
+/// holding one must not run beside a test that sweeps.
+#[cfg(test)]
+pub(crate) fn manager_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn lock_server(server: &std::sync::Arc<Mutex<Server>>) -> std::sync::MutexGuard<'_, Server> {
+    server.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The scoped server, started when absent. A dead instance or one whose
+/// launch config changed is evicted and replaced; two callers that race both
+/// start, and the loser is stopped and dropped in favour of the published
+/// one when it still matches the config.
+fn acquire(
+    config: &ServerConfig,
+    host: &dyn LspHost,
+) -> Result<std::sync::Arc<Mutex<Server>>, String> {
+    let key = config.key();
+    let existing = manager_guard().servers.get(&key).cloned();
+    if let Some(existing) = existing {
+        let usable = {
+            let server = lock_server(&existing);
+            server.matches_config(config) && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        if usable {
+            return Ok(existing);
+        }
+        evict_server(&key, Some(&existing));
+    }
+    // Spawn and handshake outside the registry lock.
+    let started = std::sync::Arc::new(Mutex::new(Server::start(config, host)?));
+    let mut manager = manager_guard();
+    if let Some(existing) = manager.servers.get(&key).cloned() {
+        let usable = {
+            let server = lock_server(&existing);
+            server.matches_config(config) && !server.dead.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        if usable {
+            drop(manager);
+            lock_server(&started).shutdown();
+            Ok(existing)
+        } else {
+            manager.servers.insert(key, started.clone());
+            drop(manager);
+            stop_and_reap(&existing);
+            Ok(started)
+        }
+    } else {
+        manager.servers.insert(key, started.clone());
+        Ok(started)
+    }
+}
+
+/// Removes one server from the registry and stops it. `expected` limits the
+/// removal to that exact instance, so a replaced server's eviction cannot
+/// drop its successor.
+fn evict_server(key: &ServerKey, expected: Option<&std::sync::Arc<Mutex<Server>>>) {
+    let server = {
+        let mut manager = manager_guard();
+        let matches = manager.servers.get(key).is_some_and(|existing| {
+            expected.is_none_or(|expected| std::sync::Arc::ptr_eq(existing, expected))
+        });
+        if matches { manager.servers.remove(key) } else { None }
+    };
+    if let Some(server) = server {
+        stop_and_reap(&server);
+    }
+}
+
+/// One failed operation's recovery: a timed-out or dead server is evicted
+/// and stopped, so the next call starts a fresh one instead of parking on a
+/// wedged or gone process, and the answer carries the reference's sentence.
+fn recover_failed_operation(
+    key: &ServerKey,
+    server_arc: &std::sync::Arc<Mutex<Server>>,
+    dead: bool,
+    operation: &str,
+    failure: &RequestFailure,
+) -> String {
+    evict_if_unusable(key, server_arc, failure.timed_out, dead);
+    format!("Error performing {operation}: {}", failure.message)
+}
+
+/// Evicts a server whose request timed out or whose I/O is dead. The typed
+/// failure's flag is what a timeout contributes: the registry is keyed by
+/// the configured name, so a replaced instance is guarded by `expected`.
+fn evict_if_unusable(
+    key: &ServerKey,
+    expected: &std::sync::Arc<Mutex<Server>>,
+    timed_out: bool,
+    dead: bool,
+) {
+    if timed_out || dead {
+        evict_server(key, Some(expected));
+    }
+}
+
+/// Whether a configured server handles this file's extension.
+pub fn has_server_for(path: &Path, host: &dyn LspHost) -> bool {
+    config_for(path, &server_configs(host)).is_some()
+}
+
+/// A file write told the server its document changed, when that document is
+/// open on the file type's server.
+pub fn did_change(path: &Path, text: &str, host: &dyn LspHost) -> Result<(), String> {
+    let Some(config) = config_for(path, &server_configs(host)) else {
+        return Ok(());
+    };
+    let server = manager_guard().servers.get(&config.key()).cloned();
+    match server {
+        Some(server) => {
+            let mut server = lock_server(&server);
+            if server.matches_config(&config) { server.did_change(path, text) } else { Ok(()) }
+        }
+        None => Ok(()),
+    }
+}
+
+/// A stop request for the tracked worker, with an optional acknowledgement
+/// for a session teardown.
+struct StopJob {
+    done: Option<std::sync::mpsc::Sender<()>>,
+    drain_only: bool,
+    /// The servers this job stops; empty for the drain barrier.
+    servers: Vec<std::sync::Arc<Mutex<Server>>>,
+}
+
+static STOP_TX: OnceLock<std::sync::mpsc::Sender<StopJob>> = OnceLock::new();
+
+/// The one worker that runs the stop sequences, so a reload's sweep is
+/// serialized with every other reload's and a session teardown can wait for
+/// the queue to drain. A reload stops the servers it deregistered (the
+/// reference stops them all, measured 2026-11-19) and the next LSP call
+/// starts a fresh one.
+fn stop_worker() -> &'static std::sync::mpsc::Sender<StopJob> {
+    STOP_TX.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<StopJob>();
+        std::thread::spawn(move || {
+            for job in receiver {
+                if !job.drain_only {
+                    for server in &job.servers {
+                        stop_and_reap(server);
+                    }
+                }
+                if let Some(done) = job.done {
+                    let _ = done.send(());
+                }
+            }
+        });
+        sender
+    })
+}
+
+/// Deregisters every running server and queues its stop for a
+/// `reload_plugins`. The deregistration is synchronous, so a server acquired
+/// after the reload returns is not in the stopped set and cannot be swept;
+/// the reply means "the servers that existed are stopped".
+pub fn schedule_reload_sweep() {
+    let servers: Vec<std::sync::Arc<Mutex<Server>>> = {
+        let mut manager = manager_guard();
+        manager.servers.drain().map(|(_, server)| server).collect()
+    };
+    if servers.is_empty() {
+        return;
+    }
+    if let Err(rejected) = stop_worker().send(StopJob { done: None, drain_only: false, servers }) {
+        // The worker thread is gone: stop them here rather than leak them,
+        // since they are already out of the registry.
+        for server in &rejected.0.servers {
+            stop_and_reap(server);
+        }
+    }
+}
+
+/// Waits for every queued stop to finish before the session's own shutdown.
+fn drain_stops() {
+    let (done, wait) = std::sync::mpsc::channel();
+    if stop_worker()
+        .send(StopJob { done: Some(done), drain_only: true, servers: Vec::new() })
+        .is_err()
+    {
+        return;
+    }
+    let _ = wait.recv_timeout(Duration::from_secs(5));
+}
+
+/// Stops the running servers one at a time: each is removed from the
+/// registry before its stop begins, so a teardown cut short can at worst
+/// leave the remaining servers in the registry (visible to `shutdown`), never
+/// orphaned mid-sweep.
+fn stop_all() {
+    loop {
+        let server = {
+            let mut manager = manager_guard();
+            let name = manager.servers.keys().next().cloned();
+            name.and_then(|name| manager.servers.remove(&name))
+        };
+        let Some(server) = server else {
+            break;
+        };
+        stop_and_reap(&server);
+    }
+}
+
+/// Stops every running language server with the reference's `shutdown` and
+/// `exit` sequence, so no child outlives the session. Queued reload stops are
+/// drained first, so none runs after the final sweep.
+pub fn shutdown() {
+    // A background turn's blocked request must return rather than hold the
+    // exit on its guard while the sweep runs: every scope is abandoned.
+    interrupt_all();
+    drain_stops();
+    stop_all();
+    // A stop the drain's 5 s bound cut short leaves the worker holding its
+    // server, off the registry and invisible to the sweep above. Locking
+    // each in-flight instance joins that stop (or runs it) and reaps the
+    // child before the process exits.
+    let pending: Vec<std::sync::Arc<Mutex<Server>>> = {
+        let mut in_flight = in_flight().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        in_flight.drain(..).collect()
+    };
+    for server in pending {
+        lock_server(&server).shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mock host: a fixed working directory, an optional user config dir,
+    /// a reduced-discovery flag, a simple `${NAME}` expansion and a
+    /// `serde_json` config parse.
+    struct MockHost {
+        cwd: PathBuf,
+        config_dir: Option<PathBuf>,
+        discovery_reduced: bool,
+        env: Vec<(String, OsString)>,
+    }
+
+    impl MockHost {
+        fn new(cwd: &Path) -> Self {
+            Self {
+                cwd: cwd.to_path_buf(),
+                config_dir: None,
+                discovery_reduced: false,
+                env: Vec::new(),
+            }
+        }
+
+        fn with_config_dir(cwd: &Path, config_dir: &Path) -> Self {
+            Self {
+                cwd: cwd.to_path_buf(),
+                config_dir: Some(config_dir.to_path_buf()),
+                discovery_reduced: false,
+                env: Vec::new(),
+            }
+        }
+
+        fn with_discovery_reduced(mut self, reduced: bool) -> Self {
+            self.discovery_reduced = reduced;
+            self
+        }
+    }
+
+    impl LspHost for MockHost {
+        fn cwd(&self) -> &Path {
+            &self.cwd
+        }
+
+        fn config_dir(&self) -> Option<PathBuf> {
+            self.config_dir.clone()
+        }
+
+        fn discovery_reduced(&self) -> bool {
+            self.discovery_reduced
+        }
+
+        fn expand_env_vars(&self, text: &str) -> String {
+            // The mock expansion: `${NAME:-default}` then `${NAME}` from the
+            // process environment, leaving an unset name's placeholder.
+            let mut out = String::new();
+            let mut rest = text;
+            while let Some(at) = rest.find("${") {
+                out.push_str(&rest[..at]);
+                let Some(end) = rest[at..].find('}') else {
+                    out.push_str(&rest[at..]);
+                    rest = "";
+                    break;
+                };
+                let token = &rest[at + 2..at + end];
+                match token.split_once(":-") {
+                    Some((name, default)) => match std::env::var(name) {
+                        Ok(value) => out.push_str(&value),
+                        Err(_) => out.push_str(default),
+                    },
+                    None => match std::env::var(token) {
+                        Ok(value) => out.push_str(&value),
+                        Err(_) => out.push_str(&rest[at..=at + end]),
+                    },
+                }
+                rest = &rest[at + end + 1..];
+            }
+            out.push_str(rest);
+            out
+        }
+
+        fn child_env(&self) -> Vec<(String, OsString)> {
+            self.env.clone()
+        }
+
+        fn resolve_program(
+            &self,
+            command: &str,
+            path: Option<&OsStr>,
+            working: Option<&Path>,
+        ) -> std::io::Result<PathBuf> {
+            if command.contains('/') {
+                return Ok(PathBuf::from(command));
+            }
+            let Some(path) = path else {
+                return Ok(PathBuf::from(command));
+            };
+            for entry in path.as_encoded_bytes().split(|byte| *byte == b':') {
+                let entry = String::from_utf8_lossy(entry);
+                let candidate = if entry.is_empty() {
+                    working.map_or_else(|| PathBuf::from(command), |dir| dir.join(command))
+                } else {
+                    Path::new(entry.as_ref()).join(command)
+                };
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        }
+
+        fn parse_json(&self, text: &str) -> Option<Value> {
+            serde_json::from_str(text).ok()
+        }
+    }
+
+    /// The registry key of a project-scope test server.
+    fn project_key(name: &str) -> ServerKey {
+        ServerKey { scope: ConfigScope::Project, name: name.to_owned() }
+    }
+
+    /// The reference's `.lsp.json` schema: the measured invalid shapes each
+    /// reject the whole file, and the valid shape passes. The measured cases
+    /// are the ones `hp-lsp-advertisement-probe` drives live.
+    #[test]
+    fn an_lsp_config_file_is_validated_as_a_whole() {
+        let check = |fields: serde_json::Value| {
+            let mut map = serde_json::Map::new();
+            map.insert("srv".to_owned(), fields);
+            validate_config_file(&map)
+        };
+        let ok = |fields: serde_json::Value| check(fields).is_ok();
+        // Every allowed field, in the shapes the schema accepts.
+        assert!(ok(serde_json::json!({
+            "command": "/usr/bin/env",
+            "args": ["node"],
+            "extensionToLanguage": {".rs": "rust"},
+            "transport": "stdio",
+            "env": {"A": "B"},
+            "initializationOptions": {"x": 1},
+            "settings": {"y": 2},
+            "workspaceFolder": "/tmp",
+            "startupTimeout": 100,
+            "shutdownTimeout": 100,
+            "restartOnCrash": true,
+            "maxRestarts": 0,
+            "diagnostics": false
+        })));
+        // Measured 2026-11-26: a valid server beside any of these advertises
+        // nothing on the reference.
+        for bad in [
+            serde_json::json!({"args": [], "extensionToLanguage": {".rs": "rust"}}),
+            serde_json::json!({"command": "", "extensionToLanguage": {".rs": "rust"}}),
+            serde_json::json!({"command": "node fake.mjs", "extensionToLanguage": {".rs": "rust"}}),
+            serde_json::json!({"command": "/bin/false", "extensionToLanguage": {}}),
+            serde_json::json!({"command": "/bin/false", "extensionToLanguage": {".rs": 5}}),
+            serde_json::json!({
+                "command": "/bin/false",
+                "extensionToLanguage": {".rs": "rust"},
+                "unknown": 1
+            }),
+            serde_json::json!({
+                "command": "/bin/false",
+                "args": [1],
+                "extensionToLanguage": {".rs": "rust"}
+            }),
+            serde_json::json!({
+                "command": "/bin/false",
+                "extensionToLanguage": {".rs": "rust"},
+                "startupTimeout": 0
+            }),
+            serde_json::json!({
+                "command": "/bin/false",
+                "extensionToLanguage": {".rs": "rust"},
+                "maxRestarts": -1
+            }),
+            serde_json::json!({
+                "command": "/bin/false",
+                "extensionToLanguage": {".rs": "rust"},
+                "restartOnCrash": "yes"
+            }),
+            serde_json::json!({
+                "command": "/bin/false",
+                "extensionToLanguage": {".rs": "rust"},
+                "transport": "http"
+            }),
+        ] {
+            assert!(!ok(bad.clone()), "{bad} must be refused");
+        }
+        // A non-object entry is the same whole-file refusal.
+        let mut map = serde_json::Map::new();
+        map.insert("srv".to_owned(), serde_json::json!(5));
+        assert!(validate_config_file(&map).is_err());
+        // An absolute path may carry spaces; a relative one may not.
+        assert!(ok(serde_json::json!({
+            "command": "/Applications/My Server/bin/lsp",
+            "extensionToLanguage": {".rs": "rust"}
+        })));
+    }
+
+    /// The version counters are a bounded LRU: a document that keeps being
+    /// touched keeps counting past the cap, and the untouched oldest entries
+    /// are the ones dropped.
+    #[test]
+    fn the_document_versions_are_bounded_and_keep_recent_counts() {
+        let server = format!("hp-lru-{}", uuid::Uuid::new_v4());
+        let recent = format!("file:///{server}/recent.rs");
+        let oldest = format!("file:///{server}/oldest.rs");
+        assert_eq!(next_version(&server, &recent), 1);
+        assert_eq!(next_version(&server, &oldest), 1);
+        for index in 0..(DOCUMENT_VERSION_CAP + 16) {
+            next_version(&server, &format!("file:///{server}/{index}.rs"));
+            // Every edit refreshes the live document's place.
+            next_version(&server, &recent);
+        }
+        assert_eq!(
+            next_version(&server, &recent),
+            DOCUMENT_VERSION_CAP as u64 + 18,
+            "the refreshed document's count never goes backwards"
+        );
+        assert_eq!(next_version(&server, &oldest), 1, "the untouched oldest entry was evicted");
+        let bounded = DOCUMENT_VERSIONS
+            .get()
+            .expect("the versions state")
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .counts
+            .len();
+        assert!(bounded <= DOCUMENT_VERSION_CAP, "the counter map stays bounded: {bounded}");
+    }
+
+    #[test]
+    fn definition_results_follow_the_reference_formatters() {
+        let cwd = Path::new("/work");
+        let none = format_definition(None, Some(cwd));
+        assert!(none.starts_with("No definition found. This may occur"));
+        let single = json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 9, "character": 4}}});
+        assert_eq!(format_definition(Some(&single), Some(cwd)), "Defined in src/lib.rs:10:5");
+        let many = json!([single, {"uri": "file:///work/b.rs", "range": {"start": {"line": 0, "character": 0}}}]);
+        assert_eq!(
+            format_definition(Some(&many), Some(cwd)),
+            "Found 2 definitions:\n  src/lib.rs:10:5\n  b.rs:1:1"
+        );
+        // A LocationLink reports its target selection range.
+        let link = json!({
+            "targetUri": "file:///work/src/lib.rs",
+            "targetRange": {"start": {"line": 1, "character": 1}},
+            "targetSelectionRange": {"start": {"line": 3, "character": 7}},
+        });
+        assert_eq!(format_definition(Some(&link), Some(cwd)), "Defined in src/lib.rs:4:8");
+    }
+
+    /// A guard expiry is a typed failure and evicts the server; a protocol
+    /// error leaves it in place. Matching a sentence here is what let a
+    /// timed-out server stay registered and park every later call.
+    #[test]
+    fn a_timed_out_request_is_evicted_and_a_protocol_error_is_not() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-timeout-{}", uuid::Uuid::new_v4());
+        let child = std::process::Command::new("true").spawn().expect("a helper process");
+        let pid = child.id();
+        let (writer, _writer_rx) = std::sync::mpsc::channel();
+        let (replies, messages) = std::sync::mpsc::channel();
+        let server = std::sync::Arc::new(Mutex::new(Server {
+            child,
+            pid,
+            writer,
+            requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
+            dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            documents: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            config: ServerConfig {
+                scope: ConfigScope::Project,
+                name: name.clone(),
+                command: "true".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+                languages: Vec::new(),
+                workspace_folder: None,
+                initialization_options: Value::Null,
+                settings: None,
+                startup_timeout: None,
+                shutdown_timeout: Some(Duration::from_millis(1)),
+            },
+        }));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let failure = lock_server(&server)
+            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(1))
+            .expect_err("no reply arrives");
+        assert!(
+            failure.timed_out,
+            "a guard expiry is typed, not matched by sentence: {}",
+            failure.message
+        );
+        evict_if_unusable(&project_key(&name), &server, failure.timed_out, false);
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the timed-out server left the registry"
+        );
+        // A server answering with a JSON-RPC error is a protocol failure, not
+        // a timeout, and stays registered.
+        let name = format!("hp-protocol-{}", uuid::Uuid::new_v4());
+        lock_server(&server).config.name.clone_from(&name);
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        // The stop sequence's own request advanced the counter, so the next
+        // id is read rather than assumed.
+        let reply_id = lock_server(&server)
+            .requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_id
+            + 1;
+        replies
+            .send(json!({"jsonrpc": "2.0", "id": reply_id, "error": {"message": "boom"}}))
+            .expect("the reply channel");
+        let failure = lock_server(&server)
+            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(500))
+            .expect_err("the error reply fails the request");
+        assert!(!failure.timed_out, "{}", failure.message);
+        evict_if_unusable(&project_key(&name), &server, failure.timed_out, false);
+        assert!(
+            manager_guard().servers.contains_key(&project_key(&name)),
+            "a protocol error does not evict"
+        );
+        manager_guard().servers.remove(&project_key(&name));
+        stop_and_reap(&server);
+    }
+
+    /// A model-supplied extreme position saturates on both sides: `i64::MIN`
+    /// minus one and `i64::MAX` plus one overflowed in debug builds.
+    #[test]
+    fn extreme_positions_saturate_instead_of_overflowing() {
+        let (_, params) =
+            request_for("hover", "file:///x", &json!({"line": i64::MIN, "character": i64::MAX}))
+                .expect("a request");
+        assert_eq!(params["position"]["line"], i64::MIN);
+        assert_eq!(params["position"]["character"], i64::MAX - 1);
+        let location = json!({
+            "uri": "file:///x",
+            "range": {"start": {"line": i64::MAX, "character": i64::MAX}},
+        });
+        let label = location_label(&location, None);
+        assert!(label.ends_with(":9223372036854775807:9223372036854775807"), "{label}");
+    }
+
+    /// Every formatter that adds one to a server-supplied position saturates:
+    /// an extreme range must render the saturated number, not panic in a
+    /// debug build's unchecked add.
+    #[test]
+    fn reference_lines_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        let references = json!([
+            {"uri": "file:///work/a.rs", "range": {"start": {"line": i64::MAX, "character": i64::MAX}}},
+            {"uri": "file:///work/a.rs", "range": {"start": {"line": i64::MIN, "character": i64::MIN}}},
+        ]);
+        assert_eq!(
+            format_references(Some(&references), Some(cwd)),
+            "Found 2 references across 1 files:\n\na.rs:\n  Line 9223372036854775807:9223372036854775807\n  Line -9223372036854775807:-9223372036854775807"
+        );
+    }
+
+    #[test]
+    fn hover_positions_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        let at = |line: i64, character: i64| json!({"contents": "x", "range": {"start": {"line": line, "character": character}}});
+        assert_eq!(
+            format_hover(Some(&at(i64::MAX, i64::MAX)), Some(cwd)),
+            "Hover info at 9223372036854775807:9223372036854775807:\n\nx"
+        );
+        assert_eq!(
+            format_hover(Some(&at(i64::MIN, i64::MIN)), Some(cwd)),
+            "Hover info at -9223372036854775807:-9223372036854775807:\n\nx"
+        );
+    }
+
+    #[test]
+    fn document_symbol_lines_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        {
+            let tree = json!([
+                {"name": "run", "kind": 12, "range": {"start": {"line": line}}}
+            ]);
+            assert_eq!(
+                format_document_symbols(Some(&tree), Some(cwd)),
+                format!("Document symbols:\nrun (Function) - Line {shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_symbol_lines_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        {
+            let symbols = json!([
+                {"name": "run", "kind": 12, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": line}}}}
+            ]);
+            assert_eq!(
+                format_workspace_symbols(Some(&symbols), Some(cwd)),
+                format!("Found 1 symbol in workspace:\n\na.rs:\n  run (Function) - Line {shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn call_hierarchy_labels_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        for (line, shown) in [(i64::MAX, "9223372036854775807"), (i64::MIN, "-9223372036854775807")]
+        {
+            let item = json!({
+                "name": "run",
+                "kind": 12,
+                "uri": "file:///work/a.rs",
+                "range": {"start": {"line": line}},
+            });
+            assert_eq!(
+                call_hierarchy_label(&item, Some(cwd)),
+                format!("run (Function) - a.rs:{shown}")
+            );
+        }
+    }
+
+    #[test]
+    fn call_hierarchy_ranges_saturate_at_both_ends() {
+        for (line, character, shown) in [
+            (i64::MAX, i64::MAX, "9223372036854775807:9223372036854775807"),
+            (i64::MIN, i64::MIN, "-9223372036854775807:-9223372036854775807"),
+        ] {
+            let item = json!({
+                "fromRanges": [{"start": {"line": line, "character": character}}]
+            });
+            assert_eq!(from_ranges(&item), shown);
+        }
+    }
+
+    #[test]
+    fn incoming_call_lines_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        for (line, character, line_at, places) in [
+            (i64::MAX, i64::MAX, "9223372036854775807", "9223372036854775807:9223372036854775807"),
+            (
+                i64::MIN,
+                i64::MIN,
+                "-9223372036854775807",
+                "-9223372036854775807:-9223372036854775807",
+            ),
+        ] {
+            let calls = json!([{
+                "from": {
+                    "name": "main",
+                    "kind": 12,
+                    "uri": "file:///work/main.rs",
+                    "range": {"start": {"line": line}},
+                },
+                "fromRanges": [{"start": {"line": line, "character": character}}],
+            }]);
+            assert_eq!(
+                format_incoming_calls(Some(&calls), Some(cwd)),
+                format!(
+                    "Found 1 incoming call:\n\nmain.rs:\n  main (Function) - Line {line_at} [calls at: {places}]"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn outgoing_call_lines_saturate_at_both_ends() {
+        let cwd = Path::new("/work");
+        for (line, character, line_at, places) in [
+            (i64::MAX, i64::MAX, "9223372036854775807", "9223372036854775807:9223372036854775807"),
+            (
+                i64::MIN,
+                i64::MIN,
+                "-9223372036854775807",
+                "-9223372036854775807:-9223372036854775807",
+            ),
+        ] {
+            let calls = json!([{
+                "to": {
+                    "name": "helper",
+                    "kind": 12,
+                    "uri": "file:///work/out.rs",
+                    "range": {"start": {"line": line}},
+                },
+                "fromRanges": [{"start": {"line": line, "character": character}}],
+            }]);
+            assert_eq!(
+                format_outgoing_calls(Some(&calls), Some(cwd)),
+                format!(
+                    "Found 1 outgoing call:\n\nout.rs:\n  helper (Function) - Line {line_at} [called from: {places}]"
+                )
+            );
+        }
+    }
+
+    /// The reply queue is bounded like the MCP client's: unknown-id replies
+    /// from an idle session backpressure the server instead of growing the
+    /// process without limit. The flood writes more frames than the bound,
+    /// so the unbounded channel this replaced would have queued them all.
+    #[test]
+    fn the_lsp_reply_queue_is_bounded() {
+        // The send counters are process-global; every test that starts a
+        // server shares this lock so a parallel run cannot skew them.
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-bound-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("dir");
+        let script = root.join("flood.mjs");
+        std::fs::write(
+            &script,
+            r#"const frames = 1029;
+for (let i = 0; i < frames; i++) {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 10000 + i, result: {} });
+  process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+}
+setTimeout(() => {}, 10000);
+"#,
+        )
+        .expect("script");
+        let mut child = std::process::Command::new("node")
+            .arg(&script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("flood process");
+        let stdout = child.stdout.take().expect("stdout");
+        let stdin = child.stdin.take().expect("stdin");
+        LSP_SENDS_ATTEMPTED.store(0, std::sync::atomic::Ordering::SeqCst);
+        LSP_SENDS_COMPLETED.store(0, std::sync::atomic::Ordering::SeqCst);
+        let (_writer, messages, _dead) = spawn_io(stdout, stdin, None);
+        // The reader drains the pipe and stops at the bound, blocking on the
+        // next frame. A drained-queue count could not see the bound (draining
+        // frees slots), so the counters prove the block. Poll to the blocked
+        // state rather than sleeping a fixed window: a loaded machine can
+        // take longer, and a longer window only delays a true failure.
+        let bound_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while (LSP_SENDS_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) < MAX_LSP_EVENTS
+            || LSP_SENDS_ATTEMPTED.load(std::sync::atomic::Ordering::SeqCst) <= MAX_LSP_EVENTS)
+            && std::time::Instant::now() < bound_deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            LSP_SENDS_COMPLETED.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_LSP_EVENTS,
+            "the reader sent exactly the bound"
+        );
+        assert_eq!(
+            LSP_SENDS_ATTEMPTED.load(std::sync::atomic::Ordering::SeqCst),
+            MAX_LSP_EVENTS + 1,
+            "the send past the bound is blocked"
+        );
+        // Consuming one message releases the blocked send.
+        assert!(
+            messages.recv_timeout(std::time::Duration::from_secs(2)).is_ok(),
+            "the queued frames are readable"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while LSP_SENDS_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) == MAX_LSP_EVENTS
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            LSP_SENDS_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) > MAX_LSP_EVENTS,
+            "a freed slot releases the blocked send"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A second stop after the reap is a no-op: it sends no shutdown or exit
+    /// and never signals the freed pid's group (the teardown drain can reach
+    /// it after a worker's stop was cut short at its bound).
+    #[test]
+    fn a_second_lsp_shutdown_is_a_no_op() {
+        // The interrupt tests bump the process-global epoch; share their lock
+        // so a stop's own request is never abandoned by one.
+        let _manager = manager_test_lock();
+        let child = std::process::Command::new("true").spawn().expect("a helper process");
+        let pid = child.id();
+        let (writer, writer_rx) = std::sync::mpsc::channel();
+        let (_replies, messages) = std::sync::mpsc::channel();
+        let mut server = Server {
+            child,
+            pid,
+            writer,
+            requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
+            dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            documents: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            config: ServerConfig {
+                scope: ConfigScope::Project,
+                name: "hp-shutdown-twice".to_owned(),
+                command: "true".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+                languages: Vec::new(),
+                workspace_folder: None,
+                initialization_options: Value::Null,
+                settings: None,
+                startup_timeout: None,
+                shutdown_timeout: Some(Duration::from_millis(1)),
+            },
+        };
+        server.shutdown();
+        assert_eq!(server.pid, 0, "the first stop reaped the leader");
+        let mut frames = Vec::new();
+        while let Ok(frame) = writer_rx.try_recv() {
+            frames.push(frame);
+        }
+        let methods: Vec<&str> =
+            frames.iter().filter_map(|frame| frame["method"].as_str()).collect();
+        assert_eq!(
+            methods,
+            vec!["shutdown", "exit"],
+            "the first stop asks the server to shut down, then exits it"
+        );
+        server.shutdown();
+        assert!(writer_rx.try_recv().is_err(), "the second stop sends nothing to the server");
+        assert_eq!(server.pid, 0);
+    }
+
+    /// A server whose I/O is a pair of channels and whose child is `true`;
+    /// the writer's receiver is returned so the caller can keep the writer
+    /// alive (a dropped receiver fails the send before any timeout).
+    fn fake_server(
+        name: &str,
+    ) -> (
+        std::sync::Arc<Mutex<Server>>,
+        std::sync::mpsc::Sender<Value>,
+        std::sync::mpsc::Receiver<Value>,
+    ) {
+        let child = std::process::Command::new("true").spawn().expect("a helper process");
+        let pid = child.id();
+        let (writer, writer_rx) = std::sync::mpsc::channel();
+        let (replies, messages) = std::sync::mpsc::channel();
+        let server = std::sync::Arc::new(Mutex::new(Server {
+            child,
+            pid,
+            writer,
+            requests: std::sync::Arc::new(Mutex::new(Requests { messages, next_id: 0 })),
+            dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            documents: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            config: ServerConfig {
+                scope: ConfigScope::Project,
+                name: name.to_owned(),
+                command: "true".to_owned(),
+                args: Vec::new(),
+                env: Vec::new(),
+                languages: Vec::new(),
+                workspace_folder: None,
+                initialization_options: Value::Null,
+                settings: None,
+                startup_timeout: None,
+                shutdown_timeout: Some(Duration::from_millis(1)),
+            },
+        }));
+        (server, replies, writer_rx)
+    }
+
+    /// Writes a project-scope `lsp.json` whose single `srv` server handles
+    /// `.rs` files, so the real operation path reaches a channel-backed
+    /// server.
+    fn install_operation_config(root: &Path) {
+        let dir = root.join(".claude");
+        std::fs::create_dir_all(&dir).expect("config dir");
+        std::fs::write(
+            dir.join("lsp.json"),
+            r#"{"srv":{"command":"true","extensionToLanguage":{".rs":"rust"}}}"#,
+        )
+        .expect("lsp config");
+    }
+
+    /// The project config `install_operation_config` writes, as the
+    /// operation path resolves it for a `.rs` file.
+    fn operation_config(root: &Path) -> ServerConfig {
+        let host = MockHost::new(root);
+        config_for(Path::new("x.rs"), &server_configs(&host)).expect("the fixture server config")
+    }
+
+    /// [`fake_server`] whose stored config is `config`, so the registry's
+    /// identity check accepts it as that config's live server.
+    fn fake_server_for(
+        config: &ServerConfig,
+    ) -> (
+        std::sync::Arc<Mutex<Server>>,
+        std::sync::mpsc::Sender<Value>,
+        std::sync::mpsc::Receiver<Value>,
+    ) {
+        let (server, replies, frames) = fake_server(&config.name);
+        lock_server(&server).config = config.clone();
+        (server, replies, frames)
+    }
+
+    /// A minimal LSP server that records its own pid and every opened
+    /// document's language id to the log path in its first argument, and
+    /// answers initialize, hover and shutdown so a real operation completes.
+    fn write_recording_lsp_script(dir: &Path) -> PathBuf {
+        let script = dir.join("recording-lsp.mjs");
+        std::fs::write(
+            &script,
+            r#"import fs from "node:fs";
+const log = process.argv[2];
+function record(entry) {
+  fs.appendFileSync(log, JSON.stringify({ pid: process.pid, ...entry }) + "\n");
+}
+record({ event: "start" });
+let buffer = Buffer.alloc(0);
+function send(message) {
+  const body = Buffer.from(JSON.stringify(message));
+  process.stdout.write("Content-Length: " + body.length + "\r\n\r\n");
+  process.stdout.write(body);
+}
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const at = buffer.indexOf("\r\n\r\n");
+    if (at < 0) return;
+    const length = /Content-Length: (\d+)/i.exec(buffer.subarray(0, at).toString());
+    if (!length) return;
+    const size = Number(length[1]);
+    if (buffer.length < at + 4 + size) return;
+    const message = JSON.parse(buffer.subarray(at + 4, at + 4 + size).toString());
+    buffer = buffer.subarray(at + 4 + size);
+    if (message.method === "initialize") {
+      record({
+        event: "initialize",
+        rootUri: message.params.rootUri,
+        rootPath: message.params.rootPath,
+        workspaceFolders: message.params.workspaceFolders,
+      });
+      send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+    } else if (message.method === "textDocument/didOpen") {
+      record({ method: message.method, languageId: message.params.textDocument.languageId });
+    } else if (message.method === "shutdown") {
+      send({ jsonrpc: "2.0", id: message.id, result: null });
+    } else if (message.method === "exit") {
+      process.exit(0);
+    } else if (message.id !== undefined) {
+      send({ jsonrpc: "2.0", id: message.id, result: { contents: "ok" } });
+    }
+  }
+});
+"#,
+        )
+        .expect("recording LSP server");
+        script
+    }
+
+    /// An executable wrapper that starts the recording server with one log.
+    /// Changing which wrapper a config names changes the configured command.
+    fn write_lsp_wrapper(path: &Path, script: &Path, log: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            path,
+            format!("#!/bin/sh\nexec node \"{}\" \"{}\"\n", script.display(), log.display()),
+        )
+        .expect("wrapper script");
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .expect("executable wrapper");
+    }
+
+    fn read_json_log(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// Runs one call through validate then execute on `host`, the two steps
+    /// the connector's gate sits between.
+    fn run_operation(host: &dyn LspHost, input: &Value) -> NativeOutcome {
+        match validate(input, host) {
+            Ok(validated) => execute(input, &validated, host),
+            Err(invalid) => NativeOutcome::Invalid(invalid),
+        }
+    }
+
+    /// The text an outcome renders as a result: the answered blocks' text or
+    /// the interrupt message.
+    fn outcome_text(outcome: NativeOutcome) -> String {
+        match outcome {
+            NativeOutcome::Answered(result) => result.text(),
+            NativeOutcome::Interrupted { message, .. } => message,
+            other @ NativeOutcome::Invalid(_) => {
+                panic!("the LSP answer is a successful result, got {other:?}")
+            }
+        }
+    }
+
+    /// Stops every server the registry holds, for tests that started real
+    /// server processes and must not leak them into later tests.
+    fn stop_registered_servers() {
+        let servers: Vec<std::sync::Arc<Mutex<Server>>> = {
+            let mut manager = manager_guard();
+            manager.servers.drain().map(|(_, server)| server).collect()
+        };
+        for server in servers {
+            stop_and_reap(&server);
+        }
+    }
+
+    /// The real operation path evicts a server once a request times out: the
+    /// guard is injected and `execute` drives a channel-backed server, so the
+    /// call site itself is bound (replacing the recovery call with a bare
+    /// `format!` leaves the registry entry behind and fails here).
+    #[test]
+    fn the_operation_path_evicts_a_timed_out_server() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-exec-timeout-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, _writer) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(5))));
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let executed = execute(&input, &validated, &host);
+        TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+        let NativeOutcome::Answered(result) = executed else {
+            panic!("the LSP answer is a successful result, got {executed:?}");
+        };
+        let text = result.text();
+        assert!(
+            text.contains("Error performing hover: LSP request 'textDocument/hover' timed out"),
+            "{text}"
+        );
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the timed-out server was evicted by the operation path"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The operation path from a real guard expiry to eviction: the recovery
+    /// helper evicts a timed-out server and answers the reference's
+    /// sentence. A mutation that stops consulting the typed flag leaves the
+    /// server registered and fails here.
+    #[test]
+    fn a_real_timeout_drives_the_eviction_and_sentence() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-recover-{}", uuid::Uuid::new_v4());
+        let (server, _replies, _writer_rx) = fake_server(&name);
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let failure = lock_server(&server)
+            .request_with_timeout("textDocument/hover", &json!({}), Duration::from_millis(1))
+            .expect_err("no reply arrives");
+        let message = recover_failed_operation(
+            &project_key(&name),
+            &server,
+            false,
+            "goToDefinition",
+            &failure,
+        );
+        assert!(
+            message.starts_with(
+                "Error performing goToDefinition: LSP request 'textDocument/hover' timed out"
+            ),
+            "{message}"
+        );
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&name)),
+            "the timed-out server left the registry through the operation path"
+        );
+    }
+
+    /// Starts one real operation against a channel-backed server and waits
+    /// until its request frame is written, so the caller knows the request is
+    /// parked on the server's silent reply queue.
+    fn start_parked_operation(
+        scope: &std::sync::Arc<InterruptScope>,
+        root: &Path,
+        frames: &std::sync::mpsc::Receiver<Value>,
+    ) -> std::thread::JoinHandle<NativeOutcome> {
+        let call_root = root.to_path_buf();
+        let turn_scope = scope.clone();
+        let call = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        call
+    }
+
+    /// A file sync holds the server only briefly: a request parked on a
+    /// silent server must not make a Write or Edit wait for its guard.
+    #[test]
+    fn a_file_sync_does_not_wait_on_a_pending_request() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        let path = root.join("x.rs");
+        std::fs::write(&path, "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let host = MockHost::new(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let request = start_parked_operation(&InterruptScope::new(), &root, &frames);
+        let started = Instant::now();
+        did_change(&path, "fn main() { changed }\n", &host).expect("the document syncs");
+        let elapsed = started.elapsed();
+        // The parked request's guard is 2 s; 1.5 s still catches a sync that
+        // waited it out, and leaves room for scheduling delay.
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "the file sync waited on the pending request for {elapsed:?}"
+        );
+        // Release the parked request so the test can join it.
+        lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
+        request.join().expect("the request thread");
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A stop kills the process group without waiting for a pending request:
+    /// the graceful exchange is skipped when the reply queue is held.
+    #[test]
+    fn a_stop_does_not_wait_on_a_pending_request() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-stop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        let request = start_parked_operation(&InterruptScope::new(), &root, &frames);
+        let started = Instant::now();
+        stop_and_reap(&server);
+        let elapsed = started.elapsed();
+        // The parked request's guard is 2 s; 1.5 s still catches a stop that
+        // waited it out, and leaves room for scheduling delay.
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "the stop waited on the pending request for {elapsed:?}"
+        );
+        lock_server(&server).dead.store(true, std::sync::atomic::Ordering::SeqCst);
+        request.join().expect("the request thread");
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An interrupt abandons a pending wait: the turn's select cannot be
+    /// polled until the blocking tool returns, so the request watches the
+    /// interrupt epoch itself rather than waiting out its guard.
+    #[test]
+    fn an_interrupted_request_abandons_its_wait() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-interrupt-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        let (requests, dead, writer) = {
+            let server = lock_server(&server);
+            (server.requests.clone(), server.dead.clone(), server.writer.clone())
+        };
+        let scope = InterruptScope::new();
+        let turn_scope = scope.clone();
+        let request_name = name.clone();
+        let request = std::thread::spawn(move || {
+            with_scope(&turn_scope, || {
+                let interrupted = interrupt_epoch();
+                let mut requests =
+                    requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                requests
+                    .request(
+                        &request_name,
+                        &dead,
+                        &writer,
+                        "textDocument/hover",
+                        &json!({}),
+                        Duration::from_secs(2),
+                        interrupted,
+                    )
+                    .map(|_| ())
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        interrupt(&scope);
+        let failure =
+            request.join().expect("the request thread").expect_err("the interrupt fails the wait");
+        // The request's guard is 2 s; 1.5 s still catches an interrupt that
+        // was ignored, and leaves room for scheduling delay.
+        assert!(
+            started.elapsed() < Duration::from_millis(1500),
+            "the request waited out its guard instead of the interrupt"
+        );
+        assert!(!failure.timed_out, "{}", failure.message);
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+    }
+
+    /// The control reasons store their denial kind, content and line gate on
+    /// the scope, readable outside the dispatch seam.
+    #[test]
+    fn a_scope_carries_the_reasons_denial() {
+        let scope = InterruptScope::new();
+        assert_eq!(scope.denial().kind, "user-rejected");
+        assert!(scope.denial().show_line);
+        interrupt_with(
+            &scope,
+            Denial { kind: "interrupted", content: TURN_ABORT_SENTENCE, show_line: false },
+        );
+        assert_eq!(scope.denial().kind, "interrupted");
+        assert_eq!(scope.denial().content, TURN_ABORT_SENTENCE);
+        assert!(!scope.denial().show_line);
+        // First abort wins: a later default fire keeps the mapped denial.
+        interrupt(&scope);
+        assert_eq!(scope.denial().kind, "interrupted");
+        assert!(!scope.denial().show_line);
+    }
+
+    /// A blocked wait's failure carries the stored kind and content.
+    #[test]
+    fn an_interrupted_failure_carries_the_stored_denial() {
+        let scope = InterruptScope::new();
+        interrupt_with(
+            &scope,
+            Denial { kind: "cancelled", content: BACKGROUND_SENTENCE, show_line: true },
+        );
+        let failure = with_scope(&scope, || interrupted_request("srv", "textDocument/hover"));
+        assert!(failure.interrupted);
+        assert_eq!(failure.kind, "cancelled");
+        assert_eq!(failure.message, BACKGROUND_SENTENCE);
+    }
+
+    /// A session shutdown abandons every pending wait, whatever its scope.
+    #[test]
+    fn a_shutdown_abandons_every_pending_wait() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-shutdown-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        let (requests, dead, writer) = {
+            let server = lock_server(&server);
+            (server.requests.clone(), server.dead.clone(), server.writer.clone())
+        };
+        let request_name = name.clone();
+        let request = std::thread::spawn(move || {
+            let interrupted = interrupt_epoch();
+            let mut requests = requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            requests
+                .request(
+                    &request_name,
+                    &dead,
+                    &writer,
+                    "textDocument/hover",
+                    &json!({}),
+                    Duration::from_secs(5),
+                    interrupted,
+                )
+                .map(|_| ())
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the request was never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        interrupt_all();
+        let failure =
+            request.join().expect("the request thread").expect_err("the shutdown fails the wait");
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+        // The request's guard is 5 s; 1.5 s still catches a shutdown that
+        // waited it out, and leaves room for scheduling delay.
+        assert!(started.elapsed() < Duration::from_millis(1500), "the wait outlived the shutdown");
+    }
+
+    /// An interrupt reaches a request queued behind another: the queued call
+    /// reads the epoch before it waits for the reply queue, so it abandons
+    /// its exchange once the lock is released instead of sending a frame and
+    /// waiting out its guard.
+    #[test]
+    fn an_interrupt_reaches_a_request_queued_behind_another() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-queued-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("first file");
+        std::fs::write(root.join("y.rs"), "fn main() {}\n").expect("second file");
+        install_operation_config(&root);
+        let name = "srv".to_owned();
+        let (server, _replies, frames) = fake_server_for(&operation_config(&root));
+        manager_guard().servers.insert(project_key(&name), server.clone());
+        // The first call holds the reply queue while it waits on the silent
+        // server. Both turns run under the interrupt scope that is fired.
+        let scope = InterruptScope::new();
+        let holder = start_parked_operation(&scope, &root, &frames);
+        let call_root = root.clone();
+        let turn_scope = scope.clone();
+        let waiter = std::thread::spawn(move || {
+            TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_secs(2))));
+            let host = MockHost::new(&call_root);
+            let input =
+                json!({"operation": "hover", "filePath": "y.rs", "line": 1, "character": 1});
+            let validated = validate(&input, &host).expect("the file validates");
+            let executed = with_scope(&turn_scope, || execute(&input, &validated, &host));
+            TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+            executed
+        });
+        // The second call opens its own document before it queues on the
+        // reply queue; that frame leaves only the lock wait. The short settle
+        // then parks it behind the holder.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match frames.try_recv() {
+                Ok(frame) if frame["method"] == "textDocument/didOpen" => break,
+                Ok(_) => continue,
+                Err(_) => {}
+            }
+            assert!(Instant::now() < deadline, "the second document never opened");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        interrupt(&scope);
+        let holder = holder.join().expect("the first call thread");
+        let waiter = waiter.join().expect("the second call thread");
+        let elapsed = started.elapsed();
+        let holder_text = outcome_text(holder);
+        let waiter_text = outcome_text(waiter);
+        assert!(holder_text.contains("doesn't want to proceed"), "{holder_text}");
+        assert!(
+            waiter_text.contains("doesn't want to proceed"),
+            "the queued request did not see the interrupt: {waiter_text}"
+        );
+        // The requests' guard is 2 s; 1.5 s still catches a wait that ignored
+        // the interrupt, and leaves room for scheduling delay.
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "the queued request waited {elapsed:?} instead of the interrupt"
+        );
+        manager_guard().servers.remove(&project_key(&name));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// An interrupt abandons the aborting turn tree's waits - the parent and
+    /// the subagent that shares its scope - and leaves a wait outside the
+    /// tree untouched, which is the reference's measured shape.
+    #[test]
+    fn an_interrupt_aborts_its_tree_and_no_other() {
+        let _manager = manager_test_lock();
+        let silent = |label: &str| {
+            let name = format!("hp-lsp-scope-{label}-{}", uuid::Uuid::new_v4());
+            let (server, replies, frames) = fake_server(&name);
+            let parts = {
+                let server = lock_server(&server);
+                (server.requests.clone(), server.dead.clone(), server.writer.clone())
+            };
+            (name, parts, replies, frames)
+        };
+        let (name_a, (requests_a, dead_a, writer_a), _replies_a, frames_a) = silent("a");
+        let (name_b, (requests_b, dead_b, writer_b), _replies_b, frames_b) = silent("b");
+        let (name_c, (requests_c, dead_c, writer_c), replies_c, frames_c) = silent("c");
+        let scope_a = InterruptScope::new();
+        // A subagent shares its parent's tree scope; a different tree does
+        // not.
+        let scope_b = scope_a.clone();
+        let scope_c = InterruptScope::new();
+        let start = |scope: std::sync::Arc<InterruptScope>,
+                     requests: std::sync::Arc<Mutex<Requests>>,
+                     dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
+                     writer: std::sync::mpsc::Sender<Value>,
+                     name: String| {
+            std::thread::spawn(move || {
+                with_scope(&scope, || {
+                    let interrupted = interrupt_epoch();
+                    let mut requests =
+                        requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    requests.request(
+                        &name,
+                        &dead,
+                        &writer,
+                        "textDocument/hover",
+                        &json!({}),
+                        Duration::from_secs(5),
+                        interrupted,
+                    )
+                })
+            })
+        };
+        let a = start(scope_a.clone(), requests_a, dead_a, writer_a, name_a.clone());
+        let b = start(scope_b, requests_b, dead_b, writer_b, name_b.clone());
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let thread_c_name = name_c.clone();
+        let c = std::thread::spawn(move || {
+            let result = start(scope_c, requests_c, dead_c, writer_c, thread_c_name)
+                .join()
+                .expect("the third call thread");
+            let _ = done_tx.send(());
+            result
+        });
+        for frames in [&frames_a, &frames_b, &frames_c] {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                match frames.try_recv() {
+                    Ok(frame) if frame["method"] == "textDocument/hover" => break,
+                    Ok(_) => continue,
+                    Err(_) => {}
+                }
+                assert!(Instant::now() < deadline, "a request was never written");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        interrupt(&scope_a);
+        let failure =
+            a.join().expect("the first call thread").expect_err("the interrupt fails the wait");
+        assert!(failure.message.contains("doesn't want to proceed"), "{}", failure.message);
+        // The subagent shares the parent's tree scope, so its wait aborts
+        // with the same sentence.
+        let sub = b
+            .join()
+            .expect("the second call thread")
+            .expect_err("the subagent's wait aborts with the tree");
+        assert!(sub.message.contains("doesn't want to proceed"), "{}", sub.message);
+        // The other tree's wait is outside the scope and keeps waiting.
+        assert!(
+            matches!(
+                done_rx.recv_timeout(Duration::from_millis(300)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ),
+            "a wait outside the turn tree returned on its interrupt"
+        );
+        replies_c
+            .send(json!({"jsonrpc": "2.0", "id": 1, "result": {"contents": "ok"}}))
+            .expect("the third reply");
+        let answered = c.join().expect("the third call thread");
+        if let Err(failure) = answered {
+            panic!("the untouched tree's wait failed: {}", failure.message);
+        }
+        manager_guard().servers.remove(&project_key(&name_a));
+        manager_guard().servers.remove(&project_key(&name_b));
+        manager_guard().servers.remove(&project_key(&name_c));
+    }
+
+    /// The default startup guard is far below the request guard: a server
+    /// that never answers `initialize` cannot hold a turn for minutes.
+    #[test]
+    fn the_startup_guard_is_bounded_below_the_request_guard() {
+        assert_eq!(startup_guard(None), STARTUP_GUARD);
+        assert!(
+            startup_guard(None) < REQUEST_GUARD,
+            "an unanswered initialize cannot use the request guard"
+        );
+        assert_eq!(
+            startup_guard(Some(Duration::from_secs(5))),
+            Duration::from_secs(5),
+            "a configured startup timeout still wins"
+        );
+    }
+
+    /// The configured startup timeout reaches the real `initialize`
+    /// handshake: a server that never answers is abandoned at that bound.
+    /// The fake exits on its own after a second, so a call site that falls
+    /// back to the request guard unconditionally fails on the
+    /// disposed-connection sentence within about a second instead of parking
+    /// for minutes. The failure sentence pins the configured value at the
+    /// call site; `a_default_startup_guard_is_used_at_the_call_site` covers
+    /// the `startup_timeout: None` path, where `unwrap_or(REQUEST_GUARD)`
+    /// would report the request guard.
+    #[test]
+    fn a_silent_initialize_is_bounded_by_the_configured_startup_timeout() {
+        let _manager = manager_test_lock();
+        let dir = std::env::temp_dir().join(format!("hp-lsp-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let script = dir.join("silent-lsp.mjs");
+        std::fs::write(
+            &script,
+            r"// Read frames and never answer `initialize`; exit on its own so a
+// call site that skips the startup guard surfaces the disposed
+// connection instead of a hang.
+setTimeout(() => process.exit(0), 1000);
+process.stdin.resume();
+",
+        )
+        .expect("silent server");
+        let name = format!("hp-startup-{}", uuid::Uuid::new_v4());
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: name.clone(),
+            command: "node".to_owned(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: Some(Duration::from_millis(50)),
+            shutdown_timeout: Some(Duration::from_millis(200)),
+        };
+        let started = Instant::now();
+        let failure = match Server::start(&config, &MockHost::new(&dir)) {
+            Ok(mut server) => {
+                server.shutdown();
+                panic!("a server that never answers initialize started anyway");
+            }
+            Err(failure) => failure,
+        };
+        let elapsed = started.elapsed();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            failure,
+            format!("LSP server '{name}' timed out after 50ms during initialization"),
+            "the initialize handshake is bounded by the configured startup timeout"
+        );
+        assert!(elapsed < Duration::from_secs(2), "the startup guard returned after {elapsed:?}");
+    }
+
+    /// The default startup guard (`startup_timeout: None`) is used at the
+    /// call site: with the startup test guard at 50ms and the request test
+    /// guard at 200ms, a call site using `unwrap_or(REQUEST_GUARD)` reports
+    /// the request guard and fails the sentence assertion.
+    #[test]
+    fn a_default_startup_guard_is_used_at_the_call_site() {
+        let _manager = manager_test_lock();
+        let dir =
+            std::env::temp_dir().join(format!("hp-lsp-default-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let script = dir.join("silent-lsp.mjs");
+        std::fs::write(
+            &script,
+            r"// Read frames and never answer `initialize`; exit on its own so a
+// call site that skips the startup guard surfaces the disposed
+// connection instead of a hang.
+setTimeout(() => process.exit(0), 1000);
+process.stdin.resume();
+",
+        )
+        .expect("silent server");
+        let name = format!("hp-default-startup-{}", uuid::Uuid::new_v4());
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: name.clone(),
+            command: "node".to_owned(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: None,
+            shutdown_timeout: Some(Duration::from_millis(200)),
+        };
+        TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(50))));
+        TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(200))));
+        let started = Instant::now();
+        let result = Server::start(&config, &MockHost::new(&dir));
+        let elapsed = started.elapsed();
+        TEST_STARTUP_GUARD.with(|cell| cell.set(None));
+        TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+        let failure = match result {
+            Ok(mut server) => {
+                server.shutdown();
+                panic!("a server that never answers initialize started anyway");
+            }
+            Err(failure) => failure,
+        };
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            failure,
+            format!("LSP server '{name}' timed out after 50ms during initialization"),
+            "the default startup guard is the call site's bound, not the request guard"
+        );
+        assert!(elapsed < Duration::from_secs(2), "the startup guard returned after {elapsed:?}");
+    }
+
+    /// A server that exits cleanly still leaves its process group swept: a
+    /// grandchild spawned by the server is killed by `shutdown`, not left to
+    /// launchd.
+    #[test]
+    fn a_clean_server_exit_still_kills_its_group() {
+        // The send counters are process-global; share the lock so a parallel
+        // run cannot skew `the_lsp_reply_queue_is_bounded`'s exact counts.
+        let _manager = manager_test_lock();
+        let dir = std::env::temp_dir().join(format!("hp-lsp-group-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let script = dir.join("fake-lsp.mjs");
+        let pid_file = dir.join("grandchild.pid");
+        std::fs::write(
+            &script,
+            r#"import fs from "node:fs";
+import { spawn } from "node:child_process";
+const pidPath = process.argv[2];
+const child = spawn("sleep", ["30"], { stdio: "ignore" });
+fs.writeFileSync(pidPath, String(child.pid));
+let buffer = Buffer.alloc(0);
+function send(message) {
+  const body = Buffer.from(JSON.stringify(message));
+  process.stdout.write("Content-Length: " + body.length + "\r\n\r\n");
+  process.stdout.write(body);
+}
+process.stdin.on("data", (chunk) => {
+  buffer = Buffer.concat([buffer, chunk]);
+  for (;;) {
+    const at = buffer.indexOf("\r\n\r\n");
+    if (at < 0) return;
+    const length = /Content-Length: (\d+)/i.exec(buffer.slice(0, at).toString());
+    if (!length) return;
+    const size = parseInt(length[1], 10);
+    if (buffer.length < at + 4 + size) return;
+    const message = JSON.parse(buffer.slice(at + 4, at + 4 + size).toString());
+    buffer = buffer.slice(at + 4 + size);
+    if (message.method === "initialize") {
+      send({ jsonrpc: "2.0", id: message.id, result: { capabilities: {} } });
+    } else if (message.method === "shutdown") {
+      send({ jsonrpc: "2.0", id: message.id, result: null });
+    } else if (message.method === "exit") {
+      process.exit(0);
+    }
+  }
+});
+"#,
+        )
+        .expect("fake server");
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: format!("hp-group-{}", uuid::Uuid::new_v4()),
+            command: "node".to_owned(),
+            args: vec![
+                script.to_string_lossy().into_owned(),
+                pid_file.to_string_lossy().into_owned(),
+            ],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: Some(Duration::from_secs(5)),
+            shutdown_timeout: Some(Duration::from_millis(200)),
+        };
+        let mut server =
+            Server::start(&config, &MockHost::new(&dir)).expect("the fake server starts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("the fake recorded its grandchild")
+            .trim()
+            .parse()
+            .expect("a pid");
+        server.shutdown();
+        // A fixed sleep races the reparented grandchild's own reap; poll.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut alive = true;
+        while alive && Instant::now() < deadline {
+            alive = rustix::process::Pid::from_raw(pid)
+                .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+            if alive {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(!alive, "the grandchild {pid} survived a clean server exit");
+    }
+
+    /// A reload's sweep deregisters the servers that existed when it ran; a
+    /// server acquired after it is untouched (the ordering hole the sweep's
+    /// synchronous deregistration closes).
+    #[test]
+    fn a_server_acquired_after_a_reload_sweep_survives() {
+        let _manager = manager_test_lock();
+        let old_name = format!("hp-sweep-old-{}", uuid::Uuid::new_v4());
+        let (old, _old_replies, _old_writer) = fake_server(&old_name);
+        manager_guard().servers.insert(project_key(&old_name), old.clone());
+        schedule_reload_sweep();
+        assert!(
+            !manager_guard().servers.contains_key(&project_key(&old_name)),
+            "the sweep deregistered the server it saw"
+        );
+        let new_name = format!("hp-sweep-new-{}", uuid::Uuid::new_v4());
+        let (new, _new_replies, _new_writer) = fake_server(&new_name);
+        manager_guard().servers.insert(project_key(&new_name), new.clone());
+        // The stopped set is fixed at sweep time; let the worker finish.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            manager_guard().servers.contains_key(&project_key(&new_name)),
+            "the sweep killed a server acquired after it"
+        );
+        manager_guard().servers.remove(&project_key(&new_name));
+        stop_and_reap(&new);
+    }
+
+    /// An `lsp.json` server's command, args, env values and workspaceFolder
+    /// expand `${CLAUDE_PROJECT_DIR}` and `${NAME}`; `settings` and
+    /// `initializationOptions` stay literal.
+    #[test]
+    fn lsp_configs_expand_the_measured_fields_only() {
+        let root = std::env::temp_dir().join(format!("hp-lsp-expand-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("lsp.json");
+        std::fs::write(
+            &path,
+            json!({
+                "srv": {
+                    "command": "${HOME}/bin/server",
+                    "args": ["--cwd", "${CLAUDE_PROJECT_DIR}", "--fallback=${HP_NEVER_SET_VALUE:-dflt}"],
+                    "env": {"FROM_ENV": "${HOME}"},
+                    "extensionToLanguage": {".rs": "rust"},
+                    "workspaceFolder": "${CLAUDE_PROJECT_DIR}/ws",
+                    "settings": {"s": "${CLAUDE_PROJECT_DIR}"},
+                    "initializationOptions": {"i": "${HOME}"},
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let work = MockHost::new(Path::new("/work/project"));
+        let configs = load_lsp_config_file(&path, &work, ConfigScope::Project);
+        assert_eq!(configs.len(), 1);
+        let config = &configs[0];
+        let home = std::env::var("HOME").expect("the test environment has HOME");
+        assert_eq!(config.name, "srv");
+        assert_eq!(config.command, format!("{home}/bin/server"));
+        assert_eq!(config.args, vec!["--cwd", "/work/project", "--fallback=dflt"]);
+        assert!(config.env.contains(&("FROM_ENV".to_owned(), home)), "the ${{NAME}} form expands");
+        assert!(
+            config.env.contains(&("CLAUDE_PROJECT_DIR".to_owned(), "/work/project".to_owned()))
+        );
+        assert_eq!(config.workspace_folder.as_deref(), Some(Path::new("/work/project/ws")));
+        assert_eq!(
+            config.settings,
+            Some(json!({"s": "${CLAUDE_PROJECT_DIR}"})),
+            "settings are not expanded"
+        );
+        assert_eq!(
+            config.initialization_options,
+            json!({"i": "${HOME}"}),
+            "initializationOptions are not expanded"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The project file is re-read on every lookup, so a changed file answers
+    /// the next call; an invalid file in one scope does not drop the other.
+    #[test]
+    fn lsp_config_scopes_skip_invalid_files_and_reread() {
+        let _manager = manager_test_lock();
+        let base = std::env::temp_dir().join(format!("hp-lsp-scope-{}", uuid::Uuid::new_v4()));
+        let user = base.join("user");
+        let root = base.join("project");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let host = MockHost::with_config_dir(&root, &user);
+        std::fs::write(user.join("lsp.json"), "{not json").unwrap();
+        std::fs::write(
+            root.join(".claude/lsp.json"),
+            r#"{"proj":{"command":"project-server-a","extensionToLanguage":{".rs":"rust"}}}"#,
+        )
+        .unwrap();
+        let first = server_configs(&host);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "proj");
+        assert_eq!(first[0].command, "project-server-a");
+        // A valid user file leads the project file; the first server per
+        // extension wins.
+        std::fs::write(
+            user.join("lsp.json"),
+            r#"{"user":{"command":"user-server","extensionToLanguage":{".rs":"rust"}}}"#,
+        )
+        .unwrap();
+        let ordered = server_configs(&host);
+        let names: Vec<&str> = ordered.iter().map(|config| config.name.as_str()).collect();
+        assert_eq!(names, vec!["user", "proj"]);
+        let chosen = config_for(Path::new("x.rs"), &ordered).expect("a server handles .rs");
+        assert_eq!(chosen.name, "user");
+        // Rewriting the project file answers the next read: the cache is
+        // keyed by each file's mtime and size, so the edited file misses.
+        std::fs::write(
+            root.join(".claude/lsp.json"),
+            r#"{"proj":{"command":"project-server-replacement","extensionToLanguage":{".rs":"rust"}}}"#,
+        )
+        .unwrap();
+        let reread = server_configs(&host);
+        assert!(reread.iter().any(|config| {
+            config.name == "proj" && config.command == "project-server-replacement"
+        }));
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Safe and simple modes skip LSP discovery: no configured server
+    /// registers, the advertisement is off, and execution and sync resolve
+    /// no server even with a valid project `lsp.json`.
+    #[test]
+    fn safe_and_simple_modes_skip_lsp_configs() {
+        let _manager = manager_test_lock();
+        let base = std::env::temp_dir().join(format!("hp-lsp-reduced-{}", uuid::Uuid::new_v4()));
+        let user = base.join("user");
+        let root = base.join("project");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        let host = MockHost::with_config_dir(&root, &user);
+        let reduced = MockHost::with_config_dir(&root, &user).with_discovery_reduced(true);
+        std::fs::write(
+            root.join(".claude/lsp.json"),
+            r#"{"srv":{"command":"true","extensionToLanguage":{".rs":"rust"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").unwrap();
+        // Control: outside the reduced modes the server registers.
+        assert!(has_registered_servers(&host));
+        assert!(!server_configs(&host).is_empty());
+        assert!(
+            server_configs(&reduced).is_empty(),
+            "a reduced-discovery mode registers no LSP configs"
+        );
+        assert!(!has_registered_servers(&reduced));
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let executed = run_operation(&reduced, &input);
+        let text = outcome_text(executed);
+        assert!(text.contains("No LSP server available for file type: .rs"), "{text}");
+        assert!(did_change(&root.join("x.rs"), "changed\n", &reduced).is_ok());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn reference_results_group_by_file() {
+        let cwd = Path::new("/work");
+        let references = json!([
+            {"uri": "file:///work/a.rs", "range": {"start": {"line": 0, "character": 2}}},
+            {"uri": "file:///work/b.rs", "range": {"start": {"line": 4, "character": 0}}},
+            {"uri": "file:///work/a.rs", "range": {"start": {"line": 7, "character": 1}}},
+        ]);
+        // The reference's group header carries its own leading newline, so a
+        // blank line separates the count from the first file.
+        assert_eq!(
+            format_references(Some(&references), Some(cwd)),
+            "Found 3 references across 2 files:\n\na.rs:\n  Line 1:3\n  Line 8:2\n\nb.rs:\n  Line 5:1"
+        );
+        assert_eq!(
+            format_references(Some(&json!([])), Some(cwd)),
+            "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace."
+        );
+    }
+
+    #[test]
+    fn symbol_results_carry_kinds_lines_and_counts() {
+        let cwd = Path::new("/work");
+        let tree = json!([
+            {"name": "mod", "kind": 2, "range": {"start": {"line": 0}}, "children": [
+                {"name": "run", "kind": 12, "detail": "() -> bool", "range": {"start": {"line": 2}}, "children": []}
+            ]}
+        ]);
+        assert_eq!(
+            format_document_symbols(Some(&tree), Some(cwd)),
+            "Document symbols:\nmod (Module) - Line 1\n  run (Function) () -> bool - Line 3"
+        );
+        assert_eq!(symbol_count(tree.as_array().unwrap()), 2);
+        let workspace = json!([
+            {"name": "run", "kind": 12, "containerName": "crate", "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": 2}}}},
+            {"name": "mod", "kind": 2, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": 0}}}}
+        ]);
+        assert_eq!(
+            format_workspace_symbols(Some(&workspace), Some(cwd)),
+            "Found 2 symbols in workspace:\n\na.rs:\n  run (Function) - Line 3 in crate\n  mod (Module) - Line 1"
+        );
+        assert_eq!(
+            format_document_symbols(Some(&json!([])), Some(cwd)),
+            "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file."
+        );
+    }
+
+    #[test]
+    fn hover_and_call_hierarchy_results_match() {
+        let cwd = Path::new("/work");
+        let hover = json!({"contents": {"kind": "markdown", "value": "`fn run()`"}, "range": {"start": {"line": 4, "character": 0}}});
+        assert_eq!(format_hover(Some(&hover), Some(cwd)), "Hover info at 5:1:\n\n`fn run()`");
+        let empty = format_call_hierarchy(Some(&json!([])), Some(cwd));
+        assert_eq!(empty, "No call hierarchy item found at this position");
+        let incoming = json!([
+            {"from": {"name": "main", "kind": 12, "uri": "file:///work/main.rs", "range": {"start": {"line": 9}}}, "fromRanges": [{"start": {"line": 10, "character": 4}}]}
+        ]);
+        assert_eq!(
+            format_incoming_calls(Some(&incoming), Some(cwd)),
+            "Found 1 incoming call:\n\nmain.rs:\n  main (Function) - Line 10 [calls at: 11:5]"
+        );
+        let outgoing = json!([
+            {"to": {"name": "helper", "kind": 12, "uri": "file:///work/out.rs", "range": {"start": {"line": 1}}}, "fromRanges": []}
+        ]);
+        assert_eq!(
+            format_outgoing_calls(Some(&outgoing), Some(cwd)),
+            "Found 1 outgoing call:\n\nout.rs:\n  helper (Function) - Line 2"
+        );
+    }
+
+    /// Measured 2026-11-19: a non-object input is spread into an object
+    /// before the schema sees it, and a number past the safe-integer bound is
+    /// a range issue on the `int` origin rather than a type issue.
+    #[test]
+    fn the_lsp_schema_spreads_a_non_object_and_bounds_its_integers() {
+        let invalid = validate_input(&json!("hello")).expect("a string is refused");
+        assert!(
+            invalid.content.starts_with(
+                "<tool_use_error>InputValidationError: LSP failed due to the following issues:\nAn unexpected parameter `0` was provided\nAn unexpected parameter `1` was provided\n"
+            ),
+            "{}",
+            invalid.content
+        );
+        assert!(
+            invalid.content.contains(
+                "The parameter `filePath` type is expected as `string` but provided as `unknown`"
+            ),
+            "{}",
+            invalid.content
+        );
+        let issues: Value =
+            serde_json::from_str(&invalid.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let codes: Vec<&str> = issues
+            .as_array()
+            .expect("issues")
+            .iter()
+            .map(|issue| issue["code"].as_str().expect("code"))
+            .collect();
+        assert_eq!(
+            codes,
+            ["invalid_value", "invalid_type", "invalid_type", "invalid_type", "unrecognized_keys"],
+            "{issues}"
+        );
+        assert_eq!(issues[4]["keys"], json!(["0", "1", "2", "3", "4"]));
+        // JavaScript spreads UTF-16 code units: an astral character is two
+        // keys, not one.
+        let astral = validate_input(&json!("\u{1F600}")).expect("an astral input is refused");
+        let astral_issues: Value =
+            serde_json::from_str(&astral.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let astral_keys =
+            astral_issues.as_array().expect("issues").last().expect("an issue")["keys"].clone();
+        assert_eq!(astral_keys, json!(["0", "1"]));
+        let valid = |line: Value| {
+            validate_input(
+                &json!({"operation": "goToDefinition", "filePath": "a.rs", "line": line, "character": 1}),
+            )
+        };
+        // The bound is inclusive; one past it is too big.
+        assert!(valid(json!(9_007_199_254_740_991_u64)).is_none());
+        let too_big = valid(json!(9_007_199_254_740_992_u64)).expect("one past the bound");
+        assert!(
+            too_big.tool_use_result.contains("\"code\": \"too_big\""),
+            "{}",
+            too_big.tool_use_result
+        );
+        assert!(
+            too_big.tool_use_result.contains("\"maximum\": 9007199254740991"),
+            "{}",
+            too_big.tool_use_result
+        );
+        assert!(
+            too_big.tool_use_result.contains("\"origin\": \"int\",\n    \"inclusive\": true"),
+            "{}",
+            too_big.tool_use_result
+        );
+        // A large negative value fails the safe bound and the positive bound,
+        // in that order.
+        let negative = valid(json!(-1e20)).expect("a huge negative");
+        let issues: Value =
+            serde_json::from_str(&negative.tool_use_result["InputValidationError: ".len()..])
+                .expect("the issue array parses");
+        let issues = issues.as_array().expect("issues");
+        assert_eq!(issues.len(), 2, "{}", negative.tool_use_result);
+        assert_eq!(issues[0]["minimum"], json!(-9_007_199_254_740_991_i64));
+        assert_eq!(issues[0]["note"], json!("Integers must be within the safe integer range."));
+        assert_eq!(issues[1]["minimum"], json!(0));
+        assert_eq!(issues[1]["inclusive"], json!(false));
+    }
+
+    /// `with_scope` restores the previous scope on a normal return, on a
+    /// nested call and when the closure panics: a panicking turn cannot
+    /// leave a stale scope installed for the next dispatch on its thread.
+    #[test]
+    fn with_scope_restores_the_previous_scope_on_return_nesting_and_panic() {
+        let outer = InterruptScope::new();
+        outer.fire(Denial::DEFAULT);
+        outer.fire(Denial::DEFAULT);
+        let inner = InterruptScope::new();
+        inner.fire(Denial::DEFAULT);
+        assert_eq!(interrupt_epoch().turn, 0, "no scope outside with_scope");
+        with_scope(&outer, || {
+            assert_eq!(interrupt_epoch().turn, outer.epoch());
+            with_scope(&inner, || {
+                assert_eq!(interrupt_epoch().turn, inner.epoch());
+            });
+            assert_eq!(
+                interrupt_epoch().turn,
+                outer.epoch(),
+                "leaving a nested scope restores the outer one"
+            );
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_scope(&inner, || panic!("scope panic"));
+            }));
+            assert!(panicked.is_err(), "the closure panicked");
+            assert_eq!(
+                interrupt_epoch().turn,
+                outer.epoch(),
+                "a panic in the closure restores the previous scope"
+            );
+        });
+        assert_eq!(interrupt_epoch().turn, 0, "leaving the outer scope restores none");
+    }
+
+    #[test]
+    fn request_mapping_converts_to_zero_based_positions() {
+        let input = json!({"line": 3, "character": 5, "query": "run"});
+        let (method, params) =
+            request_for("goToDefinition", "file:///w/a.rs", &input).expect("a request");
+        assert_eq!(method, "textDocument/definition");
+        assert_eq!(params["position"], json!({"line": 2, "character": 4}));
+        let (method, params) =
+            request_for("findReferences", "file:///w/a.rs", &input).expect("a request");
+        assert_eq!(method, "textDocument/references");
+        assert_eq!(params["context"], json!({"includeDeclaration": true}));
+        let (method, params) =
+            request_for("workspaceSymbol", "file:///w/a.rs", &input).expect("a request");
+        assert_eq!(method, "workspace/symbol");
+        assert_eq!(params, json!({"query": "run"}));
+        let (method, _) =
+            request_for("incomingCalls", "file:///w/a.rs", &input).expect("a request");
+        assert_eq!(method, "textDocument/prepareCallHierarchy");
+        let (method, params) =
+            request_for("documentSymbol", "file:///w/a.rs", &input).expect("a request");
+        assert_eq!(method, "textDocument/documentSymbol");
+        assert_eq!(params["textDocument"]["uri"], "file:///w/a.rs");
+    }
+
+    /// An unknown operation is refused rather than falling back to a
+    /// definition request: the schema refuses it first, and a direct caller
+    /// of `execute` gets a failed result without starting a configured
+    /// server.
+    #[test]
+    fn an_unknown_lsp_operation_is_refused() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-unknown-op-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join(".claude")).expect("project config dir");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        std::fs::write(
+            root.join(".claude/lsp.json"),
+            json!({
+                "srv": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        let host = MockHost::new(&root);
+        let configs = server_configs(&host);
+        assert_eq!(
+            config_for(Path::new("x.rs"), &configs).map(|config| config.key()),
+            Some(project_key("srv")),
+            "the fixture config resolves a server for the file"
+        );
+        let input = json!({"operation": "explode", "filePath": "x.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let executed = execute(&input, &validated, &host);
+        let NativeOutcome::Answered(result) = executed else {
+            panic!("an unknown operation answers a failed result, got {executed:?}");
+        };
+        assert!(result.is_error, "the unknown operation is a failed result");
+        assert_eq!(result.tool_use_result, None);
+        assert_eq!(result.text(), "Unknown LSP operation: 'explode'");
+        assert_eq!(request_for("explode", "file:///x.rs", &json!({})), None);
+        assert!(!manager_guard().servers.contains_key(&project_key("srv")));
+        assert!(
+            !log.exists(),
+            "the unknown operation must not start the configured server: {:?}",
+            read_json_log(&log)
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn file_uris_round_trip_and_encode_specials() {
+        assert_eq!(file_uri(Path::new("/work/a b.rs")), "file:///work/a%20b.rs");
+        assert_eq!(uri_path("file:///work/a%20b.rs"), "/work/a b.rs");
+        assert_eq!(display_uri("file:///work/src/lib.rs", Some(Path::new("/work"))), "src/lib.rs");
+        assert_eq!(display_uri("file:///other/lib.rs", Some(Path::new("/work"))), "/other/lib.rs");
+        assert_eq!(
+            location_label(
+                &json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}),
+                Some(Path::new("/work"))
+            ),
+            "src/lib.rs:1:1"
+        );
+    }
+
+    /// The configured shutdown timeout is clamped to the session's bounded
+    /// teardown; an absent value defaults to 500 ms.
+    #[test]
+    fn the_shutdown_timeout_is_clamped() {
+        assert_eq!(shutdown_timeout(None), Duration::from_millis(500));
+        assert_eq!(shutdown_timeout(Some(Duration::from_millis(200))), Duration::from_millis(200));
+        assert_eq!(
+            shutdown_timeout(Some(Duration::from_secs(60))),
+            Duration::from_secs(5),
+            "a configured timeout cannot hold the session open"
+        );
+    }
+
+    /// A relative `workspaceFolder` resolves against the host's working
+    /// directory (never `std::env::current_dir`), so the initialize handshake
+    /// carries that join as `rootUri`/`rootPath`.
+    #[test]
+    fn a_relative_workspace_folder_resolves_against_the_host_cwd() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-relative-folder-{}", uuid::Uuid::new_v4()));
+        let project = root.join("project");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        std::fs::create_dir_all(project.join("ws")).expect("relative workspace folder");
+        let script = write_recording_lsp_script(&root);
+        let log = root.join("server.log");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "srv": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                    "workspaceFolder": "ws",
+                }
+            })
+            .to_string(),
+        )
+        .expect("lsp config");
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("rust source");
+        let host = MockHost::new(&project);
+        let outcome = run_operation(
+            &host,
+            &json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1}),
+        );
+        assert!(
+            matches!(outcome, NativeOutcome::Answered(ref result) if !result.is_error),
+            "{outcome:?}"
+        );
+        let entries = read_json_log(&log);
+        let initialize = entries
+            .iter()
+            .find(|entry| entry["event"] == "initialize")
+            .expect("the server recorded its initialize params");
+        let workspace = project.join("ws");
+        assert_eq!(initialize["rootUri"], file_uri(&workspace), "{initialize}");
+        assert_eq!(initialize["rootPath"], workspace.to_string_lossy().as_ref(), "{initialize}");
+        assert_eq!(initialize["workspaceFolders"][0]["uri"], file_uri(&workspace), "{initialize}");
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The same configured name in the user and project files is two
+    /// independent servers: each opens its own file with its own language id
+    /// and no server is reused across the scopes.
+    #[test]
+    fn same_named_user_and_project_servers_stay_independent() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-scope-servers-{}", uuid::Uuid::new_v4()));
+        let user = root.join("user");
+        let project = root.join("project");
+        std::fs::create_dir_all(&user).expect("user config dir");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let host = MockHost::with_config_dir(&project, &user);
+        let script = write_recording_lsp_script(&root);
+        let user_log = root.join("user.log");
+        let project_log = root.join("project.log");
+        std::fs::write(
+            user.join("lsp.json"),
+            json!({
+                "rust": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), user_log.to_string_lossy()],
+                    "extensionToLanguage": {".py": "python"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("user lsp config");
+        std::fs::write(
+            project.join(".claude/lsp.json"),
+            json!({
+                "rust": {
+                    "command": "node",
+                    "args": [script.to_string_lossy(), project_log.to_string_lossy()],
+                    "extensionToLanguage": {".rs": "rust"},
+                }
+            })
+            .to_string(),
+        )
+        .expect("project lsp config");
+        std::fs::write(project.join("a.py"), "print('a')\n").expect("python source");
+        std::fs::write(project.join("b.rs"), "fn main() {}\n").expect("rust source");
+        let py = run_operation(
+            &host,
+            &json!({"operation": "hover", "filePath": "a.py", "line": 1, "character": 1}),
+        );
+        let rs = run_operation(
+            &host,
+            &json!({"operation": "hover", "filePath": "b.rs", "line": 1, "character": 1}),
+        );
+        assert!(matches!(py, NativeOutcome::Answered(ref result) if !result.is_error), "{py:?}");
+        assert!(matches!(rs, NativeOutcome::Answered(ref result) if !result.is_error), "{rs:?}");
+        let user_entries = read_json_log(&user_log);
+        let project_entries = read_json_log(&project_log);
+        let opened_language = |entries: &[Value]| {
+            entries
+                .iter()
+                .find(|entry| entry["method"] == "textDocument/didOpen")
+                .and_then(|entry| entry["languageId"].as_str())
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            opened_language(&user_entries).as_deref(),
+            Some("python"),
+            "the user-scope server opened the Python file: {user_entries:?}"
+        );
+        assert_eq!(
+            opened_language(&project_entries).as_deref(),
+            Some("rust"),
+            "the project-scope server opened the Rust file: {project_entries:?}"
+        );
+        let user_pid = user_entries.iter().find_map(|entry| entry["pid"].as_u64());
+        let project_pid = project_entries.iter().find_map(|entry| entry["pid"].as_u64());
+        assert!(user_pid.is_some() && project_pid.is_some(), "both servers recorded their pid");
+        assert_ne!(user_pid, project_pid, "same-named scopes must run two server processes");
+        {
+            let manager = manager_guard();
+            assert!(
+                manager
+                    .servers
+                    .contains_key(&ServerKey { scope: ConfigScope::User, name: "rust".to_owned() }),
+                "the user-scope server is registered under its scope"
+            );
+            assert!(
+                manager.servers.contains_key(&project_key("rust")),
+                "the project-scope server is registered under its scope"
+            );
+        }
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Editing a server's configured command in place replaces the live
+    /// server rather than reusing the process the previous config started.
+    #[test]
+    fn editing_a_config_command_replaces_the_live_server() {
+        let _manager = manager_test_lock();
+        let root =
+            std::env::temp_dir().join(format!("hp-lsp-config-replace-{}", uuid::Uuid::new_v4()));
+        let user = root.join("user");
+        let project = root.join("project");
+        std::fs::create_dir_all(&user).expect("user config dir");
+        std::fs::create_dir_all(project.join(".claude")).expect("project config dir");
+        let host = MockHost::with_config_dir(&project, &user);
+        let script = write_recording_lsp_script(&root);
+        let first_log = root.join("first.log");
+        let second_log = root.join("second.log");
+        let first_wrapper = root.join("lsp-server-a");
+        let second_wrapper = root.join("lsp-server-replacement-b");
+        write_lsp_wrapper(&first_wrapper, &script, &first_log);
+        write_lsp_wrapper(&second_wrapper, &script, &second_log);
+        let write_config = |command: &Path| {
+            std::fs::write(
+                project.join(".claude/lsp.json"),
+                json!({
+                    "srv": {
+                        "command": command.to_string_lossy(),
+                        "extensionToLanguage": {".rs": "rust"},
+                    }
+                })
+                .to_string(),
+            )
+            .expect("lsp config");
+        };
+        write_config(&first_wrapper);
+        std::fs::write(project.join("x.rs"), "fn main() {}\n").expect("rust source");
+        let input = json!({"operation": "hover", "filePath": "x.rs", "line": 1, "character": 1});
+        let first = run_operation(&host, &input);
+        assert!(
+            matches!(first, NativeOutcome::Answered(ref result) if !result.is_error),
+            "{first:?}"
+        );
+        let first_entries = read_json_log(&first_log);
+        let first_pid = first_entries
+            .iter()
+            .find_map(|entry| entry["pid"].as_u64())
+            .expect("the first server recorded its pid");
+        assert!(
+            first_entries.iter().any(|entry| entry["method"] == "textDocument/didOpen"),
+            "the first server opened the file: {first_entries:?}"
+        );
+        write_config(&second_wrapper);
+        let second = run_operation(&host, &input);
+        assert!(
+            matches!(second, NativeOutcome::Answered(ref result) if !result.is_error),
+            "{second:?}"
+        );
+        let second_entries = read_json_log(&second_log);
+        let second_pid = second_entries
+            .iter()
+            .find_map(|entry| entry["pid"].as_u64())
+            .expect("the replaced server recorded its pid");
+        assert!(
+            second_entries.iter().any(|entry| entry["method"] == "textDocument/didOpen"),
+            "the replacement server opened the file: {second_entries:?}"
+        );
+        assert_ne!(first_pid, second_pid, "the edited command must start a new server process");
+        assert_eq!(
+            read_json_log(&first_log)
+                .iter()
+                .filter(|entry| entry["method"] == "textDocument/didOpen")
+                .count(),
+            1,
+            "the old server received no second open"
+        );
+        {
+            let manager = manager_guard();
+            let server = manager
+                .servers
+                .get(&project_key("srv"))
+                .expect("the replacement is registered under the same key");
+            assert_eq!(
+                lock_server(server).config.command,
+                second_wrapper.to_string_lossy(),
+                "the registered server carries the edited command"
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let alive = |pid: u64| {
+            i32::try_from(pid).is_ok_and(|raw| {
+                rustix::process::Pid::from_raw(raw)
+                    .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+            })
+        };
+        while alive(first_pid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive(first_pid), "the replaced server was stopped");
+        stop_registered_servers();
+        std::fs::remove_dir_all(&root).ok();
+    }
+}

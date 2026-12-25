@@ -18,18 +18,19 @@ workspace = true
 # tests) can build view fixtures without spinning up a real on-disk
 # catalog. Forwards to the same feature on `forge-primitives` for
 # `SessionSlot::from_str_for_test`.
-test-helpers = ["forge-primitives/test-helpers"]
+test-helpers = ["forge-primitives/test-helpers", "forge-store/test-helpers"]
 # Test fixture helpers (`Workspace::testing_stub`,
 # `Workspace::test_default`), so a test can construct a fully-wired
 # `Workspace` without a real `forge.toml`. Forwards to `forge-agent/testing`,
 # `forge-gateway/testing` and `forge-primitives/test-helpers` so their
 # test-only constructors are visible cross-crate.
 # Production builds never see this code.
-testing = ["forge-agent/testing", "forge-browser/testing", "forge-env/testing", "forge-dictate/testing", "forge-gateway/testing", "forge-primitives/test-helpers", "forge-system-one/testing", "forge-terminal/testing", "forge-tools/testing"]
+testing = ["forge-agent/testing", "forge-browser/testing", "forge-env/testing", "forge-dictate/testing", "forge-gateway/testing", "forge-primitives/test-helpers", "forge-store/testing", "forge-system-one/testing", "forge-terminal/testing", "forge-tools/testing"]
 
 [dependencies]
 forge-primitives = { workspace = true }
 forge-skills = { workspace = true }
+forge-store = { workspace = true }
 forge-gateway = { workspace = true }
 forge-mcp = { workspace = true }
 forge-tools = { workspace = true }
@@ -64,7 +65,6 @@ reqwest = { workspace = true }
 # `process` for `getuid`, the uid component of the CLI's task-file path.
 rustix = { workspace = true, features = ["fs", "process"] }
 chrono = { workspace = true }
-redb = { workspace = true }
 # The speaking model's Hub download verifies each file's LFS digest.
 sha2 = { workspace = true }
 hex = { workspace = true }
@@ -94,3 +94,5 @@ tokio = { workspace = true, features = ["test-util"] }
 # what installs the process-wide crypto provider in production.
 rustls = { workspace = true }
 tempfile = { workspace = true }
+# Workspace tests read the store's tables directly to assert row shapes.
+redb = { workspace = true }

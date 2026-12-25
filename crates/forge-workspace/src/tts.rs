@@ -101,37 +101,9 @@ impl SpeakingVariant {
     }
 }
 
-/// One style file the install fetched.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct VoiceFile {
-    /// The voice id: the file's stem.
-    pub name: String,
-    pub size: u64,
-    pub sha256: String,
-}
-
-/// What one installed variant is made of, as the install recorded it.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SpeakingInstall {
-    pub variant: String,
-    /// The Hub revision every file was fetched at, so the set is pinned.
-    pub revision: String,
-    /// The model's file name under the models directory.
-    pub model: String,
-    pub model_size: u64,
-    pub model_sha256: String,
-    /// The style files, by voice id.
-    pub voices: Vec<VoiceFile>,
-    /// RFC 3339.
-    pub at: String,
-}
-
-impl SpeakingInstall {
-    /// The voice ids this install carried.
-    pub fn voice_names(&self) -> Vec<String> {
-        self.voices.iter().map(|voice| voice.name.clone()).collect()
-    }
-}
+// The speaking-install row shape lives with the store table it fills;
+// re-exported so the install, voice and bench paths keep reading it here.
+pub use crate::store::speaking_models::{SpeakingInstall, VoiceFile};
 
 /// Deliberately narrower than a model spec, for the same reason
 /// [`crate::dictate::DictateSettings`] is: a hand-edited URL, byte length or

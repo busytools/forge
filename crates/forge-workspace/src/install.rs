@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use forge_dictate::catalogue::{CatalogueEntry, CatalogueSource, Download, EntryKind};
 use forge_dictate::{ModelFacts, ModelSpec};
-use serde::{Deserialize, Serialize};
 
 use crate::catalogue::PREFERRED_DOWNLOADS;
 use crate::dictate::{DictateRole, DictateSettings};
@@ -40,21 +39,9 @@ pub(crate) enum InstallState {
     },
 }
 
-/// One model this machine has downloaded from the feed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct InstalledModel {
-    /// The feed's own verb for the model, which is what a config key names.
-    pub variant: String,
-    pub file: String,
-    /// The doc's own URL, kept so a reader can see where the bytes came from.
-    pub url: String,
-    pub size: u64,
-    /// The facts the entry declares, kept so a resolution off this record
-    /// can build the same spec the install did without the feed.
-    pub facts: ModelFacts,
-    /// RFC 3339.
-    pub at: String,
-}
+// The row shape lives with the store table it fills; re-exported so the
+// install and bench paths keep reading it here.
+pub use crate::store::dictate_models::InstalledModel;
 
 // The resolution types moved with the subsystem into `forge-dictate`; they
 // are re-exported here so the install and catalogue paths keep reading them

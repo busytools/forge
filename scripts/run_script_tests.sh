@@ -129,7 +129,8 @@ run_pool() {
       trap 'write_rc 1' EXIT
       trap '[ -n "$py" ] && kill "$py" 2>/dev/null; exit 130' INT
       trap '[ -n "$py" ] && kill "$py" 2>/dev/null; exit 143' TERM
-      python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1 &
+      # Background subshells in a non-interactive shell ignore SIGINT/SIGQUIT; restore the defaults so a suite that traps Ctrl-C (test_14) sees it.
+      python3 -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGQUIT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' python3 "scripts/$t.py" > "$rc_dir/$i.log" 2>&1 &
       py=$!
       wait "$py"
       rc=$?

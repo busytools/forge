@@ -101,6 +101,9 @@ jobs:
               - 'crates/forge-browser/**'
               - 'crates/forge-server/**'
               - 'crates/forge-workspace/**'
+              # The durable store the workspace re-exports and the server
+              # boots against.
+              - 'crates/forge-store/**'
               - 'crates/forge-agent/**'
               # The environment and user-data halves the workspace reads
               # directly, so a change there reaches the server's build.

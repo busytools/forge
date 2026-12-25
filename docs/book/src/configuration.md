@@ -13,21 +13,28 @@ its credential is resolved per request, so a re-minted token reaches it.
 Everything a subsystem reads per use takes the new value, and the table
 below says what waits for a restart.
 
-Two directories in the config directory belong to forge: the skills and
-the agent definitions it ships. One hundred and four skills land at
-`<config_dir>/skills/<name>/SKILL.md` (the 101 shipped skills plus
-`forge-handoff`, `forge-wizard` and `forge-review-loop`); every shipped
-skill is named `forge-*`. A skill's extra files ride beside `SKILL.md` at
-their own relative paths, such as `forge-wizard`'s bash library at
-`template.sh` and `forge-document`'s template at
-`references/document-template.html`. The 34 agent definitions
-land as `<config_dir>/agents/forge-*.md`. Forge installs
-all of it at boot, compares every file byte for byte, and rewrites only
-what differs, so an unchanged copy is left untouched. Only a temporary
-file the installer itself left behind, a name the skill or agent
-retires, or a skill directory forge has retired from the shipped set is
-ever removed; anything else you put in those directories is
-left alone. They are forge's own; `forge.toml` stays yours.
+Two directories in the config directory have a relationship with forge:
+the skills directory it used to install into, and the agent definitions it
+ships. The 105 shipped skills no longer land at
+`<config_dir>/skills/<name>/SKILL.md`: the built-in `claude-headless`
+engine serves the catalogue as built-ins, and forge installs no skill
+directories at boot. A session on `engine = "cli"` runs the reference
+`claude` CLI instead and gets no shipped `forge-*` skills on disk: forge
+writes none, and the sweep removes earlier copies. The sweep runs at every
+boot, so the first boot after upgrading clears the old copies and later
+boots keep sweeping. Forge removes any directory at `<config_dir>/skills/<name>/`
+for a name in the shipped and retired catalogues (the 105 shipped names
+such as `forge-handoff`, `forge-wizard` and `forge-review-loop`, plus the
+19 retired names) whole, including any files put inside it; a symlinked or
+non-directory entry at a catalogue name is left alone, and entries at any
+other name are never touched. If `<config_dir>/skills` itself is a symlink
+or not a directory, nothing is swept and one warning names it. The 34 agent
+definitions land as `<config_dir>/agents/forge-*.md`. Forge installs them
+at boot, compares every file byte for byte, and rewrites only what differs,
+so an unchanged copy is left untouched. Only a temporary file the installer
+itself left behind or a name the agent catalogue retires is ever removed;
+anything else you put in the agents directory is left alone. That directory
+is forge's own; `forge.toml` stays yours.
 
 ## Where it lives
 
@@ -805,6 +812,52 @@ restarting forge. In this repository the monthly `model-portfolio-review`
 skill (the repository's maintainer workflow, not shipped in an install)
 writes the key on the maintainer's word. The models page is a read-only
 status view and offers no install or activation for any role.
+
+**Upgrading to v1.2.41 or later drops three retired tables.** The first
+boot of such a build permanently removes the `dictate_active`,
+`bench_results` and `speaking_bench_results` tables from forge's state store
+- the machine-local redb database described under
+[Config versus state](#config-versus-state) - and copies nothing out. (A
+store last run before v1.2.31 also runs v1.2.31's earlier retired-table drop
+on the same boot, removing `dynamic_workers`, `model_catalog` and
+`settings`.) `dictate_active` held each role's last runtime pick: the model
+last activated for a role no config key pins, from v1.2.40's models page or
+the dictation panel (a config key already won over the pick in v1.2.40), and
+the other two held the results saved by v1.2.40's server-side benchmarks -
+the models page's dictation benchmark and its speaking-loop benchmark; none
+of that can be restored. The migration records its marker, so only that
+first boot drops the tables: tables a v1.2.40 server re-creates under those
+names after a rollback are left unread on a later v1.2.41 boot. A v1.2.40
+server still starts on the same store - it reads a missing table as empty -
+so a rollback works, with the roles falling back to their config key or the
+compiled default and the bench results gone. The installed model records
+and files are kept; those three dictate tables are the only ones this pass
+drops.
+
+**Rolling back from v1.2.41 is manual.** The desktop app's launch update
+check and the phone's update link offer only a newer release, and the web
+image's poller follows the latest release's manifest, so none of the three
+rolls back by itself. A v1.2.41 client left against a v1.2.40 server warns
+about the skew and keeps working, so the client steps below are optional -
+do them only to match the server. To roll back: in a forge checkout run
+`git checkout v1.2.40` and `./scripts/install.sh` to build and install that
+server (`just install` runs `scripts/require-main.sh`, which refuses a
+detached tag or any branch other than `main`), restart forge, and return
+the checkout to main with `git checkout main`. For the desktop app, quit
+it, replace `/Applications/forge.app` with the `forge.app` unpacked from
+the v1.2.40 GitHub release's `forge.app.tar.gz`, and do not click the
+newer-release update offer the app shows again at its next launch (the
+header's `↑ v... available` button). For the web image, run
+`ghcr.io/busytools/forge-web:v1.2.40` with `FORGE_LATEST_URL` set to the
+v1.2.40 release's own manifest
+(`https://github.com/busytools/forge/releases/download/v1.2.40/latest.json`),
+so its poller serves and keeps the v1.2.40 web archive
+(`forge-web-1.2.40.tar.gz`) instead of flipping the served volume
+(`/srv/forge-web`, whose `current` symlink nginx serves) back to the latest
+release. Where the Android client is used, uninstall the v1.2.41 app
+(`adb uninstall dev.vedhavyas.forge`) and install that release's
+`forge-1.2.40-arm64.apk` (Android refuses a lower version over an installed
+higher one).
 
 **The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
 variants with their sizes, licences, and measured speed and error; the

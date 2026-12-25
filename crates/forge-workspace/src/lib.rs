@@ -101,7 +101,9 @@ mod settings_write;
 mod single_instance;
 mod slack;
 mod spawn;
-pub mod store;
+// The durable redb store lives in its own crate; every workspace, server
+// and bench path keeps reading it under the workspace's name.
+pub use forge_store as store;
 pub mod subagent_cards;
 mod systemone;
 mod target;
@@ -156,7 +158,8 @@ pub use forge_dictate::normalize::{Context, Structure, Styling};
 #[cfg(any(test, feature = "testing"))]
 pub use handoff::log_brief_built_for_test;
 pub use handoff::{
-    InstallOutcome, RetireOutcome, install_skill, retire_skill, skill_dir, skill_path,
+    InstallOutcome, SkillsRoot, SweepOutcome, skill_dir, skills_dir, skills_root,
+    sweep_installed_skill,
 };
 pub use protocol::{
     Command, DictateOutcome, DispatchError, FileDecl, LifecycleSource, NoticeSeverity,

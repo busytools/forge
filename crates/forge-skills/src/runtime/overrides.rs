@@ -45,7 +45,10 @@ pub struct OverrideSubject<'a> {
 }
 
 /// The `skillOverrides` objects the resolver reads: the merged settings
-/// document's, then the policy and flag tiers that may only tighten an entry.
+/// document's, then the policy and flag tiers. An exact-name entry in the
+/// policy or flag tier replaces the lower value whatever its severity, as
+/// the reference folds it into the merged settings by tier precedence; an
+/// alias entry in those tiers may only tighten the value.
 #[derive(Clone, Copy, Default)]
 pub struct SkillOverrides<'a> {
     /// The merged settings' `skillOverrides` value, if present.
@@ -61,8 +64,10 @@ fn own_override(overrides: Option<&serde_json::Value>, name: &str) -> Option<Ove
     overrides?.as_object()?.get(name).and_then(OverrideState::parse)
 }
 
-/// The reference's `ywn`: the merged settings' override for the entry, with
-/// the policy and flag tiers able to raise it to a more restrictive value.
+/// The reference's `ywn`: the merged settings' override for the entry, with an
+/// exact-name policy or flag tier entry replacing it by merge precedence
+/// (policy highest, then flag) and an alias entry raising it to a more
+/// restrictive value.
 pub fn override_state(
     overrides: &SkillOverrides<'_>,
     subject: &OverrideSubject<'_>,
@@ -73,12 +78,11 @@ pub fn override_state(
         let Some(value) = tier else {
             continue;
         };
-        // A tier that names the entry outright applies its value (tightening
-        // like the alias branch) and ends the search.
+        // A tier that names the entry outright is folded into the merged
+        // settings at its precedence, so it replaces the lower value in both
+        // directions and ends the search.
         if let Some(outright) = own_override(Some(value), subject.name) {
-            if state.is_none_or(|current| outright.severity() > current.severity()) {
-                state = Some(outright);
-            }
+            state = Some(outright);
             break;
         }
         if let Some(ranked) = names
@@ -213,7 +217,25 @@ mod tests {
     }
 
     #[test]
-    fn an_outright_tier_value_only_tightens() {
+    fn an_outright_tier_value_replaces_the_lower_value() {
+        let subject = OverrideSubject { name: "mine", aliases: &[] };
+
+        let policy = json!({"mine": "off"});
+        let overrides = SkillOverrides { policy: Some(&policy), ..SkillOverrides::default() };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "a policy exact-name entry applies over an absent merged value"
+        );
+
+        let policy = json!({"mine": "user-invocable-only"});
+        let overrides = SkillOverrides { policy: Some(&policy), ..SkillOverrides::default() };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::UserInvocableOnly,
+            "a policy exact-name entry applies over an absent merged value"
+        );
+
         let merged = json!({"mine": "off"});
         let policy = json!({"mine": "on"});
         let overrides = SkillOverrides {
@@ -221,11 +243,64 @@ mod tests {
             policy: Some(&policy),
             ..SkillOverrides::default()
         };
-        let subject = OverrideSubject { name: "mine", aliases: &[] };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::On,
+            "a looser outright policy value replaces the merged off"
+        );
+
+        let merged = json!({"mine": "on"});
+        let flag = json!({"mine": "off"});
+        let overrides = SkillOverrides {
+            merged: Some(&merged),
+            flag: Some(&flag),
+            ..SkillOverrides::default()
+        };
         assert_eq!(
             override_state(&overrides, &subject),
             OverrideState::Off,
-            "a looser outright policy value cannot undo the merged off"
+            "a stricter outright flag value replaces the merged on"
+        );
+
+        let merged = json!({"mine": "off"});
+        let flag = json!({"mine": "on"});
+        let overrides = SkillOverrides {
+            merged: Some(&merged),
+            flag: Some(&flag),
+            ..SkillOverrides::default()
+        };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::On,
+            "a looser outright flag value replaces the merged off"
+        );
+
+        let flag = json!({"mine": "off"});
+        let policy = json!({"mine": "on"});
+        let overrides = SkillOverrides {
+            policy: Some(&policy),
+            flag: Some(&flag),
+            ..SkillOverrides::default()
+        };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::On,
+            "a policy exact-name entry outranks a flag exact-name entry"
+        );
+
+        let merged = json!({"mine": "off"});
+        let flag = json!({"alias": "user-invocable-only"});
+        let overrides = SkillOverrides {
+            merged: Some(&merged),
+            flag: Some(&flag),
+            ..SkillOverrides::default()
+        };
+        let aliases = vec!["alias".to_owned()];
+        let subject = OverrideSubject { name: "mine", aliases: &aliases };
+        assert_eq!(
+            override_state(&overrides, &subject),
+            OverrideState::Off,
+            "a looser alias entry does not override a stricter merged value"
         );
     }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { InUseModel, SpeakingStatus } from '../wire/models';
+import { modelsFrom, type DictateModelsWire } from '../wire/models';
 import {
   activeSource,
   inUseRowFacts,
@@ -196,7 +197,36 @@ describe("where a role's model came from", () => {
 
   it('says the compiled default for a pin, and names a source it cannot read', () => {
     expect(activeSource({ from: 'pin' })).toBe('compiled default');
-    expect(activeSource({ from: 'unknown' })).toBe('set by a newer forge');
+    expect(activeSource({ from: 'unknown' })).toBe('set by another forge build');
+  });
+
+  /**
+   * A source outside config and pin is named without a direction: a v1.2.40
+   * server's retired runtime pick and a newer server's unknown tag both draw
+   * the same neutral label, while config and pin keep their own.
+   */
+  it('draws the same neutral label for both skew directions', () => {
+    const label = (from: unknown): string | null => {
+      const wire = modelsFrom({
+        enabled: true,
+        models_dir: null,
+        speaking: { enabled: false, models_dir: null, voices: [], voice: '' },
+        in_use: [{ ...inUse(), from }],
+      } as unknown as DictateModelsWire);
+      const row = wire.in_use[0];
+      return row === undefined ? null : sourceLine(row);
+    };
+
+    expect(label({ from: 'installed', variant: 'granite-speech-5.0-470m-turboctc' })).toBe(
+      'set by another forge build',
+    );
+    expect(label({ from: 'next-build-source', variant: 'granite' })).toBe(
+      'set by another forge build',
+    );
+    expect(label({ from: 'config', key: 'transcribe_model', variant: 'granite' })).toBe(
+      'pinned by [dictate] transcribe_model',
+    );
+    expect(label({ from: 'pin' })).toBe('compiled default');
   });
 
   /** **A pinned speaking model names `[tts]`, not `[dictate]`.** Both roles

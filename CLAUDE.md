@@ -1,7 +1,7 @@
 # forge - project guide
 
 A Rust workspace around Anthropic's `claude` CLI: a server that runs
-multi-session orchestration, and the clients that draw it. Twenty-one crates,
+multi-session orchestration, and the clients that draw it. Twenty-two crates,
 layered acyclically:
 
 ```
@@ -21,7 +21,8 @@ forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
 forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + env + userdata + sdk + gateway
-forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser
+forge-store      ───→ primitives + paths + agent + env + userdata + dictate
+forge-workspace  ───→ primitives + agent + env + userdata + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills + browser + store
 forge-browser    ───→ primitives + paths + supervise + mcp
 forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
@@ -75,19 +76,18 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   snapshot of what is running. A leaf: no forge-* dependency, and a
   member's own loop stays in the crate that owns it.
 - **`forge-skills`** - the shipped assets and the skill runtime machinery:
-  the 104 skills (including the handoff, wizard and review-loop skills),
+  the 105 skills (including the handoff, wizard and review-loop skills),
   the 34 agent definitions, the wizard's template and the orchestrator
   charter, with the `ShippedSkill`/`ShippedAgent` tables that name them,
   plus the `runtime` module's skill catalogue, prompt derivation,
   materialisation, listing renderer, command rows and overrides that the
-  claude-headless port consumes (the port pins this crate; the consumer
-  lands with the port round); its materialisation reads
-  `CLAUDE_CODE_TMPDIR`/the temp dir and the clock, and its repository
-  check runs `git`. It depends on serde_json only and stays a leaf
-  with no forge-* dependency, no installation, no path policy and no
-  persistent state, so a crate that only needs to name an asset can depend
-  on it without dragging the workspace in. `forge-workspace` carries the
-  installer and re-exports the tables.
+  claude-headless port consumes (the port pins this crate); its
+  materialisation reads `CLAUDE_CODE_TMPDIR`/the temp dir and the clock,
+  and its repository check runs `git`. It depends on serde_json only and
+  stays a leaf with no forge-* dependency, no installation, no path policy
+  and no persistent state, so a crate that only needs to name an asset can
+  depend on it without dragging the workspace in. `forge-workspace` carries
+  the agent installer and the skill sweep and re-exports the tables.
 - **`forge-gateway`** - the account pool: one backend per `forge.toml`
   provider token (credential resolution, the usage probe's HTTP +
   payload mapping), plus account selection by declared
@@ -161,19 +161,30 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   its MCP facade and fifteen tools behind `SlackFacadeHost` (the caller's
   `[[slack]]` binding, project and subscription identity), registered as
   one `ToolProvider`. forge-workspace implements all four seams. The cron
-  family - the durable schedule set, its mutation policy, the due-fire pass
-  and the `cron__*` tools - lives here behind `CronStore` (the rows and the
-  fired-prompt pairing), `CronEmit` (the schedule announcement and the
-  service notices), `CronHost` (delivery into a session and the shutdown
-  flag) and `CronFacadeHost` (the caller's project and thread label); the
-  workspace keeps the project catalogue, the session pool, the Command bus,
-  the store and the supervisor's tick. The vault family owns its tool
+  family - the schedule set, its mutation policy, the due-fire pass and the
+  `cron__*` tools - lives here behind `CronStore` (its durable rows, the
+  fired-prompt pairing included, live in `forge-store`; the seam and policy
+  stay here), `CronEmit` (the schedule announcement and the service
+  notices), `CronHost` (delivery into a session and the shutdown flag) and
+  `CronFacadeHost` (the caller's project and thread label); the workspace
+  keeps the project catalogue, the session pool, the Command bus, the store
+  and the supervisor's tick. The vault family owns its tool
   descriptions, its ask registry and the policy behind answering one: the
   workspace keeps the machine-wide `[vault]` session and the registry
   handle, implements `VaultHost` (the live session, the caller's cwd) and
   `VaultEmit` (the wire frames its updates map onto), and registers the
-  family's `ToolProvider` and `AskSource`. No generic connector trait: the
-  variety is still small, and a trait waits until it is real.
+  family's `ToolProvider` and `AskSource`. The `native` module is the seam
+  for the tools the engine runs in-process, separate from `forge-mcp`'s MCP
+  `ToolProvider` seam: a family owns its description, validation,
+  execution and result formatting behind a host port the connector (the
+  claude-headless port) implements, while the connector keeps the tool
+  order and advertisement, the schema coercions, the permission gate and
+  its ask frames, the hooks, the tool context and the engine dispatch. The
+  first moved families are `native::lsp` (the LSP tool, behind `LspHost`)
+  and `native::web` (WebFetch and WebSearch, with their HTML-to-markdown
+  and fence helpers, behind `WebHost`); they are not MCP tools and are not
+  registered through `forge-mcp`'s `ToolProvider`. No generic connector
+  trait: the variety is still small, and a trait waits until it is real.
 - **`forge-sdk`** - owns the agent subprocess (the certified
   `claude-headless` port, or the `claude` CLI when the `cli` engine is
   named): stream-json codec, transport, control dispatch, in-process MCP
@@ -182,6 +193,17 @@ forge-dictate-bench ─→ dictate + tts + workspace (dev-only; the runtime path
   `Agent`/`AgentHandle`. Owns cloud, translate and tooling; the
   environment and on-disk user-data halves live in `forge-env` and
   `forge-userdata`.
+- **`forge-store`** - the durable redb store: one database per config dir
+  at `<app-support>/stores/<hash-of-config-dir>.redb`, with one module per
+  table-owning feature (including sessions, tasks, reviews, handoffs, cron and
+  cron-name pairing, Slack, Gotify, biometric enrolments, account-usage
+  cache, token usage, pricing, policy notes, board-seen stamps, session-tag
+  scans, task history, chases and archive, and the installed dictation and
+  speaking models) and the store migrations (retired-table drops, the
+  seat-label rewrite to `orchestrator`, and the engine-spelling and
+  seat-state boot passes). Depends on primitives, paths, agent, env,
+  userdata and dictate (table rows carry the upstream types);
+  `forge-workspace` re-exports the crate as `store`.
 - **`forge-workspace`** - multi-session orchestrator. Owns
   `DomainSession` + per-session `SessionTask` actors, and the peer
   envelope parser a view reads delivery prose through. Single core-facing
@@ -247,7 +269,7 @@ the same transport, and the Tauri shell owns no connection of its own. The
 shared core is TypeScript; the only client-specific capabilities cross a
 no-defaults `Platform` seam (`client/src/platform/index.ts`:
 `client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
-for the Tauri shell). **The seam's 32 members - including `shellBrowserChords()`
+for the Tauri shell). **The seam's 30 members - including `shellBrowserChords()`
 and a `setBrowserKeyboard()` returning a Promise - are all required and both
 clients implement each explicitly; there is no base implementation and no
 default method**, and a source sweep (`client/src/platform-boundary.test.ts`)
@@ -258,7 +280,7 @@ the OS capabilities - the native picker and save dialog, notifications, share
 intake, microphone capture, clipboard, biometrics, updates and the perf sink -
 and, on macOS, the local key monitor for the browser takeover's chords; most
 `Platform` members are implemented over its OS-native commands and events,
-while `looking`, `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
+while `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
 are plain TypeScript answers. It holds none of the socket, the records or the
 browser viewer and canvas.
 
@@ -295,7 +317,9 @@ guess; a new key owes the book's `configuration.md` in the same PR.
 
 ## Crate placement guide (where does my new code go?)
 
-Work top-down; first match wins.
+Work top-down; first match wins, except that item 19 (the durable store)
+decides a durable redb table, its store row type and store migrations
+ahead of the domain items below.
 
 1. **Audio, speech recognition, or turning either into text?** (model
    fetch, transcription, transcript normalization)
@@ -330,7 +354,9 @@ Work top-down; first match wins.
    bytes, the client draws them.
 5. **A type that crosses a crate boundary?** (envelope, snapshot
    struct, hook payload, anything sent over a channel or touched by
-   more than one crate) -> `forge-primitives`. Data shapes only. The ask
+   more than one crate) -> `forge-primitives`. Data shapes only. A store
+   table's own row type is the exception: it lives beside its table module
+   in `forge-store` (item 19). The ask
    seam's two traits (`AskSource`, `AskSink`) are the recorded exception:
    signatures with no state, no I/O and no async, kept there because the
    host and every ask source must both name them.
@@ -344,17 +370,23 @@ Work top-down; first match wins.
    the workspace's account loader.
 7. **I/O for an integration, inbound or outbound?** (its stream client,
    REST lookups, subscription matching, reconnecting subsystem pump, a
-   provider's client and crypto), **or the cron scheduler's own state,
-   policy and fire pass** -> `forge-tools`, one module per integration.
+   provider's client and crypto), **or the cron scheduler's policy and fire
+   pass** -> `forge-tools`, one module per integration (its durable
+   schedules live in `forge-store`).
    The family owns its own state, its MCP tools and its held asks -
-   Gotify is the exception: its tools and subscription state still live in
-   the workspace, while what it needs from the workspace arrives through a
+   Gotify is the exception: its tools and in-memory subscription state still
+   live in the workspace (the durable subscription rows live in
+   `forge-store`), while what it needs from the workspace arrives through a
    host port (Gotify's `GotifyHost`, the Slack family's `SlackStore`,
    `SlackEmit` and
    `SlackFacadeHost`, the cron family's `CronStore`, `CronEmit`,
    `CronHost` and `CronFacadeHost`, the vault family's `VaultHost` and
    `VaultEmit`). A family's tools are described
    through `forge-mcp`'s `ToolProvider`, never built against forge-sdk.
+   A native tool moved out of the claude-headless port (LSP, WebFetch and
+   WebSearch today) goes in `forge-tools`'s `native` module behind a host
+   port the connector implements, not through `forge-mcp`'s
+   `ToolProvider`, which is the MCP seam.
    Two of the small families belong here on the same terms - settings and
    documents: the tool text, the facade trait and its mock live in
    `forge-tools`, and the workspace keeps only the host impl in its
@@ -408,8 +440,8 @@ Work top-down; first match wins.
     derivation, materialisation, listing, command rows and overrides the
     claude-headless port consumes) -> `forge-skills`. A leaf with serde_json
     as its only dependency: it may not depend on any forge-* crate, and the
-    installer, the install paths and the byte comparison stay in
-    `forge-workspace`.
+    agent installer, the install paths, the byte comparison and the skill
+    sweep stay in `forge-workspace`.
 17. **A machine-local path helper?** (forge's app-support base, a
     config-dir digest, the CLI's `projects/` join) -> `forge-paths`. A
     leaf: it may not depend on any forge-* crate, and nothing there may
@@ -421,6 +453,16 @@ Work top-down; first match wins.
     monthly `model-portfolio-review` skill runs. Nothing in the runtime path
     may depend on it; it reads the workspace's testing-gated config read,
     and the role resolver it shares with the boot is public API.
+19. **A durable redb table, its row shape, or a store migration?**
+    -> `forge-store`. One database per config dir; a table-owning
+    feature's module (`sessions.rs`, `state.rs`, `slack.rs`) sits in
+    `crates/forge-store/src/` beside `lib.rs` and may own several tables.
+    A type the store defines for its tables lives beside its module even
+    when other crates import it (`SessionRecord`); a type already owned
+    by `forge-primitives` (tasks, cron, Slack, review, handoff, usage) or
+    another upstream crate stays where it lives (`forge-env`,
+    `forge-userdata`, `forge-dictate`, `forge-agent`). `forge-workspace`
+    re-exports the crate as `store`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,
@@ -661,8 +703,22 @@ socket's contract is recorded under
    ending on a verdict line that names the first failing step. Its four
    independent groups run concurrently, capped by `FORGE_CHECK_JOBS`
    (default 4); `just check-serial` runs the same steps one at a time,
-   for debugging. When `sccache` is on `PATH` the recipes export
-   `RUSTC_WRAPPER=sccache`; without it they build normally. **Keep a
+   for debugging. When `sccache` is on `PATH` the recipes set
+   `RUSTC_WRAPPER` to the PATH-resolved `command -v sccache` path (not a
+   literal name); without it they build normally. sccache
+   caches compiled objects, but its Rust hits across worktrees stay low:
+   sccache 0.17 hashes the compiler working directory, CARGO_* env vars
+   and Rust command-line paths, so the same crate compiled in two
+   worktrees misses. `SCCACHE_BASEDIRS` (the absolute target dir, omitted
+   when the path contains a colon because it is a colon-separated list) is
+   exported only by `eval "$(just shell-env)"`, and only on macOS with a
+   usable writable cache root (other hosts or roots export nothing), for
+   C/C++ path normalization, and does not change that: exporting it changed
+   measured cross-worktree Rust cache hits by zero (0 hits, 28 misses before
+   and after) in an isolated sccache - a private sccache directory and
+   server building the same tree in two target dirs - while a same-tree
+   control rebuild - cleaning and rebuilding one of those targets - gets 28
+   hits. **Keep a
    worktree's `OUT_DIR` short: set `CARGO_TARGET_DIR` to a short path,
    and put no `target` symlink in the worktree.** Cargo hands `OUT_DIR`
    through the symlink, so a `target -> /tmp` link does not shorten what
@@ -671,29 +727,121 @@ socket's contract is recorded under
    buffer; the build then fails as "failed to run custom build command",
    which reads like a toolchain problem. The tell is the worktree path in
    its `Compiling phoneme data:` line and in the failing file name.
-   In a worktree the cargo recipes seed the worktree's target before
-   building: `scripts/check_cache.sh` clones a content-keyed template -
-   compiled dependencies and native build-script output, keyed on the
-   toolchain, Cargo.lock, manifests, flags and OS - into the worktree's
-   target dir (default `/private/tmp/forge-cache/w/<hash>/target` for the
-   root workspace and `/private/tmp/forge-cache/w/<hash>/shell/target` for
-   the shell crate; set `CARGO_TARGET_DIR` to override). The template
+   In a worktree the recipes that eval `shell-env` seed the worktree's
+   target before building: `scripts/check_cache.sh` clones a content-keyed
+   template - compiled dependencies and native build-script output, keyed
+   on rust-toolchain.toml, Cargo.toml, Cargo.lock, clippy.toml,
+   .config/nextest.toml, .cargo/config.toml, client/src-tauri/Cargo.toml
+   and client/src-tauri/Cargo.lock, crates/*/Cargo.toml, the vendor tree
+   fingerprint, the rustc and cargo versions, RUSTFLAGS, CARGO_BUILD_TARGET,
+   the resolved wrapper, the workspace tag and the OS (name, arch and kernel
+   major) - into the worktree's target dir (default
+   `/private/tmp/forge-cache/w/<hash>/target` for the root workspace and
+   `/private/tmp/forge-cache/w/<hash>/shell/target` for the shell crate;
+   set `CARGO_TARGET_DIR` to override). The template
    carries no workspace-crate or vendor-patch units and no incremental
    state, so every path package rebuilds from this tree; the first cold
    build on a machine promotes its target to the template for the next
-   worktree. `eval "$(just shell-env)"` exports the same CARGO_TARGET_DIR
-   and RUSTFLAGS for raw cargo commands; `just seed-target` seeds without
-   building. The cache root is `/private/tmp/forge-cache` (`FORGE_CHECK_CACHE`
+   worktree, through a shell-env recipe or a later
+   `eval "$(just shell-env)"`. A raw cargo build into the exported
+   `CARGO_TARGET_DIR` does not promote itself: a later
+   `eval "$(just shell-env)"` promotes that already-built idle target at
+   eval time, before the command that follows, and the eval that precedes a
+   raw build stamps `keyed_at` first so its build output is trusted; a
+   target built after setting `CARGO_TARGET_DIR` by hand without an earlier
+   shell-env has output older than the first stamp and is not trusted, so
+   not a promotion source; a bare `cargo build` into `./target` lies
+   outside the cache root and is never a promotion source. The recipes
+   that eval `shell-env` - clippy, test, test-all, doctest, conformance,
+   conformance-record-socket, doc, check-release, client-tauri-clippy,
+   client-tauri-test, client-android-warnings and check-feature-configs -
+   call promote at the end of the recipe, and `scripts/check_delta.sh`
+   promotes at the end of a green slice. `install`, `bench`, the sweep
+   recipes, `client-tauri-bundle`, `client-release`, `client-android-release`,
+   `client-dev`, `engine-parity` and `engine-parity-control` neither seed
+   nor promote; the `npm` build step in `client-tauri-check` is unseeded,
+   though it calls `client-tauri-test`, which seeds and promotes, and
+   `client-android-check`'s tauri build is unseeded while its
+   `client-android-warnings` dependency seeds and promotes.
+   `eval "$(just shell-env)"` promotes to the template when the calling
+   worktree's key has none, then seeds the worktree's target from the
+   template if the target is empty; `just seed-target` runs the seed step
+   alone without building. The promotion candidate pool is the own target
+   first, only when it is this workspace's cache-root target and its
+   recorded key is trusted for the template key; then every cached target
+   under the cache root's `w/<hash>/target` (or `w/<hash>/shell/target`)
+   whose `meta` file, written by `shell-env` or `seed`, records the same
+   template key and workspace and whose recorded key is trusted, dead
+   worktrees before live; a target at a custom `CARGO_TARGET_DIR` outside
+   the cache root is never a promotion source. A target's recorded key is
+   trusted when its seed marker `.forge-seed-key` (written by `seed`) names
+   that key, or its `meta` records the key with a positive `keyed_at` epoch
+   and some build output under a profile root was modified at or after
+   `keyed_at` - the profile root itself or its `build`, `deps`,
+   `.fingerprint` and `incremental` directories, any file under the profile
+   root's `.fingerprint` tree, or any file under a
+   `build/<pkg>/<digest>/fingerprint` tree; the seed marker wins over the
+   build-output requirement, so a freshly seeded target is a source even
+   though its copied output predates its `keyed_at` stamp; without a marker,
+   a target whose build output does not reach `keyed_at` is not a source.
+   A target is promotable when a profile root (`debug/` or `release/`,
+   including `<triple>/debug` and
+   `<triple>/release`) has a `build/` directory and cargo's profile lock
+   files (`.cargo-lock`, `.cargo-build-lock`, `.cargo-artifact-lock`)
+   plus any top-level `.cargo-lock` are not held by a running cargo build.
+   A symlinked target or a symlinked or unopenable lock file rejects the
+   target as not promotable. Symlinked profile directories are ignored: a
+   target with no non-symlink profile root holding a `build/` directory is
+   skipped with a symlinked-profile skip line if any profile root is a
+   symlink, and with the no-build-output line otherwise.
+   Promote takes a non-blocking lock on each cargo profile lock file that
+   exists and treats a missing one as unlocked (it never creates lock
+   files); after the copy it rejects the target if a new profile root
+   appeared, an absent lock file appeared, or a held lock file was replaced.
+   An idle partial or failed build that has a `build/` directory qualifies;
+   a running build is skipped. Promotion is best-effort: a busy or
+   output-less target prints a skip line and the next candidate is tried, an
+   unkeyed target is not a candidate, a per-candidate copy failure prints a
+   skip line and promote stops after two copy failures in a row, while a
+   disk-full or I/O copy error ends the candidate loop at once as a global
+   failure, and record, strip or install failures abort the loop; any
+   promotion failure leaves no template and prints a warning; when no
+   candidate qualifies, the command runs cold;
+   shell-env still exports the environment so the command runs unseeded
+   when the cache root is usable, and on an unsafe or read-only cache root
+   it prints a warning and exports nothing.
+   When the cache root is usable, `eval "$(just shell-env)"` exports
+   `CARGO_TARGET_DIR`, `RUSTFLAGS`, `SCCACHE_BASEDIRS` (the absolute
+   target dir; it is a colon-separated list, so it is omitted when the path
+   contains a colon) and the symlink-resolved `RUSTC_WRAPPER` when a
+   wrapper resolves (a bare name is looked up on `PATH`; an unset or
+   missing wrapper is not exported and the key records none); the wrapper's
+   resolved path is part of the template key, so two spellings of one
+   sccache binary share one template and just and raw paths share a
+   template. The cache root is `/private/tmp/forge-cache` (`FORGE_CHECK_CACHE`
    overrides) and `just check-cache-status` reports it. `just check-cache-gc`
    is manual - nothing runs it automatically - so run it after worktrees
-   end: it reclaims dead worktree targets, result markers older than 14
-   days, templates no live seed references, stale staging dirs and
-   node_modules templates beyond the newest two, and it never removes live
-   worktree targets or the current-key templates.
+   end: it reclaims dead worktree targets (a dead target kept by a busy
+   promotion is kept until the next run), result markers older than 14
+   days (the `.ok` files under `<cache root>/results/<suite>/<key>.ok`
+   written by the result gates), templates no live worktree target's
+   `.forge-seed-key` names, stale staging dirs older than one day (`.tmp.*`
+   under `t/` and `nm/`, and `.seed.*` under `w/*/` and `w/*/*/`, left
+   behind by a promote, seed, gc rename or client npm copy killed mid-copy),
+   lock-reclaim leftovers older than one day (`.lock.*.reclaim` and
+   `.lock.*.stale.*` under `t/`, and `.lock.reclaim`, `.lock.stale.*` and
+   `.lock.reclaim.stale.*` under `w/*/` and `w/*/*/`, left by an
+   interrupted lock reclaim or seed lock), and node_modules templates
+   beyond the newest two (the `nm/<key>` npm-install clones), and it never
+   removes live worktree targets or the current-key templates (when it
+   cannot compute the current template keys, gc skips the
+   unreferenced-template sweep with a warning).
    `FORGE_CHECK_CACHE_MAX_GB` (default 25) is a reclaim target live
    worktrees can exceed until they end: when gc finishes over it, it names
-   the live worktree targets and current-key templates holding the space
-   and exits non-zero.
+   the live worktree targets and, when the current template keys can be
+   computed, the current-key templates holding the space, and exits
+   non-zero (the current-key holder line and the unreferenced-template
+   sweep are skipped when the keys cannot be computed).
    `just script-tests` runs the suites in parallel and reuses a green
    result only while its exact inputs (scripts/**, justfile, Cargo.toml,
    crates/forge-env/src/git_command.rs, crates/forge-browser/src/host.rs,
@@ -701,9 +849,12 @@ socket's contract is recorded under
    docs/book/ui-word-count.sh, and the versions of the tools they run) are
    unchanged; `just client-test` reuses a green result the same way, keyed
    on the whole tree, HEAD, lockfile, platform and tool versions.
-   `FORGE_NO_CHECK_CACHE=1` forces a run. None of this runs in
-   CI (`GITHUB_ACTIONS=true` or `CI=true`) or on a non-macOS host: CI
-   keeps its own target dir and caches. With several worktrees building at
+   `FORGE_NO_CHECK_CACHE=1` forces a run. The cargo template cache,
+   `shell-env` seeding and promotion, and the exported `SCCACHE_BASEDIRS`
+   apply on macOS only; the `script-tests` and `client-test` result reuse
+   applies on any non-CI host. None of it runs in CI (`GITHUB_ACTIONS=true`
+   or `CI=true`), where CI keeps its own target dir and caches. With
+   several worktrees building at
    once, share the cores for the compile steps: export
    `CARGO_BUILD_JOBS=4` and `CMAKE_BUILD_PARALLEL_LEVEL=4` before running
    checks in parallel (measured at five concurrent worktrees; nextest's
@@ -1240,19 +1391,30 @@ socket's contract is recorded under
     sweep found a dozen issues whose subject had died with the terminal
     removal and stayed open because no closer named them.
 
-28. **A skill forge ships is part of the binary: change the ASSET, and leave the
-    installed copy byte-identical.** The handoff skill is
-    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!` and
-    written to `<config_dir>/skills/forge-handoff/SKILL.md`; `install_skill` compares the
-    two byte for byte and REWRITES the installed copy whenever they differ. So
-    editing the installed file alone is not a fix - the next server start, or any
-    install, replaces it with the embedded copy and the change vanishes. Every
-    skill forge ships follows the same rule: the asset under `crates/` is the
-    source of truth and moves in the same change, the installed copy is brought
-    to the same bytes in that pass, and any test that pins the shipped text
-    moves with it; pins guard clauses that must not silently drop, while new
-    prose is guarded by the shipped-surface and reachability rules or by a
-    behavioural check, not by asserting every sentence. **The shipped agent definitions follow the same rule**:
+28. **A skill forge ships is part of the binary: change the ASSET, and leave
+    what the engine serves byte-identical.** The handoff skill is
+    `crates/forge-skills/src/handoff/SKILL.md`, embedded with `include_str!`.
+    The claude-headless port pins `forge-skills` at a git rev and serves the
+    105 shipped skills as built-ins, materialising them under its own temp
+    base, so on that built-in engine forge installs no skill directories at
+    boot. A session on `engine = "cli"` runs the reference `claude` CLI
+    instead and gets no shipped `forge-*` skills on disk: forge writes none,
+    and the sweep removes earlier copies. The sweep runs at every boot: it
+    removes any directory at `<config_dir>/skills/<name>/` for a name in the
+    shipped and retired catalogues (the 105 shipped names plus the 19
+    retired names) whole, including anything inside it, and leaves entries
+    at another name and symlinked or non-directory entries at a catalogue
+    name alone; if `<config_dir>/skills` itself is a symlink or not a
+    directory, nothing is swept and one warning names it. Editing one of
+    those on-disk copies is not a fix: the engine serves the embedded
+    catalogue instead, and the copy is swept. Every skill forge ships follows
+    the same rule: the asset under `crates/` is the source of truth and moves
+    in the same change, and a skill-text change in this repo reaches the
+    engine when the port moves that pin and the binary is rebuilt and
+    installed; any test that pins the shipped text moves with it; pins guard
+    clauses that must not silently drop, while new prose is guarded by the
+    shipped-surface and reachability rules or by a behavioural check, not by
+    asserting every sentence. **The shipped agent definitions follow the same rule**:
     `crates/forge-skills/src/agents/*.md` is the source of truth,
     `install_agents` compares `<config_dir>/agents/forge-*.md` byte for byte
     and rewrites what differs at boot, and the install test fails when an
