@@ -2259,9 +2259,11 @@ fn dispatch_sidecar_files(
 /// path - rather than serving a partial tree. Growth of the loaded windows
 /// doubles from [`SPAN_STEP_BYTES`] up to [`SPAN_CAP_BYTES`] per body, is
 /// charged here, and stops at a body's start, its window cap or a zero
-/// grant. A spent budget is the read's cut floor: loaded rows still page with
-/// cursors, and the read refuses at the first unread frontier it cannot grow
-/// across rather than claiming the start.
+/// grant. Once every nested block is placed and every body with unread bytes
+/// holds a loaded row, a spent budget is the read's cut floor: loaded rows
+/// still page with cursors, and the read refuses at the first unread frontier
+/// it cannot grow across rather than claiming the start; before those hold, a
+/// spent budget refuses the read outright.
 struct DispatchSidecarBudget {
     remaining: u64,
 }
