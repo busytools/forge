@@ -6348,6 +6348,138 @@ describe("the block's own take", () => {
     ).toContain(TRUNCATED);
   });
 
+  /** **Deleting the thread whose edit box is open clears the edit box
+   *  state.** The removed card leaves no stale edit binding hiding the
+   *  feedback box's landed warning. */
+  it('clears the edit box state when its thread is deleted', async () => {
+    const thread = {
+      id: 't-edit-delete',
+      anchor: {
+        path: PATH,
+        side: 'New',
+        line: 2,
+        content_hash: anchorHash('line two').toString(),
+        context: ['line two'],
+        base_ref: `doc:${PATH}`,
+      },
+      comments: [{ author: 'User', text: 'from before', at: 'x', review_id: null }],
+      status: 'Open',
+      created_at: 'x',
+      updated_at: 'x',
+      commit: null,
+      resolution: { state: 'placed', line: 2, moved_from: null },
+    };
+    addDraft(docScope(PATH), {
+      id: 'd-thread-delete',
+      line: 3,
+      text: 'a note to file',
+      context: ['line three'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    await landTruncatedFeedback();
+
+    // Hold the delete's re-read until the cleared edit box is observed, then
+    // emit the store's answer below with the thread gone.
+    let heldReread = false;
+    const read = page.connection.readDocument.bind(page.connection);
+    page.connection.readDocument = (slot, asked, reviewable) => {
+      if (!heldReread) {
+        heldReread = true;
+        return true;
+      }
+      return read(slot, asked, reviewable);
+    };
+
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const edit = document.querySelector<HTMLButtonElement>('.doc-note button.rv-edit');
+    if (edit === null) throw new Error('the thread turn drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.rv-turnedit .mic');
+    if (mic === null) throw new Error('the thread edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.rv-turnedit .rv-dictateline')?.textContent,
+        'the failed thread edit take draws its line in the box',
+      ).toContain('the mic is gone');
+    });
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the edit failure line hides the feedback warning while the box stands',
+    ).toBeNull();
+
+    const card = document.querySelector<HTMLElement>('.doc-note:not(.doc-draft)');
+    if (card === null) throw new Error('the thread card drew');
+    const del = card.querySelector<HTMLButtonElement>('button[aria-label="delete this comment"]');
+    if (del === null) throw new Error('the thread card drew no delete act');
+    del.click();
+    flushSync();
+    const go = [...document.querySelectorAll<HTMLButtonElement>('.rv-delask .rv-a')].find(
+      (button) => button.textContent?.trim() === 'delete',
+    );
+    if (go === undefined) throw new Error('the delete did not ask');
+    go.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.rv-turnedit'),
+          'the edit box went with the deleted thread',
+        ).toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    // The store's re-read follows the delete, dropping the thread from the page.
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [],
+      reviews: [],
+    });
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-note:not(.doc-draft)'),
+          'the deleted thread card is gone',
+        ).toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning draws again once the deleted card collapsed',
+    ).toContain(TRUNCATED);
+  });
+
   /** **Cancelling the edit box's take card drops its landing arm.** The
    *  closed edit box keeps no binding, so a later landed notice is not
    *  appended to a box nothing draws. */
