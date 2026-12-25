@@ -31,6 +31,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   emit: (...args: unknown[]) => tauri.emit(...args),
 }));
 
+import { needsPdfJs } from '../doc/pdf';
 import { platform, setPlatform, type Platform } from './index';
 import { fakePlatform } from './testing';
 import { tauriPlatform } from './tauri';
@@ -292,5 +293,14 @@ describe('the web platform', () => {
     withUserAgent(ANDROID, () => {
       expect(webPlatform.needsPdfJs(), 'an Android browser renders PDFs natively').toBe(false);
     });
+  });
+});
+
+describe('the pdf.js gate', () => {
+  it('routes the pdf.js gate through the platform answer', () => {
+    setPlatform(fakePlatform({ needsPdfJs: () => true }));
+    expect(needsPdfJs(), 'the gate follows a true platform answer').toBe(true);
+    setPlatform(fakePlatform({ needsPdfJs: () => false }));
+    expect(needsPdfJs(), 'the gate follows a false platform answer').toBe(false);
   });
 });
