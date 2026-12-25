@@ -62,6 +62,7 @@ import {
   scopeForHandoff,
 } from './comments';
 import type { DocDraft } from './comments';
+import { resetFiledReviews } from './filed-reviews';
 import { fileDocumentDrafts, resetFilings, type DocumentFiling } from './filing';
 import { fakeDoc, SLOT } from './testing';
 import Document from './Document.svelte';
@@ -326,6 +327,9 @@ afterEach(async () => {
     scope,
     draftsFor(scope).map((draft) => draft.id),
   );
+  // The filed-review map is module-wide too, and ask ids are reused across
+  // cases, so each case starts from none.
+  resetFiledReviews();
   resetFilings();
   vi.restoreAllMocks();
 });
@@ -804,7 +808,7 @@ describe('the dock approve files the viewer drafts', () => {
    *  arrives after the ask changes joins that filing rather than submitting
    *  the same drafts a second time. */
   it('answers the new ask with the filed review when the ask changes mid-filing', async () => {
-    const draftId = await openAndDraft('h-a2', ROUTE_PATH, PATH);
+    const draftId = await openAndDraft('h-a', ROUTE_PATH, PATH);
     let release: () => void = () => {};
     submitGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -814,7 +818,7 @@ describe('the dock approve files the viewer drafts', () => {
     ask = {
       kind: 'document_hand_off',
       request: {
-        id: 'h-b2',
+        id: 'h-b',
         path: PATH,
         reviewable: true,
         reason: 'Read the next document.',
@@ -835,7 +839,7 @@ describe('the dock approve files the viewer drafts', () => {
     expect(answers).toHaveLength(1);
     expect(answers[0]?.['answer_document_hand_off']).toEqual({
       key: SLOT,
-      id: 'h-b2',
+      id: 'h-b',
       answer: { approve: { review_id: 'r9', note: null } },
     });
     expect(commands().find((command) => 'submit_review' in command)?.['submit_review']).toEqual({
@@ -853,7 +857,7 @@ describe('the dock approve files the viewer drafts', () => {
    *  remount's Approve presses while they are still in the scope: it shares
    *  the one filing and answers with the review that lands. */
   it('answers the remounted dock with the filed review when it presses mid-filing', async () => {
-    const draftId = await openAndDraft('h-remount-race', ROUTE_PATH, PATH);
+    const draftId = await openAndDraft('h-remount', ROUTE_PATH, PATH);
     let release: () => void = () => {};
     submitGate = new Promise<void>((resolve) => {
       release = resolve;
@@ -864,7 +868,7 @@ describe('the dock approve files the viewer drafts', () => {
     await unmount(dockApp);
     dockApp = null;
     document.body.innerHTML = '';
-    mountDock('h-remount-race', PATH);
+    mountDock('h-remount', PATH);
     approveAction().click();
     flushSync();
     release();
@@ -877,7 +881,7 @@ describe('the dock approve files the viewer drafts', () => {
     expect(answers).toHaveLength(1);
     expect(answers[0]?.['answer_document_hand_off']).toEqual({
       key: SLOT,
-      id: 'h-remount-race',
+      id: 'h-remount',
       answer: { approve: { review_id: 'r9', note: null } },
     });
     expect(commands().find((command) => 'submit_review' in command)?.['submit_review']).toEqual({

@@ -5326,15 +5326,18 @@ describe("the block's own take", () => {
         flushWorklet: () => undefined,
         stop: () => undefined,
       } as unknown as OpenedMic);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(
+        () => {
+          expect(
+            document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+            'the warning returns once the repeat take is cancelled',
+          ).toContain(TRUNCATED);
+        },
+        { timeout: 2000 },
+      );
       flushSync();
       vi.useRealTimers();
 
-      expect(
-        document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
-        'the warning returns once the repeat take is cancelled',
-      ).toContain(TRUNCATED);
       expect(
         document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea')?.value,
         'and the landed words stay in the box',
@@ -5416,15 +5419,18 @@ describe("the block's own take", () => {
         flushWorklet: () => undefined,
         stop: () => undefined,
       } as unknown as OpenedMic);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.waitFor(
+        () => {
+          expect(
+            document.querySelector('.hf-ask .hf-line.warn')?.textContent,
+            'the deck warning returns once the repeat take is cancelled',
+          ).toContain(TRUNCATED);
+        },
+        { timeout: 2000 },
+      );
       flushSync();
       vi.useRealTimers();
 
-      expect(
-        document.querySelector('.hf-ask .hf-line.warn')?.textContent,
-        'the deck warning returns once the repeat take is cancelled',
-      ).toContain(TRUNCATED);
       expect(
         document.querySelector<HTMLTextAreaElement>('.hf-ask textarea')?.value,
         'and the landed words stay in the deck',
