@@ -1380,10 +1380,10 @@ describe('the document filing path', () => {
   });
 
   /** **A press naming ids across two held rounds waits for both and answers
-   *  with the round that landed last.** Joining only the first entry would
+   *  with the last covering round.** Joining only the first entry would
    *  answer with a review naming one draft while the other round is still on
    *  the wire. */
-  it('joins every held filing a press names and answers with the last landed review', async () => {
+  it('joins every held filing a press names and answers with the last covering round', async () => {
     const scope = docScope('/unit/join-multi.md');
     const m1 = { id: 'm1', line: 1, text: 'one', context: ['line one'] };
     const m2 = { id: 'm2', line: 2, text: 'two', context: ['line two'] };
@@ -1439,7 +1439,7 @@ describe('the document filing path', () => {
       });
       expect(thirdSettled, 'the joined press waits for every covering round').toBe(false);
       releases[0]?.();
-      expect(await third, 'the joined press names the round that landed last').toEqual({
+      expect(await third, 'the joined press names the last covering round').toEqual({
         ok: true,
         review: { reviewId: 'r2', number: 2 },
       });
