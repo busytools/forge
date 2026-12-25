@@ -461,8 +461,10 @@ impl Workspace {
     /// `BiometricEnrolmentsChanged` frame to every view, so any socket peer
     /// can name it; what the claim adds is the core's purpose row check, and
     /// what bounds it is the socket's bind (TLS and authorisation are row
-    /// ab4a02a7). The token is the session's current one and no other door
-    /// hands it out.
+    /// ab4a02a7). The token is the session's current one; the enrolment
+    /// material command hands the same refresh token and user key to a client
+    /// while the session is unlocked, so the claim is bounded by the purpose
+    /// row check and the socket's bind, not by token exclusivity.
     pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
         if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {
