@@ -2,10 +2,10 @@
  * The transcript an expanded agent row reads on demand, and watches while open.
  *
  * **The chat window carries main frames only; a dispatched agent's frames
- * arrive here instead.** Expanding a row asks for that dispatch's newest page
- * and starts a watch on the same connection; while the row is open new frames
+ * arrive here instead.** Expanding a row starts a watch on the same connection
+ * and asks for that dispatch's newest page; while the row is open new frames
  * append live; collapsing ends the watch and drops what was fetched. A
- * reconnect refetches every watched dispatch, because the server's watch is
+ * reconnect refetches every open dispatch, because the server's watch is
  * connection-scoped and the new link knows none of the old one's.
  *
  * **The fetched page and the live stream overlap.** A frame can arrive on the
