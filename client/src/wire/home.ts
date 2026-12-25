@@ -665,6 +665,35 @@ interface VoiceWire {
   enabled: boolean;
 }
 
+/**
+ * One purpose's enrolment as the home lists it: the consumer's own name and
+ * when it was enrolled and last released. **No wrapped blob is here** - the
+ * list is read by every client, and the bytes stay behind a release.
+ */
+export interface BiometricPurpose {
+  purpose: string;
+  created_at: WireTime;
+  last_used_at?: WireTime | null;
+}
+
+/** One device's enrolment: the id its client minted, its name, its purposes. */
+export interface BiometricEnrolment {
+  id: string;
+  device: string;
+  created_at: WireTime;
+  purposes: BiometricPurpose[];
+}
+
+/**
+ * The shared vault session: whether it holds its keys open and the idle bound
+ * the config set. No token or key is here; the home band card and the vault
+ * page draw it.
+ */
+export interface VaultWire {
+  locked: boolean;
+  idle_minutes: number | null;
+}
+
 export interface HomeWire {
   projects: ProjectWire[];
   agents: AgentRow[];
@@ -710,6 +739,16 @@ export interface HomeWire {
    * outage that was already up.
    */
   service_status: ServiceReport | null;
+  /**
+   * The device enrolments the home read carries, which the home band card and
+   * the vault page draw. The list stays the home read's because the two
+   * halves fail apart on the server, so a reader can tell "no device is
+   * enrolled" from "the list could not be read".
+   */
+  biometric:
+    { outcome: 'read'; value: BiometricEnrolment[] } | { outcome: 'failed'; value: string };
+  /** The shared vault session's state, or `null` when no `[vault]` is set. */
+  vault: VaultWire | null;
 }
 
 /** The lifecycles the core names. A value outside these is one this client is older than. */
@@ -1156,6 +1195,9 @@ const NO_DICTATE: DictateWire = {
   enabled: false,
   snapshot: { models: [], failure: null },
 };
+/** A server older than the enrolment list states none, which reads as no
+ *  device enrolled. */
+const NO_BIOMETRIC: HomeWire['biometric'] = { outcome: 'read', value: [] };
 /** One seat as the home draws it, narrowed once and reused while it is the
  *  same record. */
 function agentRow(agent: AgentRow): AgentRow {
@@ -1265,6 +1307,11 @@ function dictateOf(dictate: DictateWire | null | undefined): DictateWire {
   }));
 }
 
+function biometricOf(value: unknown): HomeWire['biometric'] {
+  if (value === null || value === undefined) return NO_BIOMETRIC;
+  return stable(value, () => biometricFrom(value));
+}
+
 /**
  * Point the narrowing at the draw a page kept.
  *
@@ -1290,6 +1337,7 @@ export function rebindHome(raw: unknown, wire: HomeWire): void {
   bind(held['accounts'], wire.accounts);
   bind(held['voice'], wire.voice);
   bind(held['dictate'], wire.dictate);
+  bind(held['biometric'], wire.biometric);
   bind(held['service_status'], wire.service_status);
 }
 
@@ -1347,7 +1395,94 @@ export function homeFrom(data: HomeWire): HomeWire {
     accounts: accountsFrom(data.accounts),
     voice: voiceOf(data.voice),
     dictate: dictateOf(data.dictate),
+    biometric: biometricOf(data.biometric),
+    vault: vaultFrom(data.vault),
   }));
+}
+
+/** The vault state, narrowed where it enters: unstated reads as no vault. */
+function vaultFrom(value: unknown): VaultWire | null {
+  if (value === null || typeof value !== 'object') return null;
+  const held = value as Record<string, unknown>;
+  return {
+    locked: held['locked'] === true,
+    idle_minutes: typeof held['idle_minutes'] === 'number' ? held['idle_minutes'] : null,
+  };
+}
+
+/**
+ * The enrolment list, narrowed where it enters.
+ *
+ * A server older than the field states none, which reads as no device
+ * enrolled - nothing could have enrolled there. A read whose value is not a
+ * list is the failed half rather than an empty one: "no device is enrolled"
+ * and "the list could not be read" are different sentences on the home read.
+ */
+function biometricFrom(value: unknown): HomeWire['biometric'] {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return { outcome: 'read', value: [] };
+  if (held['outcome'] === 'failed') {
+    return { outcome: 'failed', value: typeof held['value'] === 'string' ? held['value'] : '' };
+  }
+  if (held['outcome'] !== 'read' || !Array.isArray(held['value'])) {
+    return {
+      outcome: 'failed',
+      value: 'the enrolment list arrived in a shape this build cannot read',
+    };
+  }
+  const entries: BiometricEnrolment[] = [];
+  for (const entry of held['value']) {
+    const parsed = biometricEntry(entry);
+    if (parsed === null) {
+      return {
+        outcome: 'failed',
+        value: 'the enrolment list held an entry this build cannot read',
+      };
+    }
+    entries.push(parsed);
+  }
+  return { outcome: 'read', value: entries };
+}
+
+/**
+ * One enrolment's fields, checked where they enter. The id and device are
+ * validated as strings, the stamps as wire times and each purpose entry as
+ * its own record; an entry this build cannot read fails the read rather than
+ * being dropped. The vault page dereferences each purpose's stamps.
+ */
+function biometricEntry(value: unknown): BiometricEnrolment | null {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return null;
+  if (typeof held['id'] !== 'string' || typeof held['device'] !== 'string') return null;
+  const created = timeAt(held['created_at']);
+  if (created === null) return null;
+  if (!Array.isArray(held['purposes'])) return null;
+  const purposes: BiometricPurpose[] = [];
+  for (const raw of held['purposes']) {
+    const parsed = biometricPurpose(raw);
+    if (parsed === null) return null;
+    purposes.push(parsed);
+  }
+  return { id: held['id'], device: held['device'], created_at: created, purposes };
+}
+
+/** One purpose's record, narrowed to the stamps the vault page reads. */
+function biometricPurpose(value: unknown): BiometricPurpose | null {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return null;
+  const purpose = held['purpose'];
+  if (typeof purpose !== 'string') return null;
+  const created = timeAt(held['created_at']);
+  if (created === null) return null;
+  const last = held['last_used_at'];
+  if (last === undefined) return { purpose, created_at: created };
+  if (last === null) return { purpose, created_at: created, last_used_at: null };
+  const lastUsed = timeAt(last);
+  if (lastUsed === null) return null;
+  return { purpose, created_at: created, last_used_at: lastUsed };
 }
 
 /**
@@ -1359,6 +1494,23 @@ export function homeFrom(data: HomeWire): HomeWire {
  * screen. Each reader below answers `null` for every shape this build cannot
  * read, and the caller keeps its read on `null`.
  */
+
+/** The shared vault session's lock, when the frame is one. */
+export function vaultLockFrame(update: SessionUpdate): boolean | null {
+  if (typeof update === 'string') return null;
+  const payload = (update as { vault_lock_changed?: { locked?: unknown } }).vault_lock_changed;
+  if (payload === undefined) return null;
+  return typeof payload.locked === 'boolean' ? payload.locked : null;
+}
+
+/** The device enrolments, whole, when the frame is one. */
+export function biometricFrame(update: SessionUpdate): unknown[] | null {
+  if (typeof update === 'string') return null;
+  const payload = (update as { biometric_enrolments_changed?: { enrolments?: unknown } })
+    .biometric_enrolments_changed;
+  if (payload === undefined) return null;
+  return Array.isArray(payload.enrolments) ? payload.enrolments : null;
+}
 
 /**
  * One prompt's place in its life, when the frame is one.
@@ -1408,6 +1560,23 @@ export function backgroundWorkFrame(
 export function applyServiceStatus(wire: HomeWire | null, report: ServiceReport): HomeWire | null {
   if (wire === null) return null;
   return { ...wire, service_status: report };
+}
+
+/** Apply the vault's lock to the drawn home, without a read. */
+export function applyVaultLock(wire: HomeWire | null, locked: boolean): HomeWire | null {
+  // A home that states no vault has nowhere to put the move: the read is the
+  // failure direction.
+  if (wire === null || wire.vault === null) return null;
+  return { ...wire, vault: { ...wire.vault, locked } };
+}
+
+/** Apply the enrolment list to the drawn home, without a read. */
+export function applyBiometric(
+  wire: HomeWire | null,
+  enrolments: readonly unknown[],
+): HomeWire | null {
+  if (wire === null) return null;
+  return { ...wire, biometric: biometricFrom({ outcome: 'read', value: enrolments }) };
 }
 
 /**

@@ -58,6 +58,10 @@ export interface Platform {
   biometricAvailability(): Promise<Availability>;
   biometricRelease(purpose: string): Promise<Release>;
   biometricRemove(purpose: string): Promise<void>;
+  /** Store `purpose`'s wrapped blob, replacing any blob already there. */
+  biometricStore(purpose: string, blob: string): Promise<void>;
+  /** The name this device enrols under: the app family in the shell, the browser on the web. */
+  biometricDeviceName(enrolment: string): string;
   shareTake(): Promise<Shared | null>;
   onShare(cb: (shared: Shared) => void): () => void;
   shareReady(): Promise<void>;

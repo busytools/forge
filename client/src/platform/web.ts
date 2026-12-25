@@ -8,6 +8,7 @@
  */
 
 import { reasonOf } from '../biometric/reason';
+import { deviceName } from '../biometric/name';
 import * as webBiometric from '../biometric/web';
 import { Microphone } from '../composer/mic';
 import { askWords, waitWords } from '../notify/format';
@@ -250,6 +251,16 @@ export const webPlatform: Platform = {
   biometricRemove(purpose: string): Promise<void> {
     webBiometric.remove(purpose);
     return Promise.resolve();
+  },
+
+  async biometricStore(purpose: string, blob: string): Promise<void> {
+    // **The gate's refusals are thrown, not mapped**: a focus refusal keeps
+    // its name so the lifecycle can tell it from a dismissal.
+    await webBiometric.store(purpose, blob);
+  },
+
+  biometricDeviceName(enrolment: string): string {
+    return deviceName(enrolment, false);
   },
 
   shareTake(): Promise<Shared | null> {

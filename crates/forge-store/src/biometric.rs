@@ -117,10 +117,9 @@ pub fn list(db: &Db) -> anyhow::Result<Vec<Enrolment>> {
 
 /// Remove the enrolment `id` names. Returns whether a row was there.
 ///
-/// **No production caller since the vault enrol path went**: the wire's
-/// `biometric_revoke` command was its only producer, and the store write is
-/// kept for the workspace's `revoke_biometric` tests and fixtures.
-#[cfg(any(test, feature = "testing"))]
+/// **The vault page's revoke is its caller**: `Workspace::revoke_biometric`
+/// drops a purpose's row or the device's whole enrolment through this
+/// function.
 pub fn remove(db: &Db, id: Uuid) -> anyhow::Result<bool> {
     let txn = db.database().begin_write()?;
     let existed = match txn.open_table(ENROLMENTS) {

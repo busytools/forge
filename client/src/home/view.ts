@@ -16,6 +16,8 @@
  */
 
 import { displayAddress } from '../connect/attempt';
+import { enrolmentIdIfMinted } from '../biometric/vault-enrolment';
+import { VAULT_PURPOSE } from '../biometric/vault';
 import { sameSlot } from '../protocol';
 import { hrefFor, hrefForSlot } from '../routes';
 import type { BoardWire } from '../wire/board';
@@ -806,6 +808,47 @@ function band(wire: HomeWire, address: string): BandCard[] {
             href: null,
           };
 
+  // The vault card: the state of the shared session, the clients the core
+  // holds and whether this client is one of them. The whole card opens the
+  // vault page, where the session, the enrolment and the revoke controls
+  // live; a list the home could not read says so rather than reading as none.
+  const vaultHref = hrefFor({ name: 'vault' });
+  const vault: BandCard = (() => {
+    if (wire.vault === null) {
+      return {
+        title: 'vault',
+        tone: 'off',
+        value: 'no vault',
+        detail: 'no [vault] configured',
+        href: vaultHref,
+      };
+    }
+    if (wire.biometric.outcome === 'failed') {
+      return {
+        title: 'vault',
+        tone: 'warn',
+        value: 'unreadable',
+        detail: 'the enrolment list could not be read',
+        href: vaultHref,
+      };
+    }
+    const count = wire.biometric.value.length;
+    const clients = count === 0 ? 'no clients' : `${count} client${count === 1 ? '' : 's'}`;
+    const state = wire.vault.locked ? 'locked' : 'unlocked';
+    const mine = wire.biometric.value.some(
+      (row) =>
+        row.id === enrolmentIdIfMinted() &&
+        row.purposes.some((purpose) => purpose.purpose === VAULT_PURPOSE),
+    );
+    return {
+      title: 'vault',
+      tone: wire.vault.locked ? 'warn' : 'ready',
+      value: `${state} \u{b7} ${clients}`,
+      detail: mine ? 'this client enrolled' : 'this client not enrolled',
+      href: vaultHref,
+    };
+  })();
+
   // The address is the client's own: it connected to this forge, so it is
   // the read of where this page is served from. Drawn as `host:port` rather
   // than the socket URL it is held as, which is what a reader recognises.
@@ -825,6 +868,7 @@ function band(wire: HomeWire, address: string): BandCard[] {
     },
     dictation,
     accounts,
+    vault,
   ];
 }
 

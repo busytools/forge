@@ -4,11 +4,12 @@ src/ui/client/composer.md 9855
 src/ui/client/connect.md 1774
 src/ui/client/document.md 14646
 src/ui/client/files.md 2180
-src/ui/client/home.md 3217
-src/ui/client/index.md 729
+src/ui/client/home.md 3343
+src/ui/client/index.md 732
 src/ui/client/models.md 2506
 src/ui/client/queue.md 2266
 src/ui/client/review.md 5718
 src/ui/client/session.md 15696
 src/ui/client/share.md 1583
 src/ui/client/terminal.md 2405
+src/ui/client/vault.md 2346

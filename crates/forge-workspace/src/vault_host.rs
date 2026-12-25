@@ -433,6 +433,14 @@ impl Workspace {
         self.clear_vault_seat_approvals(seat);
     }
 
+    /// The material a client wraps to enrol this device, from the shared
+    /// session - or `None` when it is locked or no `[vault]` is configured.
+    pub(crate) fn vault_enrolment_material(
+        &self,
+    ) -> Option<forge_primitives::vault::VaultReleased> {
+        self.vault.read().as_ref()?.enrolment_material()
+    }
+
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
@@ -453,8 +461,10 @@ impl Workspace {
     /// `BiometricEnrolmentsChanged` frame to every view, so any socket peer
     /// can name it; what the claim adds is the core's purpose row check, and
     /// what bounds it is the socket's bind (TLS and authorisation are row
-    /// ab4a02a7). The token is the session's current one and no other door
-    /// hands it out.
+    /// ab4a02a7). The token is the session's current one; the enrolment
+    /// material command hands the same refresh token and user key to a client
+    /// while the session is unlocked, so the claim is bounded by the purpose
+    /// row check and the socket's bind, not by token exclusivity.
     pub fn vault_enrolment_claim(&self, enrolment: &str, _purpose: &str) -> Option<VaultClaim> {
         let id = uuid::Uuid::parse_str(enrolment.trim()).ok()?;
         if !self.biometric_holds_purpose(id, VAULT_PURPOSE) {
@@ -544,8 +554,8 @@ mod tests {
     /// **The vault lock is a command**, so its dispatch arm is pinned:
     /// `VaultLock` locks the shared session, clears the whole approval cache
     /// (a cached read after the lock has to park again for the password),
-    /// and announces the change every view redraws on. No shipped client has
-    /// a lock press; the enrolment rotation's watcher is the only dispatcher.
+    /// and announces the change every view redraws on. The vault page's lock
+    /// press and the enrolment rotation's watcher dispatch it.
     #[test]
     fn the_lock_command_locks_the_shared_session() {
         let (workspace, _rx) = Workspace::testing_stub();

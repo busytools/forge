@@ -137,6 +137,16 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       await overrides.biometricRemove?.(purpose);
     },
 
+    async biometricStore(purpose: string, blob: string): Promise<void> {
+      record('biometricStore', purpose, blob);
+      await overrides.biometricStore?.(purpose, blob);
+    },
+
+    biometricDeviceName(enrolment: string): string {
+      record('biometricDeviceName', enrolment);
+      return overrides.biometricDeviceName?.(enrolment) ?? `this device (${enrolment.slice(0, 8)})`;
+    },
+
     async shareTake(): Promise<Shared | null> {
       record('shareTake');
       return (await overrides.shareTake?.()) ?? null;

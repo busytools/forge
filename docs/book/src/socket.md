@@ -262,7 +262,17 @@ or update no longer carries a dispatched frame. The resume read still folds
 the dispatch sidecars so the resumed seat's agent cards restore, while the
 history a `connected` update - the seat update that announces an occupant
 with its session id and history - carries is main-only: its parented frames
-are stripped, as they are from the chat copy seeded from it.
+are stripped, as they are from the chat copy seeded from it. From v65: the
+vault biometric enrolment and revoke commands are back - the app-level
+`biometric_enrol`, `biometric_revoke`, `vault_enrolment_material` and
+`vault_unlock` commands - and the home read carries `biometric` (the
+enrolment list) and `vault` (the shared session's lock state and idle bound)
+again; the two updates `biometric_enrolments_changed` and
+`vault_lock_changed` move those home fields again, so a home subscriber is
+sent the patch when either moves. A v64 server refuses the four commands and
+the `dispatch` and `watch_dispatch` messages as unknown, and a v64 client
+reading the v65 snapshot draws neither field. `baselines/socket/65/` is the
+record a v65 server emits.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -757,29 +767,54 @@ lock during or after the post-unlock refill) parks the destination
 confirmation card above naming the new destination before the batch runs;
 when no destination changed there is no second card.
 
-**A device's enrolment is kept current, not created, over the socket.** No
-command creates one: a client that already holds a sealed row keeps it
-current through the commands below, and one that never enrolled falls back
-to the password. The client's biometric gate holds the wrapping key under the
-platform authenticator and the core holds the bytes sealed under it:
-`biometric_release {enrolment, purpose}` answers through `reply_to` with the
-sealed blob, or `null` when that purpose is not enrolled - the state a client
-falls back to the password on. When the session's refresh token rotates - its
-own refresh, or a release that redeems it - the core pushes the slot-less
-`vault_rotated` with the new token to **claimed connections only**: a client
-that holds an enrolment sends `vault_enrolment_claim` with the device id and
-purpose it sealed, the core checks the row, marks the connection even while
-the vault is locked, and hands it the token the session holds now when it has
-one. A client holding this run's material rewrites its blob through the
-update-only `biometric_rewrite` (a row the person created, never a new one);
-one that restarted without material keeps the token for its next release,
-which seals the blob it opens; one that never releases falls back to the
-password once. **A rewrite that answers `false` could not bring the sealed
-blob current**, and the client sends `vault_lock` so the shared session
-locks rather than have a next start discover a stale blob. The claim is a
-routing signal inside the socket's trust boundary, not proof of possession:
-any peer that holds the id can name it, and the core's purpose-row check is
-what bounds what a claim earns.
+**A device's vault enrolment is created by a person's press and kept
+current over the socket.** Enrolment is never automatic: the
+[vault page](ui/client/vault.md) is its shipped door - the page at `/vault`
+draws the clients list and sends `biometric_enrol`, `biometric_revoke`,
+`vault_enrolment_material` and `vault_unlock` - and nothing enrols on a lock
+frame or a start. The client's biometric gate holds the wrapping key under
+the platform authenticator and the core holds the bytes sealed under it.
+`vault_enrolment_material` answers through `reply_to` with the shared
+session's current refresh token and the account's user key
+(`VaultReleased`), or `null` while the session is locked or no `[vault]` is
+configured - the state a device cannot enrol from. `biometric_enrol
+{enrolment, device, purpose, blob}` registers one purpose's wrapped blob
+under the device id the client minted, creating the enrolment when the id is
+new and replacing that purpose's bytes when it is not; its reply answers
+`true` when the blob was stored, and a store failure is a refusal rather
+than `false`. `biometric_revoke {enrolment, purpose}` drops one purpose's
+blob, or the device's whole enrolment when `purpose` is omitted; revoking
+the last purpose drops the device's row. **A rewrite is update-only**:
+`biometric_rewrite {enrolment, purpose, blob}` replaces an existing row's
+blob and answers `false` when the id or the purpose is gone, so a revoked
+device cannot re-register itself. `biometric_release {enrolment, purpose}`
+answers through `reply_to` with the sealed blob, or `null` when that purpose
+is not enrolled - the state a client falls back to the password on. A
+`vault_unlock {password, two_factor, released}` is a client's direct unlock
+of the shared session: the master password with its optional 2FA code, or
+the material a platform authenticator released; it answers through its
+reply with `VaultUnlockOutcome` (`unlocked`, or `refused` with a reason) and
+zeroizes the secrets. The home read carries `biometric` (the enrolment list:
+each device's id, name, creation time and each purpose with its creation
+stamp and its last-use stamp when it has one - never a wrapped blob) and
+`vault` (the session's `locked` state and `idle_minutes` bound, or `null`
+when no vault is configured), and the two updates `biometric_enrolments_changed`
+and `vault_lock_changed` move those home fields and dirty the home subject.
+When the session's refresh token rotates - its own refresh, or a release that
+redeems it - the core pushes the slot-less `vault_rotated` with the new
+token to **claimed connections only**: a client that holds an enrolment
+sends `vault_enrolment_claim` with the device id and purpose it sealed, the
+core checks the row, marks the connection even while the vault is locked,
+and hands it the token the session holds now when it has one. A client
+holding this run's material rewrites its blob through the update-only
+`biometric_rewrite`; one that restarted without material keeps the token for
+its next release, which seals the blob it opens; one that never releases
+falls back to the password once. **A rewrite that answers `false` could not
+bring the sealed blob current**, and the client sends `vault_lock` so the
+shared session locks rather than have a next start discover a stale blob.
+The claim is a routing signal inside the socket's trust boundary, not proof
+of possession: any peer that holds the id can name it, and the core's
+purpose-row check is what bounds what a claim earns.
 
 ## Subjects
 
@@ -816,8 +851,8 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 55
-variants, 54 of them struct variants; the one unit variant,
+A command's variant is its name around its field bag - `Command` has 59
+variants, 58 of them struct variants; the one unit variant,
 `vault_lock`, crosses as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
@@ -1616,12 +1651,13 @@ writes it at all - because the command is fire-and-forget: its effect
 arrives through the subscription, which is why a client subscribes before
 it acts.
 
-**`reply_to` is required on exactly ten of them**: a thread spawn, a
-despawn, the three review writes, the vault's two - a release, and a
-rotation's update-only rewrite - and the three file uploads. Their outcome
-rides the reply and no update carries it, so a client that omitted
-`reply_to` would not be declining a reply - it would be declining to learn
-whether the work happened.
+**`reply_to` is required on exactly thirteen of them**: a thread spawn, a
+despawn, the three review writes, the five biometric and vault commands - a
+`biometric_release`, a `biometric_enrol`, a rotation's update-only
+`biometric_rewrite`, `vault_enrolment_material` and `vault_unlock` - and the
+three file uploads. Their outcome rides the reply and no update carries it,
+so a client that omitted `reply_to` would not be declining a reply - it
+would be declining to learn whether the work happened.
 
 **Both mismatches are refused, with a sentence naming the field**, and
 refused before the command runs: a required field left off, and a
@@ -1629,15 +1665,20 @@ refused before the command runs: a required field left off, and a
 for the same reason the first does - a client that set it is waiting on a
 channel nothing will ever come down.
 
-**Each of the ten answers with its own type**: a spawn with a
+**Each of the thirteen answers with its own type**: a spawn with a
 thread-spawn reply, a despawn with a despawn result, the review writes with a
-`bool` and a review set, the vault's two with the released blob and the
-rewrite's `true`/`false`, and the three uploads with their begin, resume and
-end answers. One channel cannot carry ten different answers, so the reply
+`bool` and a review set, `biometric_release` with the released blob or
+`null`, `biometric_enrol` with a `bool` (`true` when the blob was stored; a
+store failure is a refusal body), `biometric_rewrite` with a `bool` (`true`
+when the blob was replaced, `false` when the id or purpose is gone; a store
+failure is a refusal body), `vault_enrolment_material` with `VaultReleased`
+or `null`, `vault_unlock` with `VaultUnlockOutcome` (`unlocked`, or `refused`
+with a reason), and the three uploads with their begin, resume and end
+answers. One channel cannot carry thirteen different answers, so the reply
 type follows the command. A refusal arrives in that same reply, as the body
-of the answer rather than as an `error` - which is what the ten are for. A
-command that is _not_ one of the ten refuses as an `error` like anything
-else the core declines, whether or not a reply was asked for.
+of the answer rather than as an `error` - which is what the thirteen are for.
+A command that is _not_ one of the thirteen refuses as an `error` like
+anything else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
 the file the CLI streamed the task's output to, or a named reason there
@@ -2217,6 +2258,8 @@ facts a row is drawn from.
 | `forge_version`, `forge_version_short` | Which forge build is serving the socket. A client draws it as the `server` build beside its own `client` build.                                                                                                                                                                                                                                                                                              |
 | `boot_id`                              | The server run's own identity, minted once per process. **An ask's sequence restarts with the run**, so a client scopes the asks it has announced by this - a mark from a dead run can never match a live one.                                                                                                                                                                                              |
 | `service_status`                       | The statuspage's last answer, `null` for healthy or unreachable.                                                                                                                                                                                                                                                                                                                                             |
+| `biometric`                            | The enrolment list: `outcome` and `value`, each device's id, name, creation time and each purpose with its creation stamp and its last-use stamp when it has one - never a wrapped blob. The read may be failed, with the reason in `value`; moved by `biometric_enrolments_changed`. |
+| `vault`                                | The shared session's `locked` state and `idle_minutes` bound, or `null` when no `[vault]` is configured; moved by `vault_lock_changed`. |
 
 **`board {org, name}`** is ONE project's board: the rows, schedules and
 connector sets the board page and the session rail draw. It is a subject of its

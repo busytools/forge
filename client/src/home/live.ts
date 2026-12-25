@@ -38,15 +38,19 @@ import { patchCount, sameValue } from '../wire/equal';
 import {
   accountsPayload,
   applyBackgroundWork,
+  applyBiometric,
   applyFleetCounts,
   applyLifecycle,
   applyServiceStatus,
+  applyVaultLock,
   backgroundWorkFrame,
+  biometricFrame,
   homeFrom,
   promptLifecycleFrame,
   rebindHome,
   tasksChanged,
   timeAt,
+  vaultLockFrame,
   type HomeWire,
   type WireTime,
 } from '../wire/home';
@@ -453,6 +457,22 @@ export function watchHome(connection: Connection): Readable<HomeRead> {
       if (said !== null) {
         report = said;
         const applied = applyServiceStatus(drawn, said);
+        if (applied !== null) {
+          publishFold(applied);
+          return;
+        }
+      }
+      const locked = vaultLockFrame(message.update);
+      if (locked !== null) {
+        const applied = applyVaultLock(drawn, locked);
+        if (applied !== null) {
+          publishFold(applied);
+          return;
+        }
+      }
+      const enrolments = biometricFrame(message.update);
+      if (enrolments !== null) {
+        const applied = applyBiometric(drawn, enrolments);
         if (applied !== null) {
           publishFold(applied);
           return;

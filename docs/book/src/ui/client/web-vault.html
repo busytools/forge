@@ -1,0 +1,776 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>forge &middot; vault</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23f47600' stroke-width='2.4'%3E%3Crect x='3.2' y='3.2' width='17.6' height='17.6' rx='4'/%3E%3Cpath d='M13.6 3.2V20.8'/%3E%3C/g%3E%3Cpath fill='%23f47600' d='M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z'/%3E%3C/svg%3E">
+<style>
+  /* ============================================================
+     forge - the vault page, as the client draws it.
+     The palette and the type scale are the shipped ones, token for
+     token; the page's own rules are `client/src/assets/web.css`'s
+     `.vault-page` block, and the frame around them is this drawing's.
+
+     Reconciling the two: compare rule for rule. The sheet's shared
+     header rules (`header.top`, `header.top.pagetop`, `.brand`) and
+     the `.vault-page` block (the row cards, the clients card, the
+     inline forms, the empty box, the note, the refusal, the pending
+     line and the flat dot discs) are copied here because the page
+     draws them; the shared page root's padding (`main.wrap` in the
+     sheet) is the mock's tile inset here (`20px 24px 28px`, and
+     `14px 16px 18px` on a phone) because a tile frames the page; the
+     sheet's `@media (max-width: 760px)` block is keyed here on the
+     phone shot's own width (`@container`) so the 430 shots wrap on a
+     wide screen too. Nothing else differs.
+     ============================================================ */
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg:#04050a; --s1:#0d111a; --s2:#141926; --s3:#1b2130; --sel:#20140a;
+    --line:#222a3c; --ctl:#516590; --text:#c9d1d9; --muted:#8f98a8; --dim:#788294;
+    --accent:#f47600; --hot:#ffb058; --ok:#82c76b; --bad:#e0683e; --warn:#c9a13b;
+    --blue:#61a0e0; --teal:#4ec9c9; --violet:#b79ae0;
+    --ui: "Fira Code", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Fira Code", ui-monospace, Menlo, monospace;
+    /* The app sheet's own type scale, token for token, so the page's rules
+       read here the way they read there. */
+    --fs-prose: 15.5px; --fs-base: 15.5px; --fs-data: 14px; --fs-label: 12.5px; --fs-title: 18px;
+    --r: 10px;
+    --pad: 16px;
+  }
+
+  html, body { height: 100%; }
+  body {
+    background:
+      radial-gradient(1100px 520px at 8% -12%, rgba(244,118,0,.07), transparent 60%),
+      radial-gradient(900px 460px at 96% 108%, rgba(91,156,248,.05), transparent 62%),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--ui);
+    font-size: 15.5px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ---------- the drawing's own frame ---------- */
+
+  .page { max-width: 1180px; margin: 0 auto; padding: 30px 22px 90px; }
+  .page > h1 { font-size: 18px; font-weight: 500; margin-bottom: 6px; }
+  .sub { color: var(--dim); max-width: 96ch; margin-bottom: 8px; }
+  .page > h2 { font-size: 15.5px; font-weight: 500; margin: 44px 0 10px; }
+  .mono { font-family: var(--mono); }
+  .tile { border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    background: linear-gradient(180deg, rgba(13,17,26,.65), rgba(4,5,10,.4));
+    padding: 14px 16px 16px; margin-bottom: 18px; }
+  .tcap { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); margin-bottom: 12px; }
+  .tcap b { color: var(--text); font-weight: 400; }
+  .tnote { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-top: 10px; }
+  .phone { width: 430px; max-width: 100%; container-type: inline-size; }
+
+  /* ---------- the shared page header (web.css, `header.top`) ---------- */
+
+  .wrap.vault-page { max-width: 1020px; margin: 0 auto; padding: 20px 24px 28px; }
+  header.top {
+    display: flex; align-items: center; gap: 14px;
+    padding-bottom: 18px; margin-bottom: 18px;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  /* The mark rides the same optical lift the shipped rule carries: svg ink
+     centered against a text line box reads low. */
+  .brand .mark { width: 30px; height: 30px; flex: 0 0 30px; color: var(--accent);
+    position: relative; top: -1px; }
+  .brand .mark svg { display: block; width: 100%; height: 100%; }
+  .brand .word { font-size: 22px; font-weight: 500; letter-spacing: -.02em; }
+  header.top.pagetop .title { display: flex; flex-direction: column; }
+  header.top.pagetop .title .t { font-size: var(--fs-title); font-weight: 500;
+    letter-spacing: -.01em; color: var(--text); margin: 0; }
+  header.top.pagetop .title .s { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--dim); }
+  header.top.pagetop .back { margin-left: auto; font-family: var(--mono);
+    font-size: var(--fs-label); color: var(--muted); text-decoration: none;
+    border: 1px solid var(--ctl); border-radius: 9px; padding: 6px 11px; }
+  header.top.pagetop .back:hover { border-color: var(--ctl); color: var(--text); }
+
+  /* ---------- the page's own rules (web.css, `.vault-page`) ---------- */
+
+  .vault-page .pending { color: var(--muted); font-size: var(--fs-base); margin-top: 12vh;
+    text-align: center; }
+  .vault-page .block { margin-bottom: 28px; }
+  .vault-page .hd4 { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap;
+    font-size: var(--fs-label); font-weight: 500; letter-spacing: .11em;
+    text-transform: uppercase; color: var(--muted); padding: 0 0 10px; }
+  .vault-page .hd4 .why { font-family: var(--mono); font-size: 11px; letter-spacing: 0;
+    text-transform: none; color: var(--dim); font-weight: 400; }
+  .vault-page .hd4 .ct { font-family: var(--mono); font-size: 12.5px; letter-spacing: 0;
+    color: var(--muted); }
+
+  /* The page header's subtitle has a short form on a phone; the long one is
+     the desktop reading. */
+  .vault-page .title .s.short { display: none; }
+
+  /* The row state marks are the band's flat discs, reset from the shared seat
+     shapes: a row here says how the service or this client is, not what state
+     a session is in. */
+  .vault-page .dot { width: 7px; height: 7px; flex: 0 0 7px; border: 0; border-radius: 50%;
+    background: none; box-shadow: none; opacity: 1; animation: none; clip-path: none; }
+  .vault-page .dot.ok { background: var(--ok); box-shadow: 0 0 7px rgba(130,199,107,.55); }
+  .vault-page .dot.warn { background: var(--warn); }
+  .vault-page .dot.bad { background: var(--bad); }
+  .vault-page .dot.off { background: var(--dim); }
+
+  /* the models page's row: the band card's ground grown to a full-width row.
+     A grid, not a wrapped flex line: a form capped at 640px is narrower than
+     the card, so as a flex item its hypothetical size no longer forces a
+     wrap and it shares the row with the facts. The form spans every column
+     on the next row and is capped at 640px from the card's left edge. */
+  .vault-page .rowcard { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto;
+    align-items: center; gap: 14px;
+    background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
+    border: 1px solid var(--line); border-radius: var(--r);
+    padding: 15px 16px; margin-bottom: 10px; }
+  .vault-page .rowcard .role { font-size: var(--fs-label); letter-spacing: .1em;
+    text-transform: uppercase; color: var(--dim); }
+  .vault-page .rowcard .rfacts { min-width: 0; }
+  .vault-page .rowcard .rnm { display: flex; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: 15px; font-weight: 500; color: var(--text); }
+  .vault-page .rowcard .rmeta { font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--dim); margin-top: 4px; }
+  .vault-page .rowcard .rmeta.bad { color: var(--bad); }
+  .vault-page .rowcard .rside { display: flex; align-items: center; gap: 8px;
+    justify-self: end; }
+
+  .vault-page .btn { border: 1px solid var(--line); border-radius: 8px; background: transparent;
+    color: var(--muted); font-family: var(--mono); font-size: 12.5px;
+    padding: 6px 12px; min-height: 32px; cursor: pointer; white-space: nowrap; }
+  .vault-page .btn:hover { border-color: var(--ctl); color: var(--text); }
+  .vault-page .btn.go { border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    color: var(--accent); }
+  .vault-page .btn.link { border: 0; padding: 5px 0; color: var(--dim);
+    text-decoration: underline; }
+  .vault-page .btn:disabled { opacity: .5; cursor: default; }
+  .vault-page .btn:disabled:hover { border-color: var(--line); color: var(--muted); }
+  .vault-page .btn.go:disabled:hover { color: var(--accent); }
+
+  /* the clients list: one card, a block per device, full-width purpose rows */
+  .vault-page .clients-card {
+    background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
+    border: 1px solid var(--line); border-radius: var(--r);
+  }
+  .vault-page .client { padding: 15px 16px; }
+  .vault-page .client + .client { border-top: 1px solid var(--line); }
+  .vault-page .chead { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+  .vault-page .client .nm { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    font-family: var(--mono); font-size: var(--fs-data); color: var(--text); }
+  .vault-page .client .when { margin-left: auto; font-family: var(--mono);
+    font-size: var(--fs-label); color: var(--dim); }
+  .vault-page .mine { font-family: var(--mono); font-size: 11px; color: var(--hot);
+    border: 1px solid rgba(244,118,0,.4); border-radius: 99px; padding: 0 7px; }
+  .vault-page .plist { margin-top: 8px; }
+  .vault-page .prow { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+  .vault-page .prow + .prow { border-top: 1px solid rgba(34,42,60,.4); }
+  .vault-page .pcode { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+    border: 1px solid var(--line); background: var(--s2); border-radius: 6px; padding: 1px 8px; }
+  .vault-page .prow .use { flex: 1; font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--dim); }
+  .vault-page .rev { border: 1px solid var(--line); border-radius: 8px; background: transparent;
+    color: var(--dim); font-family: var(--mono); font-size: 12.5px;
+    padding: 6px 12px; min-height: 32px; cursor: pointer; white-space: nowrap; }
+  .vault-page .rev:hover { color: var(--bad); border-color: rgba(224,104,62,.45); }
+  .vault-page .rev:disabled { opacity: .5; cursor: default; }
+  .vault-page .rev:disabled:hover { color: var(--dim); border-color: var(--line); }
+
+  /* the inline forms, full width on their own row inside the this-client card */
+  .vault-page .vform { grid-column: 1 / -1; width: 100%; max-width: 640px;
+    margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--line); }
+  .vault-page .vform .ft { font-size: 15.5px; font-weight: 500; color: var(--text); }
+  .vault-page .vform .fb { font-family: var(--mono); font-size: 12.5px; color: var(--dim);
+    margin: 5px 0 12px; }
+  .vault-page .vform label { display: block; font-family: var(--mono); font-size: 11px;
+    letter-spacing: .06em; text-transform: uppercase; color: var(--dim); margin-bottom: 5px;
+    white-space: nowrap; line-height: 14px; }
+  /* The two fields share one baseline: the columns bottom-align, so a label
+     of another length cannot move its input; the 2FA column is wide enough
+     for its label on one line. */
+  .vault-page .vform .fields { display: flex; align-items: flex-end; gap: 12px; }
+  .vault-page .vform .field { display: flex; flex-direction: column; min-width: 0; }
+  .vault-page .vform .field.main { flex: 1 1 auto; }
+  .vault-page .vform .field.code { flex: 0 0 200px; }
+  .vault-page .vform .fld { width: 100%; padding: 9px 11px; min-height: 40px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--s2);
+    color: var(--text); font-family: var(--mono); font-size: var(--fs-data); }
+  .vault-page .vform .fld::placeholder { color: var(--dim); }
+  .vault-page .vform .acts { display: flex; align-items: center; gap: 12px; margin-top: 13px;
+    flex-wrap: wrap; }
+  .vault-page .vform .acts .go { min-height: 40px; padding: 8px 16px; }
+  .vault-page .vform .gesture { width: 100%; max-width: 320px; min-height: 44px;
+    margin-bottom: 6px;
+    border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent);
+    border-radius: 9px; background: none; color: var(--accent);
+    font-family: var(--mono); font-size: 14px; cursor: pointer; }
+  .vault-page .vform .gesture:disabled { opacity: .5; cursor: default; }
+
+  /* the dashed empty box, the models page's empty treatment */
+  .vault-page .empty { border: 1px dashed var(--line); border-radius: var(--r);
+    padding: 34px 20px; text-align: center; }
+  .vault-page .empty .emark { display: inline-block; width: 30px; height: 30px;
+    margin-bottom: 10px; color: rgba(244,118,0,.55); }
+  .vault-page .empty .emark svg { display: block; width: 100%; height: 100%; }
+  .vault-page .empty .t { font-size: 15px; font-weight: 500; color: var(--muted);
+    margin-bottom: 5px; }
+  .vault-page .empty .d { font-family: var(--mono); font-size: 12.5px; color: var(--dim);
+    max-width: 46ch; margin: 0 auto; }
+  .vault-page .note { font-family: var(--mono); font-size: 12px; color: var(--dim);
+    margin-top: 10px; }
+  .vault-page .note code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .vault-page .refusal { color: var(--bad); font-family: var(--mono);
+    font-size: var(--fs-label); margin-top: 10px; }
+
+  /* phone: rows stack with role and action on top and facts below; the form
+     follows the facts; fields stack full width at the touch floor. */
+  @container (max-width: 760px) {
+    .wrap.vault-page { padding: 14px 16px 18px; }
+    header.top { flex-wrap: wrap; gap: 8px 12px; }
+    .vault-page .block { margin-bottom: 22px; }
+    .vault-page .title .s { display: none; }
+    .vault-page .title .s.short { display: inline; }
+    .vault-page .hd4 .why { display: none; }
+    .vault-page .rowcard { grid-template-columns: auto minmax(0, 1fr);
+      gap: 8px 10px; padding: 13px 14px; }
+    .vault-page .rowcard .role { grid-column: 1; grid-row: 1; }
+    .vault-page .rowcard .rside { grid-column: 2; grid-row: 1; justify-self: end; }
+    .vault-page .rowcard .rfacts { grid-column: 1 / -1; grid-row: 2; }
+    .vault-page .vform { grid-column: 1 / -1; grid-row: 3; max-width: 100%; }
+    .vault-page .vform .fields { flex-direction: column; align-items: stretch; gap: 10px; }
+    .vault-page .vform .field.main, .vault-page .vform .field.code { flex: 0 0 auto; width: 100%; }
+    .vault-page .vform .fld { min-height: 44px; }
+    .vault-page .vform .acts .go { min-height: 44px; }
+    .vault-page .vform .gesture { max-width: 100%; }
+    .vault-page .btn { min-height: 44px; padding: 8px 13px; }
+    .vault-page .rev { min-height: 44px; padding: 8px 13px; }
+    .vault-page .client { padding: 13px 14px; }
+    .vault-page .client .when { margin-left: 0; flex-basis: 100%; }
+    .vault-page .prow { gap: 10px; }
+  }
+
+  @media (pointer: coarse) {
+    .vault-page .btn, .vault-page .rev, .vault-page .vform .fld,
+    .vault-page .vform .gesture, .vault-page .vform .acts .go { min-height: 44px; }
+    .vault-page .back { min-height: 44px; display: inline-flex; align-items: center; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <h1>Vault</h1>
+  <p class="sub">The page at <span class="mono">/vault</span>, as the client draws it: the shared vault
+  session, this client's own enrolment and gate state, and the clients the core holds with their
+  purposes and per-purpose revoke. It is drawn from the home wire the route hands over
+  (<span class="mono">vault</span> and <span class="mono">biometric</span>) and from the client's own
+  device gate read; it asks for no read of its own.</p>
+  <p class="sub">The page is a route like the models page: the Dock's existing unlock block stays as
+  it is and gains no link, the retired settings page is not revived, and nothing here is an MCP tool.
+  Enrolment is a person's press while the vault is open; nothing enrols on its own.</p>
+
+  <h2>The page</h2>
+
+  <div class="tile">
+    <div class="tcap">the ordinary case: <b>enrolled and unlocked</b> - a session row, a this-client
+    row and one clients card with every purpose on its own line</div>
+    <main class="wrap vault-page">
+      <header class="top pagetop">
+        <div class="brand">
+          <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+          <span class="word">forge</span>
+        </div>
+        <div class="title">
+          <h1 class="t">vault</h1>
+          <span class="s">the shared session and the clients enrolled against it</span>
+          <span class="s short">this client &middot; clients</span>
+        </div>
+        <a class="back" href="#">&larr; home</a>
+      </header>
+
+      <section class="block">
+        <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+        <div class="rowcard">
+          <span class="role">session</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>unlocked</div>
+            <div class="rmeta">locks after 15 minutes without use</div>
+          </div>
+          <div class="rside"><button class="btn" type="button">lock</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>enrolled</div>
+            <div class="rmeta">the gesture unlocks the vault here</div>
+            <div class="rmeta">Chrome on macOS (3f2a9c1b)</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2 class="hd4">clients <span class="ct">2</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="clients-card">
+          <div class="client">
+            <div class="chead">
+              <div class="nm">Chrome on macOS (3f2a9c1b) <span class="mine">this client</span></div>
+              <div class="when">enrolled 2h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 5m ago</span><button class="rev" type="button" aria-label="revoke vault on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+              <div class="prow"><span class="pcode">sso</span><span class="use">never used</span><button class="rev" type="button" aria-label="revoke sso on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+            </div>
+          </div>
+          <div class="client">
+            <div class="chead">
+              <div class="nm">macOS app (7d1e4f20)</div>
+              <div class="when">enrolled 9h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 2h ago</span><button class="rev" type="button" aria-label="revoke vault on macOS app (7d1e4f20)">revoke</button></div>
+            </div>
+          </div>
+        </div>
+        <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
+      </section>
+    </main>
+    <div class="tnote">The session row carries the session's state, idle bound and <code>lock</code> press; the this-client row carries its own gate state, lines and one action; the clients card gives every purpose a full-width line with its raw purpose pill, its last-used stamp and a bordered revoke button. No affordance lives on hover alone.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">desktop - <b>not enrolled, the enrol form open</b> - an unlocked press that gets no material opens the form inside the same row card with the retry refusal; a locked press opens the same form: full width, capped at 640px, fields side by side on one baseline</div>
+    <main class="wrap vault-page">
+      <header class="top pagetop">
+        <div class="brand">
+          <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+          <span class="word">forge</span>
+        </div>
+        <div class="title">
+          <h1 class="t">vault</h1>
+          <span class="s">the shared session and the clients enrolled against it</span>
+          <span class="s short">this client &middot; clients</span>
+        </div>
+        <a class="back" href="#">&larr; home</a>
+      </header>
+
+      <section class="block">
+        <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+        <div class="rowcard">
+          <span class="role">session</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>unlocked</div>
+            <div class="rmeta">locks after 15 minutes without use</div>
+          </div>
+          <div class="rside"><button class="btn" type="button">lock</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>not enrolled</div>
+            <div class="rmeta">no key for the vault is held on this device yet</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">enrol this client</button></div>
+          <div class="vform">
+            <div class="ft">unlock to enrol this client</div>
+            <div class="fb">Enrolling binds a key to this device, and the vault must be open to read its material. Enter the Vaultwarden master password; add the 2FA code when your account asks for one.</div>
+            <div class="fields">
+              <div class="field main">
+                <label for="d-enrol-pass">master password</label>
+                <input class="fld" id="d-enrol-pass" type="password" placeholder="master password">
+              </div>
+              <div class="field code">
+                <label for="d-enrol-code">2FA code (optional)</label>
+                <input class="fld" id="d-enrol-code" type="text" inputmode="numeric" placeholder="6 digits">
+              </div>
+            </div>
+            <div class="acts">
+              <button class="btn go" type="button">Unlock and enrol</button>
+              <button class="btn link" type="button">cancel</button>
+            </div>
+            <p class="refusal" role="alert">the vault session has no enrolment material to hand over; retry</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="block">
+        <h2 class="hd4">clients <span class="ct">1</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="clients-card">
+          <div class="client">
+            <div class="chead">
+              <div class="nm">macOS app (7d1e4f20)</div>
+              <div class="when">enrolled 9h ago</div>
+            </div>
+            <div class="plist">
+              <div class="prow"><span class="pcode">vault</span><span class="use">last used 2h ago</span><button class="rev" type="button" aria-label="revoke vault on macOS app (7d1e4f20)">revoke</button></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="tnote">Pressing the action while the vault is unlocked runs the enrol flow directly with no form; an unlocked press that gets no enrolment material opens the form with the retry refusal drawn beneath the actions, and a locked press opens the same form, whose submit unlocks the session and then enrols. Both fields carry labels, and the primary action sits beside the <code>cancel</code> link.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">430 - <b>enrolled and unlocked</b> - the header carries the short subtitle; role and action share a row's top line with the facts below; every control meets the 44px floor</div>
+    <div class="phone">
+      <main class="wrap vault-page">
+        <header class="top pagetop">
+          <div class="brand">
+            <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+            <span class="word">forge</span>
+          </div>
+          <div class="title">
+            <h1 class="t">vault</h1>
+            <span class="s">the shared session and the clients enrolled against it</span>
+            <span class="s short">this client &middot; clients</span>
+          </div>
+          <a class="back" href="#">&larr; home</a>
+        </header>
+
+        <section class="block">
+          <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+          <div class="rowcard">
+            <span class="role">session</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot ok"></span>unlocked</div>
+              <div class="rmeta">locks after 15 minutes without use</div>
+            </div>
+            <div class="rside"><button class="btn" type="button">lock</button></div>
+          </div>
+          <div class="rowcard">
+            <span class="role">this client</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot ok"></span>enrolled</div>
+              <div class="rmeta">the gesture unlocks the vault here</div>
+              <div class="rmeta">Chrome on macOS (3f2a9c1b)</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="block">
+          <h2 class="hd4">clients <span class="ct">2</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+          <div class="clients-card">
+            <div class="client">
+              <div class="chead">
+                <div class="nm">Chrome on macOS (3f2a9c1b) <span class="mine">this client</span></div>
+                <div class="when">enrolled 2h ago</div>
+              </div>
+              <div class="plist">
+                <div class="prow"><span class="pcode">vault</span><span class="use">last used 5m ago</span><button class="rev" type="button" aria-label="revoke vault on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+                <div class="prow"><span class="pcode">sso</span><span class="use">never used</span><button class="rev" type="button" aria-label="revoke sso on Chrome on macOS (3f2a9c1b)">revoke</button></div>
+              </div>
+            </div>
+            <div class="client">
+              <div class="chead">
+                <div class="nm">macOS app (7d1e4f20)</div>
+                <div class="when">enrolled 9h ago</div>
+              </div>
+              <div class="plist">
+                <div class="prow"><span class="pcode">vault</span><span class="use">last used 2h ago</span><button class="rev" type="button" aria-label="revoke vault on macOS app (7d1e4f20)">revoke</button></div>
+              </div>
+            </div>
+          </div>
+          <p class="note">A revoked device falls back to the Vaultwarden password on its next start until someone enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.</p>
+        </section>
+      </main>
+    </div>
+    <div class="tnote">The narrow rules are the sheet's 760 breakpoint's: the header wraps, the subtitle shortens, the <code>hd4</code> tails hide, rows stack with role and action on top and facts beneath, the clients card stacks, and the purpose lines keep their room. No horizontal overflow at 430.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">430 - <b>the enrol form open</b> - the fields stack full width at 44px inside the row card; the primary press and <code>cancel</code> sit under them</div>
+    <div class="phone">
+      <main class="wrap vault-page">
+        <header class="top pagetop">
+          <div class="brand">
+            <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+            <span class="word">forge</span>
+          </div>
+          <div class="title">
+            <h1 class="t">vault</h1>
+            <span class="s">the shared session and the clients enrolled against it</span>
+            <span class="s short">this client &middot; clients</span>
+          </div>
+          <a class="back" href="#">&larr; home</a>
+        </header>
+
+        <section class="block">
+          <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+          <div class="rowcard">
+            <span class="role">session</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot ok"></span>unlocked</div>
+              <div class="rmeta">locks after 15 minutes without use</div>
+            </div>
+            <div class="rside"><button class="btn" type="button">lock</button></div>
+          </div>
+          <div class="rowcard">
+            <span class="role">this client</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot off"></span>not enrolled</div>
+              <div class="rmeta">no key for the vault is held on this device yet</div>
+            </div>
+            <div class="rside"><button class="btn go" type="button">enrol this client</button></div>
+            <div class="vform">
+              <div class="ft">unlock to enrol this client</div>
+              <div class="fb">Enrolling binds a key to this device, and the vault must be open to read its material. Enter the Vaultwarden master password; add the 2FA code when your account asks for one.</div>
+              <div class="fields">
+                <div class="field main">
+                  <label for="p-enrol-pass">master password</label>
+                  <input class="fld" id="p-enrol-pass" type="password" placeholder="master password">
+                </div>
+                <div class="field code">
+                  <label for="p-enrol-code">2FA code (optional)</label>
+                  <input class="fld" id="p-enrol-code" type="text" inputmode="numeric" placeholder="6 digits">
+                </div>
+              </div>
+              <div class="acts">
+                <button class="btn go" type="button">Unlock and enrol</button>
+                <button class="btn link" type="button">cancel</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div class="tnote">On a phone the two field columns stack full width at their natural height; the 2FA box no longer stretches or collapses the master password field.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">430 - <b>locked with an enrolled client, the unlock form open</b> - <code>unlock</code> expands the gesture first; the link reveals the password fields; the gesture is named for the device password where the gate has no sensor</div>
+    <div class="phone">
+      <main class="wrap vault-page">
+        <header class="top pagetop">
+          <div class="brand">
+            <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+            <span class="word">forge</span>
+          </div>
+          <div class="title">
+            <h1 class="t">vault</h1>
+            <span class="s">the shared session and the clients enrolled against it</span>
+            <span class="s short">this client &middot; clients</span>
+          </div>
+          <a class="back" href="#">&larr; home</a>
+        </header>
+
+        <section class="block">
+          <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+          <div class="rowcard">
+            <span class="role">session</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot warn"></span>locked</div>
+              <div class="rmeta">locks after 15 minutes without use</div>
+              <div class="rmeta">the next vault call asks for a device gesture or the Vaultwarden password</div>
+            </div>
+          </div>
+          <div class="rowcard">
+            <span class="role">this client</span>
+            <div class="rfacts">
+              <div class="rnm"><span class="dot ok"></span>enrolled</div>
+              <div class="rmeta">the gesture unlocks the vault here</div>
+              <div class="rmeta">Chrome on macOS (3f2a9c1b)</div>
+            </div>
+            <div class="rside"><button class="btn go" type="button">unlock</button></div>
+            <div class="vform">
+              <div class="ft">unlock the vault</div>
+              <div class="fb">The vault is locked. Release it with this device, or enter the Vaultwarden password.</div>
+              <button class="gesture" type="button">Unlock with this device</button>
+              <div class="acts">
+                <button class="btn link" type="button">use the Vaultwarden password</button>
+                <button class="btn link" type="button">cancel</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div class="tnote">The unlock form's body is <code>The vault is locked. Release it with this device, or enter the Vaultwarden password.</code>; the gesture reads <code>Unlock with the device password</code> where the gate is available without a biometric sensor. A refused answer draws in the bad tone under the form.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the field alignment contract: <b>columns bottom-align on one baseline, labels stay on one line, the 2FA column is 200px</b></div>
+    <div class="vault-page" style="padding: 0 24px">
+      <div class="vform" style="border-top: 0; margin-top: 0; padding-top: 0">
+        <div class="ft">unlock to enrol this client</div>
+        <div class="fields">
+          <div class="field main">
+            <label for="c-pass">master password</label>
+            <input class="fld" id="c-pass" type="password" placeholder="master password">
+          </div>
+          <div class="field code">
+            <label for="c-code">2FA code (optional)</label>
+            <input class="fld" id="c-code" type="text" inputmode="numeric" placeholder="6 digits">
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="tnote"><code>.fields</code> is a flex row with <code>align-items: flex-end</code>; each <code>.field</code> is a flex column holding its label above its input; <code>.field.main</code> flexes and <code>.field.code</code> is <code>flex: 0 0 200px</code>; labels carry <code>white-space: nowrap</code> so a longer label cannot move its input or wrap. Under 760px the fields stack full width at 44px.</div>
+  </div>
+
+  <h2>The states it can be in</h2>
+
+  <div class="tile">
+    <div class="tcap">the empty clients list: the models page's dashed box, with the count at zero</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="ct">0</span> <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <div class="empty">
+          <span class="emark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none"/></svg></span>
+          <div class="t">No client has enrolled</div>
+          <div class="d">Enrol this client while the vault is unlocked; later starts can unlock the vault with this device's gesture instead of the password.</div>
+        </div>
+      </section>
+    </main>
+    <div class="tnote">The this-client row above carries the <code>enrol this client</code> action; the empty box names the next step and keeps the count at zero.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the unreadable enrolment list: the bad-tone refusal under the heading, the count omitted, and no row-gone claim on this client's row</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <h2 class="hd4">clients <span class="why">every device the core holds; revoke drops one purpose's blob</span></h2>
+        <p class="refusal">The enrolment list could not be read: the table is down</p>
+      </section>
+    </main>
+    <div class="tnote">An enrolled client's row keeps its plain <code>enrolled</code> state with its gesture line and device name; only a list that was read can say the server row is gone.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">no <b>[vault]</b> configured: the header stays and the sentence replaces the rows</div>
+    <main class="wrap vault-page">
+      <header class="top pagetop">
+        <div class="brand">
+          <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="4"/><path d="M13.6 3.2V20.8"/></g><path fill="currentColor" d="M4.4 6.4a2 2 0 0 1 2-2h4v15.2h-4a2 2 0 0 1-2-2Z"/></svg></span>
+          <span class="word">forge</span>
+        </div>
+        <div class="title">
+          <h1 class="t">vault</h1>
+          <span class="s">the shared session and the clients enrolled against it</span>
+          <span class="s short">this client &middot; clients</span>
+        </div>
+        <a class="back" href="#">&larr; home</a>
+      </header>
+      <p class="pending" style="margin-top: 0">No [vault] is configured, so there is no session to enrol against.</p>
+    </main>
+    <div class="tnote">Both the reading line and the no-vault sentence are the route's: a page that drew the blocks for either would read as a configured vault with nothing enrolled.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">reading: <b>the home wire has not landed yet</b> - the pending line alone, with no header and no blocks</div>
+    <main class="wrap vault-page">
+      <p class="pending" style="margin-top: 24px">Reading the vault...</p>
+    </main>
+    <div class="tnote">The home wire the route hands over carries the session, the enrolment list and the this-client row; until it arrives the page draws the one pending line in its root.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">this client's row in every state: <b>checking this client</b>, not enrolled, enrolled here (server row gone), unavailable, enrolling, failed and the focus-refusal note</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>checking this client</div>
+          </div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>not enrolled</div>
+            <div class="rmeta">no key for the vault is held on this device yet</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">enrol this client</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>enrolled here</div>
+            <div class="rmeta">the server has no row - enrol again</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">enrol again</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot warn"></span>unavailable</div>
+            <div class="rmeta">cannot use this device's gesture: this app is not signed for the keychain</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">unlock</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>enrolling</div>
+            <div class="rmeta">enrolling this client</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button" disabled>enrol this client</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot off"></span>not enrolled</div>
+            <div class="rmeta bad">the enrolment did not land: the keychain refused the item</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">enrol again</button></div>
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot ok"></span>enrolled</div>
+            <div class="rmeta">the gesture unlocks the vault here</div>
+            <div class="rmeta">Chrome on macOS (3f2a9c1b)</div>
+            <p class="note" role="status">the page was not focused when the passkey prompt opened; click again with this page focused</p>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="tnote">The unavailable and failed states carry their reason; <code>unlock</code> appears only while the session is locked. A web focus refusal keeps an already-enrolled client's state (<code>enrolled</code> or <code>enrolled here</code>) and draws the platform's sentence as a status note beside the row; a first press from <code>not enrolled</code> lands in the failed state with <code>the enrolment did not land: &lt;reason&gt;</code> instead. Retrying the press clears the note.</div>
+  </div>
+
+  <div class="tile">
+    <div class="tcap">the unlock form on a gate that cannot answer: <b>no gesture button</b>, the password fields first, and the password-only body</div>
+    <main class="wrap vault-page">
+      <section class="block" style="margin-bottom: 0">
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot warn"></span>unavailable</div>
+            <div class="rmeta">cannot use this device's gesture: this app is not signed for the keychain</div>
+          </div>
+          <div class="rside"><button class="btn go" type="button">unlock</button></div>
+          <div class="vform">
+            <div class="ft">unlock the vault</div>
+            <div class="fb">This device has no gesture to offer, so enter the Vaultwarden password.</div>
+            <div class="fields">
+              <div class="field main">
+                <label for="u-unlock-pass">master password</label>
+                <input class="fld" id="u-unlock-pass" type="password" placeholder="master password">
+              </div>
+              <div class="field code">
+                <label for="u-unlock-code">2FA code (optional)</label>
+                <input class="fld" id="u-unlock-code" type="text" inputmode="numeric" placeholder="6 digits">
+              </div>
+            </div>
+            <div class="acts">
+              <button class="btn go" type="button">Unlock</button>
+              <button class="btn link" type="button">cancel</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+    <div class="tnote">With an answering gate the unlock form leads with the gesture button and hides the password fields behind <code>use the Vaultwarden password</code>; with the gate <code>unavailable</code> it draws the password fields directly and omits the gesture button altogether.</div>
+  </div>
+
+</div>
+</body>
+</html>

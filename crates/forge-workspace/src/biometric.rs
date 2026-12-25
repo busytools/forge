@@ -14,9 +14,11 @@
 //! in this module changes. `a_second_consumer_needs_only_a_purpose` is the
 //! guard on that.
 
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use forge_primitives::biometric::{BiometricBlob, BiometricEnrolment};
 
@@ -24,7 +26,6 @@ use crate::protocol::SessionUpdate;
 use crate::workspace::Workspace;
 
 pub(crate) use crate::store::biometric::Enrolment;
-#[cfg(any(test, feature = "testing"))]
 pub(crate) use crate::store::biometric::StoredPurpose;
 
 /// The largest wrapped blob a client may enrol. The material is a refresh
@@ -87,15 +88,10 @@ impl Workspace {
 
     /// Register one purpose's wrapped blob under `id`, creating the device's
     /// enrolment when the id is new and replacing that purpose's bytes when it
-    /// is not. A rotation rewrite goes through `rewrite_biometric`, which
-    /// cannot create.
-    ///
-    /// **No production caller since the vault enrol path went** (survey cut
-    /// 2026-12-09, after the settings page's removal): the wire's
-    /// `biometric_enrol` command was its only producer. Kept for the store's
-    /// own tests and the fixture the transport's claim tests seed.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn enrol_biometric(
+    /// is not. **The person's press on the vault page is this command's only
+    /// caller**; a rotation rewrite goes through [`Self::rewrite_biometric`],
+    /// which cannot create.
+    pub(crate) fn enrol_biometric(
         &self,
         id: Uuid,
         device: &str,
@@ -219,13 +215,7 @@ impl Workspace {
     /// Drop one purpose's blob, or `None` for the device's whole enrolment.
     /// Revoking the last purpose drops the enrolment with it: a device holding
     /// nothing is a row with no meaning.
-    ///
-    /// **No production caller since the vault enrol path went** (survey cut
-    /// 2026-12-09, after the settings page's removal): the wire's
-    /// `biometric_revoke` command was its only producer. Kept for the store's
-    /// own tests and the fixture the transport's claim tests seed.
-    #[cfg(any(test, feature = "testing"))]
-    pub fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<(), String> {
+    pub(crate) fn revoke_biometric(&self, id: Uuid, purpose: Option<&str>) -> Result<(), String> {
         {
             let db = self.db.lock();
             let Some(db) = db.as_ref() else {
@@ -259,9 +249,9 @@ impl Workspace {
     /// Lock the shared vault now rather than waiting for the idle clock. The
     /// process holds one vault session, so any seat's lock is every seat's;
     /// parked cards are re-stamped so a dock that already drew one asks for
-    /// the password again. **The only shipped dispatcher is the enrolment
-    /// rotation's watcher** (`vault-enrolment.ts`), when a sealed blob could
-    /// not be brought current; no shipped client has a lock press.
+    /// the password again. **The vault page's lock press and the enrolment
+    /// rotation's watcher** (`vault-enrolment.ts`, when a sealed blob could
+    /// not be brought current) are its dispatchers.
     ///
     /// `false` when no vault is configured.
     pub(crate) fn lock_vault(&self) -> bool {
@@ -275,8 +265,82 @@ impl Workspace {
         };
         session.lock();
         self.rebase_vault_asks();
-        tracing::info!(event_name = "vault_locked", "the vault was locked by the rotation watcher");
+        tracing::info!(event_name = "vault_locked", "the vault locked");
         true
+    }
+
+    /// A direct unlock from the client: spawn the shared session's own unlock
+    /// and answer the command's reply with the tagged outcome. **The reply is
+    /// the success signal**, not the `VaultLockChanged` frame: a frame also
+    /// arrives for an unlock another view performed.
+    ///
+    /// The secrets are wrapped before any branch can return, so the no-vault
+    /// refusal and the empty-password refusal wipe them like the unlock path
+    /// does, and the task is bounded by the vault client's own request bounds
+    /// so a hung endpoint cannot park the dialog past its own bound.
+    pub(crate) fn start_vault_unlock(
+        &self,
+        password: Option<String>,
+        two_factor: Option<String>,
+        released: Option<forge_primitives::vault::VaultReleased>,
+        respond: Option<tokio::sync::oneshot::Sender<forge_primitives::vault::VaultUnlockOutcome>>,
+    ) {
+        let password = password.map(Zeroizing::new);
+        let two_factor = two_factor.map(Zeroizing::new);
+        let session = self.vault.read().clone();
+        // **A direct unlock reaches the cards parked behind it**: each is an
+        // ordinary approve card from here, and a client that already drew one
+        // merges the restamped frame by id.
+        let asks = Arc::clone(&self.vault_asks);
+        let Some(session) = session else {
+            if let Some(respond) = respond {
+                let _ = respond.send(forge_primitives::vault::VaultUnlockOutcome::Refused {
+                    reason: "no [vault] is configured".to_owned(),
+                });
+            }
+            return;
+        };
+        tokio::spawn(async move {
+            let unlock = tokio::time::timeout(forge_tools::vault::UNLOCK_BOUND, async move {
+                match (released, password.filter(|password| !password.trim().is_empty())) {
+                    (Some(released), _) => session
+                        .unlock_with_released(released)
+                        .await
+                        .map_err(|error| error.to_string()),
+                    (None, Some(password)) => session
+                        .unlock_with_password(password.to_string(), two_factor.as_deref().cloned())
+                        .await
+                        .map_err(|error| error.to_string()),
+                    (None, None) => Err("the master password is required".to_owned()),
+                }
+            })
+            .await;
+            let answer = match unlock {
+                Ok(Ok(())) => forge_primitives::vault::VaultUnlockOutcome::Unlocked,
+                Ok(Err(reason)) => forge_primitives::vault::VaultUnlockOutcome::Refused { reason },
+                Err(_) => {
+                    // **A timed-out unlock is forge's own problem**: the
+                    // caller was left waiting for the full bound with nothing
+                    // else naming why, so the log carries the bound and the
+                    // purpose beside the refusal the reader sees.
+                    tracing::warn!(
+                        event_name = "vault_unlock_timed_out",
+                        bound_secs = forge_tools::vault::UNLOCK_BOUND.as_secs(),
+                        purpose = "vault",
+                        "the vault unlock passed its bound without an answer"
+                    );
+                    forge_primitives::vault::VaultUnlockOutcome::Refused {
+                        reason: "the vault did not answer the unlock in time".to_owned(),
+                    }
+                }
+            };
+            if matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked) {
+                asks.rebase();
+            }
+            if let Some(respond) = respond {
+                let _ = respond.send(answer);
+            }
+        });
     }
 
     /// Tell every view the enrolment set moved, as the whole set the core
@@ -318,6 +382,19 @@ mod tests {
 
     fn blob(bytes: &[u8]) -> String {
         BiometricBlob::encode(bytes).blob
+    }
+
+    /// **The vault unlock bound is one number on both sides.** The client pins
+    /// the same value in its socket tests, so a drift on either side reds its
+    /// own suite rather than leaving the two halves disagreeing only in
+    /// production.
+    #[test]
+    fn the_unlock_bound_is_fifteen_minutes() {
+        assert_eq!(
+            forge_tools::vault::UNLOCK_BOUND,
+            std::time::Duration::from_secs(900),
+            "the client's VAULT_UNLOCK_BOUND_MS pins the same bound",
+        );
     }
 
     /// **A claim is checked against the vault purpose row, never the purpose
@@ -387,6 +464,97 @@ mod tests {
         assert!(claim.refresh_token.is_none(), "a locked session holds no token to hand out");
     }
 
+    /// Serve `bodies` in order across successive connections.
+    async fn serve_bodies(bodies: Vec<String>) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            for body in bodies {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut buffer = [0u8; 8192];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    /// Serve the direct unlock's HTTP flow in order: the prelogin answer, the
+    /// token and the sync.
+    async fn serve_unlock(token: String) -> std::net::SocketAddr {
+        serve_bodies(vec![
+            serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string(),
+            token,
+            r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned(),
+        ])
+        .await
+    }
+
+    /// **A direct unlock restamps the parked cards**: a card parked on the
+    /// locked session is pushed back as an ordinary approve card, so a client
+    /// that already drew it stops asking for the password.
+    #[tokio::test]
+    async fn a_direct_unlock_rebases_the_parked_cards() {
+        use forge_primitives::vault::{VaultDraft, VaultTool, VaultUnlockOutcome};
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::session::test_session;
+
+        let pre = forge_tools::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (_user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address = serve_unlock(token).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, mut updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        *workspace.vault.write() = Some(session);
+        let seat = SessionSlot::orchestrator("Default", "forge");
+        let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
+        let (id, _held) = workspace.vault_asks.register(&seat, draft, true);
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        workspace.start_vault_unlock(Some("open sesame".to_owned()), None, None, Some(tx));
+        let outcome = rx.await.expect("the unlock answers");
+        assert!(matches!(outcome, VaultUnlockOutcome::Unlocked), "{outcome:?}");
+
+        let restamped = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), updates.recv())
+                .await
+                .expect("the unlock restamps the card")
+                .expect("the stream stays open");
+            if let crate::protocol::SessionUpdate::VaultAskPending { draft, .. } = &*frame.update
+                && draft.id == id
+                && !draft.needs_unlock
+            {
+                break draft.clone();
+            }
+        };
+        assert!(!restamped.needs_unlock, "the direct unlock makes it an ordinary card");
+    }
+
     /// Enrol, release and revoke round-trip through the store the way the
     /// commands will.
     #[test]
@@ -419,6 +587,43 @@ mod tests {
             workspace.release_biometric(id, "vault").expect("release after revoke").is_none(),
             "a revoked purpose releases nothing",
         );
+    }
+
+    /// **The enrol command is a client's write**, so its dispatch arm is
+    /// pinned: a person's press through `dispatch` stores the purpose and
+    /// answers `true`, and a store refusal is a dispatch error rather than a
+    /// silent `false`.
+    #[test]
+    fn the_enrol_command_stores_the_purpose() {
+        let (workspace, _dir) = workspace();
+        let id = Uuid::new_v4();
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: blob(b"wrapped"),
+                respond: Some(sender),
+            })
+            .expect("the enrol routes");
+        assert!(receiver.try_recv().expect("answered"), "the write answers true");
+
+        let enrolments = workspace.biometric_enrolments().expect("read");
+        assert_eq!(enrolments.len(), 1);
+        assert_eq!(enrolments[0].id, id);
+        assert_eq!(enrolments[0].device, "this device");
+        assert_eq!(enrolment_purposes(&enrolments[0]), vec!["vault".to_owned()]);
+
+        let refused = workspace.dispatch(crate::protocol::Command::BiometricEnrol {
+            enrolment: Uuid::new_v4(),
+            device: "this device".to_owned(),
+            purpose: "vault".to_owned(),
+            blob: "not base64!".to_owned(),
+            respond: None,
+        });
+        assert!(refused.is_err(), "a store refusal is a dispatch error, never `false`");
+        assert_eq!(workspace.biometric_enrolments().expect("read").len(), 1, "nothing was stored");
     }
 
     /// The brief's own acceptance criterion: a second consumer is a purpose
@@ -628,6 +833,227 @@ mod tests {
             }
         }
         assert_eq!(revoked, vec![Vec::new()], "the revoke announced the empty set");
+    }
+
+    /// **The revoke is a command a client sends**, so its dispatch arm is
+    /// pinned: a revoke through `dispatch` drops that purpose's row.
+    #[test]
+    fn the_revoke_command_drops_the_purpose() {
+        let (workspace, _dir) = workspace();
+        let id = Uuid::new_v4();
+        workspace.enrol_biometric(id, "phone", "vault", &blob(b"wrapped")).expect("enrol");
+
+        workspace
+            .dispatch(crate::protocol::Command::BiometricRevoke {
+                enrolment: id,
+                purpose: Some("vault".to_owned()),
+            })
+            .expect("the revoke routes");
+
+        assert!(workspace.biometric_enrolments().expect("read").is_empty(), "the row is gone");
+    }
+
+    /// The enrolment material answered through the command is the session's,
+    /// and a locked or absent session answers `null`.
+    #[test]
+    fn the_enrolment_material_command_answers_the_session_or_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .expect("the command routes");
+        assert!(receiver.try_recv().expect("answered").is_none(), "no [vault] means no material");
+
+        let config = crate::config::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "a@b.c".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        *workspace.vault.write() = Some(session);
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .expect("the command routes");
+        let material = receiver.try_recv().expect("answered").expect("the material");
+        assert_eq!(material.refresh_token, "test-refresh");
+        assert!(!material.user_key.is_empty(), "the user key rides with it");
+
+        workspace.dispatch(crate::protocol::Command::VaultLock).expect("the lock routes");
+
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultEnrolmentMaterial { respond: Some(sender) })
+            .expect("the command routes");
+        assert!(
+            receiver.try_recv().expect("answered").is_none(),
+            "a locked session means no material",
+        );
+    }
+
+    /// A direct unlock from the client: no session refuses by name; an
+    /// unlocked session answers `Unlocked` at once (the unlock is idempotent);
+    /// an empty password refuses before a network call.
+    #[tokio::test]
+    async fn the_unlock_command_answers_the_session_or_a_refusal() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultUnlock {
+                password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: Some(sender),
+            })
+            .expect("the command routes");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        match answer {
+            forge_primitives::vault::VaultUnlockOutcome::Refused { reason } => {
+                assert!(reason.contains("[vault]"), "no vault refuses by name: {reason}");
+            }
+            forge_primitives::vault::VaultUnlockOutcome::Unlocked => {
+                panic!("no vault answered Unlocked")
+            }
+        }
+
+        let config = crate::config::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "a@b.c".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        *workspace.vault.write() = Some(session);
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultUnlock {
+                password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: Some(sender),
+            })
+            .expect("the command routes");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(matches!(answer, forge_primitives::vault::VaultUnlockOutcome::Unlocked));
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultUnlock {
+                password: Some("   ".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: Some(sender),
+            })
+            .expect("the command routes");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        match answer {
+            forge_primitives::vault::VaultUnlockOutcome::Refused { reason } => {
+                assert!(reason.contains("password"), "the empty password is named: {reason}");
+            }
+            forge_primitives::vault::VaultUnlockOutcome::Unlocked => {
+                panic!("an empty password answered Unlocked")
+            }
+        }
+    }
+
+    /// **A released unlock opens the session too**: the gesture door sends the
+    /// material a platform authenticator released, and the same direct unlock
+    /// task redeems its refresh token and installs the user key.
+    #[tokio::test]
+    async fn the_unlock_command_accepts_released_material() {
+        use forge_primitives::vault::{VaultReleased, VaultUnlockOutcome};
+        use forge_tools::vault::VaultConfig;
+        use forge_tools::vault::crypto::derive_master_key;
+        use forge_tools::vault::session::test_session;
+
+        let pre = forge_tools::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (user_key, wrapped) = master_key.make_user_key().expect("the user key");
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped.to_string(),
+        })
+        .to_string();
+        let address =
+            serve_bodies(vec![token, r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned()])
+                .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _updates) =
+            Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "test").expect("a session"));
+        *workspace.vault.write() = Some(Arc::clone(&session));
+        assert!(session.is_locked(), "precondition: the session starts locked");
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        workspace
+            .dispatch(crate::protocol::Command::VaultUnlock {
+                password: None,
+                two_factor: None,
+                released: Some(VaultReleased {
+                    refresh_token: "refresh".to_owned(),
+                    user_key: user_key.0.to_base64().to_string(),
+                }),
+                respond: Some(sender),
+            })
+            .expect("the command routes");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), receiver)
+            .await
+            .expect("answered in time")
+            .expect("answered");
+        assert!(matches!(answer, VaultUnlockOutcome::Unlocked), "{answer:?}");
+        assert!(!session.is_locked(), "the released material opened the session");
     }
 
     /// A blob that is not base64, an empty one, an oversized one and a

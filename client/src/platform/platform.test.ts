@@ -38,6 +38,24 @@ vi.mock('@tauri-apps/api/event', () => ({
   emit: (...args: unknown[]) => tauri.emit(...args),
 }));
 
+const webGate = vi.hoisted(() => ({
+  store: vi.fn((..._args: unknown[]): Promise<void> => Promise.resolve()),
+  release: vi.fn((..._args: unknown[]): Promise<unknown> =>
+    Promise.resolve({ outcome: 'not_enrolled' }),
+  ),
+  remove: vi.fn((..._args: unknown[]): void => {}),
+  availability: vi.fn((..._args: unknown[]): Promise<unknown> =>
+    Promise.resolve({ available: false, biometric: false }),
+  ),
+}));
+
+vi.mock('../biometric/web', () => ({
+  store: (...args: unknown[]) => webGate.store(...args),
+  release: (...args: unknown[]) => webGate.release(...args),
+  remove: (...args: unknown[]) => webGate.remove(...args),
+  availability: (...args: unknown[]) => webGate.availability(...args),
+}));
+
 import { needsPdfJs } from '../doc/pdf';
 import { platform, setPlatform, type Platform } from './index';
 import { fakePlatform } from './testing';
@@ -70,6 +88,8 @@ const PLATFORM_MEMBERS = [
   'biometricAvailability',
   'biometricRelease',
   'biometricRemove',
+  'biometricStore',
+  'biometricDeviceName',
   'shareTake',
   'onShare',
   'shareReady',
@@ -103,6 +123,37 @@ function withUserAgent(userAgent: string, run: () => void): void {
   }
 }
 
+/** Replace the navigator facts device naming reads, answering a restore. */
+function withNavigator(facts: {
+  userAgentData?: unknown;
+  platform?: string;
+  userAgent?: string;
+}): () => void {
+  const keys = ['userAgentData', 'platform', 'userAgent'] as const;
+  const saved = keys.map((key) => ({
+    key,
+    descriptor: Object.getOwnPropertyDescriptor(globalThis.navigator, key),
+  }));
+  Object.defineProperty(globalThis.navigator, 'userAgentData', {
+    configurable: true,
+    value: facts.userAgentData,
+  });
+  Object.defineProperty(globalThis.navigator, 'platform', {
+    configurable: true,
+    value: facts.platform ?? '',
+  });
+  Object.defineProperty(globalThis.navigator, 'userAgent', {
+    configurable: true,
+    value: facts.userAgent ?? '',
+  });
+  return () => {
+    for (const { key, descriptor } of saved) {
+      if (descriptor === undefined) Reflect.deleteProperty(globalThis.navigator, key);
+      else Object.defineProperty(globalThis.navigator, key, descriptor);
+    }
+  };
+}
+
 /** A fresh `tauriPlatform` bound to a new module instance, so a test that
  *  exercises the module-level cache does not share it with another. */
 async function freshTauriPlatform(): Promise<Platform> {
@@ -117,6 +168,16 @@ beforeEach(() => {
   tauri.emit.mockImplementation(() => Promise.resolve());
   tauri.listens.length = 0;
   tauri.stops.length = 0;
+  webGate.store.mockReset();
+  webGate.store.mockImplementation(() => Promise.resolve());
+  webGate.release.mockReset();
+  webGate.release.mockImplementation(() => Promise.resolve({ outcome: 'not_enrolled' }));
+  webGate.remove.mockReset();
+  webGate.remove.mockImplementation(() => {});
+  webGate.availability.mockReset();
+  webGate.availability.mockImplementation(() =>
+    Promise.resolve({ available: false, biometric: false }),
+  );
   tauri.refuseListen = null;
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   setPlatform(null);
@@ -291,6 +352,35 @@ describe('the Tauri platform', () => {
     expect(tauriPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.shell.seat-a');
   });
 
+  it('stores a biometric blob through the shell command', async () => {
+    await tauriPlatform.biometricStore('vault', 'the-wrapping-key');
+    expect(tauri.invoke).toHaveBeenCalledWith('biometric_store', {
+      purpose: 'vault',
+      blob: 'the-wrapping-key',
+    });
+  });
+
+  it('lets a refused shell store reach the caller', async () => {
+    tauri.invoke.mockRejectedValueOnce('the keychain refused the item');
+    await expect(tauriPlatform.biometricStore('vault', 'the-blob')).rejects.toBe(
+      'the keychain refused the item',
+    );
+  });
+
+  it('names this device in the shell app family', () => {
+    const restore = withNavigator({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+      platform: 'MacIntel',
+    });
+    try {
+      expect(tauriPlatform.biometricDeviceName('3f2a9c1b-8d4e-4f0a-9b7c-1d2e3f4a5b6c')).toBe(
+        'macOS app (3f2a9c1b)',
+      );
+    } finally {
+      restore();
+    }
+  });
+
   it('asks for pdf.js only in the Android shell', () => {
     withUserAgent(ANDROID, () => {
       expect(tauriPlatform.needsPdfJs(), 'the Android WebView has no PDF viewer').toBe(true);
@@ -331,6 +421,36 @@ describe('the web platform', () => {
     expect(webPlatform.hasNativeUpdater()).toBe(false);
     expect(webPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.seat-a');
     await expect(webPlatform.installUpdate()).resolves.toBe('browser');
+  });
+
+  it('stores a biometric blob through the web gate', async () => {
+    await webPlatform.biometricStore('vault', 'the-wrapping-key');
+    expect(webGate.store).toHaveBeenCalledWith('vault', 'the-wrapping-key');
+  });
+
+  it('lets a gate refusal throw through the web store with its name', async () => {
+    const refused = new Error('click again with this page focused');
+    refused.name = 'FocusRefused';
+    webGate.store.mockRejectedValueOnce(refused);
+    await expect(webPlatform.biometricStore('vault', 'the-blob')).rejects.toBe(refused);
+  });
+
+  it('names this device as the browser on its platform', () => {
+    const restore = withNavigator({
+      userAgentData: {
+        platform: 'macOS',
+        brands: [{ brand: 'Chromium' }, { brand: 'Google Chrome' }],
+      },
+      platform: 'MacIntel',
+      userAgent: '',
+    });
+    try {
+      expect(webPlatform.biometricDeviceName('3f2a9c1b-8d4e-4f0a-9b7c-1d2e3f4a5b6c')).toBe(
+        'Chrome on macOS (3f2a9c1b)',
+      );
+    } finally {
+      restore();
+    }
   });
 
   it('keeps PDFs native in an Android browser', () => {

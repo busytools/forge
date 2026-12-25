@@ -11,6 +11,7 @@ import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { writeText as writeClipboard } from '@tauri-apps/plugin-clipboard-manager';
 
 import { reasonOf } from '../biometric/reason';
+import { deviceName } from '../biometric/name';
 import { browserChordEventOf } from '../browser/chords';
 import { routeFrom } from '../notify/format';
 import { report } from '../report';
@@ -287,6 +288,14 @@ export const tauriPlatform: Platform = {
 
   async biometricRemove(purpose: string): Promise<void> {
     await invoke<void>('biometric_remove', { purpose });
+  },
+
+  async biometricStore(purpose: string, blob: string): Promise<void> {
+    await invoke<void>('biometric_store', { purpose, blob });
+  },
+
+  biometricDeviceName(enrolment: string): string {
+    return deviceName(enrolment, true);
   },
 
   async shareTake(): Promise<Shared | null> {

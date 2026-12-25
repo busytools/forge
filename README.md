@@ -81,7 +81,7 @@ forge-dictate-bench -> dictate + tts + workspace   (dev-only; nothing runtime de
 The client lives in `client/`, its own workspace root: a Svelte page that
 holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`)
 as the OS host, with a no-defaults `Platform` seam (`client/src/platform/index.ts`)
-between its web and Tauri implementations: the seam's 30 members - including
+between its web and Tauri implementations: the seam's 32 members - including
 `shellBrowserChords()` and a `setBrowserKeyboard()` returning a Promise - are
 all required and implemented explicitly in both, with no base implementation
 and no default method, and a source sweep (`client/src/platform-boundary.test.ts`)

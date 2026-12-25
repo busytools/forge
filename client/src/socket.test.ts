@@ -22,7 +22,10 @@ import {
   LIVENESS_DEAD_MS,
   LIVENESS_EVERY_MS,
   MAX_INFLATED_BYTES,
+  REPLY_BOUND_MS,
+  replyBoundFor,
   RETRY_MS,
+  VAULT_UNLOCK_BOUND_MS,
   type BrowserFrame,
   type Connection,
   type ConnectionStatus,
@@ -1264,17 +1267,28 @@ describe('the connection', () => {
       conn.dispatch({ upsert_review_thread: { project: 'proj', branch: 'main' } }),
       conn.dispatch({ delete_review_thread: { project: 'proj', branch: 'main', thread_id: 't1' } }),
       conn.dispatch({ submit_review: { project: 'proj', branch: 'main' } }),
-      // The vault's two, which the page writes by hand and the server
-      // refuses reply-less.
+      // The vault's five, which the page writes by hand and the server
+      // refuses reply-less: the release and rewrite, and the restored
+      // enrol, enrolment material and direct unlock.
       conn.dispatch({ biometric_release: { enrolment: 'device-1', purpose: 'vault' } }),
+      conn.dispatch({
+        biometric_enrol: {
+          enrolment: 'device-1',
+          device: 'macOS (3f2a9c1b)',
+          purpose: 'vault',
+          blob: 'c2VhbGVk',
+        },
+      }),
       conn.dispatch({
         biometric_rewrite: { enrolment: 'device-1', purpose: 'vault', blob: 'c2VhbGVk' },
       }),
+      conn.dispatch({ vault_enrolment_material: {} }),
+      conn.dispatch({ vault_unlock: { password: 'open sesame' } }),
       conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
       conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
       conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
     ];
-    await until(() => commands(server.received).length === 12, 'all twelve commands');
+    await until(() => commands(server.received).length === 15, 'all fifteen commands');
 
     const sent = commands(server.received);
     // **The same answer the desktop gives**: a no-reply command promises the
@@ -1288,8 +1302,8 @@ describe('the connection', () => {
 
     const ids = sent.slice(2).map((command) => command.reply_to);
     for (const id of ids) expect(typeof id).toBe('number');
-    // Ten asks, ten channels: a shared id hands a caller another's answer.
-    expect(new Set(ids).size).toBe(10);
+    // Thirteen asks, thirteen channels: a shared id hands a caller another's answer.
+    expect(new Set(ids).size).toBe(13);
     const uploadIds = sent.slice(-3).map((command) => command.reply_to);
     expect(new Set(uploadIds).size, 'each upload ask gets its own channel').toBe(3);
 
@@ -1297,6 +1311,59 @@ describe('the connection', () => {
     // reject unhandled when the connection closes.
     conn.close();
     await Promise.allSettled(asks.filter((ask) => ask !== null));
+  });
+
+  /**
+   * **The direct vault unlock is network work.** Prelogin, PBKDF2, login and
+   * sync against the user's Vaultwarden can outlive the command bound, and a
+   * bound that fires first reports a failure the session then contradicts.
+   */
+  it('sends the vault unlock with a reply and its own longer bound', () => {
+    // **The number is pinned here and in the Rust `UNLOCK_BOUND`**, so a
+    // drift on either side reds its own suite rather than leaving the two
+    // halves disagreeing only in production.
+    expect(VAULT_UNLOCK_BOUND_MS).toBe(900_000);
+    expect(replyBoundFor('vault_unlock', REPLY_BOUND_MS)).toBe(VAULT_UNLOCK_BOUND_MS);
+    expect(replyBoundFor('cancel', REPLY_BOUND_MS)).toBe(REPLY_BOUND_MS);
+  });
+
+  /**
+   * **The longer bound is in force at the dispatch call site.** The helper
+   * assertions above would stay green if dispatch used the generic bound; a
+   * short injected bound proves the unlock still waits when the generic one
+   * would have fired.
+   */
+  it('waits past a short bound on a vault unlock dispatch', async () => {
+    const server = await stubServer();
+    servers.push(server);
+    const conn = connect(server.url, SHORT_REPLY_BOUND_MS);
+    opened.push(conn);
+    await untilStatus(conn, 'open', 'the socket to open');
+
+    const answer = conn.dispatch({ vault_unlock: { password: 'open sesame' } });
+    await until(() => commands(server.received).length === 1, 'the command to arrive');
+    const [sent] = commands(server.received);
+    if (sent === undefined || sent.reply_to === null) {
+      throw new Error('a vault unlock answers through a reply');
+    }
+    let settled = false;
+    void answer.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await quiet(SHORT_REPLY_BOUND_MS * 5);
+    expect(settled, 'the unlock waits past the short reply bound').toBe(false);
+
+    server.send({
+      kind: 'reply',
+      reply_to: sent.reply_to,
+      body: { outcome: 'unlocked' },
+    });
+    await expect(answer).resolves.toEqual({ outcome: 'unlocked' });
   });
 
   /**

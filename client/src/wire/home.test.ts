@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { applyFleetCounts, homeFrom, rowFrom, type HomeWire } from './home';
+import { applyPatchFor } from './patch';
 
 function wire(fleet: HomeWire['fleet']): HomeWire {
   return {
@@ -21,6 +22,8 @@ function wire(fleet: HomeWire['fleet']): HomeWire {
     forge_version_short: 'test',
     boot_id: 'boot',
     service_status: null,
+    biometric: { outcome: 'read', value: [] },
+    vault: null,
   };
 }
 
@@ -149,6 +152,165 @@ describe('the fleet row a task frame carries', () => {
     };
     const read = homeFrom({ ...wire([]), projects: [project] } as unknown as HomeWire);
     expect(read.projects[0]?.chip?.state).toBe('normal');
+  });
+});
+
+describe('the vault fields on the home read', () => {
+  const enrolment = {
+    id: 'device-1',
+    device: 'Chrome on macOS (3f2a9c1b)',
+    created_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+    purposes: [
+      {
+        purpose: 'vault',
+        created_at: { secs_since_epoch: 1, nanos_since_epoch: 0 },
+        last_used_at: null,
+      },
+    ],
+  };
+
+  /** **A null enrolment list is no device enrolled**, not a failed read. */
+  it('reads a null enrolment list as no device enrolled', () => {
+    const read = homeFrom({ ...wire([]), biometric: null } as unknown as HomeWire);
+    expect(read.biometric).toEqual({ outcome: 'read', value: [] });
+  });
+
+  it('narrows a readable enrolment list and the vault state', () => {
+    const read = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [enrolment] },
+      vault: { locked: true, idle_minutes: 5 },
+    } as unknown as HomeWire);
+
+    expect(read.biometric).toEqual({ outcome: 'read', value: [enrolment] });
+    expect(read.vault).toEqual({ locked: true, idle_minutes: 5 });
+  });
+
+  it('narrows an absent vault as no vault, and a missing idle bound as null', () => {
+    expect(homeFrom({ ...wire([]), vault: undefined } as unknown as HomeWire).vault).toBeNull();
+    expect(
+      homeFrom({ ...wire([]), vault: { locked: false } } as unknown as HomeWire).vault,
+    ).toEqual({ locked: false, idle_minutes: null });
+  });
+
+  /** **A malformed list is the failed half, not an empty one.** "No device is
+   *  enrolled" and "the list could not be read" are different sentences the
+   *  home card and vault page draw. */
+  it('reads a malformed enrolment list as a failed read', () => {
+    const notAList = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: 'not-a-list' },
+    } as unknown as HomeWire);
+    expect(notAList.biometric.outcome).toBe('failed');
+
+    const brokenEntry = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ id: 7, device: 'name', purposes: [] }] },
+    } as unknown as HomeWire);
+    expect(brokenEntry.biometric).toEqual({
+      outcome: 'failed',
+      value: 'the enrolment list held an entry this build cannot read',
+    });
+
+    const unreadable = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'something-new', value: [] },
+    } as unknown as HomeWire);
+    expect(unreadable.biometric.outcome).toBe('failed');
+  });
+
+  /** **A purpose's stamps are read by the vault page**, so an entry whose
+   *  purpose record this build cannot read fails here instead of throwing
+   *  there. */
+  it('fails an enrolment whose purpose record or stamp is unreadable', () => {
+    const failed = {
+      outcome: 'failed',
+      value: 'the enrolment list held an entry this build cannot read',
+    };
+    const malformedPurpose = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 7, created_at: enrolment.created_at, last_used_at: null }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(malformedPurpose.biometric).toEqual(failed);
+
+    const badPurposeStamp = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 'vault', created_at: 'yesterday', last_used_at: null }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(badPurposeStamp.biometric).toEqual(failed);
+
+    const badLastUsed = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 'vault', created_at: enrolment.created_at, last_used_at: 5 }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(badLastUsed.biometric).toEqual(failed);
+
+    const missingCreated = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, created_at: undefined }] },
+    } as unknown as HomeWire);
+    expect(missingCreated.biometric).toEqual(failed);
+
+    const nonObjectCreated = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, created_at: 12 }] },
+    } as unknown as HomeWire);
+    expect(nonObjectCreated.biometric).toEqual(failed);
+
+    const nonObjectPurpose = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, purposes: ['vault'] }] },
+    } as unknown as HomeWire);
+    expect(nonObjectPurpose.biometric).toEqual(failed);
+  });
+
+  it("passes the server's own failure reason through", () => {
+    const read = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'failed', value: 'the store could not be read' },
+    } as unknown as HomeWire);
+    expect(read.biometric).toEqual({ outcome: 'failed', value: 'the store could not be read' });
+  });
+
+  /** **Both fields cross a home patch whole.** A lock or enrolment change is
+   *  applied by the patch, then narrowed by the same read that narrows the
+   *  snapshot. */
+  it('carries both fields whole through a home patch', () => {
+    const patched = applyPatchFor('home', wire([]), {
+      vault: { locked: false, idle_minutes: 10 },
+      biometric: { outcome: 'read', value: [enrolment] },
+    }) as HomeWire;
+
+    expect(patched.vault).toEqual({ locked: false, idle_minutes: 10 });
+    expect(patched.biometric).toEqual({ outcome: 'read', value: [enrolment] });
+
+    const read = homeFrom(patched);
+    expect(read.vault).toEqual({ locked: false, idle_minutes: 10 });
+    expect(read.biometric).toEqual({ outcome: 'read', value: [enrolment] });
   });
 });
 

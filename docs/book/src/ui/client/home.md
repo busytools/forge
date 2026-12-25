@@ -22,7 +22,7 @@ nothing to draw, and the client never falls back to bundled data.
 |---|---|---|
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
 | Header | the brand mark, `forge`, and the two builds as labelled pairs - `server` (the forge serving the socket) and `client` (this app) - with `socket` and its protocol beside them; the update notice sits on the `client` build (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
-| Band | four cards: the gateway listener, the server card, dictation, and the account pool | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading` |
+| Band | five cards: the gateway listener, the server card, dictation, the account pool, and the vault | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, `vault`, `biometric` |
 | Fleet sections | up to three sections, the rail's own: `needs you`, `working` and `asleep`, each appearing when it holds a project and carrying its count; the asleep section starts expanded here but folds behind its count when closed, so the page can put the quiet half away | the same rank the rail groups by, read from each project's strongest seat - an ask first, then a run, then a sleep; an ask on the user is a mark on the row and never a rank |
 | Fleet row | one per project: the strongest seat mark, the project, its branch and changed-file count, when it last moved (the newest `last_activity` among its seats and the sessions its catalog of on-disk transcripts remembers, `now`/`3h`/`2d`, or `never` for a project with neither a seat nor a session behind it), its seats, `live of cap slots · queue`, the named misses, and the ways in - the row itself, each seat, and the board | `fleet` for the counts and the misses; `projects` for the tree; `agents` and `projects[].project.last_activity` for the seats and the age |
 | Ask mark | a glyph and a count on a project row and on each seat row that holds an ask on the user, never colour alone. Opening it lists the wait's seat, its row's subject, the ask's own words - a look's `Approve <artifact> or say what to change` sentence (the first PR or path link whose target is an http(s) URL, by its label or the target's last path segment, else the row's subject, else `this row`), else an ask's question, else the wait's detail, the row's detail, the subject when the ask carries none, or the board's sentence when even the subject is blank - and its age, and each item opens the project's board, where the row waits and can be answered. Opening a seat does not clear a wait: it ends when the row leaves waiting, and the mark goes with the read that drops it | `fleet[].attention` |
@@ -51,14 +51,25 @@ while a seat chip opens its own seat and `open board` opens the
 [board](./board.md). A project with no live seat is started by that same
 click, as a sleeping seat is from a session page's rail.
 
-**Two cards are ways in.** The dictation card opens the
+**Three cards are ways in.** The dictation card opens the
 [models page](./models.md), where the models in use and their status
-are drawn; and the server card opens the connect screen (below).
-Both are links at rest - a chevron on the card's title line, drawn dim
-rather than uncovered by the pointer, because an affordance only the hover
-uncovers is one a touch reader cannot find - and both take Enter and Space.
+are drawn; the server card opens the connect screen (below); and the vault
+card opens the [vault page](./vault.md), where the shared session, this
+client's enrolment and the clients the core holds are drawn. All three are
+links at rest - a chevron on the card's title line, drawn dim rather than
+uncovered by the pointer, because an affordance only the hover uncovers is
+one a touch reader cannot find - and all three take Enter and Space.
 **The other two cards, the gateway listener and the account pool, open
 nothing.**
+
+**The vault card is the fifth card and the whole card is the door to
+`/vault`.** It reads `unlocked · N clients` or `locked · N clients` (or
+`no clients` at zero) with the detail `this client enrolled` or `this client
+not enrolled` - this client's stored enrolment id matching a clients row
+that carries the `vault` purpose. `no vault` (off) when `[vault]` is not
+configured, and `unreadable` (warn) when the enrolment list could not be
+read. An unlocked card is ready; a locked or unreadable one carries the warn
+tone. At 430 the five-card band wraps 2+2+1.
 
 **The header names each build it draws.** `server` is the forge serving the
 socket (the build in `forge_version_short`), `client` is this app's own build,

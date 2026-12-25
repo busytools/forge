@@ -246,14 +246,15 @@ const NOT_NEWS: readonly string[] = [
   // audio, and no home row names either.
   'voice_audio',
   'voice_mode_state',
-  // The device enrolments are the vault consumer's own signal now; no fleet
-  // row and no home field carries the list.
+  // The device enrolments are the home read's list and the vault page's
+  // read; no fleet row draws a device. The home still re-reads for it,
+  // because its snapshot carries the list (`HOME_WAKES`).
   'biometric_enrolments_changed',
   // The rotated vault token is the vault consumer's own signal; no fleet row
   // and no home field carries it.
   'vault_rotated',
-  // The vault's lock state moves no fleet row and no home field carries it;
-  // the vault consumer follows the lock on its own.
+  // The vault's lock state moves no fleet row; the home re-reads for it,
+  // because its snapshot carries the state on the home read.
   'vault_lock_changed',
 ];
 
@@ -398,6 +399,10 @@ describe('what one update asks of the fleet', () => {
     // A task write still does: the fleet's counts are derived from the same
     // tasks.
     expect(coversHome({ tasks_changed: { key: ORCHESTRATOR, tasks: [] } })).toBe(true);
+    // The vault's lock state and the device enrolment list are carried by
+    // the home read again, so their frames are home news.
+    expect(coversHome({ vault_lock_changed: { locked: true } })).toBe(true);
+    expect(coversHome({ biometric_enrolments_changed: { enrolments: [] } })).toBe(true);
   });
 
   /**
@@ -696,18 +701,18 @@ describe('the home variant census', () => {
   it('holds the home tables to the set a person decided', () => {
     expect([...HOME_WAKES.keys()].sort()).toEqual([
       'accounts_changed',
+      'biometric_enrolments_changed',
       'catalog_loaded',
       'dictate_availability',
       'dictate_models_changed',
       'service_status',
       'thread_status_changed',
+      'vault_lock_changed',
     ]);
     expect([...HOME_IGNORES.keys()].sort()).toEqual([
-      'biometric_enrolments_changed',
       'connector_subscriptions_changed',
       'cron_schedules_changed',
       'reviews_changed',
-      'vault_lock_changed',
       'vault_rotated',
     ]);
   });

@@ -44,7 +44,7 @@ rail footer. **The Tauri shell** (`src-tauri/`) is the thin Tauri 2 OS host
 around the page: the page holds the socket on every client and shares one
 TypeScript core, with the capabilities that differ by client behind the
 no-defaults `Platform` seam (`src/platform/index.ts`, `src/platform/web.ts`
-in a browser, `src/platform/tauri.ts` in the Tauri shell): the seam's 30
+in a browser, `src/platform/tauri.ts` in the Tauri shell): the seam's 32
 members - including `shellBrowserChords()` and a `setBrowserKeyboard()`
 returning a Promise - are all required and both clients implement each
 explicitly, with no base implementation and no default method; a source
