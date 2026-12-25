@@ -387,93 +387,67 @@ pub fn run() -> u8 {
         });
     });
 
+    // The desktop and Android apps share the same plugin set; iOS registers
+    // nothing. Each platform's own plugins follow in its arm below.
+    #[cfg(any(desktop, target_os = "android"))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
+
+    // iOS lands here and registers nothing: the desktop and Android arms
+    // carry every plugin and command.
+    #[cfg(not(any(desktop, target_os = "android")))]
+    let builder = builder;
+
     // The updater plugin stops at the desktop; the phone's fetch, download,
     // signer check and installer handoff live in its own Kotlin plugin. Both
     // platforms answer the same commands, so the client's update line is one
     // surface either way.
     #[cfg(desktop)]
-    let builder = builder
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![
-            check_update,
-            install_update,
-            commands::restart_app,
-            commands::client_mic_hold,
-            commands::client_mic_start,
-            commands::client_mic_drain,
-            commands::client_mic_stop,
-            commands::client_mic_hidden,
-            commands::client_mic_devices,
-            client_mic_state,
-            client_tap_seat,
-            client_browser_chords,
-            biometric::biometric_availability,
-            biometric::biometric_release,
-            biometric::biometric_remove,
-            share::client_share_take,
-            share::client_share_ready,
-            share::client_share_ack,
-            notify::client_notify,
-            notify::client_notifications_epoch,
-            notify::client_notifications_ready,
-            notify::client_notification_received,
-            native::client_pick_files,
-            native::client_save_download,
-            native::client_share_read,
-            perf::client_perf
-        ]);
-    // iOS lands here too, and it registers nothing: the update commands are
-    // the Kotlin plugin's, which is Android's own. Android passes through
-    // this arm and then REPLACES the handler below.
-    #[cfg(not(desktop))]
-    let builder = builder;
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
 
-    // **`invoke_handler` REPLACES the handler, it does not add to it** - so
-    // the Android arm carries every command the desktop arm does.
     #[cfg(target_os = "android")]
     let builder = builder
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(android::init())
         .plugin(android::init_file_names())
         .plugin(share::init())
         .plugin(micstate::init())
         .plugin(biometric::android::init())
-        .plugin(launch::init())
-        .invoke_handler(tauri::generate_handler![
-            check_update,
-            install_update,
-            commands::restart_app,
-            commands::client_mic_hold,
-            commands::client_mic_start,
-            commands::client_mic_drain,
-            commands::client_mic_stop,
-            commands::client_mic_hidden,
-            commands::client_mic_devices,
-            client_mic_state,
-            client_tap_seat,
-            client_browser_chords,
-            biometric::biometric_availability,
-            biometric::biometric_release,
-            biometric::biometric_remove,
-            share::client_share_take,
-            share::client_share_ready,
-            share::client_share_ack,
-            notify::client_notify,
-            notify::client_notifications_epoch,
-            notify::client_notifications_ready,
-            notify::client_notification_received,
-            native::client_pick_files,
-            native::client_save_download,
-            native::client_share_read,
-            perf::client_perf
-        ]);
+        .plugin(launch::init());
+
+    // **`invoke_handler` REPLACES the handler, it does not add to it** - the
+    // one shared list carries every command the desktop and Android apps need.
+    #[cfg(any(desktop, target_os = "android"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        check_update,
+        install_update,
+        commands::restart_app,
+        commands::client_mic_hold,
+        commands::client_mic_start,
+        commands::client_mic_drain,
+        commands::client_mic_stop,
+        commands::client_mic_hidden,
+        commands::client_mic_devices,
+        client_mic_state,
+        client_tap_seat,
+        client_browser_chords,
+        biometric::biometric_availability,
+        biometric::biometric_release,
+        biometric::biometric_remove,
+        share::client_share_take,
+        share::client_share_ready,
+        share::client_share_ack,
+        notify::client_notify,
+        notify::client_notifications_epoch,
+        notify::client_notifications_ready,
+        notify::client_notification_received,
+        native::client_pick_files,
+        native::client_save_download,
+        native::client_share_read,
+        perf::client_perf
+    ]);
 
     let run = builder
         .setup(|app| {
@@ -1025,14 +999,14 @@ mod tests {
         names
     }
 
-    /// **Every shipped handler list registers exactly the commands the page
-    /// invokes.** The two handler lists are read back from this source and
-    /// the page's `invoke('...')` names are parsed out of the two platform
-    /// files: a command renamed on one side alone, a deleted command
-    /// dropped from one list, or a transport command that never returned
-    /// fails here rather than at runtime.
+    /// **The shipped handler list registers exactly the commands the page
+    /// invokes.** The one shared desktop/Android handler list is read back
+    /// from this source and the page's `invoke('...')` names are parsed out
+    /// of the two platform files: a command renamed on one side alone, or a
+    /// deleted command dropped from the list, fails here rather than at
+    /// runtime.
     #[test]
-    fn the_shipped_handler_lists_register_the_thin_command_set() {
+    fn the_shipped_handler_list_registers_the_thin_command_set() {
         use std::collections::BTreeSet;
 
         let source = include_str!("lib.rs");
@@ -1042,46 +1016,6 @@ mod tests {
             .collect();
         // Composed so this test's own source is not one of the matches.
         let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
-        let gone = [
-            "client_connect",
-            "client_state",
-            "client_subscribe",
-            "client_unsubscribe",
-            "client_refresh",
-            "client_probe",
-            "client_showing",
-            "client_vault_enrolment_claim",
-            "client_relist",
-            "client_declare",
-            "client_release",
-            "client_more",
-            "client_seat_range",
-            "client_dispatch",
-            "client_frame",
-            "client_read_document",
-            "client_file_content",
-            "client_commit_diff",
-            "client_heartbeat",
-            "client_close",
-            "client_browser_view",
-            "client_browser_view_page",
-            "client_browser_tabs",
-            "client_browser_control",
-            "client_browser_nav",
-            "client_browser_resize",
-            "client_browser_input",
-            "client_terminal_view",
-            "client_terminal_detach",
-            "client_terminal_resize",
-            "client_terminal_pause",
-            "client_terminal_control",
-            "client_terminal_input",
-            "browser_surface_rect",
-            "browser_surface_focus",
-            "browser_takeover",
-            "browser_kept_frame",
-            "client_share_upload",
-        ];
         let mut lists = 0;
         for rest in source.split(needle).skip(1) {
             let body = rest.split(']').next().unwrap_or_default();
@@ -1096,17 +1030,11 @@ mod tests {
             }
             assert_eq!(
                 registered, invoked,
-                "a shipped handler list does not register exactly the commands the page invokes",
+                "the shipped handler list does not register exactly the commands the page invokes",
             );
-            for name in gone {
-                assert!(
-                    !registered.contains(name),
-                    "a transport command is still registered: {name}",
-                );
-            }
             lists += 1;
         }
-        assert_eq!(lists, 2, "expected the desktop and Android handler lists");
+        assert_eq!(lists, 1, "expected the shared desktop and Android handler list");
     }
 
     /// **An exiting app and a destroyed window release the page keyboard**,

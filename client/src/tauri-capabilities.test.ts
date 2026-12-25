@@ -173,10 +173,10 @@ describe("the page's Tauri modules", () => {
    * linked plugin contributes its permission manifest at build time whether
    * or not it is initialised, so every grant above passes with the plugin
    * missing - and then the page's call rejects at runtime and the landing
-   * copies nothing, silently. `run` builds two arms, the desktop's and
-   * Android's, and each registers its plugins on a chain of its own.
+   * copies nothing, silently. `run` builds one shared desktop/Android arm,
+   * so the clipboard plugin is registered once for both apps.
    */
-  it('registers the clipboard plugin on both arms of the shell', () => {
+  it('registers the clipboard plugin on the shared desktop and Android arm', () => {
     const lib = readFileSync(
       fileURLToPath(new URL('../src-tauri/src/lib.rs', import.meta.url)),
       'utf8',
@@ -184,7 +184,7 @@ describe("the page's Tauri modules", () => {
     const registered = lib.split('tauri_plugin_clipboard_manager::init()').length - 1;
     expect(
       registered,
-      'the clipboard plugin is registered once per arm - desktop and Android - or the page reaches a plugin that is not there',
-    ).toBe(2);
+      'the clipboard plugin is registered once on the shared desktop/Android arm, or the page reaches a plugin that is not there',
+    ).toBe(1);
   });
 });

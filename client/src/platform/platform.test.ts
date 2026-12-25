@@ -76,6 +76,24 @@ const PLATFORM_MEMBERS = [
 ] as const;
 
 const OTHER = { org: 'Busytools', project: 'forge', label: 'thread' };
+const ANDROID =
+  'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) ' +
+  'Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36';
+const MAC =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ' +
+  'Version/18.0 Safari/605.1.15';
+
+/** Run one assertion under a temporary user agent and restore the original. */
+function withUserAgent(userAgent: string, run: () => void): void {
+  const held = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+  try {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent });
+    run();
+  } finally {
+    if (held === undefined) Reflect.deleteProperty(navigator, 'userAgent');
+    else Object.defineProperty(navigator, 'userAgent', held);
+  }
+}
 
 /** A fresh `tauriPlatform` bound to a new module instance, so a test that
  *  exercises the module-level cache does not share it with another. */
@@ -227,6 +245,15 @@ describe('the Tauri platform', () => {
     expect(tauriPlatform.hasNativeUpdater()).toBe(true);
     expect(tauriPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.shell.seat-a');
   });
+
+  it('asks for pdf.js only in the Android shell', () => {
+    withUserAgent(ANDROID, () => {
+      expect(tauriPlatform.needsPdfJs(), 'the Android WebView has no PDF viewer').toBe(true);
+    });
+    withUserAgent(MAC, () => {
+      expect(tauriPlatform.needsPdfJs(), 'the desktop webview renders PDFs natively').toBe(false);
+    });
+  });
 });
 
 describe('the web platform', () => {
@@ -259,5 +286,11 @@ describe('the web platform', () => {
     expect(webPlatform.hasNativeUpdater()).toBe(false);
     expect(webPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.seat-a');
     await expect(webPlatform.installUpdate()).resolves.toBe('browser');
+  });
+
+  it('keeps PDFs native in an Android browser', () => {
+    withUserAgent(ANDROID, () => {
+      expect(webPlatform.needsPdfJs(), 'an Android browser renders PDFs natively').toBe(false);
+    });
   });
 });
