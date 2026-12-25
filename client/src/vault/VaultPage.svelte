@@ -299,10 +299,12 @@
         refusal = answer.reason;
         return;
       }
-      refusal =
-        released.outcome === 'not_enrolled'
-          ? 'this device has nothing enrolled; use the password'
-          : released.reason;
+      if (released.outcome === 'not_enrolled') {
+        refusal = 'this device has nothing enrolled; use the password';
+        await refreshDevice();
+        return;
+      }
+      refusal = released.reason;
     } catch (why) {
       if (current(request)) refusal = reasonOf(why);
     } finally {

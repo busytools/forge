@@ -1051,6 +1051,34 @@ describe('the unlock form', () => {
     expect(button(host, 'use the Vaultwarden password')).not.toBeNull();
   });
 
+  it('moves this client off enrolled when the gesture finds nothing enrolled', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      answers: () => null,
+    });
+    await settled();
+    const clientWord = (): string =>
+      (
+        [...host.querySelectorAll<HTMLElement>('.rowcard')][1]?.querySelector('.rnm')
+          ?.textContent ?? ''
+      ).trim();
+    expect(clientWord()).toBe('enrolled');
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'Unlock with this device')?.click();
+    await until(() => clientWord() === 'not enrolled', 'the row to leave enrolled');
+
+    expect(globalThis.localStorage.getItem(ENROLMENT_KEY)).toBeNull();
+    expect(host.querySelector('form.vform .refusal[role="alert"]')?.textContent).toBe(
+      'this device has nothing enrolled; use the password',
+    );
+    expect(button(host, 'use the Vaultwarden password')).not.toBeNull();
+  });
+
   it('reveals the password fields and unlocks with the password through the form submit', async () => {
     globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
     const { host, dispatched } = open({
