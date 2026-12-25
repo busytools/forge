@@ -1477,8 +1477,8 @@ describe('the connection', () => {
 
   /**
    * **A dispatch read and watch cross as their own frames.** The dispatch id
-   * and cursor cross untouched, the page ask carries the shared row-count
-   * multiplier, and a closed socket sends neither.
+   * and cursor cross untouched, the page ask carries the same turn count
+   * (MORE_TURNS), clamped like a `more` ask, and a closed socket sends neither.
    */
   it('asks for a dispatch page and watches one dispatch', async () => {
     const { server, conn } = await connected();
