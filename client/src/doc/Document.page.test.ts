@@ -4853,6 +4853,39 @@ describe("the block's own take", () => {
     expect(warn?.textContent, 'the truncated take warns in the box').toContain(TRUNCATED);
   });
 
+  /** **The deep-link status line speaks the deck's tone vocabulary.** A line
+   *  notice's raw default tone draws as the shared muted tone, the same
+   *  class the deck gives it. */
+  it('narrows the deep-link status line tone like the deck', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: { kind: 'line', tone: 'q', text: 'nothing above -60 dBFS in 4s' },
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.q'),
+      'the raw line tone is not a class the box draws',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.muted')?.textContent,
+      'the deep-link box speaks the deck tone vocabulary',
+    ).toContain('nothing above -60 dBFS in 4s');
+  });
+
   it('draws the deep-link feedback opening line in the bottom box', async () => {
     const pending = new Promise<never>(() => {});
     vi.spyOn(Microphone, 'open').mockReturnValue(pending);

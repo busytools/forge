@@ -2135,6 +2135,10 @@
           : handoffLine(feedbackLine)),
   );
 
+  /** What the deep-link box's status line says, narrowed through the deck's
+   *  own tone vocabulary so both boxes draw the same classes. */
+  const feedbackStatusLine = $derived(handoffLine(feedbackLine));
+
   /** A new parked ask starts with an empty note and no carried line. */
   let lastParkedId: string | null = null;
   /** Bumped with every reset, so an answer continuation still crossing from
@@ -4217,8 +4221,8 @@
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
         <p class="doc-said" style="margin: 0; text-align: left">{finishState.why}</p>
-      {:else if feedbackBox && feedbackLine !== null}
-        <div class="hf-line {feedbackLine.tone}">{feedbackLine.text}</div>
+      {:else if feedbackBox && feedbackStatusLine !== null}
+        <div class="hf-line {feedbackStatusLine.tone}">{feedbackStatusLine.text}</div>
       {:else if feedbackBox && feedbackOpening}
         <div class="hf-line muted">
           <span class="hf-ring" aria-hidden="true"></span>opening the microphone...
