@@ -28,7 +28,7 @@
   import type { Connection } from '../socket';
   import type { SessionSlot } from '../wire/types';
   import BoardField from './BoardField.svelte';
-  import Picker from './Picker.svelte';
+  import Picker from '../components/Picker.svelte';
   import TaskDrawer from './TaskDrawer.svelte';
   import Window from './Window.svelte';
   import type { BoardFieldHandle, BoardVoice } from './voice';
@@ -392,6 +392,11 @@
   const answers: Record<string, string> = $state({});
   let subject = $state('');
   let parent = $state('');
+  /** The deferral the person chose in this page, per ask: `confirmed`
+   *  turns true once the wire draws the card snoozed, so the entry is
+   *  deleted when that snooze ends and a later external snooze reads
+   *  `snoozed` again. */
+  const snoozeChoice: Record<string, { until: string; confirmed: boolean }> = $state({});
 
   /**
    * Hand one edit to the app, and say so when the socket will not carry it.
@@ -434,8 +439,9 @@
    * the pointer does. Up and down re-order the card within its lane; left and
    * right move it to the neighbouring lane, in the order the lanes are drawn,
    * so what the keys walk is what the reader sees. A key that arrives from a
-   * control inside the card - the owner picker's own arrows - belongs to that
-   * control, not to the card.
+   * control inside the card - a button, a field - belongs to that control; the
+   * shared picker's sheet renders under document.body, outside the card, so
+   * its keys never reach this handler.
    */
   function keyMove(event: KeyboardEvent, row: BoardCardView): void {
     const target = event.target;
@@ -502,6 +508,26 @@
    *  `window`: that is the global the pop's history and the drop's motion
    *  read. */
   const windowed = $derived(windowView(aged, org, project, nowSecs));
+
+  /** Drop snooze choices whose card left the window's needs list or whose
+   *  confirmed snooze has ended; a confirmed choice turns true once the wire
+   *  draws the card snoozed. */
+  $effect(() => {
+    const needs = windowed.needs;
+    const held = new Set(needs.map((card) => card.id));
+    for (const id of Object.keys(snoozeChoice)) {
+      if (!held.has(id)) delete snoozeChoice[id];
+    }
+    for (const card of needs) {
+      const entry = snoozeChoice[card.id];
+      if (entry === undefined) continue;
+      if (card.snoozed) {
+        if (!entry.confirmed) entry.confirmed = true;
+      } else if (entry.confirmed) {
+        delete snoozeChoice[card.id];
+      }
+    }
+  });
 
   /**
    * **The last look is stamped when the person leaves the window**, never
@@ -772,7 +798,9 @@
 
   function down(event: PointerEvent, row: BoardCardView): void {
     if (event.button !== 0) return;
-    // A press on a control inside the card is that control's, not a drag's.
+    // A press on a control inside the card is that control's, not a drag's;
+    // the sheet and veil render under document.body, outside the card, so
+    // their presses never reach this handler.
     const target = event.target;
     if (target instanceof Element && target.closest('button, input, select, a') !== null) return;
     // Without this the press starts a text selection, and every pointermove
@@ -1080,7 +1108,7 @@
         from its row on the home.
       </p>
     {:else}
-      <Window view={windowed} onact={act} onopen={openDrawer} {voice} />
+      <Window view={windowed} onact={act} onopen={openDrawer} {voice} {snoozeChoice} />
     {/if}
   {:else}
     {#if view.waiting.length > 0}
@@ -1377,12 +1405,14 @@
                   <span class="b-acts">
                     <Picker
                       label="the seat holding {row.subject}"
+                      title="the owner"
+                      variant="inline"
                       value={row.owner ?? ''}
                       options={[
                         { value: '', label: 'unclaimed' },
                         ...seats.map((seat) => ({ value: seat.label, label: seat.label })),
                       ]}
-                      onpick={(value) =>
+                      onchange={(value) =>
                         act({
                           task_assign: {
                             project,
@@ -1421,12 +1451,14 @@
         />
         <Picker
           label="the epic it belongs under"
+          title="the epic"
+          variant="inline"
           value={parent}
           options={[
             { value: '', label: 'no epic' },
             ...epics.map((epic) => ({ value: epic.task.id, label: epic.task.subject })),
           ]}
-          onpick={(value: string) => {
+          onchange={(value: string) => {
             parent = value;
           }}
         />
