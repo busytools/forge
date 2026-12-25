@@ -2721,19 +2721,25 @@ fn scan_dispatch_call_row(
 /// links ([`dispatch_sidecar_files`]), and reads the selected bodies backward
 /// from their ends under [`SPAN_STEP_BYTES`] and [`SPAN_CAP_BYTES`]. `before`
 /// is a bare uuid - the `u:` form's value, never the prefixed cursor - and
-/// the read serves at most `rows_wanted` rows strictly older than it, oldest
-/// first. A nested sidecar's frames are emitted at the row that carried its
-/// dispatch. `cursor` names the oldest emitted uuid-bearing row in `u:<uuid>`
-/// form when older rows remain in the files.
+/// the read serves `rows_wanted` rows strictly older than it, oldest first.
+/// **`rows_wanted` is a soft budget**: the cursor extension may widen the
+/// page past it to reach a cursor-bearing row. A nested sidecar's frames are
+/// emitted at the row that carried its dispatch. `cursor` names the oldest
+/// emitted uuid-bearing row in `u:<uuid>` form when older rows remain in the
+/// files.
 ///
 /// **The selected bodies share one aggregate byte budget**
 /// ([`SIDECAR_BUDGET_BYTES`]): selection and window growth stop when it is
 /// spent, and a spent budget is a cut floor rather than a claimed start.
 ///
-/// `None` when no meta names `dispatch` or a selected file is unreadable. A
-/// `before` the sidecars cannot resolve serves the newest sidecar rows rather
-/// than failing: a wire-only store frame or an unknown uuid falls back to the
-/// newest page, and the client's identity join deduplicates the overlap.
+/// `None` when the session id is not a valid uuid, `before` is empty, the
+/// session transcript is missing, no meta names `dispatch`, a selected meta
+/// or body is unreadable, or older rows remain but no cursor-bearing row can
+/// be reached within the windows and the aggregate budget (a refusal rather
+/// than a page that looks complete). A `before` the sidecars cannot resolve
+/// serves the newest sidecar rows rather than failing: a wire-only store
+/// frame or an unknown uuid falls back to the newest page, and the client's
+/// identity join deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
     session_id: &str,

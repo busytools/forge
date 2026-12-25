@@ -574,9 +574,12 @@ impl ViewSurface {
     /// page past the retained dispatch store falls back to.
     ///
     /// `before` is the bare uuid the cursor named (the `u:` prefix already
-    /// stripped), and `rows` is the row budget the read serves. `None` when
-    /// the seat cannot be placed, no meta names the dispatch, or a selected
-    /// file is unreadable.
+    /// stripped), and `rows` is a soft row budget the cursor extension may
+    /// widen. `None` when the seat cannot be placed, the session id is not a
+    /// valid uuid, `before` is empty, the transcript is missing, no meta
+    /// names the dispatch, a selected meta or body is unreadable, or older
+    /// rows remain with no cursor-bearing row reachable within the windows
+    /// and the aggregate byte budget.
     pub fn dispatch_rows(
         &self,
         slot: &SessionSlot,
