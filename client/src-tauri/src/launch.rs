@@ -50,7 +50,7 @@ static ANSWERED: AtomicI32 = AtomicI32::new(0);
 /// Android drops the notifications themselves on a reboot, so this only
 /// bounds what a notification the person never tapped leaves behind.
 #[cfg(any(target_os = "android", target_os = "macos", test))]
-const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub(crate) const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The seats of raised notifications, by the id a launch intent carries.
 ///

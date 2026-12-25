@@ -469,29 +469,30 @@ pub fn build_forge_server(
 /// characters, so the critical half leads; the shipped-text gate (rule
 /// 17) covers the wording.
 pub(crate) const TASK_BOARD_INSTRUCTIONS: &str = "\
-The board is for running work: a landed row with no children or epic above is deleted, not \
-completed; a landed epic child (open/terminal) stays completed so the epic reads `to close` \
-(verify=user child waits). Claim unassigned rows; one in progress per thread. tasks__update \
-each change, link PRs. tasks__wait `kind`: user (question for the user, orchestrator-only: \
-a requested hold, ambiguous after decision model/peers/review, or a review owed on return), \
-dependency (tasks, ids in `on`), resource (account/CI/box), orchestrator (a thread's block, \
-or hand-over wait held to its cut's merge/close); ask: decision, clarification, exception, \
-teaching. Ack and snooze are the person's acts; no tool writes them. An orchestrator who can \
-continue but wants the person's review raises the same wait - prose is not a surface; a \
-thread's four direct cases (named in its system prompt) are asked directly, not minted; the \
-orchestrator puts every other ask (manual steps too) on a board row with its waiting period \
-(`due`, kept on park); while it runs re-surface an unparked, unsnoozed ask with \
-`tasks__raise`; once it passes (parked or not, snoozed or not): escalate/reask: the row's \
-owner asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a \
-drive-named forgotten ack too; `tasks__approve` a look; send-back: `tasks__update` \
-detail+in_progress, `agents__send_message` owner. **Urgency**: the orchestrator mints \
-`tasks__wait` first for a needed-now ask, telling the holding thread on a thread's row to \
-ask; the row's owner asks directly at once (`AskUserQuestion`, `tasks__answer`); others \
-wait - blocked, not annotated. tasks__create, except a cut-scope defect (its thread fixes \
-it); others -> issues; nothing deferred. A verify=user row completes on the user's look: \
-completing or moving into waiting mints the park; record the quoted look with tasks__approve \
-(not a decision); gate minted on the row, not from an epic; completing the ROOT row closes \
-it, archiving the tree. Chase an over-estimate once; answer with an update.";
+The board is for running work: a landed row with no children or epic is deleted, not \
+completed; a landed epic child stays completed for `to close` (verify=user child waits). \
+Claim unassigned rows; one in progress per thread. tasks__update each change, link PRs. \
+tasks__wait `kind`: user (question for user, orchestrator-only: a requested hold, \
+ambiguous after decision model/peers/review, or a review owed on return), dependency \
+(tasks, ids in `on`), resource (account/CI/box), orchestrator (thread block, or hand-over \
+wait to its cut's merge/close); ask: decision, clarification, exception, teaching. Ack and \
+snooze are the person's acts; no tool writes them. An orchestrator who can continue but \
+wants the person's review raises the same wait - prose is not a surface; a thread's four \
+direct cases (in its prompt) are asked directly, not minted as board asks (a look: show \
+screenshots or measured evidence (not a hand-off), ask the user directly (`AskUserQuestion`, \
+approve or send back); a thread tells its orchestrator, which records the quoted approve \
+(`tasks__approve`, not a decision); a send-back: orchestrator `tasks__update` \
+detail+in_progress, `agents__send_message` the row's owner); the orchestrator puts every \
+other ask (manual steps) on a board row with `due` (kept on park); while the `due` runs \
+re-surface an unparked, unsnoozed ask with `tasks__raise`; once it passes (parked or not, \
+snoozed or not): escalate/reask: owner asks (`AskUserQuestion`), records `tasks__answer`; \
+expire cancels; a drive-named forgotten ack too. **Urgency**: the orchestrator mints \
+`tasks__wait` first for a needed-now ask, telling its thread to ask; owner asks directly \
+(`AskUserQuestion`, `tasks__answer`); others wait - blocked, not annotated. tasks__create, \
+except a cut-scope defect its thread fixes; others -> issues; nothing deferred. A \
+verify=user row completes on the look: completing or `waiting` mints the park; gate on the \
+row, not an epic; ROOT completion closes it, archiving the tree. Chase an over-estimate \
+once; answer with an update.";
 
 #[cfg(test)]
 mod tests {
@@ -674,7 +675,7 @@ mod tests {
                 "the parking test rides the kind: user clause, channels and bar together",
             ),
             (
-                "user (question for the user, orchestrator-only:",
+                "user (question for user, orchestrator-only:",
                 "the user wait is the orchestrator's to mint",
             ),
             (
@@ -683,59 +684,48 @@ mod tests {
                 "the at-convenience channel rides the same rule",
             ),
             (
-                "a thread's four direct cases (named in its system prompt) are asked directly, \
-                 not minted",
+                "a thread's four direct cases (in its prompt) are asked directly, not minted \
+                 as board asks (a look: show screenshots or measured evidence (not a \
+                 hand-off), ask the user directly (`AskUserQuestion`, approve or send back); \
+                 a thread tells its orchestrator, which records the quoted approve \
+                 (`tasks__approve`, not a decision); a send-back: orchestrator \
+                 `tasks__update` detail+in_progress, `agents__send_message` the row's owner)",
                 "a thread's four direct cases are asked directly, not raised on the board",
             ),
             (
-                "the orchestrator puts every other ask (manual steps too) on a board row with \
-                 its waiting period",
+                "the orchestrator puts every other ask (manual steps) on a board row with \
+                 `due` (kept on park)",
                 "the board rows carry every other ask with its waiting period",
             ),
             (
-                "orchestrator (a thread's block, or hand-over wait held \
-                 to its cut's merge/close)",
+                "orchestrator (thread block, or hand-over wait to its cut's merge/close)",
                 "the wait-kind list names every kind, the hand-over wait included",
             ),
             (
-                "while it runs re-surface an unparked, unsnoozed ask with `tasks__raise`",
+                "while the `due` runs re-surface an unparked, unsnoozed ask with `tasks__raise`",
                 "re-surfacing is a tool call on an unparked, unsnoozed ask, not report-line prose",
             ),
             (
-                "once it passes (parked or not, snoozed or not): escalate/reask: the row's owner \
-                 asks directly (`AskUserQuestion`), records `tasks__answer`; expire cancels; a \
-                 drive-named forgotten ack too",
+                "once it passes (parked or not, snoozed or not): escalate/reask: owner asks \
+                 (`AskUserQuestion`), records `tasks__answer`; expire cancels; a drive-named \
+                 forgotten ack too",
                 "a passed waiting period runs its default and a named forgotten ack has the \
                  row's owner ask directly",
             ),
             (
-                "`tasks__approve` a look; send-back: `tasks__update` detail+in_progress, \
-                 `agents__send_message` owner",
-                "the approve and send-back verbs are named",
-            ),
-            (
                 "**Urgency**: the orchestrator mints `tasks__wait` first for a needed-now ask, \
-                 telling the holding thread on a thread's row to ask; the row's owner asks \
-                 directly at once (`AskUserQuestion`, `tasks__answer`); others wait - blocked, \
-                 not annotated",
+                 telling its thread to ask; owner asks directly (`AskUserQuestion`, \
+                 `tasks__answer`); others wait - blocked, not annotated",
                 "the urgency rule names the minting actor, the holding-thread tell, and the \
                  row's owner as the asker",
             ),
             (
-                "on a board row with its waiting period (`due`, kept on park)",
-                "the board rows carry the waiting period",
-            ),
-            (
-                "A verify=user row completes on the user's look",
+                "A verify=user row completes on the look",
                 "the look sequence: the completion waits on the look",
             ),
             (
-                "completing or moving into waiting mints the park",
+                "completing or `waiting` mints the park",
                 "the look sequence: completing or moving into waiting parks",
-            ),
-            (
-                "record the quoted look with tasks__approve",
-                "the look sequence: tasks__approve records the quote",
             ),
             (
                 "Ack and snooze are the person's acts; no tool writes them",
@@ -743,25 +733,21 @@ mod tests {
             ),
             ("ask: decision, clarification, exception, teaching", "the four ask kinds are named"),
             (
-                "except a cut-scope defect (its thread fixes it); \
-                 others -> issues",
+                "tasks__create, except a cut-scope defect its thread fixes; others -> issues",
                 "the filing clause carries the authoring-thread carve-out",
             ),
             ("nothing deferred", "the deferral ban covers everything outside the cut"),
             (
-                "The board is for running work: a landed row with no children or epic above is \
-                 deleted, not completed; a landed epic child (open/terminal) stays completed \
-                 so the epic reads `to close` (verify=user child waits)",
+                "The board is for running work: a landed row with no children or epic is \
+                 deleted, not completed; a landed epic child stays completed for `to close` \
+                 (verify=user child waits)",
                 "the instructions name the board's shape",
             ),
             (
-                "completing the ROOT row closes it, archiving the tree",
+                "ROOT completion closes it, archiving the tree",
                 "the instructions state the archive that closes an epic",
             ),
-            (
-                "gate minted on the row, not from an epic",
-                "the instructions state where the user gate lives",
-            ),
+            ("gate on the row, not an epic", "the instructions state where the user gate lives"),
             (
                 "Claim unassigned rows; one in progress per thread",
                 "the instructions scope the claim to unassigned rows",
@@ -774,6 +760,16 @@ mod tests {
                 "the board contract drops `{clause}` ({reason}): {TASK_BOARD_INSTRUCTIONS}",
             );
         }
+        let look_at = TASK_BOARD_INSTRUCTIONS
+            .find("(a look: show screenshots or measured evidence")
+            .expect("the board contract carries the look parenthetical");
+        let passes_at = TASK_BOARD_INSTRUCTIONS
+            .find("once it passes")
+            .expect("the board contract carries the passed-period default");
+        assert!(
+            look_at < passes_at,
+            "the look parenthetical leads the passed-period default: {TASK_BOARD_INSTRUCTIONS}",
+        );
     }
 
     struct SilentSink;

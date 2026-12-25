@@ -58,15 +58,13 @@ export interface MicSilence {
  * no reader on this platform, a reader that did not answer, or a shell that
  * is not there.
  *
- * Never throws: a cause is an embellishment on a line that is already owed,
- * so a read that fails draws the line without one.
+ * The implemented platforms answer without rejecting: the shell catches its
+ * own read, the browser answers null and the test fake resolves. A cause is
+ * an embellishment on a line that is already owed, so a read that fails draws
+ * the line without one.
  */
-export async function micSilence(): Promise<MicSilence | null> {
-  try {
-    return await platform().micSilence();
-  } catch {
-    return null;
-  }
+export function micSilence(): Promise<MicSilence | null> {
+  return platform().micSilence();
 }
 
 /**
