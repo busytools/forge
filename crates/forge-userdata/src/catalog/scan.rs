@@ -8041,11 +8041,11 @@ mod tests {
         assert_eq!(collected, expected);
     }
 
-    /// **The zero-row retry window is charged to the budget.** A single row
-    /// longer than two read windows needs the retry's doubled window to be
-    /// covered; a budget that admits only the first window and one retry of
-    /// the granted size leaves the row unread and refuses, while a budget
-    /// that also funds the retry's full request serves the row.
+    /// **The zero-row retry window is charged to the budget.** A row longer
+    /// than one read window is served only when the retry's doubled window is
+    /// granted in full: a budget of 2 * SPAN_STEP_BYTES pays 1 MiB on
+    /// admission, grants the retry 1 MiB and refuses, while 3 * SPAN_STEP_BYTES
+    /// funds the 2 MiB retry and serves the row.
     #[test]
     fn a_dispatch_sidecar_zero_row_retry_is_charged_to_the_budget() {
         let session_id = "550e8400-e29b-41d4-a716-446655440038";
