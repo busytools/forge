@@ -61,7 +61,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::native::js::clone_deep;
+use crate::native::js::{clone_deep, js_float_string};
 use crate::native::paths::{normalise, resolve_path};
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
@@ -1077,23 +1077,74 @@ fn display_optional_uri(uri: Option<&str>, cwd: Option<&Path>) -> String {
     }
 }
 
+/// JavaScript `String(number)`: integer values print as digits, floats via
+/// ECMAScript Number::toString (`1.0` prints `1`).
+fn js_number_text(number: &serde_json::Number) -> String {
+    if let Some(integer) = number.as_i64() {
+        return integer.to_string();
+    }
+    if let Some(unsigned) = number.as_u64() {
+        return unsigned.to_string();
+    }
+    number.as_f64().map_or_else(|| number.to_string(), js_float_string)
+}
+
+/// JavaScript's `String(value)` for the template and hover value cases:
+/// strings verbatim, `null`, booleans, JS number text, arrays joined with
+/// commas (null entries empty) and objects as `[object Object]`.
+fn js_value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => js_number_text(number),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| if item.is_null() { String::new() } else { js_value_text(item) })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
 /// JavaScript template interpolation of a property: a missing key renders
-/// `undefined`, a null `null`.
+/// `undefined`, a null `null`, arrays via `Array.prototype.join` and numbers
+/// through ECMAScript `Number::toString`.
 fn js_interpolate(value: &Value, key: &str) -> String {
     match value.get(key) {
         None => "undefined".to_owned(),
-        Some(Value::Null) => "null".to_owned(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::Array(_)) => "[object Array]".to_owned(),
-        Some(Value::Object(_)) => "[object Object]".to_owned(),
+        Some(value) => js_value_text(value),
+    }
+}
+
+/// JavaScript `value + 1` rendered as a string, for the reference's
+/// `line + 1`/`character + 1` positions: a missing numeric is `undefined + 1`
+/// = `NaN`; strings concatenate `1`, null becomes `1`, booleans numeric, and
+/// objects/arrays stringify before concatenating. Integer values keep the
+/// port's saturating bounds so extreme server positions cannot overflow.
+fn js_add_one(value: Option<&Value>) -> String {
+    match value {
+        None => "NaN".to_owned(),
+        Some(Value::Null | Value::Bool(false)) => "1".to_owned(),
+        Some(Value::Bool(true)) => "2".to_owned(),
+        Some(Value::Number(number)) => {
+            if let Some(integer) = number.as_i64() {
+                integer.saturating_add(1).to_string()
+            } else if let Some(unsigned) = number.as_u64() {
+                unsigned.saturating_add(1).to_string()
+            } else {
+                js_float_string(number.as_f64().unwrap_or(f64::NAN) + 1.0)
+            }
+        }
+        Some(Value::String(text)) => format!("{text}1"),
+        Some(other) => format!("{}1", js_value_text(other)),
     }
 }
 
 /// The 1-based position the reference reads through `<prefix>.range.start`;
-/// a missing range throws the JSC dereference TypeError the tool surfaces.
-fn range_start_values(holder: &Value, prefix: &str) -> Result<(i64, i64), String> {
+/// a missing range throws the JSC dereference TypeError the tool surfaces,
+/// and an absent line or character renders `NaN` (`undefined + 1`).
+fn range_start_values(holder: &Value, prefix: &str) -> Result<(String, String), String> {
     let Some(range) = holder.get("range") else {
         return Err(format!("undefined is not an object (evaluating '{prefix}.range.start')"));
     };
@@ -1106,9 +1157,18 @@ fn range_start_values(holder: &Value, prefix: &str) -> Result<(i64, i64), String
     if start.is_null() {
         return Err(format!("null is not an object (evaluating '{prefix}.range.start.line')"));
     }
-    let line = start.get("line").and_then(Value::as_i64).unwrap_or(0).saturating_add(1);
-    let character = start.get("character").and_then(Value::as_i64).unwrap_or(0).saturating_add(1);
-    Ok((line, character))
+    Ok((js_add_one(start.get("line")), js_add_one(start.get("character"))))
+}
+
+/// One `fromRanges` entry as `<line>:<character>` (both 1-based, absent
+/// components `NaN`), the reference's `D.start.line + 1` template.
+fn range_place(range: &Value) -> String {
+    let start = range.get("start");
+    format!(
+        "{}:{}",
+        js_add_one(start.and_then(|start| start.get("line"))),
+        js_add_one(start.and_then(|start| start.get("character")))
+    )
 }
 
 /// The reference's `sa`: `<file>:line:character`, 1-based; a missing URI
@@ -1136,6 +1196,16 @@ fn as_location(value: &Value) -> Value {
         return Value::Object(location);
     }
     value.clone()
+}
+
+/// `aa`: the reference's Location or LocationLink conversion for a definition
+/// result, which first evaluates `"targetUri" in e`. A primitive or null
+/// entry throws the JSC TypeError instead of being coerced or filtered.
+fn as_location_checked(value: &Value) -> Result<Value, String> {
+    if !value.is_object() && !value.is_array() {
+        return Err("e is not an Object. (evaluating '\"targetUri\"in e')".to_owned());
+    }
+    Ok(as_location(value))
 }
 
 fn locations(value: Option<&Value>) -> Vec<Value> {
@@ -1217,7 +1287,7 @@ fn format_definition(value: Option<&Value>, cwd: Option<&Path>) -> Result<String
         return Ok(NONE.to_owned());
     };
     if let Value::Array(items) = value {
-        let mapped: Vec<Value> = items.iter().map(as_location).collect();
+        let mapped: Vec<Value> = items.iter().map(as_location_checked).collect::<Result<_, _>>()?;
         let valid: Vec<&Value> = mapped.iter().filter(|item| truthy_uri(item).is_some()).collect();
         if valid.is_empty() {
             return Ok(NONE.to_owned());
@@ -1231,7 +1301,7 @@ fn format_definition(value: Option<&Value>, cwd: Option<&Path>) -> Result<String
         }
         return Ok(format!("Found {} definitions:\n{}", valid.len(), lines.join("\n")));
     }
-    let location = as_location(value);
+    let location = as_location_checked(value)?;
     Ok(format!("Defined in {}", location_label(&location, cwd)?))
 }
 
@@ -1272,26 +1342,22 @@ fn format_references(value: Option<&Value>, cwd: Option<&Path>) -> Result<String
     Ok(lines.join("\n"))
 }
 
-/// JavaScript's `String(value)` for the non-string hover value cases.
-fn js_value_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Null => "null".to_owned(),
-        Value::Bool(flag) => flag.to_string(),
-        Value::Number(number) => number.to_string(),
-        Value::Array(_) | Value::Object(_) => "[object Object]".to_owned(),
-    }
-}
-
 /// The contents of a hover, rendered as text. The reference's `SS` returns
 /// the object's `value` verbatim (undefined when the key is absent), throws
-/// `"kind" in e` when contents are undefined, and joins arrays with a blank
-/// line (measured 2026-12-25, F636/F638).
+/// `"kind" in e` when contents are undefined or a non-container primitive,
+/// and joins arrays with a blank line (measured 2026-12-25, F636/F638, and
+/// the primitive contents sentence `5 is not an Object. ...`).
 fn hover_text(contents: Option<&Value>) -> Result<Option<String>, String> {
     match contents {
         None => Err("undefined is not an Object. (evaluating '\"kind\"in e')".to_owned()),
         Some(Value::Null) => Err("null is not an Object. (evaluating '\"kind\"in e')".to_owned()),
         Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Number(number)) => {
+            Err(format!("{} is not an Object. (evaluating '\"kind\"in e')", js_number_text(number)))
+        }
+        Some(Value::Bool(flag)) => {
+            Err(format!("{flag} is not an Object. (evaluating '\"kind\"in e')"))
+        }
         Some(Value::Array(items)) => {
             let mut parts = Vec::with_capacity(items.len());
             for item in items {
@@ -1316,7 +1382,6 @@ fn hover_text(contents: Option<&Value>) -> Result<Option<String>, String> {
             Some(Value::String(text)) => Ok(Some(text.clone())),
             Some(other) => Ok(Some(js_value_text(other))),
         },
-        Some(_) => Ok(None),
     }
 }
 
@@ -1337,18 +1402,28 @@ fn format_hover(value: Option<&Value>, _cwd: Option<&Path>) -> Result<Option<Str
     Ok(text)
 }
 
-/// The number of symbols a DocumentSymbol tree holds, children included.
-fn symbol_count(symbols: &[Value]) -> usize {
+/// `Wp`: the reference's count for a hierarchy where a null entry throws on
+/// `r.children` instead of being skipped.
+fn checked_symbol_count(symbols: &[Value]) -> Result<usize, String> {
     let mut count = symbols.len();
     for symbol in symbols {
-        if let Some(children) = symbol.get("children").and_then(Value::as_array) {
-            count += symbol_count(children);
+        if symbol.is_null() {
+            return Err("null is not an object (evaluating 'r.children')".to_owned());
+        }
+        if let Some(children) = symbol.get("children").filter(|children| js_truthy(Some(children)))
+            && let Some(items) = children.as_array()
+            && !items.is_empty()
+        {
+            count += checked_symbol_count(items)?;
         }
     }
-    count
+    Ok(count)
 }
 
 fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
+    if symbol.is_null() {
+        return Err("null is not an object (evaluating 'e.kind')".to_owned());
+    }
     let indent = "  ".repeat(depth);
     let mut line = format!(
         "{indent}{} ({})",
@@ -1373,17 +1448,35 @@ fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) -> Result<(
 }
 
 /// `formatDocumentSymbolResult` (`Fp`); a SymbolInformation list renders as
-/// the workspace-symbol form.
+/// the workspace-symbol form, while a truthy non-array result throws.
 fn format_document_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file.";
-    let Some(items) = value.and_then(Value::as_array) else {
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
         return Ok(NONE.to_owned());
+    };
+    let items: &[Value] = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(_) => return Err("{} is not iterable".to_owned()),
+        Value::Number(_) => return Err("number is not iterable".to_owned()),
+        Value::Bool(flag) => return Err(format!("{flag} is not iterable")),
+        Value::String(_) => {
+            return Err("s[0] is not an Object. (evaluating '\"range\"in s[0]')".to_owned());
+        }
+        Value::Null => return Ok(NONE.to_owned()),
     };
     if items.is_empty() {
         return Ok(NONE.to_owned());
     }
+    if let Some(first) = items.first()
+        && js_truthy(Some(first))
+        && !first.is_object()
+        && !first.is_array()
+        && !first.is_null()
+    {
+        return Err("s[0] is not an Object. (evaluating '\"range\"in s[0]')".to_owned());
+    }
     if items[0].as_object().is_some_and(|first| first.contains_key("location")) {
-        return format_workspace_symbols(value, cwd);
+        return format_workspace_symbols(Some(value), cwd);
     }
     let mut lines = vec!["Document symbols:".to_owned()];
     for symbol in items {
@@ -1392,12 +1485,57 @@ fn format_document_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result<
     Ok(lines.join("\n"))
 }
 
+/// The `documentSymbol` count expression `xS` evaluates before its
+/// formatter: `s[0]`'s `"range" in` probe can throw on a primitive, and the
+/// hierarchy count can throw on a null child.
+fn document_symbol_precheck(value: Option<&Value>) -> Result<(usize, usize), String> {
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
+        return Ok((0, 0));
+    };
+    match value {
+        Value::Array(items) => {
+            let length = items.len();
+            let mut count = length;
+            if let Some(first) = items.first()
+                && js_truthy(Some(first))
+            {
+                let has_range = match first {
+                    Value::Object(object) => object.contains_key("range"),
+                    Value::Array(_) | Value::Null => false,
+                    _ => {
+                        return Err(
+                            "s[0] is not an Object. (evaluating '\"range\"in s[0]')".to_owned()
+                        );
+                    }
+                };
+                if has_range {
+                    count = checked_symbol_count(items)?;
+                }
+            }
+            Ok((count, usize::from(length > 0)))
+        }
+        Value::String(_) => {
+            Err("s[0] is not an Object. (evaluating '\"range\"in s[0]')".to_owned())
+        }
+        Value::Number(_) => Err("number is not iterable".to_owned()),
+        Value::Bool(flag) => Err(format!("{flag} is not iterable")),
+        Value::Object(_) => Err("{} is not iterable".to_owned()),
+        Value::Null => Ok((0, 0)),
+    }
+}
+
 /// `formatWorkspaceSymbolResult` (`eu`).
 fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project.";
     let items: &[Value] = match value {
         Some(Value::Array(items)) => items.as_slice(),
-        _ => &[],
+        Some(other) if js_truthy(Some(other)) => {
+            return Err(
+                "s.filter is not a function. (In 's.filter((T)=>!T||!T.location||!T.location.uri)', 's.filter' is undefined)"
+                    .to_owned(),
+            );
+        }
+        _ => return Ok(NONE.to_owned()),
     };
     let found: Vec<&Value> =
         items.iter().filter(|item| item.get("location").and_then(truthy_uri).is_some()).collect();
@@ -1435,6 +1573,9 @@ fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result
 }
 
 fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> Result<String, String> {
+    if item.is_null() {
+        return Err("null is not an object (evaluating 'e.uri')".to_owned());
+    }
     let name = js_interpolate(item, "name");
     let kind = kind_name(item.get("kind").and_then(Value::as_i64).unwrap_or(0));
     let Some(uri) = item.get("uri").and_then(Value::as_str).filter(|uri| !uri.is_empty()) else {
@@ -1453,47 +1594,79 @@ fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> Result<String, Stri
 /// `formatCallHierarchyItemResult` (`Up`).
 fn format_call_hierarchy(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No call hierarchy item found at this position";
-    let Some(items) = value.and_then(Value::as_array) else {
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
         return Ok(NONE.to_owned());
     };
-    if items.is_empty() {
-        return Ok(NONE.to_owned());
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return Ok(NONE.to_owned());
+            }
+            if items.len() == 1 {
+                return Ok(format!(
+                    "Call hierarchy item: {}",
+                    call_hierarchy_label(&items[0], cwd)?
+                ));
+            }
+            let mut lines = vec![format!("Found {} call hierarchy items:", items.len())];
+            for item in items {
+                lines.push(format!("  {}", call_hierarchy_label(item, cwd)?));
+            }
+            Ok(lines.join("\n"))
+        }
+        Value::String(text) => {
+            let length = text.encode_utf16().count();
+            if length == 0 {
+                return Ok(NONE.to_owned());
+            }
+            let label = "undefined (Unknown) - <unknown location>";
+            if length == 1 {
+                Ok(format!("Call hierarchy item: {label}"))
+            } else {
+                let mut lines = vec![format!("Found {length} call hierarchy items:")];
+                for _ in text.chars() {
+                    lines.push(format!("  {label}"));
+                }
+                Ok(lines.join("\n"))
+            }
+        }
+        Value::Object(_) => Err("{} is not iterable".to_owned()),
+        Value::Number(_) => Err("number is not iterable".to_owned()),
+        Value::Bool(flag) => Err(format!("{flag} is not iterable")),
+        Value::Null => Ok(NONE.to_owned()),
     }
-    if items.len() == 1 {
-        return Ok(format!("Call hierarchy item: {}", call_hierarchy_label(&items[0], cwd)?));
-    }
-    let mut lines = vec![format!("Found {} call hierarchy items:", items.len())];
-    for item in items {
-        lines.push(format!("  {}", call_hierarchy_label(item, cwd)?));
-    }
-    Ok(lines.join("\n"))
 }
 
 fn from_ranges(item: &Value) -> String {
     item["fromRanges"]
         .as_array()
-        .map(|ranges| {
-            ranges
-                .iter()
-                .map(|range| {
-                    format!(
-                        "{}:{}",
-                        range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1),
-                        range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        })
+        .map(|ranges| ranges.iter().map(range_place).collect::<Vec<_>>().join(", "))
         .unwrap_or_default()
 }
 
 /// `formatIncomingCallsResult` (`Bp`).
 fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No incoming calls found (nothing calls this function)";
-    let Some(items) = value.and_then(Value::as_array) else {
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
         return Ok(NONE.to_owned());
     };
+    let items: &[Value] = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::String(text) => {
+            let length = text.encode_utf16().count();
+            if length == 0 {
+                return Ok(NONE.to_owned());
+            }
+            return Ok(format!("Found {length} incoming {}:", plural(length, "call")));
+        }
+        Value::Object(_) => return Err("{} is not iterable".to_owned()),
+        Value::Number(_) => return Err("number is not iterable".to_owned()),
+        Value::Bool(flag) => return Err(format!("{flag} is not iterable")),
+        Value::Null => return Ok(NONE.to_owned()),
+    };
+    if items.iter().any(Value::is_null) {
+        return Err("null is not an object (evaluating 'g.from')".to_owned());
+    }
     if items.is_empty() {
         return Ok(NONE.to_owned());
     }
@@ -1521,16 +1694,7 @@ fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<St
             if let Some(ranges) =
                 call.get("fromRanges").and_then(Value::as_array).filter(|ranges| !ranges.is_empty())
             {
-                let places: Vec<String> = ranges
-                    .iter()
-                    .map(|range| {
-                        format!(
-                            "{}:{}",
-                            range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1),
-                            range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1)
-                        )
-                    })
-                    .collect();
+                let places: Vec<String> = ranges.iter().map(range_place).collect();
                 let _ = write!(line, " [calls at: {}]", places.join(", "));
             }
             lines.push(line);
@@ -1542,9 +1706,26 @@ fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<St
 /// `formatOutgoingCallsResult` (`Np`).
 fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No outgoing calls found (this function calls nothing)";
-    let Some(items) = value.and_then(Value::as_array) else {
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
         return Ok(NONE.to_owned());
     };
+    let items: &[Value] = match value {
+        Value::Array(items) => items.as_slice(),
+        Value::String(text) => {
+            let length = text.encode_utf16().count();
+            if length == 0 {
+                return Ok(NONE.to_owned());
+            }
+            return Ok(format!("Found {length} outgoing {}:", plural(length, "call")));
+        }
+        Value::Object(_) => return Err("{} is not iterable".to_owned()),
+        Value::Number(_) => return Err("number is not iterable".to_owned()),
+        Value::Bool(flag) => return Err(format!("{flag} is not iterable")),
+        Value::Null => return Ok(NONE.to_owned()),
+    };
+    if items.iter().any(Value::is_null) {
+        return Err("null is not an object (evaluating 'g.to')".to_owned());
+    }
     if items.is_empty() {
         return Ok(NONE.to_owned());
     }
@@ -1591,12 +1772,14 @@ fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<F
     let cwd = Some(cwd);
     match operation {
         "goToDefinition" | "goToImplementation" => {
-            let text = format_definition(value, cwd)?;
             let mapped: Vec<Value> = match value {
-                Some(Value::Array(items)) => items.iter().map(as_location).collect(),
-                Some(single) if js_truthy(Some(single)) => vec![as_location(single)],
+                Some(Value::Array(items)) => {
+                    items.iter().map(as_location_checked).collect::<Result<_, _>>()?
+                }
+                Some(single) if js_truthy(Some(single)) => vec![as_location_checked(single)?],
                 _ => Vec::new(),
             };
+            let text = format_definition(value, cwd)?;
             let valid: Vec<&Value> =
                 mapped.iter().filter(|location| truthy_uri(location).is_some()).collect();
             Ok(Formatted {
@@ -1625,32 +1808,26 @@ fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<F
             Ok(Formatted { text, result_count: Some(truthy), file_count: Some(truthy) })
         }
         "documentSymbol" => {
+            let (count, file_count) = document_symbol_precheck(value)?;
             let text = format_document_symbols(value, cwd)?;
-            let items: &[Value] = match value {
-                Some(Value::Array(items)) => items.as_slice(),
-                _ => &[],
-            };
-            let count = if items
-                .first()
-                .and_then(Value::as_object)
-                .is_some_and(|first| first.contains_key("range"))
-            {
-                symbol_count(items)
-            } else {
-                items.len()
-            };
             Ok(Formatted {
                 text: Some(text),
                 result_count: Some(count),
-                file_count: Some(usize::from(!items.is_empty())),
+                file_count: Some(file_count),
             })
         }
         "workspaceSymbol" => {
-            let text = format_workspace_symbols(value, cwd)?;
             let items: &[Value] = match value {
                 Some(Value::Array(items)) => items.as_slice(),
+                Some(other) if js_truthy(Some(other)) => {
+                    return Err(
+                        "s.filter is not a function. (In 's.filter((T)=>!T||!T.location||!T.location.uri)', 's.filter' is undefined)"
+                            .to_owned(),
+                    );
+                }
                 _ => &[],
             };
+            let text = format_workspace_symbols(value, cwd)?;
             let found: Vec<&Value> = items
                 .iter()
                 .filter(|item| item.get("location").and_then(truthy_uri).is_some())
@@ -1667,6 +1844,12 @@ fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<F
             let text = format_call_hierarchy(value, cwd)?;
             let items: &[Value] = match value {
                 Some(Value::Array(items)) => items.as_slice(),
+                Some(other) if js_truthy(Some(other)) => {
+                    return Err(
+                        "s.map is not a function. (In 's.map((g)=>g.uri)', 's.map' is undefined)"
+                            .to_owned(),
+                    );
+                }
                 _ => &[],
             };
             let uris = items
@@ -1689,6 +1872,12 @@ fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<F
             let text = format_incoming_calls(value, cwd)?;
             let items: &[Value] = match value {
                 Some(Value::Array(items)) => items.as_slice(),
+                Some(other) if js_truthy(Some(other)) => {
+                    return Err(
+                        "s.map is not a function. (In 's.map((g)=>g.from?.uri)', 's.map' is undefined)"
+                            .to_owned(),
+                    );
+                }
                 _ => &[],
             };
             let uris = items.iter().filter_map(|call| {
@@ -1710,6 +1899,12 @@ fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<F
             let text = format_outgoing_calls(value, cwd)?;
             let items: &[Value] = match value {
                 Some(Value::Array(items)) => items.as_slice(),
+                Some(other) if js_truthy(Some(other)) => {
+                    return Err(
+                        "s.map is not a function. (In 's.map((g)=>g.to?.uri)', 's.map' is undefined)"
+                            .to_owned(),
+                    );
+                }
                 _ => &[],
             };
             let uris = items.iter().filter_map(|call| {
@@ -3545,12 +3740,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         // The git-ignore filter can take seconds; the reply queue is free
         // while it runs.
         drop(requests);
-        if value.is_array()
-            && matches!(
-                operation.as_str(),
-                "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
-            )
-        {
+        if matches!(
+            operation.as_str(),
+            "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
+        ) {
             let mut paths = result_paths(&operation, &value);
             if !paths.is_empty() {
                 drop_git_ignored(&mut paths, cwd);
@@ -3576,6 +3769,13 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                                 truthy_uri(&location)
                                     .is_none_or(|uri| kept.contains(&uri_path(uri)))
                             });
+                        } else if value.is_object() {
+                            let location = as_location(&value);
+                            if truthy_uri(&location)
+                                .is_some_and(|uri| !kept.contains(&uri_path(uri)))
+                            {
+                                value = Value::Null;
+                            }
                         }
                     }
                 }
@@ -6329,7 +6529,7 @@ process.stdin.on("data", (chunk) => {
             format_document_symbols(Some(&tree), Some(cwd)).expect("valid formatting"),
             "Document symbols:\nmod (Module) - Line 1\n  run (Function) () -> bool - Line 3"
         );
-        assert_eq!(symbol_count(tree.as_array().unwrap()), 2);
+        assert_eq!(checked_symbol_count(tree.as_array().unwrap()).expect("valid symbols"), 2);
         let workspace = json!([
             {"name": "run", "kind": 12, "containerName": "crate", "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": 2}}}},
             {"name": "mod", "kind": 2, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": 0}}}}
