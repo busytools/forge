@@ -87,4 +87,12 @@ describe('the shared hand-off bar', () => {
     const untitled = drawn({ subtitle: 'tab 3 · org tabs fixture', subtitleTitle: null });
     expect(untitled.querySelector('.hf-sub')?.getAttribute('title')).toBeNull();
   });
+
+  it('leaves the default bar without region or keyboard-stop attributes', () => {
+    const bar = drawn().querySelector('.hf-bar');
+    expect(bar?.getAttribute('role'), 'no region by default').toBeNull();
+    expect(bar?.getAttribute('aria-label'), 'no label by default').toBeNull();
+    expect(bar?.getAttribute('aria-keyshortcuts'), 'no shortcuts by default').toBeNull();
+    expect(bar?.hasAttribute('tabindex'), 'not a stop by default').toBe(false);
+  });
 });
