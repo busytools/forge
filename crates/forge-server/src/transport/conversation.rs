@@ -5585,10 +5585,10 @@ mod tests {
         );
     }
 
-    /// **A discarded copy's bytes leave the held total.** Dropping a seat's
-    /// copy after a fold panic must subtract what it weighed, or the total
-    /// drifts above the budget and evicts healthy seats to pay for a copy
-    /// that no longer exists.
+    /// **A discarded copy's bytes leave the held total, and its dispatch
+    /// store goes with it.** Dropping a seat's copy after a fold panic must
+    /// subtract what it weighed, or the total drifts above the budget and
+    /// evicts healthy seats to pay for a copy that no longer exists.
     #[test]
     fn discard_under_fill_subtracts_the_discarded_copys_bytes() {
         let conversations = Conversations::with_budget(usize::MAX, None);
@@ -5598,10 +5598,27 @@ mod tests {
         assert!(bytes > 0, "the copy weighs something");
         let held = conversations.insert(&seat, copy);
         assert_eq!(conversations.total_retained_bytes(), held.bytes());
+        conversations.dispatch_append(
+            &seat,
+            "dispatch-a",
+            &a_parented_frame("dispatch-a", "a-1", "child"),
+        );
+        assert!(
+            conversations.dispatch_snapshot(&seat, "dispatch-a").is_some(),
+            "precondition: the seat holds a dispatch store",
+        );
+        assert!(
+            conversations.total_retained_bytes() > held.bytes(),
+            "the store is charged into the held total",
+        );
         let fill = conversations.fill_lock(&seat);
         let _filling = fill.lock().unwrap_or_else(PoisonError::into_inner);
         conversations.discard_under_fill(&seat);
         assert!(conversations.get(&seat).is_none(), "the copy is dropped");
+        assert!(
+            conversations.dispatch_snapshot(&seat, "dispatch-a").is_none(),
+            "and its dispatch store is cleared with it",
+        );
         assert_eq!(conversations.total_retained_bytes(), 0, "the bytes leave the held total");
     }
 

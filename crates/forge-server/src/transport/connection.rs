@@ -35978,6 +35978,26 @@ mod tests {
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = orchestrator();
+        // **Entries that would answer were the guards absent**: a complete
+        // store under each malformed dispatch id, and frames in the valid
+        // dispatch whose uuids the malformed cursors name, so a read that let
+        // one malformed input through would serve frames instead of refusing.
+        let long_id = "a".repeat(129);
+        for id in ["", "bad dispatch", long_id.as_str()] {
+            state.conversations.dispatch_witness_start(&seat, id);
+            state.conversations.dispatch_append(&seat, id, &a_parented_frame(id, "s0", "child"));
+        }
+        let valid = "toolu_dispatch";
+        state.conversations.dispatch_witness_start(&seat, valid);
+        state.conversations.dispatch_append(&seat, valid, &a_parented_frame(valid, "s0", "older"));
+        let long_uuid = "a".repeat(65);
+        for uuid in ["bad/slash", long_uuid.as_str()] {
+            state.conversations.dispatch_append(
+                &seat,
+                valid,
+                &a_parented_frame(valid, uuid, "child"),
+            );
+        }
         let cases: Vec<(String, Option<String>)> = vec![
             (String::new(), None),
             ("bad dispatch".to_owned(), None),

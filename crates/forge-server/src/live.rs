@@ -790,31 +790,30 @@ mod tests {
         );
     }
 
-    /// **A dispatched frame is not fleet news, and neither is the numbered
-    /// placeholder that stands in for it.** No home or board row draws
-    /// either, so a home subscriber never re-reads for a sub-agent's frame.
+    /// **A dispatched frame is not fleet news.** No home or board row draws
+    /// it, so a home subscriber never re-reads for a sub-agent's frame.
     #[test]
-    fn a_parented_frame_and_its_placeholder_are_not_the_fleets_news() {
+    fn a_parented_frame_is_not_the_fleets_news() {
         let slot = SessionSlot::orchestrator("Org", "forge");
+        // **The one arm that can be both parented and fleet news**: a
+        // `session_state_changed` frame normally moves the fleet's row, and
+        // when it carries a dispatch parent it must not.
         let parented = SessionUpdate::ChatAppended {
             key: slot.clone(),
             source: None,
             msg: serde_json::from_value(serde_json::json!({
-                "type": "assistant",
-                "message": {
-                    "id": "m1",
-                    "role": "assistant",
-                    "model": "claude-opus-5",
-                    "content": [{"type": "text", "text": "child"}],
-                },
+                "type": "system",
+                "subtype": "session_state_changed",
                 "session_id": "s",
+                "state": "running",
                 "parent_tool_use_id": "toolu_dispatch",
             }))
-            .expect("a parented assistant frame"),
+            .expect("a parented session_state_changed frame"),
         };
-        assert!(!fleet_news(&parented).any(), "a parented chat frame says nothing to the fleet");
-        let elided = SessionUpdate::DispatchElided { key: slot };
-        assert!(!fleet_news(&elided).any(), "and the numbered placeholder says nothing either");
+        assert!(
+            !fleet_news(&parented).any(),
+            "a parented session_state_changed frame says nothing to the fleet",
+        );
     }
 
     /// A take's readings are the composer's news, not the fleet's. The

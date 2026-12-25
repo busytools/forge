@@ -5814,18 +5814,15 @@ mod tests {
     /// `toolUseId`, so a sidecar for another dispatch - and its child -
     /// never stands in for the requested one.
     #[test]
-    fn an_unrelated_dispatch_meta_answers_none() {
+    fn an_unrelated_meta_with_a_missing_body_does_not_break_the_requested_read() {
         let session_id = "550e8400-e29b-41d4-a716-446655440013";
         let directory = "/Users/me/Projects/playground";
         let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        // An unrelated meta whose body is missing, and a child of it: the
+        // requested dispatch must neither read them nor fail on them.
         fs::write(
             sidecars.join("agent-other.meta.json"),
             "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_other\"}",
-        )
-        .unwrap();
-        fs::write(
-            sidecars.join("agent-other.jsonl"),
-            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"other\"}]},\"uuid\":\"x1\"}\n",
         )
         .unwrap();
         fs::write(
@@ -5834,23 +5831,27 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            sidecars.join("agent-child.jsonl"),
-            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"child\"}]},\"uuid\":\"x2\"}\n",
+            sidecars.join("agent-dispatch.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-dispatch.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_d1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"requested\"}]},\"uuid\":\"d1\"}\n",
         )
         .unwrap();
 
-        assert!(
-            dispatch_sidecar_rows(
-                config_dir.path(),
-                session_id,
-                Some(directory),
-                "toolu_dispatch",
-                None,
-                50,
-            )
-            .is_none(),
-            "only a meta whose toolUseId names the dispatch can answer it",
-        );
+        let rows = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            50,
+        )
+        .expect("the requested dispatch's read succeeds beside the unrelated meta");
+        let uuids: Vec<_> = rows.messages.iter().filter_map(served_uuid).collect();
+        assert_eq!(uuids, vec!["d1"], "only the requested dispatch's rows answer");
     }
 
     /// **The backward read walks past its first window.** A sidecar larger
