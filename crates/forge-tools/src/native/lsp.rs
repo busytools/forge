@@ -521,6 +521,16 @@ pub(crate) fn validate_server(name: &str, value: &Value) -> Result<(), String> {
     if languages.values().any(|language| !language.is_string()) {
         return Err(format!("server {name} has a non-string language id"));
     }
+    // The reference's extension schema is a string of at least two UTF-16
+    // units starting with `.` (min(2).refine(startsWith("."))), and one bad
+    // key invalidates the whole server config (measured 2026-12-25, F625).
+    for extension in languages.keys() {
+        if extension.encode_utf16().count() < 2 || !extension.starts_with('.') {
+            return Err(format!(
+                "server {name} extensionToLanguage key {extension:?} must start with '.' and be at least 2 characters"
+            ));
+        }
+    }
     if let Some(transport) = fields.get("transport")
         && !matches!(transport.as_str(), Some("stdio" | "socket"))
     {
@@ -3390,6 +3400,42 @@ mod tests {
             "command": "/Applications/My Server/bin/lsp",
             "extensionToLanguage": {".rs": "rust"}
         })));
+        // Measured 2026-12-25 (F625): extension keys must start with "." and
+        // be at least two characters; a bad key invalidates the whole file.
+        for key in [".rs", ".RS", "..", "..rs", ".r.s", ".rs "] {
+            let mut languages = serde_json::Map::new();
+            languages.insert(key.to_owned(), serde_json::json!("rust"));
+            assert!(
+                ok(serde_json::json!({
+                    "command": "/bin/false",
+                    "extensionToLanguage": languages
+                })),
+                "extension key {key:?} must be accepted"
+            );
+        }
+        for key in ["rs", "", ".", " .rs", "\t.rs"] {
+            let mut languages = serde_json::Map::new();
+            languages.insert(key.to_owned(), serde_json::json!("rust"));
+            assert!(
+                !ok(serde_json::json!({
+                    "command": "/bin/false",
+                    "extensionToLanguage": languages
+                })),
+                "extension key {key:?} must be refused"
+            );
+        }
+        // One invalid key invalidates the whole server config, beside a valid
+        // server in the same file.
+        let mut map = serde_json::Map::new();
+        map.insert(
+            "good".to_owned(),
+            serde_json::json!({"command": "/bin/false", "extensionToLanguage": {".rs": "rust"}}),
+        );
+        map.insert(
+            "bad".to_owned(),
+            serde_json::json!({"command": "/bin/false", "extensionToLanguage": {"rs": "rust"}}),
+        );
+        assert!(validate_config_file(&map).is_err());
     }
 
     /// The version counters are a bounded LRU: a document that keeps being
