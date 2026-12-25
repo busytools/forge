@@ -2709,24 +2709,49 @@ pub fn dispatch_sidecar_rows(
             },
         };
         let all_reached_start = sources.iter().all(|source| source.reader.reached_start);
-        if candidate_len >= rows_wanted || all_reached_start || !can_grow {
-            let start = candidate_len.saturating_sub(rows_wanted);
-            let older_remain = start > 0 || !all_reached_start;
-            let page_rows: Vec<SessionMessage> =
-                composed[start..candidate_len].iter().map(|row| (*row).clone()).collect();
-            let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
-            // **Own frames are prepended to every page that carries any**;
-            // an earlier-page ask that reached the sidecar's start stays
-            // empty (C5), so it carries none.
-            if (before.is_none() || !rows.messages.is_empty())
-                && let Some(frame) = &own_frame
-            {
-                rows.messages.insert(0, frame.clone());
-                rows.own_count = 1;
-            }
-            return Some(rows);
+        if candidate_len < rows_wanted && !all_reached_start && can_grow {
+            grow_dispatch_sources(&mut sources, session_id)?;
+            continue;
         }
-        grow_dispatch_sources(&mut sources, session_id)?;
+        let mut start = candidate_len.saturating_sub(rows_wanted);
+        // **Never claim completion while older rows exist.** A page whose
+        // served rows carry no cursor-grammar uuid cannot name the page below,
+        // so extend it backward over older rows until one carries a valid uuid
+        // or the sidecar's start is reached; when older rows still exist past
+        // the loaded windows, grow the read to include them.
+        loop {
+            let older_remain = start > 0 || !all_reached_start;
+            let has_cursor =
+                composed[start..candidate_len].iter().any(|row| cursor_uuid_grammar(&row.uuid));
+            if !older_remain || has_cursor {
+                let page_rows: Vec<SessionMessage> =
+                    composed[start..candidate_len].iter().map(|row| (*row).clone()).collect();
+                let mut rows = fold_dispatch_rows(page_rows, older_remain, session_id, dispatch);
+                // **Own frames are prepended to every page that carries any**;
+                // an earlier-page ask that reached the sidecar's start stays
+                // empty (C5), so it carries none.
+                if (before.is_none() || !rows.messages.is_empty())
+                    && let Some(frame) = &own_frame
+                {
+                    rows.messages.insert(0, frame.clone());
+                    rows.own_count = 1;
+                }
+                return Some(rows);
+            }
+            if start > 0 {
+                start -= 1;
+                continue;
+            }
+            break;
+        }
+        if can_grow {
+            grow_dispatch_sources(&mut sources, session_id)?;
+            continue;
+        }
+        // **A read that cannot reach a cursor-bearing row and cannot grow past
+        // its window refuses rather than answering a page that looks like the
+        // end.** The store guard falls through to here for the same reason.
+        return None;
     }
 }
 
@@ -6318,6 +6343,108 @@ mod tests {
             Some("u:u2"),
             "the ungrammatical identity is skipped for the next valid served row",
         );
+    }
+
+    /// **A page never claims completion with `cursor: None` while older rows
+    /// remain.** When every served row carries an ungrammatical identity the
+    /// sidecar grows the page back to its start and serves the whole file, so
+    /// the missing cursor is the truth.
+    #[test]
+    fn a_dispatch_sidecar_all_invalid_uuids_grows_back_to_a_complete_page() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440020";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for at in 1..=3 {
+            let uuid = format!("queue-remove-{at}:2");
+            let _ = writeln!(
+                body,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{at}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row {at}\"}}]}},\"uuid\":\"{uuid}\"}}"
+            );
+        }
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let page = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            1,
+        )
+        .expect("the sidecar's complete page");
+        assert_eq!(
+            page.messages.len() - page.own_count,
+            3,
+            "the page grows back over the invalid served rows to the sidecar's start",
+        );
+        assert_eq!(page.cursor, None, "and then the start really is the end");
+    }
+
+    /// **A uuid-less served page grows back until it serves a row that can
+    /// name the cursor**, so the walk reaches every older row.
+    #[test]
+    fn a_dispatch_sidecar_uuidless_page_grows_back_to_a_cursor_row() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440021";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for uuid in ["u0", "u1"] {
+            let _ = writeln!(
+                body,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_{uuid}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row {uuid}\"}}]}},\"uuid\":\"{uuid}\"}}"
+            );
+        }
+        for at in 2..=3 {
+            let _ = writeln!(
+                body,
+                "{{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{{\"id\":\"msg_x{at}\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{{\"type\":\"text\",\"text\":\"row x{at}\"}}]}}}}"
+            );
+        }
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let first = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            1,
+        )
+        .expect("the newest page");
+        assert_eq!(
+            first.cursor.as_deref(),
+            Some("u:u1"),
+            "the page grew back to the first grammar-valid row",
+        );
+        assert_eq!(
+            first.messages.len() - first.own_count,
+            3,
+            "it carries the older valid row and the uuid-less rows above it",
+        );
+        let older = dispatch_sidecar_rows(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            first.cursor.as_deref().map(|cursor| &cursor[2..]),
+            1,
+        )
+        .expect("the older page");
+        assert_eq!(older.cursor, None, "the walk reaches the sidecar's start");
+        assert_eq!(older.messages.len() - older.own_count, 1, "and serves the one remaining row",);
     }
 
     /// **A cursor the sidecar cannot resolve serves the newest sidecar rows**

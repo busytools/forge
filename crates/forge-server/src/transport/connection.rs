@@ -11342,6 +11342,30 @@ fn page_dispatch_frames<M: std::borrow::Borrow<forge_primitives::Message>>(
     DispatchCut { messages: newest_first, start: s }
 }
 
+/// Widen a budget-cut dispatch page backward until its oldest served frame
+/// names a cursor, or the cut reaches the start of its input.
+///
+/// **A page never claims completion while older rows exist.** When the
+/// budget cut's served frames carry no cursor-grammar uuid, the page cannot
+/// name the page below; serving it with `cursor: None` would tell the client
+/// the dispatch ended. The extension may pass the page budget, the same way
+/// the one-frame floor and the call/result step-back do.
+fn ensure_dispatch_cut_cursor<M: std::borrow::Borrow<forge_primitives::Message>>(
+    frames: &[M],
+    mut cut: DispatchCut,
+    cap: usize,
+    seat: &SessionSlot,
+) -> DispatchCut {
+    while cut.start > 0 && dispatch_cursor_for(&cut.messages).is_none() {
+        cut.start -= 1;
+        let mut message = frames[cut.start].borrow().clone();
+        cap_message_record(&mut message, cap, seat);
+        let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+        cut.messages.insert(0, value);
+    }
+    cut
+}
+
 /// What the dispatch store answered a read with.
 enum DispatchStoreRead {
     /// The store served a page: the frames and the cursor above it.
@@ -11593,8 +11617,10 @@ async fn dispatch_page(
         let mut messages = rows.messages;
         let own_count = rows.own_count.min(messages.len());
         let own: Vec<forge_primitives::Message> = messages.drain(..own_count).collect();
-        let cut = (!messages.is_empty())
-            .then(|| page_dispatch_frames(&messages, messages.len(), budget, cap, &seat));
+        let cut = (!messages.is_empty()).then(|| {
+            let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &seat);
+            ensure_dispatch_cut_cursor(&messages, cut, cap, &seat)
+        });
         Some(DispatchSidecarCut { own, cut, scan_cursor: rows.cursor })
     })
     .await;
@@ -37384,6 +37410,94 @@ mod tests {
             "the cursor skips the ungrammatical identity for the next valid served row",
         );
         assert_eq!(dispatch_cursor_uuid(cursor.as_deref().expect("a cursor")), Some("u1"));
+    }
+
+    /// **A store page whose served cut has no cursor-grammar uuid falls
+    /// through to the sidecar rather than claiming the dispatch ended.** The
+    /// sidecar then serves everything it retained with a truthful cursor.
+    #[tokio::test]
+    async fn an_all_ungrammatical_store_page_falls_through_to_the_sidecar() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("queue-remove-1:2", "child 0"),
+            a_sidecar_row("queue-remove-2:3", "child 1"),
+            a_sidecar_row("queue-remove-3:4", "child 2"),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(
+            dir.path(),
+            "[server]\nmore_page_cap_kb = 1\n",
+            "toolu_dispatch",
+            &sidecar,
+        );
+        let seat = orchestrator();
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
+        for at in 0..3 {
+            state.conversations.dispatch_append(
+                &seat,
+                "toolu_dispatch",
+                &a_parented_frame(
+                    "toolu_dispatch",
+                    &format!("queue-remove-{at}:9"),
+                    &"x".repeat(600),
+                ),
+            );
+        }
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["queue-remove-1:2", "queue-remove-2:3", "queue-remove-3:4"],
+            "the sidecar answered the whole dispatch rather than the store's partial cut",
+        );
+        assert_eq!(cursor, None, "and the sidecar's whole read is the true end");
+    }
+
+    /// **An all-invalid page on the sidecar walk grows back to a row that can
+    /// name the cursor**, so the walk covers every row once instead of
+    /// stopping early on a `cursor: None`.
+    #[tokio::test]
+    async fn an_all_ungrammatical_sidecar_page_grows_back_and_walks() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let sidecar = vec![
+            a_sidecar_row("a0", "child 0"),
+            a_sidecar_row("a1", "child 1"),
+            a_sidecar_row("queue-remove-1:2", &"x".repeat(600)),
+            a_sidecar_row("queue-remove-2:3", &"y".repeat(600)),
+        ];
+        let (_fleet, state) = a_cold_dispatch_fleet(
+            dir.path(),
+            "[server]\nmore_page_cap_kb = 1\n",
+            "toolu_dispatch",
+            &sidecar,
+        );
+        let seat = orchestrator();
+        let first =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = first else {
+            panic!("a dispatch read answers a dispatch_page: {first:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["a1", "queue-remove-1:2", "queue-remove-2:3"],
+            "the budget-cut page widened back to the cursor-bearing row",
+        );
+        assert_eq!(cursor.as_deref(), Some("u:a1"), "and names the cursor the walk above");
+        let older =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
+            panic!("an older dispatch read answers a dispatch_page: {older:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames, "the row above is served");
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["a0"], "the walk reaches the first row");
+        assert_eq!(cursor, None, "and the first row is the end");
     }
 
     /// **A store cursor the sidecar cannot resolve falls back to the newest
