@@ -3698,6 +3698,9 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "forge-learn-taste",
         "A sticky bar or footer sits in its own row outside the scrolling content, never over it: bottom padding alone does not stop content scrolling beneath it",
         "A reference file supplies a candidate look, not the user's answers",
+        "A colour boundary the user stated (for example a destructive colour confined to one area) is never widened to another option's wording",
+        "Check state indicators at the 3:1 boundary floor too",
+        "A helper line under a select or toggle is true for every option the control offers, or it changes with the option",
     ] {
         assert!(flat.contains(clause), "forge-design-direction drops '{clause}'");
     }
@@ -3737,6 +3740,9 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "An opened inline panel scrolls its confirm and cancel controls into view",
         "A section nav whose active item follows the page makes every section active at least once across the scroll range at each width",
         "Drive the interactive behaviours you built at both widths before calling it done",
+        "A helper line under a control is true for every option or state the control shows",
+        "a button whose label names an action draws its working, done or error state in place, or links to a named destination",
+        "A selected-state indicator (a toggle knob, an active segment or a selected marker) meets 3:1 against the surface it sits on",
     ] {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
