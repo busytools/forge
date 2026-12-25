@@ -587,8 +587,10 @@
    *
    * The binding is read untracked so a parent re-render that hands a new
    * binding object does not close and refetch a row the reader has open; the
-   * effect tracks whether the row IS a dispatch row, whether it is open, and
-   * the call id (a string, so a re-fold with the same id changes nothing).
+   * binding snapshots its seat and connection at creation, so its teardown
+   * closes the entry that binding opened even after a seat switch. The effect
+   * tracks whether the row IS a dispatch row, whether it is open, and the call
+   * id (a string, so a re-fold with the same id changes nothing).
    */
   $effect(() => {
     if (!isDispatch || !opened || !hasDispatch) return;

@@ -174,10 +174,12 @@ class Dispatches {
     const key = keyOf(slot, dispatch);
     const entry = this.#entries.get(key);
     if (entry === undefined) return;
-    askWatch(connection, slot, dispatch, false);
+    // A stale binding's close must not end an entry opened on another
+    // connection; the entry's own connection and slot end its watch.
+    if (entry.connection !== connection) return;
+    askWatch(entry.connection, entry.slot, entry.dispatch, false);
     this.#entries.delete(key);
     this.#detachIfIdle(entry.connection);
-    if (entry.connection !== connection) this.#detachIfIdle(connection);
   }
 
   /**

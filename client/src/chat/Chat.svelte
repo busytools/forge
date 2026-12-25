@@ -391,12 +391,22 @@
    * The column's dispatch binding: an expanded agent row asks for its own
    * transcript over this connection and this seat, watches it while open, and
    * drops it on collapse (`dispatches.svelte.ts`).
+   *
+   * **The seat and connection are snapshotted into the closures.** A row that
+   * opened under one binding keeps that binding through a seat switch, and
+   * its teardown must close the entry the binding opened - reading the live
+   * props there named the new seat and left the old entry and server watch
+   * behind.
    */
-  const dispatch: DispatchAccess = $derived({
-    open: (id: string) => dispatches.open(connection, slot, id),
-    close: (id: string) => dispatches.close(connection, slot, id),
-    earlier: (id: string) => dispatches.earlier(connection, slot, id),
-    view: (id: string) => dispatches.view(slot, id),
+  const dispatch: DispatchAccess = $derived.by(() => {
+    const conn = connection;
+    const at = slot;
+    return {
+      open: (id: string) => dispatches.open(conn, at, id),
+      close: (id: string) => dispatches.close(conn, at, id),
+      earlier: (id: string) => dispatches.earlier(conn, at, id),
+      view: (id: string) => dispatches.view(at, id),
+    };
   });
 
   /**

@@ -6,6 +6,7 @@ import { pendingAsksFor } from '../ask-ledger.testing';
 import { scrollAsk } from '../session/scroll-ask';
 import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
+import { dispatches } from './dispatches.svelte';
 import parityEvents from './testing/parity-events.json';
 import { fold, pageFactsOf } from './units';
 import { echoes } from './echoes.svelte';
@@ -1943,6 +1944,80 @@ describe('the chat column as it draws', () => {
     const timeline = row.textContent ?? '';
     expect(timeline, 'the first call draws').toContain('first-call-work');
     expect(timeline, 'and the later call draws').toContain('later-call-work');
+  });
+
+  it('ends an open dispatch entry and its watch when the column switches seats', async () => {
+    const server = stub();
+    setMeasured(1_005, 1_005);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+
+    const dispatch = {
+      type: 'assistant',
+      uuid: 'a-dispatch',
+      message: {
+        id: 'm-dispatch',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_task',
+            name: 'Task',
+            input: { description: 'review', subagent_type: 'code-reviewer', prompt: 'read' },
+          },
+        ],
+      },
+    };
+    server.answer([{ key: 't1', messages: [dispatch] }]);
+    subagents.sync([
+      {
+        name: 'review',
+        dispatch_id: 'toolu_task',
+        agent_type: 'code-reviewer',
+        running: true,
+        failed: false,
+        backgrounded: false,
+        ended_at: null,
+        calls: 1,
+        tail: [],
+        usage: null,
+      },
+    ]);
+    await painted();
+    const row = document.querySelector('details[data-sg="toolu_task"]');
+    if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(
+      dispatches.view(ORCHESTRATOR, 'toolu_task'),
+      'precondition: the row opened its entry',
+    ).toBeDefined();
+
+    column.flip();
+    flushSync();
+    await painted();
+
+    const watches = server.dispatchAsks.filter((ask) => ask.kind === 'watch_dispatch');
+    expect(watches.at(-1), 'the old seat watch ends').toEqual({
+      kind: 'watch_dispatch',
+      conversation: ORCHESTRATOR,
+      dispatch: 'toolu_task',
+      watch: false,
+    });
+    expect(
+      dispatches.view(ORCHESTRATOR, 'toolu_task'),
+      'no entry is left on the old seat',
+    ).toBeUndefined();
+    expect(
+      dispatches.view(W1, 'toolu_task'),
+      'and none was opened on the new seat',
+    ).toBeUndefined();
+    subagents.sync(null);
   });
 
   it('draws a peer message the socket sends live, through the frame the server forges', async () => {
