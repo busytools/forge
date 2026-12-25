@@ -42,8 +42,11 @@
 //! - Results are formatted by the reference's formatters, and the result
 //!   object is `{operation, result, filePath}` with `resultCount` and
 //!   `fileCount` when the operation counts locations.
-//! - Failures are successful tool results carrying
-//!   `Error performing <operation>: <message>`, never `is_error`.
+//! - For the nine schema-valid operations, failures are successful tool
+//!   results carrying `Error performing <operation>: <message>`, never
+//!   `is_error`. An operation outside the schema is refused by [`execute`]
+//!   with `is_error: true` and `Unknown LSP operation: '<operation>'`, as
+//!   defence in depth after [`validate_input`] refuses it.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
