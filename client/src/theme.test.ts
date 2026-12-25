@@ -55,7 +55,6 @@ describe('the palette', () => {
       '--pad',
       '--fs-prose',
       '--fs-base',
-      '--fs-group',
       '--fs-data',
       '--fs-label',
       '--fs-title',

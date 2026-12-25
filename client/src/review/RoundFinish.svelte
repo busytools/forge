@@ -73,7 +73,7 @@
 <div class="rv-finishstack">
   <div class="rv-wordline line" class:takeline={phase !== null}>
     {#if phase !== null}
-      <TakeCard {take} {wire} {phase} {silent} {oncancel} spread />
+      <TakeCard {take} {wire} {phase} {silent} {oncancel} />
     {:else}
       <Field
         editor="nowhere"

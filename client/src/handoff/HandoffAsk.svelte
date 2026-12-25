@@ -181,7 +181,7 @@
   {/if}
   <div class="hf-row">
     {#if phase !== null}
-      <TakeCard {take} {wire} {phase} oncancel={onabandon} spread {silent} />
+      <TakeCard {take} {wire} {phase} oncancel={onabandon} {silent} />
     {:else}
       <Field
         editor="bar"

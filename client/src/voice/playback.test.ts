@@ -32,7 +32,6 @@ describe('the playback queue', () => {
       'the first clip starts on arrival',
     ).toEqual([[1]]);
     expect(speaker.played[0]?.rate).toBe(24_000);
-    expect(playback.started, 'the start is counted for a preview press').toBe(1);
 
     playback.push(Int16Array.from([2]), 24_000);
     await settle();

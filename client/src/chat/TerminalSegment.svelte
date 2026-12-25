@@ -2,7 +2,6 @@
   import Icon from '../components/Icon.svelte';
   import { terminalRecord } from '../terminal/record.svelte';
   import { closeTerminal, openTerminal, surface } from '../terminal/surface.svelte';
-  import type { TerminalSummary } from '../wire/terminal';
   import type { SessionSlot } from '../wire/types';
 
   /**
@@ -21,16 +20,14 @@
    */
   let {
     slot = null,
-    terminal = null,
     sessionless = false,
   }: {
     slot?: SessionSlot | null;
-    terminal?: TerminalSummary | null;
     sessionless?: boolean;
   } = $props();
 
   /** The seat's terminal as its record carries it, which the update keeps fresh. */
-  const live = $derived(terminal ?? terminalRecord.terminal);
+  const live = $derived(terminalRecord.terminal);
 
   /** The seat the row is for: the one named, else the record's own. */
   const seat = $derived(slot ?? terminalRecord.seat);

@@ -231,7 +231,7 @@ details.leaf.ending > .body .prose .tbl::-webkit-scrollbar-thumb:active { backgr
   /* One type scale, anchored on the home: 15.5 is its body and 13.5 its
      mono, so nothing here goes below what that surface already uses. Prose
      is what you read, a row is data, and a label sits on data. */
-  --fs-prose: 15.5px; --fs-base: 15.5px; --fs-group: 15.5px;
+  --fs-prose: 15.5px; --fs-base: 15.5px;
   --fs-data: 14px; --fs-label: 12.5px; --fs-title: 18px;
   --ins: 10px;
   /* What the system bars take out of the window, so nothing a finger needs
@@ -3556,18 +3556,17 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 .takeline .tc .bar, .dock .qrow .tc .bar, .hf-ask .tc .bar, .dock .sendback .tc .bar { flex: 1 1 auto; width: auto; min-width: 0; }
 .takeline .tc .ticks, .dock .qrow .tc .ticks, .hf-ask .tc .ticks, .dock .sendback .tc .ticks { flex: 1 1 auto; justify-content: space-between; }
 /* **One smooth envelope, a deeper track for it** (the maintainer, 2026-10-11, on the
-   stretched take): the pill's per-cell bars read as chunks once the graph has
-   the row's width, and their 16px track made the readings look flat - the
-   highs and lows of what is being recorded sat inside two pixels. A spread
-   card draws the same readings as one path, and the box stretches to the
-   row, so the amplitude scales with it. The pill keeps its own bars. */
+   stretched take): per-cell bars read as chunks once the graph has the row's
+   width, and their 16px track made the readings look flat - the highs and lows
+   of what is being recorded sat inside two pixels. The card draws the same
+   readings as one path, and the box stretches to the row, so the amplitude
+   scales with it. */
 .tc .wave { flex: 1 1 auto; min-width: 0; height: 26px; align-self: center; }
 /* **The graph eases in where the ready line stood.** The row swaps its middle
    at the first real sample, and the pop read as a jump rather than as the
    take starting (the maintainer, 2026-10-15). One fade on everything the swap mounts. */
 @keyframes take-in { from { opacity: 0; } }
 .tc .wave,
-.tc .bars,
 .tc .count,
 .tc .fr,
 .tc .kb,
@@ -3587,19 +3586,6 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 /* The phase, for a screen reader only (the shared `.sr` rule): the card's
    counts are visual readings and would be unreadable announced fifty times a
    second. */
-/* The graph: the same readings the console's meter draws, at the card's own
-   pitch - one bar per past reading, newest last, and the window held at a
-   fixed length so the pitch stays still while the heights move. */
-.tc .bars { display: flex; align-items: flex-end; gap: 1px; width: 116px;
-  height: 16px; flex: none; }
-/* The readings arrive every 50 ms and each bar takes its neighbour's height as
-   the history slides, so the height is interpolated: without it the graph snaps
-   twenty times a second while everything beside it moves at fifty. */
-.tc .bars i { flex: 1 0 1px; border-radius: 1px;
-  background: linear-gradient(180deg, var(--hot), var(--accent));
-  transition: height 90ms linear; }
-.tc .bars i.mid { background: linear-gradient(180deg, #ffc98f, #ab6100); }
-.tc .bars i.hot { background: var(--hot); }
 /* The section bar takes the graph's slot while the take transcribes: a tick
    per section up to eight, and a fill past that - a tick per section stops
    meaning anything once a take holds sixty. */
@@ -3630,7 +3616,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    box under ~51px, narrower than the pill's 22px of padding and border, which
    nothing draws at. */
 @container (max-width: 505px) { .tc .clock { display: none; } }
-@container (max-width: 456px) { .tc .bars, .tc .wave, .tc .ticks, .tc .bar { display: none; } }
+@container (max-width: 456px) { .tc .wave, .tc .ticks, .tc .bar { display: none; } }
 @container (max-width: 330px) { .tc .ready, .tc .count { display: none; } }
 @container (max-width: 266px) { .tc .fr { display: none; } }
 @container (max-width: 195px) { .tc .kb { display: none; } }
@@ -4186,7 +4172,6 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
   .tc .bar.sweep > i,
   .dock .blip .dot,
   .tc .wave,
-  .tc .bars,
   .tc .count,
   .tc .fr,
   .tc .kb,
@@ -4196,7 +4181,6 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
   .tc .bar {
     animation: none;
   }
-  .tc .bars i { transition: none; }
   /* The sweep's whole meaning is "no measure": frozen where the animation
      stopped, a partial fill would read as progress, so it becomes a full dim
      bar - the one shape that claims nothing. */
@@ -5397,16 +5381,13 @@ details[open] > summary .arw { opacity: 1; }
 .doc-page .doc-dictateline { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
 .doc-page .doc-dictateline.bad { color: var(--bad); }
 .doc-page .doc-dictateline.warn { color: var(--warn); }
-.doc-page .doc-comment-btn, .doc-page .doc-cancel-btn, .doc-page .doc-finish-btn,
-.doc-page .doc-answer-btn {
+.doc-page .doc-comment-btn, .doc-page .doc-cancel-btn {
   font-family: var(--mono); font-size: var(--fs-label); border-radius: 9px;
   padding: 6px 12px; cursor: pointer; border: 1px solid var(--ctl);
   background: var(--s1); color: var(--muted); }
-.doc-page .doc-comment-btn:not(:disabled):hover, .doc-page .doc-finish-btn:not(:disabled):hover,
-.doc-page .doc-answer-btn:not(:disabled):hover {
+.doc-page .doc-comment-btn:not(:disabled):hover {
   color: var(--text); border-color: var(--text); }
-.doc-page .doc-comment-btn:disabled, .doc-page .doc-finish-btn:disabled,
-.doc-page .doc-answer-btn:disabled { color: var(--dim); cursor: default; }
+.doc-page .doc-comment-btn:disabled { color: var(--dim); cursor: default; }
 /* **Only a thread with nowhere to draw collects here.** One the revision
    could not re-find still draws inline at its captured line, marked; this
    section is for the anchor whose line is past this version, its captured
@@ -5506,14 +5487,13 @@ details[open] > summary .arw { opacity: 1; }
 }
 
 @media (pointer: coarse) {
-  /* **A finger's targets are the block, its `+`, the answer buttons and the
-     one done**, each at the 44px floor. The `+` is drawn always because a
+  /* **A finger's targets are the block, its `+` and the comment and cancel
+     buttons**, each at the 44px floor. The `+` is drawn always because a
      finger has no hover. The collapsed rhythm above is the fine-pointer
      layout; the coarse one states its own gaps. The files reader's rendered
      markdown takes the same targets. */
   :is(.doc-page, .files-reader) .doc-block,
-  .doc-page .doc-comment-btn, .doc-page .doc-cancel-btn,
-  .doc-page .doc-finish-btn, .doc-page .doc-answer-btn { min-height: 44px; }
+  .doc-page .doc-comment-btn, .doc-page .doc-cancel-btn { min-height: 44px; }
   :is(.doc-page, .files-reader) .doc-add { width: 44px; height: 44px;
     left: -2.2rem; top: 0; opacity: 1; }
   :is(.doc-page, .files-reader) .doc-block { margin-bottom: 20px; }

@@ -56,7 +56,6 @@ const produced = (
 function open(
   over: Record<string, unknown> = {},
   wire: ReturnType<typeof produced> | null = produced(),
-  spread = false,
 ) {
   // The fixture's own phase is the row's, which is where a case states what
   // the take is doing; the record's take carries the rest.
@@ -68,7 +67,6 @@ function open(
       wire,
       phase,
       oncancel: () => (cancelled += 1),
-      spread,
     },
   });
   flushSync();
@@ -87,6 +85,12 @@ function again(
 
 const drawn = () => document.body.textContent ?? '';
 
+/** The newest on-curve y values of an envelope path, as whole numbers. */
+function envelopeEnds(d: string, count: number): number[] {
+  const ends = [...d.matchAll(/C -?[\d.]+ -?[\d.]+ -?[\d.]+ -?[\d.]+ -?[\d.]+ (-?[\d.]+)/g)];
+  return ends.slice(-count).map((match) => Math.round(Number(match[1])));
+}
+
 /**
  * The card: one reading of the take, alive in place rather than a row that
  * grows the box - and the only place a client-captured take is drawn.
@@ -101,33 +105,21 @@ describe('the take card', () => {
     expect(drawn(), 'what the socket has taken').toContain('251.5 KB');
     expect(drawn(), 'and the pace it is leaving at').toContain('32 KB/s');
 
-    // The graph is a fixed window of past readings, newest last, drawn at a
-    // pitch the next reading cannot move - and for a take this page captured,
-    // the readings are its own frames'.
-    const bars = [...document.querySelectorAll('.tc .bars i')];
-    expect(bars, 'the window is drawn at its own length').toHaveLength(40);
-    expect(
-      bars.slice(-3).map((bar) => bar.getAttribute('style')),
-      "this side's own readings sit at the newest end, in order",
-    ).toEqual(['height: 46%;', 'height: 76%;', 'height: 96%;']);
-    expect(bars.at(-1)?.classList.contains('hot'), 'the loudest reading is the hot tone').toBe(
-      true,
-    );
-    expect(
-      document.querySelector('.tc .wave'),
-      'the pill keeps its bars, not the envelope',
-    ).toBeNull();
+    // The graph is one envelope over the same newest readings - the card's
+    // levels are this page's own frames, at the newest end.
+    const d = document.querySelector('.tc .wave path.area')?.getAttribute('d') ?? '';
+    expect([...d.matchAll(/ C /g)], 'the window is drawn at its own length').toHaveLength(39);
+    expect(envelopeEnds(d, 3), "this side's own readings sit at the newest end, in order").toEqual([
+      54, 24, 4,
+    ]);
   });
 
-  it('draws a spread card as one smooth envelope, where the pill keeps its bars', () => {
-    // **The stretched graph** (the maintainer, 2026-10-11): at the row's width the 40
-    // per-cell bars read as chunks and their 16px track flattened the
-    // readings, so a card spanning a line draws the same levels as ONE path -
-    // and the curve is the point: straight segments through the same readings
-    // pass every other assertion here.
-    open({}, produced(), true);
+  it('draws the readings as one smooth envelope', () => {
+    // **The stretched graph** (the maintainer, 2026-10-11): the card draws the
+    // same levels as ONE path - and the curve is the point: straight segments
+    // through the same readings pass every other assertion here.
+    open();
 
-    expect(document.querySelector('.tc .bars'), 'no bars on a spread card').toBeNull();
     const d = document.querySelector('.tc .wave path.area')?.getAttribute('d') ?? '';
     expect(d, 'one closed envelope, curved rather than stepped').toMatch(
       /^M [\d.]+ [\d.]+ C .* L 100 100 L 0 100 Z$/,
@@ -144,11 +136,10 @@ describe('the take card', () => {
 
     // The one case the wire's readings are all there is: another page's take,
     // which this side has no audio for.
-    const bars = [...document.querySelectorAll('.tc .bars i')];
-    expect(
-      bars.slice(-3).map((bar) => bar.getAttribute('style')),
-      "the record's readings are the newest three here",
-    ).toEqual(['height: 29%;', 'height: 54%;', 'height: 96%;']);
+    const d = document.querySelector('.tc .wave path.area')?.getAttribute('d') ?? '';
+    expect(envelopeEnds(d, 3), "the record's readings are the newest three here").toEqual([
+      71, 46, 4,
+    ]);
     expect(drawn(), "and the record's clock is what the card reads").toContain('0:07');
     expect(document.querySelector('.tc .dot'), 'the take still draws').not.toBeNull();
     expect(

@@ -23,7 +23,7 @@
   import type { HandoffLine } from '../handoff/ask';
   import { isPaneChord } from '../browser/chords';
   import { tabRows } from '../browser/host';
-  import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
+  import { focusBar, focusPage } from '../browser/link';
   import { holdsControl, surface, takeControl } from '../browser/surface.svelte';
   import type { NavState } from '../browser/surface.svelte';
   import { platform } from '../platform';
@@ -247,15 +247,9 @@
     bar?.addEventListener('keydown', keys, true);
     // **A focus inside the bar takes the keyboard from the page.** The page
     // canvas and the bar share this document on every client, so the focus
-    // event is the whole move; the link's `pageHoldsKeyboard` door stays for
-    // a host whose native layer holds the keys instead.
+    // event is the whole move.
     const keepKeyboard = (): void => {
       surface.pageKeys = false;
-      if (!pageHoldsKeyboard()) return;
-      const ask = focusBar();
-      if (ask !== null) {
-        void ask.catch((why: unknown) => console.warn('the keyboard did not come in', why));
-      }
     };
     bar?.addEventListener('focusin', keepKeyboard);
     const toBar = (): void => {

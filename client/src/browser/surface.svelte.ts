@@ -33,14 +33,10 @@ import {
   listTabs,
   onConnection,
   onFailed,
-  onKeyboard,
-  onLower,
   onNav,
-  onRemeasure,
   onTabs,
   onView,
   reattachesOnReconnect,
-  reportSurfaceRect,
   resizeBrowser,
   showBrowser,
   sizesAsWatcher,
@@ -613,57 +609,18 @@ export async function closeSurface(
   return null;
 }
 
-/** The link's own pushes, as steps; `null` is a door this link has not. */
+/** The link's own pushes, as steps. */
 interface Step {
   what: string;
-  start: () => Promise<() => void> | null;
+  start: () => Promise<() => void>;
 }
 
-/**
- * What the surface follows while it is up: the failure state, the keyboard's
- * way out, the remeasure ask, the roles, and the page's history as it moves.
- *
- * **The order is the link's**, and the counter below makes an install that
- * was refused resumable: a listener that failed is retried from where it
- * stopped, never from the start.
- */
+/** What the surface follows while it is up: the failure state, the page's history, the viewer state, the tabs, and the connection. The order is the link's, and the counter below makes an install that was refused resumable: a listener that failed is retried from where it stopped, never from the start. */
 const STEPS: Step[] = [
-  {
-    what: "the keyboard's way out",
-    start: () =>
-      onLower(() => {
-        // **The keyboard's way out.** A link that wraps a native layer
-        // delivers its own lower gesture here (Cmd+W) while the surface is
-        // up; the page lowers the surface the same way back-to-chat does -
-        // the hand-off stays parked for the next answer.
-        void closeSurface();
-      }),
-  },
-  {
-    what: 'the remeasure ask',
-    start: () =>
-      onRemeasure(() => {
-        // **A refused report is measured again on the next frame.** The page
-        // that measured a transient layout is the only one that can read the
-        // settled one, and no ResizeObserver fires when only the position
-        // changed.
-        window.dispatchEvent(new Event('forge-surface-remeasure'));
-      }),
-  },
   { what: 'a failure', start: () => onFailed(failed) },
   { what: 'the history', start: () => onNav(nav) },
   { what: 'the viewer state', start: () => onView(viewed) },
   { what: 'the tabs', start: () => onTabs(tabs) },
-  {
-    what: "the keyboard's holder",
-    start: () =>
-      onKeyboard((holder) => {
-        // **A shell's pane chords arrive here, and the bar is the listener**:
-        // the window event keeps the store from reaching into the composer,
-        // the same way the remeasure ask reaches the surface's own component.
-        window.dispatchEvent(new Event(holder === 'bar' ? 'forge-bar-focus' : 'forge-page-focus'));
-      }),
-  },
   { what: 'the connection', start: () => onConnection(reconnect) },
 ];
 
@@ -736,15 +693,8 @@ async function installOnce(): Promise<void> {
   while (installed < STEPS.length) {
     const step = STEPS[installed];
     if (step === undefined) return;
-    // A link with no such door (a page has no Cmd+W) skips the step rather
-    // than stopping the install.
-    const started = step.start();
-    if (started === null) {
-      installed += 1;
-      continue;
-    }
     try {
-      const stop = await started;
+      const stop = await step.start();
       if (mine !== armed) {
         // A newer link replaced this one while the listener was registering:
         // let this registration go with it.
@@ -987,15 +937,9 @@ function resizeToRegion(): Promise<void> {
   return resizeBrowser(width, height, region.scale);
 }
 
-/** The takeover's page area: CSS pixels from the viewport's top-left, the
- *  page's own viewport, the device pixel ratio drawn at. */
-export function setRegion(
-  rect: { x: number; y: number; width: number; height: number },
-  viewport: { width: number; height: number },
-  scale: number,
-): void {
+/** The takeover's page area: its CSS size, and the device pixel ratio drawn at. */
+export function setRegion(rect: { width: number; height: number }, scale: number): void {
   region = { width: rect.width, height: rect.height, scale };
-  void reportSurfaceRect(rect, viewport, scale);
   // **The page is the only client behind its own view**, so it lays the page
   // out while it is only watching; the server refuses a watcher's resize
   // under a held role anyway.
