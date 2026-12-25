@@ -3734,6 +3734,9 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "visible door for touch",
         "Discard restores the last saved values",
         "A sticky bar or footer sits in its own row outside the scrolling content, never over it: no control sits beneath it at first paint or mid-scroll at either width, and bottom padding alone does not stop the overlap",
+        "An opened inline panel scrolls its confirm and cancel controls into view",
+        "A section nav whose active item follows the page makes every section active at least once across the scroll range at each width",
+        "Drive the interactive behaviours you built at both widths before calling it done",
     ] {
         assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }

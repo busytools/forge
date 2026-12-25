@@ -27,12 +27,12 @@ writes: the markup and styles.
 
 Draw every state: idle, focus, working with the press acknowledged, done, error, disabled and empty. Press feedback uses `scale(0.97)` on `:active` over 100-160ms; hover motion is gated under `@media (hover: hover) and (pointer: fine)`; popovers and menus set `transform-origin` at their trigger; every animation ships its `prefers-reduced-motion` variant. See forge-animate and forge-design-eng. A control that does nothing visible when used, or that shows only on hover, is unfinished.
 
-Every overlay is pushed onto history so Back closes it; anything opened by a keyboard gesture has a visible door for touch; where a page saves changes, Save acknowledges in place and Discard restores the last saved values, never the sample defaults. A sticky bar or footer sits in its own row outside the scrolling content, never over it: no control sits beneath it at first paint or mid-scroll at either width, and bottom padding alone does not stop the overlap.
+Every overlay is pushed onto history so Back closes it; anything opened by a keyboard gesture has a visible door for touch; where a page saves changes, Save acknowledges in place and Discard restores the last saved values, never the sample defaults. A sticky bar or footer sits in its own row outside the scrolling content, never over it: no control sits beneath it at first paint or mid-scroll at either width, and bottom padding alone does not stop the overlap. An opened inline panel scrolls its confirm and cancel controls into view so they are visible without scrolling further. A section nav whose active item follows the page makes every section active at least once across the scroll range at each width.
 
 writes: the state proofs.
 
 ## Step 4
 
-Check touch, accessibility and the theme tokens. Lay the page out at the narrow width with no horizontal scroll, keep a 44px target under pointer: coarse, and confirm the text-input control is used for text input.
+Check touch, accessibility and the theme tokens. Lay the page out at the narrow width with no horizontal scroll, keep a 44px target under pointer: coarse, and confirm the text-input control is used for text input. Drive the interactive behaviours you built at both widths before calling it done: the section nav through its scroll range, each opened panel's actions, keyboard focus through the main path, Save and Discard.
 
 writes: the checks.
