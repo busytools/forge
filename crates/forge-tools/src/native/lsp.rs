@@ -442,7 +442,9 @@ struct ServerConfig {
     command: String,
     args: Vec<String>,
     env: Vec<(String, String)>,
-    /// Extension (lowercase, with its dot) to the LSP language id.
+    /// Extension keys and language ids as the config writes them. Server
+    /// selection lowercases both sides; the didOpen language id lookup reads
+    /// the lowercased file extension against these keys case-sensitively.
     languages: Vec<(String, String)>,
     workspace_folder: Option<PathBuf>,
     initialization_options: Value,
@@ -755,9 +757,7 @@ fn load_lsp_config_file(path: &Path, host: &dyn LspHost, scope: ConfigScope) -> 
             .map(|map| {
                 map.iter()
                     .filter_map(|(extension, language)| {
-                        language
-                            .as_str()
-                            .map(|language| (extension.to_lowercase(), language.to_owned()))
+                        language.as_str().map(|language| (extension.clone(), language.to_owned()))
                     })
                     .collect()
             })
@@ -839,7 +839,10 @@ fn extension_of(path: &Path) -> String {
 
 fn config_for(path: &Path, configs: &[ServerConfig]) -> Option<ServerConfig> {
     let extension = extension_of(path);
-    configs.iter().find(|config| config.languages.iter().any(|(ext, _)| *ext == extension)).cloned()
+    configs
+        .iter()
+        .find(|config| config.languages.iter().any(|(ext, _)| ext.to_lowercase() == extension))
+        .cloned()
 }
 
 fn language_for(config: &ServerConfig, path: &Path) -> String {
@@ -3436,6 +3439,45 @@ mod tests {
             serde_json::json!({"command": "/bin/false", "extensionToLanguage": {"rs": "rust"}}),
         );
         assert!(validate_config_file(&map).is_err());
+    }
+
+    /// Measured 2026-12-25 (F626): server selection lowercases the configured
+    /// extension, but the didOpen language id lookup reads the lowercased file
+    /// extension against the configured keys exactly as written.
+    #[test]
+    fn an_lsp_language_id_looks_up_configured_keys_as_written() {
+        let root = std::env::temp_dir().join(format!("hp-lsp-lang-case-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("fixture dir");
+        let path = root.join("lsp.json");
+        let config_for_map = |languages: Value| {
+            std::fs::write(
+                &path,
+                json!({
+                    "srv": {
+                        "command": "/bin/false",
+                        "extensionToLanguage": languages,
+                    }
+                })
+                .to_string(),
+            )
+            .expect("config");
+            let host = MockHost::new(&root);
+            let configs = load_lsp_config_file(&path, &host, ConfigScope::Project);
+            assert_eq!(configs.len(), 1);
+            configs[0].clone()
+        };
+        let upper = config_for_map(json!({".RS": "rust"}));
+        assert_eq!(upper.languages[0].0, ".RS", "the configured key keeps its case");
+        assert!(config_for(Path::new("src/lib.rs"), &[upper.clone()]).is_some());
+        assert_eq!(language_for(&upper, Path::new("src/lib.rs")), "plaintext");
+        assert_eq!(language_for(&upper, Path::new("src/LIB.RS")), "plaintext");
+        let lower = config_for_map(json!({".rs": "rust"}));
+        assert!(config_for(Path::new("src/LIB.RS"), &[lower.clone()]).is_some());
+        assert_eq!(language_for(&lower, Path::new("src/LIB.RS")), "rust");
+        assert_eq!(language_for(&lower, Path::new("src/lib.rs")), "rust");
+        let mixed = config_for_map(json!({".rs": "Rust"}));
+        assert_eq!(language_for(&mixed, Path::new("src/lib.rs")), "Rust");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// The version counters are a bounded LRU: a document that keeps being
