@@ -2395,14 +2395,14 @@ impl Server {
 }
 
 /// The LSP request for an operation: method and params, with the 1-based
-/// input position converted to 0-based.
-fn request_for(operation: &str, uri: &str, input: &Value) -> (&'static str, Value) {
+/// input position converted to 0-based. An unknown operation has no request.
+fn request_for(operation: &str, uri: &str, input: &Value) -> Option<(&'static str, Value)> {
     let position = json!({
         "line": input["line"].as_i64().unwrap_or(1).saturating_sub(1),
         "character": input["character"].as_i64().unwrap_or(1).saturating_sub(1),
     });
     let document = json!({"uri": uri});
-    match operation {
+    let request = match operation {
         "goToDefinition" => {
             ("textDocument/definition", json!({"textDocument": document, "position": position}))
         }
@@ -2422,8 +2422,9 @@ fn request_for(operation: &str, uri: &str, input: &Value) -> (&'static str, Valu
             "textDocument/prepareCallHierarchy",
             json!({"textDocument": document, "position": position}),
         ),
-        _ => ("textDocument/definition", json!({})),
-    }
+        _ => return None,
+    };
+    Some(request)
 }
 
 /// The tool's success shape: a plain result object. A failed operation is
@@ -2715,6 +2716,16 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
     let raw_path = input["filePath"].as_str().unwrap_or_default();
     let lexical = validated.lexical.clone();
     let metadata_len = validated.len;
+    let uri = file_uri(&lexical);
+    // `validate_input` refuses an unknown operation before execution, so this
+    // is defence in depth for a direct caller. The schema's enum closes the
+    // nine operations, so the reference has no sentence for any other name;
+    // this message is forge's own and cannot collide with a reference one.
+    let Some((method, params)) = request_for(&operation, &uri, input) else {
+        return NativeOutcome::Answered(NativeResult::failed(format!(
+            "Unknown LSP operation: '{operation}'"
+        )));
+    };
     let oversize = |length: u64| {
         result(
             &operation,
@@ -2801,7 +2812,6 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             }
         },
     };
-    let uri = file_uri(&lexical);
     let outcome = (|| -> Result<Value, RequestFailure> {
         // The document state is touched under the server's own lock; the
         // request then runs on the reply queue's lock alone, so a request
@@ -2826,10 +2836,6 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             }
             (server.requests.clone(), server.dead.clone(), server.writer.clone())
         };
-        let (method, params) = request_for(&operation, &uri, input);
-        if method.is_empty() {
-            return Ok(Value::Null);
-        }
         // Both call-hierarchy requests share one queue lock, so another
         // request cannot consume a reply between them. The baseline is read
         // before the lock waits, so this call abandons its exchange once the
@@ -3515,7 +3521,8 @@ mod tests {
     #[test]
     fn extreme_positions_saturate_instead_of_overflowing() {
         let (_, params) =
-            request_for("hover", "file:///x", &json!({"line": i64::MIN, "character": i64::MAX}));
+            request_for("hover", "file:///x", &json!({"line": i64::MIN, "character": i64::MAX}))
+                .expect("a request");
         assert_eq!(params["position"]["line"], i64::MIN);
         assert_eq!(params["position"]["character"], i64::MAX - 1);
         let location = json!({
@@ -5017,20 +5024,49 @@ process.stdin.on("data", (chunk) => {
     #[test]
     fn request_mapping_converts_to_zero_based_positions() {
         let input = json!({"line": 3, "character": 5, "query": "run"});
-        let (method, params) = request_for("goToDefinition", "file:///w/a.rs", &input);
+        let (method, params) =
+            request_for("goToDefinition", "file:///w/a.rs", &input).expect("a request");
         assert_eq!(method, "textDocument/definition");
         assert_eq!(params["position"], json!({"line": 2, "character": 4}));
-        let (method, params) = request_for("findReferences", "file:///w/a.rs", &input);
+        let (method, params) =
+            request_for("findReferences", "file:///w/a.rs", &input).expect("a request");
         assert_eq!(method, "textDocument/references");
         assert_eq!(params["context"], json!({"includeDeclaration": true}));
-        let (method, params) = request_for("workspaceSymbol", "file:///w/a.rs", &input);
+        let (method, params) =
+            request_for("workspaceSymbol", "file:///w/a.rs", &input).expect("a request");
         assert_eq!(method, "workspace/symbol");
         assert_eq!(params, json!({"query": "run"}));
-        let (method, _) = request_for("incomingCalls", "file:///w/a.rs", &input);
+        let (method, _) =
+            request_for("incomingCalls", "file:///w/a.rs", &input).expect("a request");
         assert_eq!(method, "textDocument/prepareCallHierarchy");
-        let (method, params) = request_for("documentSymbol", "file:///w/a.rs", &input);
+        let (method, params) =
+            request_for("documentSymbol", "file:///w/a.rs", &input).expect("a request");
         assert_eq!(method, "textDocument/documentSymbol");
         assert_eq!(params["textDocument"]["uri"], "file:///w/a.rs");
+    }
+
+    /// An unknown operation is refused rather than falling back to a
+    /// definition request: the schema refuses it first, and a direct caller
+    /// of `execute` gets a failed result without starting a server.
+    #[test]
+    fn an_unknown_lsp_operation_is_refused() {
+        let _manager = manager_test_lock();
+        let root = std::env::temp_dir().join(format!("hp-lsp-unknown-op-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("cwd");
+        std::fs::write(root.join("x.rs"), "fn main() {}\n").expect("source file");
+        let host = MockHost::new(&root);
+        let input = json!({"operation": "explode", "filePath": "x.rs", "line": 1, "character": 1});
+        let validated = validate(&input, &host).expect("the file validates");
+        let executed = execute(&input, &validated, &host);
+        let NativeOutcome::Answered(result) = executed else {
+            panic!("an unknown operation answers a failed result, got {executed:?}");
+        };
+        assert!(result.is_error, "the unknown operation is a failed result");
+        assert_eq!(result.tool_use_result, None);
+        assert_eq!(result.text(), "Unknown LSP operation: 'explode'");
+        assert_eq!(request_for("explode", "file:///x.rs", &json!({})), None);
+        assert!(!manager_guard().servers.contains_key(&project_key("srv")));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
