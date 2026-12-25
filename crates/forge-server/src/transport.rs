@@ -649,9 +649,9 @@ pub mod wire;
 /// client reading the v64 record fails on the removed required `installed`
 /// field, the installed-model list: its `modelsFrom`
 /// (`client/src/wire/models.ts`) defaults every removed top-level field
-/// except `installed`, so `benchTargets` and `roleModels`
-/// (`client/src/models/view.ts`) throw a `TypeError` on the absent list (V8
-/// words it `installed is not iterable`) when the Models page or the
+/// except `installed`, so the v1.2.40 client's `benchTargets` and
+/// `roleModels` (`client/src/models/view.ts`) throw a `TypeError` on the
+/// absent list (V8 words it `installed is not iterable`) when the Models page or the
 /// dictation panel reads the record. Its lifecycle command frames are
 /// refused as `dispatch` errors, whose refusal names the restart. A new
 /// client defaults every field its `modelsFrom` reader takes - the v64

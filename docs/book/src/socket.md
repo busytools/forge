@@ -229,9 +229,10 @@ model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 changes shape. A v63 client reading the v64 record fails on the removed required
 `installed` field, the installed-model list - its `modelsFrom`
 (`client/src/wire/models.ts`) defaults every removed top-level field except
-`installed`, so the Models page (`benchTargets`) and the dictation panel
-(`roleModels`, both in `client/src/models/view.ts`) throw a `TypeError` on
-the absent list (V8 words it `installed is not iterable`) when the record
+`installed`, so the v1.2.40 client's Models page (`benchTargets`) and
+dictation panel (`roleModels`, both in `client/src/models/view.ts`) throw
+a `TypeError` on the absent list (V8 words it `installed is not iterable`)
+when the record
 lands - while its lifecycle command frames are refused as `dispatch` errors
 naming the restart. A new client defaults every field its `modelsFrom`
 reader takes - the v64 reader reads only `enabled`, `models_dir`, `speaking`
