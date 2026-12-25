@@ -2054,8 +2054,9 @@ pub struct DispatchSidecarRows {
     pub messages: Vec<forge_primitives::Message>,
     /// How many leading entries of `messages` are the dispatch's own frames.
     pub own_count: usize,
-    /// Cursor naming the oldest emitted uuid-bearing row when older rows
-    /// remain in the sidecars, in the `u:<uuid>` form a dispatch page takes.
+    /// Cursor naming the oldest emitted row whose uuid fits the `u:<uuid>`
+    /// grammar when older rows remain in the sidecars, in the `u:<uuid>` form
+    /// a dispatch page takes.
     pub cursor: Option<String>,
 }
 
@@ -2872,8 +2873,8 @@ fn scan_dispatch_call_row(
 /// **`rows_wanted` is a soft budget**: the cursor extension may widen the
 /// page past it to reach a cursor-bearing row. A nested sidecar's frames are
 /// emitted at the row that carried its dispatch. `cursor` names the oldest
-/// emitted uuid-bearing row in `u:<uuid>` form when older rows remain in the
-/// files.
+/// emitted row whose uuid fits the `u:<uuid>` grammar, in `u:<uuid>` form,
+/// when older rows remain in the files.
 ///
 /// **The selected bodies share one aggregate byte budget**
 /// ([`SIDECAR_BUDGET_BYTES`]): every selected body's first window must be
@@ -6347,7 +6348,8 @@ mod tests {
 
     /// **A page ends before `before` and names the row the page below
     /// resumes at.** `before` is a bare uuid; the cursor is `u:<uuid>` of the
-    /// oldest emitted uuid-bearing row while older rows remain.
+    /// oldest emitted row whose uuid fits the `u:<uuid>` grammar while older
+    /// rows remain.
     #[test]
     fn a_dispatch_sidecar_read_before_a_uuid_serves_older_rows_with_a_cursor() {
         use std::fmt::Write as _;
