@@ -187,9 +187,10 @@ impl AccountPool {
 
     /// The declared name `model` resolves to on `key`: the name itself
     /// when the account declares it, else the declared model whose alias
-    /// list names it. `None` when the account serves the name no other
-    /// way - the forward still sends the request, it just has no
-    /// per-model block to look up.
+    /// list names it. `None` when the account declares neither the name
+    /// nor a matching alias, or when `key` is not in the pool. Callers
+    /// gate on `declares` first, so a model that reaches the per-model
+    /// routing lookup resolves to `Some`.
     pub fn canonical_model_for(&self, key: &AccountKey, model: &str) -> Option<String> {
         let state = self.accounts.lock();
         let account = state.by_key.get(key)?;
