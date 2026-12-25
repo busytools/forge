@@ -2761,11 +2761,22 @@ export class Chat {
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);
-    // **A tail the store dropped the head of is not replayed**, the rule
-    // `runningAt` reads too: the frames left are not the whole story, and only
-    // a page is. The frames the page already carries are dropped by the same
-    // identity every other replay is.
-    if (store.dropped() === 0) {
+    // **A compacted tail is complete for its two readers and is not a frame
+    // sequence for the chat.** `compact()` keeps only the newest chat edge
+    // that moves the in-flight state and the newest voice state, and resets
+    // `dropped` to 0 because `runningAt` and the voice control fold those two
+    // frames - but replaying the one chat frame left attaches a later turn's
+    // result to the seed's last turn (the handoff brief): a full tail carries
+    // the frames that open its later turns, so its result frame closes its own
+    // turn, while the compacted edge has no opening frame and can only attach
+    // to the brief. `takePage` then matches the brief to the page row carrying
+    // that frame and draws it last, merged. The evicted return's own
+    // newest-page read is the catch-up; a full (uncompacted) tail still
+    // replays. A tail the store dropped the head of is not replayed either:
+    // the frames left are not the whole story, and only a page is. The frames
+    // the page already carries are dropped by the same identity every other
+    // replay is.
+    if (store.dropped() === 0 && !store.compacted()) {
       for (const update of store.updates()) {
         if (variantOf(update) !== 'chat_appended') continue;
         // **Not the reader's own send**: these were written before this column

@@ -759,6 +759,7 @@ function seededStore(data: unknown, state: 'ready' | 'refused' | 'loading' = 're
   return () => ({
     snapshot: () => (state === 'ready' ? data : null),
     dropped: () => 0,
+    compacted: () => false,
     updates: () => [],
     state: () => ({ kind: state }),
   });
@@ -785,7 +786,7 @@ const handoffBriefTurn = (): PageTurn => ({ key: null, messages: [handoffBrief()
  */
 function evictedReturn(
   turns: PageTurn[],
-  options: { tail?: SessionUpdate[]; inFlight?: boolean } = {},
+  options: { tail?: SessionUpdate[]; inFlight?: boolean; compacted?: boolean } = {},
 ): { server: ReturnType<typeof fakeConnection>; chat: Chat; stop: () => void } {
   const pushedData = {
     header: { session_id: 'new-id', seq: 1, turn_in_flight: options.inFlight ?? true },
@@ -798,6 +799,7 @@ function evictedReturn(
   const store = () => ({
     snapshot: () => pushedData,
     dropped: () => 0,
+    compacted: () => options.compacted ?? false,
     updates: () => options.tail ?? [],
     state: () => ({ kind: 'ready' as const }),
   });
@@ -1075,6 +1077,7 @@ describe('the conversation the chat draws', () => {
         },
       }),
       dropped: () => 0,
+      compacted: () => false,
       updates: () => [
         { chat_appended: { key: ORCHESTRATOR, msg: said(late) } },
         {
@@ -1122,6 +1125,7 @@ describe('the conversation the chat draws', () => {
         },
       }),
       dropped: () => 0,
+      compacted: () => false,
       updates: () => [heldSend],
     }));
     const { chat, stop } = startedChat(server);
@@ -9630,6 +9634,125 @@ describe('the conversation the chat draws', () => {
       expect(procedures[0]?.open, `${name}: open`).toBe(true);
       stop();
     }
+  });
+
+  it('compacted evicted-return seed keeps the brief turn first', () => {
+    const promptFrame = (uuid: string, at: string, text: string) => ({
+      type: 'user',
+      uuid,
+      timestamp: at,
+      message: { role: 'user', content: [{ type: 'text', text }] },
+    });
+    const replyFrame = (uuid: string, at: string, text: string) => ({
+      type: 'assistant',
+      uuid,
+      timestamp: at,
+      message: {
+        id: `m-${uuid}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text }],
+      },
+    });
+    const briefFrame = promptFrame(
+      'forge_nudge_handoff_701_90169579',
+      '2026-12-25T07:26:19.503Z',
+      'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH',
+    );
+    const t0955: PageTurn = {
+      key: 't0955',
+      messages: [
+        promptFrame('forge_prompt_1481_38d1e716', '2026-12-25T09:55:11.857Z', 'round 28 queue'),
+        endedAs('r-0955'),
+      ],
+    };
+    const t0956: PageTurn = {
+      key: 't0956',
+      messages: [
+        promptFrame('forge_prompt_1485_7473b5bd', '2026-12-25T09:56:05.512Z', 'F600 newline-lead'),
+        replyFrame(
+          'ba7e4d07-6d8a-492d-801d-75587877f1b2',
+          '2026-12-25T09:56:22.632Z',
+          'Orchestrator directs',
+        ),
+        endedAs('r-0956'),
+      ],
+    };
+    const t1000: PageTurn = {
+      key: 't1000',
+      messages: [
+        promptFrame('forge_prompt_1508_fe0ac71d', '2026-12-25T10:00:20.998Z', 'TRIM LOOP TICK'),
+        replyFrame(
+          '403c1232-1552-4c4e-974e-3defa0b9cbed',
+          '2026-12-25T10:00:55.211Z',
+          'Tick: still running',
+        ),
+        endedAs('r-1000'),
+      ],
+    };
+    const t1002: PageTurn = {
+      key: 't1002',
+      messages: [
+        promptFrame(
+          '30b76d2e-8a05-493a-a87d-600228c5af85',
+          '2026-12-25T10:02:10.619Z',
+          '<task-notification>',
+        ),
+        replyFrame(
+          '3979a1c8-4415-43bb-8eba-d8d1c6619822',
+          '2026-12-25T10:02:24.988Z',
+          'Adapter baseline build finished clean',
+        ),
+        endedAs('r-1002'),
+      ],
+    };
+    const { server, chat, stop } = evictedReturn([{ key: null, messages: [briefFrame] }], {
+      compacted: true,
+      tail: [{ chat_appended: { key: ORCHESTRATOR, msg: endedAs('r-1002') } }],
+    });
+    expect(server.more(), 'the seed asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([t0955, t0956, t1000, t1002], '400'));
+
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((turn) => turn.key),
+      'the brief stays first above the page',
+    ).toEqual(['turn-forge_nudge_handoff_701_90169579', 't0955', 't0956', 't1000', 't1002']);
+    expect(turns[0]?.messages, 'the brief turn carries only the brief').toHaveLength(1);
+    expect(
+      turns.at(-1)?.messages.filter((message) => (message as { type?: string }).type === 'result'),
+      'the 10:02 turn carries its own one result',
+    ).toHaveLength(1);
+    expect(
+      (turns.at(-1)?.messages.at(-1) as { uuid?: string } | undefined)?.uuid,
+      'the result is r-1002',
+    ).toBe('r-1002');
+    stop();
+  });
+
+  it('non-compacted seed still replays the store tail', () => {
+    const briefFrame = {
+      type: 'user',
+      uuid: 'forge_nudge_handoff_701_90169579',
+      timestamp: '2026-12-25T07:26:19.503Z',
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: 'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH' }],
+      },
+    };
+    const { chat, stop } = evictedReturn([{ key: null, messages: [briefFrame] }], {
+      compacted: false,
+      tail: [{ chat_appended: { key: ORCHESTRATOR, msg: said('tail words') } }],
+    });
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((turn) => turn.key),
+      'the brief turn stays the one seeded turn',
+    ).toEqual(['turn-forge_nudge_handoff_701_90169579']);
+    expect(JSON.stringify(turns[0]?.messages), 'the tail frame replays').toContain('tail words');
+    stop();
   });
 
   it('the evicted return clears an empty newest tail onto the floor and keeps the brief first', () => {
