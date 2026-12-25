@@ -7,7 +7,6 @@ import {
   peekAsk,
   perfProbe,
   perfSink,
-  perfSubjectKey,
   perfSurface,
   seatLabel,
   setPerfSocket,
@@ -1664,8 +1663,8 @@ describe('the switch gap marks (#2513)', () => {
    */
   it('names the subject on a subscribe and its snapshot', () => {
     const h = harness();
-    h.probe.noteSubscribe(null, false, undefined, 'home');
-    h.probe.noteSubscribe('forge/orchestrator', false, undefined, 'session');
+    h.probe.noteSubscribe(null, 'home');
+    h.probe.noteSubscribe('forge/orchestrator', 'session');
     h.probe.noteSnapshot(null, 198_317, 2.5, 'home');
 
     const subscribes = h.records.flat().filter((record) => record.kind === 'subscribe');
@@ -1680,7 +1679,7 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.setSurface('session', 'forge/agent');
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(1_750);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const click = h.records.flat().find((record) => record.kind === 'click');
     expect(click?.session).toBe('forge/orchestrator');
@@ -1696,7 +1695,7 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.setSurface('session', 'forge/orchestrator');
     h.probe.noteSnapshot('forge/orchestrator', 2_200_000, 38.5);
     h.advance(5);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
     expect(snapshot?.chars).toBe(2_200_000);
@@ -1706,24 +1705,13 @@ describe('the switch gap marks (#2513)', () => {
     expect(subscribe?.since_click_ms).toBeUndefined();
   });
 
-  it("records the desktop shell's own subscribe write wait", () => {
-    const h = harness();
-    h.probe.noteSeatClick('forge/orchestrator');
-    h.advance(1_500);
-    h.probe.noteSubscribe('forge/orchestrator', false, 12.5);
-
-    const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
-    expect(subscribe?.since_click_ms).toBe(1_500);
-    expect(subscribe?.write_waited_ms).toBe(12.5);
-  });
-
   it('spends a click on the first subscribe it causes', () => {
     const h = harness();
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(1_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
     h.advance(2_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const [first, second] = h.records.flat().filter((record) => record.kind === 'subscribe');
     expect(first?.since_click_ms).toBe(1_000);
@@ -1740,9 +1728,9 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.setSurface('session', 'forge/agent');
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(1_000);
-    h.probe.noteSubscribe('forge/beta', false);
+    h.probe.noteSubscribe('forge/beta');
     h.advance(2_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const [other, later] = h.records.flat().filter((record) => record.kind === 'subscribe');
     expect(other?.since_click_ms, 'the other seat is not the click').toBeUndefined();
@@ -1766,9 +1754,9 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.setSurface('session', 'forge/agent');
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(18_006);
-    h.probe.noteSubscribe(null, false);
+    h.probe.noteSubscribe(null);
     h.advance(20);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const [other, same] = h.records.flat().filter((record) => record.kind === 'subscribe');
     expect(
@@ -1796,7 +1784,7 @@ describe('the switch gap marks (#2513)', () => {
     h.frame(16);
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(30_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
     expect(
@@ -1819,7 +1807,7 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.noteConversationOpened('forge/orchestrator');
     h.probe.noteDrawn('waking');
     h.advance(1_200);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
     expect(
@@ -1843,12 +1831,12 @@ describe('the switch gap marks (#2513)', () => {
     h.probe.noteConversationOpened('forge/orchestrator');
     h.probe.noteDrawn('conversation');
     h.advance(30_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     h.probe.noteSeatClick('forge/orchestrator');
     h.probe.noteConversationOpened('forge/busymail');
     h.advance(5_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const [drawn, switched] = h.records.flat().filter((record) => record.kind === 'subscribe');
     expect(
@@ -1867,7 +1855,7 @@ describe('the switch gap marks (#2513)', () => {
     h.advance(10);
     h.probe.noteSeatClick('forge/orchestrator');
     h.advance(10);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
 
     const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
     expect(subscribe?.auto).toBe(false);
@@ -1876,10 +1864,10 @@ describe('the switch gap marks (#2513)', () => {
 
   it('starts a fresh connection window and writes nothing for a quiet one', () => {
     const h = harness();
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
     h.frame(1_000);
     h.frame(1_000);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
     h.frame(1_000);
 
     const windows = h.records.flat().filter((record) => record.kind === 'connection');
@@ -1903,7 +1891,7 @@ describe('the switch gap marks (#2513)', () => {
     // The reader switches before the window closes; both counts are the new
     // seat's.
     h.probe.setSurface('session', 'forge/busymail');
-    h.probe.noteSubscribe('forge/busymail', false);
+    h.probe.noteSubscribe('forge/busymail');
     h.probe.noteSnapshot('forge/busymail', 3_094_048, 4);
     h.frame(1_000);
 
@@ -1916,8 +1904,8 @@ describe('the switch gap marks (#2513)', () => {
   it('counts subscribes and snapshot chars per second of connection', () => {
     const h = harness();
     h.probe.setSurface('session', 'forge/orchestrator');
-    h.probe.noteSubscribe('forge/orchestrator', false);
-    h.probe.noteSubscribe('forge/orchestrator', false);
+    h.probe.noteSubscribe('forge/orchestrator');
+    h.probe.noteSubscribe('forge/orchestrator');
     h.probe.noteSnapshot('forge/orchestrator', 2_200_000, 10);
     h.frame(1_000);
 
@@ -2036,7 +2024,7 @@ describe('the ask behind a whole read', () => {
   it('carries the ask a subscribe went out with, and pairs its snapshot', () => {
     const h = harness();
     noteAsk(home, 'refresh');
-    h.probe.noteSubscribe(null, false, undefined, home, peekAsk(home));
+    h.probe.noteSubscribe(null, home, peekAsk(home));
     const subscribe = h.records.flat().find((record) => record.kind === 'subscribe');
     expect(subscribe?.ask, 'the subscribe names why it went').toBe('refresh');
 
@@ -2072,37 +2060,13 @@ describe('the ask behind a whole read', () => {
     expect(takeAsk(key), 'and only then is nothing outstanding').toBe('unsolicited');
   });
 
-  it('marks the shell hand-off by its zero parse', () => {
-    const h = harness();
-    noteAsk(home, 'reread');
-    h.probe.noteSnapshot(null, 1_340_000, 0, home, takeAsk(home));
-    const snapshot = h.records.flat().find((record) => record.kind === 'snapshot');
-    expect(snapshot?.via, 'a zero parse is the stored-record hand-off').toBe('handoff');
-    expect(snapshot?.ask, 'the ask it answers is still named').toBe('reread');
-  });
-
-  it('keys a wire subject and a typed subject to one address', () => {
-    const slot = { org: 'Busytools', project: 'forge', label: 'visualize-native' };
-    expect(perfSubjectKey({ session: slot }), 'a typed subject').toBe(
-      subjectKey({ session: slot }),
-    );
-    expect(
-      perfSubjectKey({
-        session: { org: 'Busytools', project: 'forge', label: 'visualize-native' },
-      }),
-      'a wire value',
-    ).toBe(subjectKey({ session: slot }));
-    expect(perfSubjectKey('home'), 'a named subject').toBe('home');
-  });
-
   /**
    * **The wrappers are where the pairing actually lives**, and a transport
    * test cannot see it (the socket test mocks these wrappers). This drives the
-   * real ones through a running probe: a wire answer spends the ask, a
-   * hand-off keeps it for the wire answer that follows, and the spent ask
-   * leaves `unsolicited`.
+   * real ones through a running probe: a wire answer spends the ask, and the
+   * spent ask leaves `unsolicited`.
    */
-  it('pairs, keeps and spends the ask through the real wrappers', () => {
+  it('pairs and spends the ask through the real wrappers', () => {
     const records: PerfRecord[] = [];
     const probe = startPerfProbe({
       sink: (batch) => records.push(...batch),
@@ -2120,60 +2084,15 @@ describe('the ask behind a whole read', () => {
       const key = subjectKey(seat);
 
       noteAsk(key, 'open');
-      noteSnapshot(seat, 10, 2.5, 'wire');
+      noteSnapshot(seat, 10, 2.5);
       const first = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(first?.ask, 'the opened read names its ask').toBe('open');
       expect(first?.via, 'and crossed the wire').toBe('wire');
+      expect(first?.frame_kind, 'a parsed wire frame names its kind').toBe('snapshot');
 
-      noteSnapshot(seat, 11, 2.5, 'wire');
+      noteSnapshot(seat, 11, 2.5);
       const second = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(second?.ask, 'the spent ask does not pair a second answer').toBe('unsolicited');
-
-      // A hand-off arrives first and must not spend the ask the wire answer
-      // owns: the pair then reads reread twice, not reread-then-unsolicited.
-      noteAsk(key, 'reread');
-      noteSnapshot(seat, 12, 0, 'handoff');
-      noteSnapshot(seat, 13, 2.5, 'wire');
-      const snaps = records.filter((record) => record.kind === 'snapshot');
-      expect(snaps.at(-2)?.ask, 'the hand-off names the ask it arrives beside').toBe('reread');
-      expect(snaps.at(-2)?.via, 'and says it is the stored-record hand-off').toBe('handoff');
-      expect(snaps.at(-1)?.ask, 'the wire answer still owns the ask').toBe('reread');
-
-      // **The frame says what it was** (row 193d9eac): a page answer and a
-      // patch are not whole reads.
-      noteSnapshot('home', 120_000, 3.0, 'wire', 'page');
-      const page = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(page?.frame_kind, 'a page answer names its kind').toBe('page');
-      expect(page?.via, 'and still crossed the wire').toBe('wire');
-
-      // **A page frame is a `more` answer, not an unsolicited whole read.**
-      // The server only builds `Page` for a `more` ask, so the record names
-      // it without spending the subscribe ask that may be queued.
-      noteAsk(key, 'open');
-      noteSnapshot(seat, 120_000, 3.0, 'wire', 'page');
-      const pageAnswer = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(pageAnswer?.subject, 'a page answer is a session record').toBe('session');
-      expect(pageAnswer?.session, 'and names its seat').toBe('Busytools/forge/visualize-native');
-      expect(pageAnswer?.ask, 'the page is the answer to a more ask').toBe('more');
-      expect(pageAnswer?.frame_kind, 'and keeps its kind').toBe('page');
-      expect(pageAnswer?.via, 'and crossed the wire').toBe('wire');
-      noteSnapshot(seat, 12, 2.5, 'wire');
-      const afterPage = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(afterPage?.ask, 'the page spent no subscribe ask').toBe('open');
-
-      // **A settled-turn delta is the turn end's push, not an ask.** It names
-      // its own cause and spends none of the queued ask either.
-      noteAsk(key, 'open');
-      noteSnapshot(seat, 120_000, 3.0, 'wire', 'settled_turns');
-      const settled = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(settled?.subject, 'a settled delta is a session record').toBe('session');
-      expect(settled?.session, 'and names its seat').toBe('Busytools/forge/visualize-native');
-      expect(settled?.ask, 'the turn end names its push cause').toBe('settled');
-      expect(settled?.frame_kind, 'and keeps its kind').toBe('settled_turns');
-      expect(settled?.via, 'and crossed the wire').toBe('wire');
-      noteSnapshot(seat, 12, 2.5, 'wire');
-      const afterSettled = records.filter((record) => record.kind === 'snapshot').at(-1);
-      expect(afterSettled?.ask, 'the settled delta spent no subscribe ask').toBe('open');
     } finally {
       probe?.stop();
     }
@@ -2196,13 +2115,14 @@ describe('the ask behind a whole read', () => {
       const seat: Subject = { session: slot };
       const key = subjectKey(seat);
       noteAsk(key, 'open');
-      noteSnapshot(seat, 10, 2.5, 'wire', 'snapshot', true);
+      noteSnapshot(seat, 10, 2.5, true);
       const pushed = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(pushed?.ask, 'a pushed snapshot names its own cause').toBe('push');
       expect(pushed?.via, 'and crossed the wire').toBe('wire');
+      expect(pushed?.frame_kind, 'a pushed frame names its kind').toBe('snapshot');
       expect(peekAsk(key), 'the push spent no outstanding ask').toBe('open');
 
-      noteSnapshot(seat, 11, 2.5, 'wire');
+      noteSnapshot(seat, 11, 2.5);
       const answer = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(answer?.ask, 'the answer still owns the queued ask').toBe('open');
     } finally {

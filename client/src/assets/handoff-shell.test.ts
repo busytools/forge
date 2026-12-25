@@ -3,6 +3,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { repoPath } from '../repo';
+import { cssRules, contrast } from '../testing/css';
+import { RAW_SHEET as SHEET } from '../testing/sheet';
 import { rootTokens } from '../theme';
 
 /**
@@ -16,8 +18,6 @@ import { rootTokens } from '../theme';
  * row.
  */
 
-const SHEET = readFileSync(new URL('./web.css', import.meta.url), 'utf8');
-
 /** The book's client drawings, each stating its own copy of the sheet. */
 const DRAWINGS = repoPath('docs/book/src/ui/client');
 
@@ -30,39 +30,12 @@ interface Rule {
   media: string | null;
 }
 
-/** Every rule in the sheet, with its enclosing at-rule, comments stripped. */
-function rules(source: string): Rule[] {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, '');
-  const found: Rule[] = [];
-  const stack: string[] = [];
-  let start = 0;
-  for (let at = 0; at < code.length; at += 1) {
-    const ch = code[at];
-    if (ch === '{') {
-      const head = code.slice(start, at).trim().replace(/\s+/g, ' ');
-      if (head.startsWith('@')) {
-        stack.push(head);
-        start = at + 1;
-        continue;
-      }
-      const close = code.indexOf('}', at);
-      if (close === -1) break;
-      found.push({
-        selector: head,
-        body: code.slice(at + 1, close),
-        media: stack.at(-1) ?? null,
-      });
-      at = close;
-      start = close + 1;
-    } else if (ch === '}') {
-      stack.pop();
-      start = at + 1;
-    }
-  }
-  return found;
-}
-
-const RULES = rules(SHEET);
+// Every rule in the sheet, with its enclosing at-rule, comments stripped.
+const RULES: Rule[] = cssRules(SHEET).map((rule) => ({
+  selector: rule.selector,
+  body: rule.body,
+  media: rule.preludes.at(-1) ?? null,
+}));
 
 /** The top-level rules for one selector, in sheet order. */
 function base(selector: string): Rule[] {
@@ -101,23 +74,6 @@ function tokenOf(body: string, property: 'color' | 'background'): string {
   const match = new RegExp(`(?:^|[;{])\\s*${property}:\\s*var\\((--[a-z0-9-]+)\\)\\s*;`).exec(body);
   expect(match, `no ${property}: var(--token) in ${body.trim()}`).not.toBeNull();
   return match?.[1] ?? '';
-}
-
-/** WCAG 2.1 relative luminance of a `#rrggbb` value. */
-function luminance(hex: string): number {
-  const channel = (at: number): number => {
-    const c = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-}
-
-/** WCAG 2.1 contrast between two `#rrggbb` values: 1 at parity, 21 at worst. */
-function contrast(a: string, b: string): number {
-  const x = luminance(a);
-  const y = luminance(b);
-  const [hi, lo] = x > y ? [x, y] : [y, x];
-  return (hi + 0.05) / (lo + 0.05);
 }
 
 describe('the shared hand-off shell', () => {

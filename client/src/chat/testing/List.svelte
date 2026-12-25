@@ -178,10 +178,6 @@
     return Math.min(rows - 1, Math.max(0, at));
   }
 
-  export function getScrollOffset(): number {
-    return element.offset;
-  }
-
   export function getScrollSize(): number {
     return reported.size;
   }

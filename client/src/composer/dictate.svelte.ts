@@ -14,7 +14,6 @@
 
 import { onDestroy, untrack } from 'svelte';
 
-import { onModifier, onModifierChord } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
 import { platform } from '../platform';
 import type { DictateAxes } from '../session/wire';
@@ -27,7 +26,6 @@ import {
   down,
   isBareModifier,
   markChorded,
-  modifierCode,
   up,
   type Action,
   type Bind,
@@ -151,49 +149,6 @@ export function bindPushToTalk(wiring: PushToTalk): void {
   // stop. [`Dictation::abandon`] owns the whole rule, including the open in
   // flight and a submit already under way.
   abandonOnDestroy(wiring.dictate);
-
-  // **The page canvas keeps the keyboard in this document**, so a bare
-  // modifier reaches the window route as an ordinary keydown. A link that
-  // wraps a native layer instead delivers the raw side: its layer holds the
-  // keyboard, so the page gets no keydown at all and the link forwards the
-  // raw side through `onModifier`. It goes into the SAME handler pair the
-  // window registered - never a synthesized event with a listener of its own
-  // - so two deliveries of one press cannot act twice: `down()` sees the
-  // press already tracked and carries no instruction. Today's wire link
-  // leaves `onModifier` and `onModifierChord` unset, so the window route is
-  // the only one that hears the key.
-  //
-  // **The chord's other key has to come with it** when such a layer forwards
-  // the keys to the driven page: the page sees none of them, so a
-  // Command/Control chord would release a take its modifier began without
-  // ever marking it chorded - and the release would submit it. The link
-  // says a key arrived under the held modifier (`onModifierChord`); the page
-  // marks the press it already tracks. Today's wire link's window route hears
-  // the other key itself.
-  $effect(() => {
-    if (!wiring.offered()) return;
-    if (surface.phase === 'closed') return;
-    const stops: (() => void)[] = [];
-    let live = true;
-    const keep = (started: Promise<() => void> | null): void => {
-      if (started === null) return;
-      void started
-        .then((off) => {
-          if (live) stops.push(off);
-          else off();
-        })
-        // **A refused listen is retried by the next run of this effect** - the
-        // next takeover - rather than killing the optional overlay key route
-        // in silence.
-        .catch((why: unknown) => report('the overlay key route did not open', why));
-    };
-    keep(onModifier((press) => routeModifier(handlers, press)));
-    keep(onModifierChord(() => handlers.chord()));
-    return () => {
-      live = false;
-      for (const stop of stops.splice(0)) stop();
-    };
-  });
 }
 
 /** What the key's handlers read off an event, so a route with no DOM event
@@ -205,32 +160,6 @@ export interface KeyEvent {
 }
 
 /**
- * One bare modifier from a link whose native layer holds the keyboard,
- * through the key's own handlers.
- *
- * A link that wraps a native layer carries the raw `keyCode` and whether it
- * is now down; this page decides which side is bound. A modifier's DOM
- * `key` rides along so the other side's Command or Control is consumed as a
- * bare modifier rather than chording a press in flight, exactly as the window
- * route consumes it. Today's wire link keeps the keyboard in this document
- * and never calls this.
- */
-export function routeModifier(
-  handlers: { down: (event: KeyEvent) => void; up: (event: KeyEvent) => void },
-  press: { code: number; down: boolean },
-): void {
-  const code = modifierCode(press.code);
-  if (code === null) return;
-  const event: KeyEvent = {
-    code,
-    key: code.startsWith('Meta') ? 'Meta' : 'Control',
-    repeat: false,
-  };
-  if (press.down) handlers.down(event);
-  else handlers.up(event);
-}
-
-/**
  * The key's two listeners, over one surface's wiring.
  *
  * **Split from the registration so the stand-down is testable**: the press is
@@ -239,10 +168,6 @@ export function routeModifier(
 export function pushToTalkHandlers(wiring: PushToTalk): {
   down: (event: KeyEvent) => void;
   up: (event: KeyEvent) => void;
-  /** **A key arrived under the bound modifier**, which a link with a native
-   *  layer reports and the window route hears itself: the press in flight
-   *  is a chord, and its release discards the take it began. */
-  chord: () => void;
   /** **Forget the press in flight**, which a window that lost focus and came
    *  back must: its release landed somewhere else, and a press kept on record
    *  would swallow the next one as a repeat. */
@@ -308,13 +233,10 @@ export function pushToTalkHandlers(wiring: PushToTalk): {
     pressed = step.held;
     if (step.action !== null) wiring.dictate().act(step.action);
   };
-  const onChord = (): void => {
-    pressed = markChorded(pressed);
-  };
   const reset = (): void => {
     pressed = null;
   };
-  return { down: onDown, up: onUp, chord: onChord, reset };
+  return { down: onDown, up: onUp, reset };
 }
 
 /**

@@ -40,9 +40,9 @@ use objc2_foundation::{
     NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString,
     NSUserNotification, NSUserNotificationCenter, NSUserNotificationCenterDelegate,
 };
-use tauri::{AppHandle, Emitter as _, Manager as _};
+use tauri::{AppHandle, Emitter as _};
 
-use super::{BOARD_EXTRA, NOTICE_EXTRA, NOTIFICATION_EVENT, Notice, title};
+use super::{NOTICE_EXTRA, NOTIFICATION_EVENT, Notice, focus_window, title};
 use crate::launch::{self, TapTarget};
 
 /// Queued notification ids, in-flight ids and whether the page's listener is
@@ -62,7 +62,7 @@ static LIVE: OnceLock<Mutex<HashMap<i32, (TapTarget, Instant)>>> = OnceLock::new
 
 /// How long a live warm target outlives its notification; matches the file
 /// store's keep window.
-const LIVE_KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const LIVE_KEEP: Duration = crate::launch::KEEP;
 
 /// What the page's listener and the click queue are doing together.
 #[derive(Debug)]
@@ -355,12 +355,10 @@ pub(crate) fn deliver(app: &AppHandle, seat: &SessionSlot, notice: &Notice) -> R
 /// seat's fields, with `board` true for a decision wait and the notification
 /// id the page acknowledges.
 fn route_payload(id: i32, target: &TapTarget) -> Option<serde_json::Value> {
-    let Ok(mut seat) = serde_json::to_value(&target.seat) else {
-        return None;
-    };
-    seat[BOARD_EXTRA] = serde_json::json!(target.board);
-    seat[NOTICE_EXTRA] = serde_json::json!(id);
-    Some(seat)
+    let seat = serde_json::to_value(&target.seat).ok()?;
+    let mut payload = super::route_payload(seat, target.board);
+    payload[NOTICE_EXTRA] = serde_json::json!(id);
+    Some(payload)
 }
 
 /// Queue one clicked notification id and wake the route worker when the
@@ -506,14 +504,6 @@ fn take_target(app: &AppHandle, id: i32) -> Option<TapTarget> {
     let stored = launch::take_remembered(app, id);
     let held = live().lock().unwrap_or_else(PoisonError::into_inner).remove(&id).map(|(t, _)| t);
     stored.or(held)
-}
-
-/// Show and focus the main window on the main thread.
-fn focus_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
 }
 
 /// Schedule one route on the main thread, requeueing the id when the payload

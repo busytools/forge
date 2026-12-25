@@ -11257,12 +11257,13 @@ async fn translate_event_carries_a_non_zero_compaction_count_on_both_arms() {
     }
 }
 
-/// A resumed conversation carries its sub-agent frames to the page: they
-/// are the dispatch row's expansion, and the card fold must open a card
-/// for an instance whose sidecar settled every call even though its only
-/// dispatch answer is the launch acknowledgement (#1763).
+/// A resumed conversation hands the page main frames only, while the card
+/// fold still reads the folded sidecar history: the card opens for an
+/// instance whose sidecar settled every call even though its only dispatch
+/// answer is the launch acknowledgement (#1763), and no parented frame
+/// rides the Connected history to a page or the live stream.
 #[tokio::test]
-async fn subagent_frames_ride_the_connected_history() {
+async fn the_connected_history_is_main_only_while_the_cards_fold_the_sidecar_frames() {
     let (workspace, mut update_rx) = crate::Workspace::testing_stub();
     let session_key = SessionSlot::from_str_for_test("sidecar-chat-uuid");
     let domain = Arc::new(parking_lot::Mutex::new(DomainSession::new(session_key.clone(), None)));
@@ -11318,6 +11319,7 @@ async fn subagent_frames_ride_the_connected_history() {
         "message": {"role": "user", "content": [
             {"type": "tool_result", "tool_use_id": "toolu_child", "content": "total 0"}
         ]},
+        "parent_tool_use_id": "toolu_a",
         "session_id": "sidecar-chat",
         "uuid": "u2",
     }))
@@ -11329,13 +11331,20 @@ async fn subagent_frames_ride_the_connected_history() {
 
     task.translate_event(event);
 
-    let mut history_len = None;
+    let mut handed = None;
     while let Ok(frame) = update_rx.try_recv() {
         if let SessionUpdate::Connected { history, .. } = &*frame.update {
-            history_len = Some(history.len());
+            handed = Some(history.clone());
         }
     }
-    assert_eq!(history_len, Some(4), "the sub-agent frames ride the page as the row expansion");
+    let history = handed.expect("a first connect crosses as Connected");
+    assert_eq!(history.len(), 2, "the emitted Connected history carries the 2 main frames only");
+    assert!(
+        history
+            .iter()
+            .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+        "every frame in the emitted history is main-thread: {history:?}",
+    );
     let cards = domain.lock().cards_snapshot.clone();
     assert_eq!(cards.len(), 1, "the folded instance gets its card");
     assert_eq!(cards[0].calls, 1, "and its call is the card's");

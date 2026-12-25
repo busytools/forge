@@ -52,7 +52,7 @@ use forge_primitives::{Message, SessionSlot};
 use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
 use forge_server::transport::PROTOCOL_VERSION;
 use forge_server::transport::envelope::{
-    ClientMessage, ClientSettings, ServerMessage, SnapshotPush, Subject,
+    ClientMessage, ClientSettings, DispatchPageState, ServerMessage, SnapshotPush, Subject,
 };
 use forge_server::transport::wire::{
     ArchivedWire, OutdatedReasonWire, ProjectArchivedWire, ProjectIdentity, ReviewedThreadWire,
@@ -260,6 +260,8 @@ census!(ServerMessage,
         BrowserFileDialog struct, BrowserDownload struct,
         Error struct,
         DocumentRead struct,
+        DispatchPage struct,
+        DispatchFrame struct,
     ],
     server_message_census, SERVER_MESSAGE_VARIANTS);
 
@@ -321,7 +323,7 @@ census!(SessionUpdate,
         SettingsWritePending struct, SettingsWriteResolved struct,
         VaultAskPending struct, VaultBatchAskPending struct, VaultAskResolved struct,
         BiometricEnrolmentsChanged struct, VaultRotated struct, VaultLockChanged struct,
-        VoiceAudio struct, VoiceModeState struct,
+        VoiceAudio struct, VoiceModeState struct, DispatchElided struct,
     ],
     session_update_census, SESSION_UPDATE_VARIANTS);
 
@@ -386,6 +388,8 @@ census!(ClientMessage,
         FileContent struct,
         ClientPerf struct,
         CallOutputWatch struct,
+        Dispatch struct,
+        WatchDispatch struct,
     ],
     client_message_census, CLIENT_MESSAGE_VARIANTS);
 
@@ -981,6 +985,29 @@ fn frames_record() -> Value {
             threads: Vec::new(),
             reviews: Vec::new(),
         },
+        ServerMessage::DispatchPage {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
+            messages: vec![json!({
+                "type": "assistant",
+                "uuid": "d1",
+                "session_id": "s",
+                "parent_tool_use_id": "toolu_dispatch",
+                "message": {
+                    "id": "m-d1",
+                    "role": "assistant",
+                    "model": "claude-opus-5",
+                    "content": [{"type": "text", "text": "child"}],
+                },
+            })],
+            cursor: Some("u:d1".to_owned()),
+            state: DispatchPageState::Frames,
+        },
+        ServerMessage::DispatchFrame {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
+            msg: Box::new(sample_message()),
+        },
     ];
 
     for sample in &samples {
@@ -1068,6 +1095,17 @@ fn frames_record() -> Value {
         ClientMessage::CallOutputWatch {
             session: seat.clone(),
             call_id: "toolu_1".to_owned(),
+            watch: true,
+        },
+        ClientMessage::Dispatch {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
+            before: Some("u:d1".to_owned()),
+            turns: 20,
+        },
+        ClientMessage::WatchDispatch {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
             watch: true,
         },
     ];
@@ -2127,6 +2165,44 @@ fn frames_record() -> Value {
     archived_sample
         .insert("/data/projects[]/rows[]/waiting_on/kind".to_owned(), orchestrator_wait_kind);
     payload_sampled.insert("SnapshotArchived".to_owned(), archived_sample);
+    // **The dispatch read's own fields**, which an open agent row reads by
+    // hand: the seat and dispatch it asked for, the frames page and the
+    // cursor above it, and the state it found.
+    payload_sampled.insert(
+        "DispatchPage".to_owned(),
+        shape_of(&ServerMessage::DispatchPage {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
+            messages: vec![json!({
+                "type": "assistant",
+                "uuid": "d1",
+                "session_id": "s",
+                "parent_tool_use_id": "toolu_dispatch",
+                "message": {
+                    "id": "m-d1",
+                    "role": "assistant",
+                    "model": "claude-opus-5",
+                    "content": [{"type": "text", "text": "child"}],
+                },
+            })],
+            cursor: Some("u:d1".to_owned()),
+            state: DispatchPageState::Frames,
+        }),
+    );
+    payload_sampled.insert(
+        "DispatchFrame".to_owned(),
+        shape_of(&ServerMessage::DispatchFrame {
+            conversation: seat.clone(),
+            dispatch: "toolu_dispatch".to_owned(),
+            msg: Box::new(sample_message()),
+        }),
+    );
+    // The numbered placeholder a seat subscriber receives in place of a
+    // parented frame: the key it routes by and no frame content.
+    payload_sampled.insert(
+        "DispatchElided".to_owned(),
+        shape_of(&an_update(SessionUpdate::DispatchElided { key: seat.clone() })),
+    );
 
     json!({
         "server_message": named(SERVER_MESSAGE_VARIANTS),
@@ -2626,6 +2702,26 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
             records: vec![json!({"schema": "forge-perf/v1", "kind": "frame", "ts_ms": 3})],
         }),
     );
+    // **The dispatch read and watch frames**, which an open agent row writes
+    // by hand: a rename in either leaves the row loading for ever with every
+    // suite green.
+    sampled.insert(
+        "Dispatch".to_owned(),
+        sample(ClientMessage::Dispatch {
+            conversation: SessionSlot::orchestrator("TestOrg", "proj"),
+            dispatch: "toolu_dispatch".to_owned(),
+            before: Some("u:d1".to_owned()),
+            turns: 20,
+        }),
+    );
+    sampled.insert(
+        "WatchDispatch".to_owned(),
+        sample(ClientMessage::WatchDispatch {
+            conversation: SessionSlot::orchestrator("TestOrg", "proj"),
+            dispatch: "toolu_dispatch".to_owned(),
+            watch: true,
+        }),
+    );
     sampled
 }
 
@@ -2898,6 +2994,89 @@ fn pinned(body: &str) -> String {
         Ok(value) => count(&value).to_string(),
         Err(_) => "unreadable".to_owned(),
     }
+}
+
+/// **The dispatch read and watch frames cross as their wire names, and the
+/// dispatch page carries what the client reads by hand.** The page builds
+/// both requests itself, so a rename on either side fails nothing until an
+/// open agent row never loads - pinned both ways: what the server writes,
+/// and that the exact frames the page hands the socket decode back.
+#[test]
+fn a_dispatch_read_and_watch_cross_as_their_wire_names() {
+    let seat = seat();
+    let dispatch_frame = json!({
+        "kind": "dispatch",
+        "conversation": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
+        "dispatch": "toolu_dispatch",
+        "before": "u:d1",
+        "turns": 20,
+    });
+    let decoded: ClientMessage =
+        serde_json::from_value(dispatch_frame.clone()).expect("the dispatch frame parses");
+    match &decoded {
+        ClientMessage::Dispatch { conversation, dispatch, before, turns } => {
+            assert_eq!(conversation, &seat);
+            assert_eq!(dispatch, "toolu_dispatch");
+            assert_eq!(before.as_deref(), Some("u:d1"));
+            assert_eq!(*turns, 20);
+        }
+        other => panic!("a dispatch decoded as {other:?}"),
+    }
+    assert_eq!(
+        serde_json::to_value(&decoded).expect("the dispatch frame re-encodes"),
+        dispatch_frame,
+    );
+
+    let watch_frame = json!({
+        "kind": "watch_dispatch",
+        "conversation": { "org": "TestOrg", "project": "proj", "label": "orchestrator" },
+        "dispatch": "toolu_dispatch",
+        "watch": true,
+    });
+    let decoded: ClientMessage =
+        serde_json::from_value(watch_frame.clone()).expect("the watch frame parses");
+    match &decoded {
+        ClientMessage::WatchDispatch { conversation, dispatch, watch } => {
+            assert_eq!(conversation, &seat);
+            assert_eq!(dispatch, "toolu_dispatch");
+            assert!(watch);
+        }
+        other => panic!("a watch decoded as {other:?}"),
+    }
+    assert_eq!(serde_json::to_value(&decoded).expect("the watch frame re-encodes"), watch_frame,);
+
+    // All three states cross under their snake_case words.
+    for (state, word) in [
+        (DispatchPageState::Frames, "frames"),
+        (DispatchPageState::Empty, "empty"),
+        (DispatchPageState::Unavailable, "unavailable"),
+    ] {
+        let encoded = serde_json::to_value(state).expect("a dispatch state encodes");
+        assert_eq!(encoded, json!(word), "a dispatch page state's wire word");
+    }
+
+    let page = ServerMessage::DispatchPage {
+        conversation: seat.clone(),
+        dispatch: "toolu_dispatch".to_owned(),
+        messages: vec![json!({"type": "assistant", "uuid": "d1"})],
+        cursor: Some("u:d1".to_owned()),
+        state: DispatchPageState::Frames,
+    };
+    let encoded = serde_json::to_value(&page).expect("the page encodes");
+    assert_eq!(encoded["kind"], "dispatch_page");
+    assert_eq!(encoded["state"], "frames");
+    assert_eq!(encoded["cursor"], "u:d1");
+    assert_eq!(encoded["dispatch"], "toolu_dispatch");
+
+    let live = ServerMessage::DispatchFrame {
+        conversation: seat,
+        dispatch: "toolu_dispatch".to_owned(),
+        msg: Box::new(sample_message()),
+    };
+    let encoded = serde_json::to_value(&live).expect("the dispatch frame encodes");
+    assert_eq!(encoded["kind"], "dispatch_frame");
+    assert_eq!(encoded["dispatch"], "toolu_dispatch");
+    assert!(encoded["msg"].is_object(), "the msg crosses as the CLI's frame");
 }
 
 /// Writes the records from the current code. Run deliberately:

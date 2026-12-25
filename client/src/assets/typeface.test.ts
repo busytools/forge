@@ -3,10 +3,12 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
+import { RAW_SHEET as SHEET } from '../testing/sheet';
+
 const CLIENT = new URL('../../', import.meta.url).pathname;
 const SRC = join(CLIENT, 'src');
 const MODULES = join(CLIENT, 'node_modules');
-const SHEET = readFileSync(join(SRC, 'assets/web.css'), 'utf8');
 
 /**
  * **Only the weights the vendored cuts carry may be asked for.** Fira Code
@@ -28,49 +30,6 @@ function vendoredWeights(sheet: string): number[] {
   );
 }
 
-/** One style rule from a stylesheet: its selector and its declarations. */
-interface SheetRule {
-  selector: string;
-  body: string;
-}
-
-/** Every style rule of `sheet`, at any nesting depth. */
-function rulesOf(sheet: string): SheetRule[] {
-  const rules: SheetRule[] = [];
-  type Open = { kind: 'at' } | { kind: 'rule'; rule: SheetRule };
-  const stack: Open[] = [];
-  let text = '';
-  for (const char of sheet) {
-    const current = stack[stack.length - 1];
-    if (current?.kind === 'rule') {
-      if (char === '}') {
-        current.rule.body = text;
-        stack.pop();
-        text = '';
-      } else text += char;
-      continue;
-    }
-    if (char === '{') {
-      const selector = text.trim();
-      text = '';
-      if (selector.startsWith('@')) stack.push({ kind: 'at' });
-      else {
-        const rule: SheetRule = { selector, body: '' };
-        rules.push(rule);
-        stack.push({ kind: 'rule', rule });
-      }
-    } else if (char === '}') {
-      if (current?.kind === 'at') stack.pop();
-      text = '';
-    } else if (char === ';' && text.trimStart().startsWith('@')) {
-      // A statement at-rule (`@import ...;`) ends here; its text must not run
-      // into the selector of the next rule, or that rule parses as an at-rule.
-      text = '';
-    } else text += char;
-  }
-  return rules;
-}
-
 /** A weight as written, numeric or the keyword forms. */
 function weightOf(value: string): number {
   if (value === 'bold' || value === 'bolder') return 700;
@@ -79,7 +38,7 @@ function weightOf(value: string): number {
 
 /** Every weight a stylesheet asks for. */
 function sheetWeights(sheet: string): Array<{ selector: string; weight: number }> {
-  return rulesOf(sheet).flatMap((rule) =>
+  return cssRules(sheet).flatMap((rule) =>
     [...rule.body.matchAll(/font-weight:\s*(bold|bolder|\d+)/g)].map((match) => ({
       selector: rule.selector,
       weight: weightOf(match[1] ?? ''),

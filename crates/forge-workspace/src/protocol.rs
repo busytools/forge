@@ -2250,6 +2250,15 @@ pub enum SessionUpdate {
         key: SessionSlot,
         listeners: u32,
     },
+    /// The numbered placeholder a seat subscriber receives in place of a
+    /// parented `ChatAppended`: the same seq and span, no frame content.
+    ///
+    /// Minted by the transport's client-facing conversion while the real frame
+    /// feeds the seat's dispatch store, so seat numbering stays contiguous
+    /// and a position stands where a sub-agent's frame was.
+    DispatchElided {
+        key: SessionSlot,
+    },
 }
 
 impl SessionUpdate {
@@ -2304,6 +2313,7 @@ impl SessionUpdate {
             | Self::VaultAskResolved { key, .. }
             | Self::VoiceAudio { key, .. }
             | Self::VoiceModeState { key, .. }
+            | Self::DispatchElided { key }
             | Self::ChatAppended { key, .. }
             | Self::HookObservation { key, .. }
             | Self::ContextUsageSnapshot { key, .. }
@@ -2418,6 +2428,7 @@ impl SessionUpdate {
             Self::VaultLockChanged { .. } => "vault_lock_changed",
             Self::VoiceAudio { .. } => "voice_audio",
             Self::VoiceModeState { .. } => "voice_mode_state",
+            Self::DispatchElided { .. } => "dispatch_elided",
         }
     }
 
@@ -2828,6 +2839,9 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("key", key)
                 .field("listeners", listeners)
                 .finish(),
+            Self::DispatchElided { key } => {
+                f.debug_struct("DispatchElided").field("key", key).finish()
+            }
         }
     }
 }

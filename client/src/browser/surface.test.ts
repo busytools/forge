@@ -13,14 +13,10 @@ vi.mock('./link', () => ({
   navigateBrowser: vi.fn(() => Promise.resolve()),
   onConnection: vi.fn(() => Promise.resolve(() => {})),
   onFailed: vi.fn(() => Promise.resolve(() => {})),
-  onKeyboard: vi.fn(() => null),
-  onLower: vi.fn(() => null),
   onNav: vi.fn(() => Promise.resolve(() => {})),
-  onRemeasure: vi.fn(() => null),
   onTabs: vi.fn(() => Promise.resolve(() => {})),
   onView: vi.fn(() => Promise.resolve(() => {})),
   reattachesOnReconnect: vi.fn(() => false),
-  reportSurfaceRect: vi.fn(),
   resizeBrowser: vi.fn(() => Promise.resolve()),
   showBrowser: vi.fn(),
   sizesAsWatcher: vi.fn(() => false),
@@ -191,11 +187,11 @@ describe('the browser surface', () => {
   it('sizes the page to the controller surface, never a watcher', () => {
     surface.viewer = 7;
     surface.controller = 7;
-    setRegion({ x: 0, y: 40, width: 800, height: 600 }, { width: 800, height: 640 }, 2);
+    setRegion({ width: 800, height: 600 }, 2);
     expect(resize, 'device pixels, and the ratio they draw at').toHaveBeenCalledWith(1600, 1200, 2);
     resize.mockClear();
     surface.controller = 8;
-    setRegion({ x: 0, y: 40, width: 800, height: 600 }, { width: 800, height: 640 }, 2);
+    setRegion({ width: 800, height: 600 }, 2);
     expect(resize, "a watcher's window sends nothing").not.toHaveBeenCalled();
   });
 
@@ -205,7 +201,7 @@ describe('the browser surface', () => {
     vi.mocked(sizesAsWatcher).mockReturnValue(true);
     surface.viewer = 7;
     surface.controller = 8;
-    setRegion({ x: 0, y: 40, width: 800, height: 600 }, { width: 800, height: 640 }, 2);
+    setRegion({ width: 800, height: 600 }, 2);
     expect(resize, 'the page lays itself out without taking the role').toHaveBeenCalledWith(
       1600,
       1200,
@@ -218,7 +214,7 @@ describe('the browser surface', () => {
   it('sends the surface size when the person takes control', async () => {
     surface.viewer = 7;
     surface.controller = null;
-    setRegion({ x: 0, y: 40, width: 640, height: 480 }, { width: 640, height: 520 }, 1);
+    setRegion({ width: 640, height: 480 }, 1);
     expect(resize, 'nothing goes out while watching').not.toHaveBeenCalled();
     await takeControl(true);
     expect(resize).toHaveBeenCalledWith(640, 480, 1);

@@ -14,14 +14,11 @@
   let {
     connection,
     slot,
-    element = () => {},
   }: {
     /** The narrowed connection the composer holds: its commands, its store
      * and its status, which is everything the switch needs. */
     connection: Pick<Connection, 'store' | 'dispatch' | 'onStatus'>;
     slot: SessionSlot;
-    /** The button, for a surface that keeps the caret on it. */
-    element?: (el: HTMLElement | null) => void;
   } = $props();
 
   // The seat's key is fixed for this instance's life: the composer keys the
@@ -31,7 +28,6 @@
   const voiceKey = boxKey(slot);
   // svelte-ignore state_referenced_locally
   const voice = voiceFor(voiceKey, connectionPort(connection, slot));
-  let button = $state<HTMLElement | null>(null);
 
   // The seat's store is where every frame the server sends lands, so each
   // change is the moment to take the voice frames out of its tail. A socket
@@ -55,11 +51,6 @@
     };
   });
 
-  $effect(() => {
-    element(button);
-    return () => element(null);
-  });
-
   function toggle(): void {
     if (voice.on) voice.turnOff();
     else voice.turnOn();
@@ -81,7 +72,6 @@
   class="voice"
   class:on={voice.on}
   type="button"
-  bind:this={button}
   data-state={voice.state}
   data-listeners={voice.listeners}
   {title}

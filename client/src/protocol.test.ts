@@ -2,7 +2,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { CLIENT_VERSION, PROTOCOL_VERSION, releaseOf, skewMessage, skewOf } from './protocol';
+import {
+  CLIENT_VERSION,
+  PROTOCOL_VERSION,
+  releaseOf,
+  sameSlot,
+  skewMessage,
+  skewOf,
+} from './protocol';
 import type { BrowserDownloadWire, ServerMessage, SnapshotPush } from './protocol';
 import { repoPath } from './repo';
 import { DEFAULT_SETTINGS } from './wire/types';
@@ -51,7 +58,8 @@ describe('the protocol version', () => {
    * document kinds and the additive anchor `html` field bumped the protocol
    * to 61; the CLI version view removal took the next free number, 62; the
    * document hand-off ask gaining a `reason` moved it to 63; removing the
-   * client-driven model lifecycle commands moved it to 64.
+   * client-driven model lifecycle commands moved it to 64; the dispatch
+   * transcript read and live watch moved it to 65.
    */
   it("agrees with the server's", () => {
     expect(PROTOCOL_VERSION).toBe(serverProtocolVersion());
@@ -247,5 +255,15 @@ describe('what a skew says', () => {
         `checkout run \`just install\` and \`just client-release ${release}\`, then ` +
         'restart.',
     );
+  });
+});
+
+describe('sameSlot', () => {
+  it('matches only slots with the same org, project and label', () => {
+    const slot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+    expect(sameSlot(slot, { ...slot })).toBe(true);
+    expect(sameSlot(slot, { ...slot, org: 'Other' })).toBe(false);
+    expect(sameSlot(slot, { ...slot, project: 'other' })).toBe(false);
+    expect(sameSlot(slot, { ...slot, label: 'other' })).toBe(false);
   });
 });

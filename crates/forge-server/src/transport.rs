@@ -661,10 +661,33 @@ pub mod wire;
 /// be changed retroactively.
 /// `baselines/socket/64/` is the record a v64 server emits.
 ///
+/// **v65 routes subagent frames to a dispatch store and serves them on
+/// demand.** A chat page, snapshot, settled delta and seat update stream now
+/// carry main-thread frames only: a `ChatAppended` whose frame names a
+/// dispatch parent crosses a seat subscriber as the numbered
+/// `dispatch_elided` placeholder (same seq and span, no content), while the
+/// ring, the seat copy's watermark and a rebuilt copy's cover advance past
+/// it. The real frame feeds a per-seat, per-dispatch store charged in the
+/// conversation budget and evicted with the seat copy; an expanded agent row
+/// reads it with the new `dispatch {conversation, dispatch, before, turns}`
+/// message, answered by `dispatch_page {conversation, dispatch, messages,
+/// cursor, state}` (state `frames`, `empty` or `unavailable`) and pages
+/// older frames through a `u:<uuid>` cursor, falling back to the dispatch's
+/// sidecar on a cold seat. `watch_dispatch {conversation, dispatch, watch}`
+/// starts or stops a connection's live watch (set semantics, at most 32),
+/// and a watched dispatch's new frames - its parented frames and its own
+/// task lifecycle frames - arrive as
+/// `dispatch_frame {conversation, dispatch, msg}`. A cold chat read (the
+/// cold-seat seed) carries the session's own rows only. A resume folds the
+/// sidecars so the agent cards seed, and the workspace strips the parented
+/// frames from the history it hands on, so the `Connected` history and the
+/// chat copy stay main-only. `baselines/socket/65/` is the record a v65
+/// server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

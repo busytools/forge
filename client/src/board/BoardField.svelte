@@ -70,7 +70,6 @@
       phase={voice.phase}
       silent={voice.silent}
       oncancel={voice.cancel}
-      spread
     />
   {:else}
     <input

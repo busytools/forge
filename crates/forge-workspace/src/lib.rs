@@ -202,6 +202,7 @@ pub use forge_agent::has_a_transcript_row;
 pub use forge_agent::session_history;
 pub use forge_agent::session_history_main_thread;
 pub use forge_agent::transcript_rows;
+pub use forge_agent::{DispatchSidecarRows, dispatch_sidecar_rows};
 
 // Re-export the agent, environment and user-data sub-surfaces the server
 // reads, kept as a pass-through so its callers reach them through the

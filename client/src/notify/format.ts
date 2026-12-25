@@ -6,6 +6,7 @@
  * platforms can reach it without a cycle.
  */
 
+import { isSlot } from '../protocol';
 import type { Route } from '../routes';
 import type { PendingKind } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
@@ -51,30 +52,18 @@ export function waitWords(notice: { slot: SessionSlot; words: string; more: numb
   return { title: `forge \u{b7} ${seat}`, body: `${notice.words}${others}` };
 }
 
-/** A seat as the shell's event carries it, or `null` when it is not one. */
-function slotFrom(value: unknown): SessionSlot | null {
-  if (typeof value !== 'object' || value === null) return null;
-  const held = value as Record<string, unknown>;
-  if (
-    typeof held['org'] !== 'string' ||
-    typeof held['project'] !== 'string' ||
-    typeof held['label'] !== 'string'
-  ) {
-    return null;
-  }
-  return { org: held['org'], project: held['project'], label: held['label'] };
-}
-
 /**
  * Where a notification's target opens: the seat's chat, or the project's
  * board for a decision wait - the row is answerable there, and the seat that
  * raised it may be gone.
  */
 export function routeFrom(value: unknown): Route | null {
-  const slot = slotFrom(value);
-  if (slot === null) return null;
-  if ((value as Record<string, unknown>)['board'] === true) {
-    return { name: 'board', org: slot.org, project: slot.project };
+  if (!isSlot(value)) return null;
+  if ((value as SessionSlot & { board?: unknown }).board === true) {
+    return { name: 'board', org: value.org, project: value.project };
   }
-  return { name: 'session', slot };
+  return {
+    name: 'session',
+    slot: { org: value.org, project: value.project, label: value.label },
+  };
 }
