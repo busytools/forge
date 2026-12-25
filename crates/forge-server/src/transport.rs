@@ -641,8 +641,8 @@ pub mod wire;
 /// `dictate_deactivate`, `dictate_uninstall`, `dictate_bench`,
 /// `dictate_bench_stop`, `dictate_bench_delete`, `voice_bench_start`,
 /// `voice_bench_stop`, `dictate_read_aloud_start`,
-/// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) and the
-/// runtime-pick record are gone, and `in_use[].from` carries the config key
+/// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) are gone, and
+/// `in_use[].from` carries the config key
 /// (`[dictate]`/`[tts]`) and the model variant the key names, or the
 /// compiled default (the compiled pin) - the runtime-pick value
 /// (`from: "installed"` with its `variant`) is gone alongside `at`. A v63
