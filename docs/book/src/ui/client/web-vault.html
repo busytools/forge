@@ -124,20 +124,26 @@
   .vault-page .dot.bad { background: var(--bad); }
   .vault-page .dot.off { background: var(--dim); }
 
-  /* the models page's row: the band card's ground grown to a full-width row */
-  .vault-page .rowcard { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  /* the models page's row: the band card's ground grown to a full-width row.
+     A grid, not a wrapped flex line: a form capped at 640px is narrower than
+     the card, so as a flex item its hypothetical size no longer forces a
+     wrap and it shares the row with the facts. The form spans every column
+     on the next row and is capped at 640px from the card's left edge. */
+  .vault-page .rowcard { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto;
+    align-items: center; gap: 14px;
     background: linear-gradient(180deg, rgba(20,25,38,.75), rgba(13,17,26,.75));
     border: 1px solid var(--line); border-radius: var(--r);
     padding: 15px 16px; margin-bottom: 10px; }
   .vault-page .rowcard .role { font-size: var(--fs-label); letter-spacing: .1em;
-    text-transform: uppercase; color: var(--dim); flex: 0 0 118px; }
-  .vault-page .rowcard .rfacts { min-width: 0; flex: 1; }
+    text-transform: uppercase; color: var(--dim); }
+  .vault-page .rowcard .rfacts { min-width: 0; }
   .vault-page .rowcard .rnm { display: flex; align-items: center; gap: 8px;
     font-family: var(--mono); font-size: 15px; font-weight: 500; color: var(--text); }
   .vault-page .rowcard .rmeta { font-family: var(--mono); font-size: var(--fs-label);
     color: var(--dim); margin-top: 4px; }
   .vault-page .rowcard .rmeta.bad { color: var(--bad); }
-  .vault-page .rowcard .rside { flex: none; display: flex; align-items: center; gap: 8px; }
+  .vault-page .rowcard .rside { display: flex; align-items: center; gap: 8px;
+    justify-self: end; }
 
   .vault-page .btn { border: 1px solid var(--line); border-radius: 8px; background: transparent;
     color: var(--muted); font-family: var(--mono); font-size: 12.5px;
@@ -177,8 +183,8 @@
     padding: 6px 12px; min-height: 32px; cursor: pointer; white-space: nowrap; }
   .vault-page .rev:hover { color: var(--bad); border-color: rgba(224,104,62,.45); }
 
-  /* the inline forms, full width inside the this-client row card */
-  .vault-page .vform { flex: 0 0 100%; max-width: 640px;
+  /* the inline forms, full width on their own row inside the this-client card */
+  .vault-page .vform { grid-column: 1 / -1; width: 100%; max-width: 640px;
     margin-top: 13px; padding-top: 13px; border-top: 1px solid var(--line); }
   .vault-page .vform .ft { font-size: 15.5px; font-weight: 500; color: var(--text); }
   .vault-page .vform .fb { font-family: var(--mono); font-size: 12.5px; color: var(--dim);
@@ -232,11 +238,12 @@
     .vault-page .title .s { display: none; }
     .vault-page .title .s.short { display: inline; }
     .vault-page .hd4 .why { display: none; }
-    .vault-page .rowcard { gap: 8px 10px; padding: 13px 14px; }
-    .vault-page .rowcard .role { order: 1; flex: 0 0 auto; }
-    .vault-page .rowcard .rside { order: 2; margin-left: auto; }
-    .vault-page .rowcard .rfacts { order: 3; flex: 0 0 100%; }
-    .vault-page .vform { order: 4; max-width: 100%; }
+    .vault-page .rowcard { grid-template-columns: auto minmax(0, 1fr);
+      gap: 8px 10px; padding: 13px 14px; }
+    .vault-page .rowcard .role { grid-column: 1; grid-row: 1; }
+    .vault-page .rowcard .rside { grid-column: 2; grid-row: 1; justify-self: end; }
+    .vault-page .rowcard .rfacts { grid-column: 1 / -1; grid-row: 2; }
+    .vault-page .vform { grid-column: 1 / -1; grid-row: 3; max-width: 100%; }
     .vault-page .vform .fields { flex-direction: column; align-items: stretch; gap: 10px; }
     .vault-page .vform .field.main, .vault-page .vform .field.code { flex: 0 0 auto; width: 100%; }
     .vault-page .vform .fld { min-height: 44px; }
