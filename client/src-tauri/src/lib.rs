@@ -1016,6 +1016,13 @@ mod tests {
             .collect();
         // Composed so this test's own source is not one of the matches.
         let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
+        let at = source.find(needle).expect("the handler list exists");
+        let before = &source[..at];
+        let cfg = before.rfind("#[cfg(").expect("the handler carries a cfg");
+        assert!(
+            before[cfg..].starts_with("#[cfg(any(desktop, target_os = \"android\"))]"),
+            "the shared handler list must compile on both desktop and Android",
+        );
         let mut lists = 0;
         for rest in source.split(needle).skip(1) {
             let body = rest.split(']').next().unwrap_or_default();
