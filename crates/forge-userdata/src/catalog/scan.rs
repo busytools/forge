@@ -2968,7 +2968,8 @@ fn scan_dispatch_call_row(
 /// **Every served page is a gap-free slice of the dispatch's full timeline.**
 /// The read never serves a page that straddles a source's unread frontier -
 /// the composed index of its first loaded row - nor a page whose top
-/// boundary sits on one:
+/// boundary sits on one. A page's top boundary is the `before` row's
+/// composed index, or the newest end when `before` is absent:
 ///
 /// - **`rows_wanted` is a soft budget**: the cursor extension widens the page
 ///   past it when the served rows carry no cursor-bearing row and older rows
