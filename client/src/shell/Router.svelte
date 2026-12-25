@@ -19,6 +19,7 @@
   import type { HomeWire } from '../wire/home';
   import type { BoardRead } from '../wire/board';
   import Models from '../models/Models.svelte';
+  import VaultPage from '../vault/VaultPage.svelte';
   import { notePerfSurface, perfSurface } from '../perf';
   import { platform } from '../platform';
   import { subjectKey } from '../protocol';
@@ -464,6 +465,15 @@
          refused, catching up and held updates) is the page's, and nothing
          outside it draws any of it. It draws one section, In use. -->
     <Models {connection} mark={settings.mark} />
+  {:else}
+    <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
+  {/if}
+{:else if route.name === 'vault'}
+  {#if connection !== null}
+    <!-- The vault page reads the home wire it is handed: the session, this
+         client's row and the clients list all cross on the home read, and
+         the gate read is local. Nothing outside the page draws its states. -->
+    <VaultPage {connection} wire={home.wire ?? lastHomeWire} mark={settings.mark} />
   {:else}
     <Connect {settings} initialAddress={address} launchFailure={failure} {notice} {onconnect} />
   {/if}

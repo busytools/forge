@@ -1,0 +1,201 @@
+# Vault
+
+The page at `/vault` that draws the shared vault session, this client's own
+enrolment and the clients the core holds with their purposes. It is drawn
+from the home wire the route hands over - `vault` (`locked` and
+`idle_minutes`) and `biometric` (the enrolment list, or the reason it could
+not be read) - and from the client's own device gate read (`readDeviceGate`:
+whether this platform can hold a key, which gesture answers it, and whether
+this machine already minted an enrolment record). It asks for no read of its
+own: `vault_lock_changed` and `biometric_enrolments_changed` dirty the home
+subject, and the page follows the home wire as it moves. The drawing it is
+held against is [web-vault.html](./web-vault.html), beside this page.
+
+**A page of its own, not a settings surface.** The vault surface is a route
+like the [models page](./models.md): the Dock's existing unlock block stays
+as it is and gains no link, and the retired settings page is not revived.
+Nothing here is an MCP tool either: enrolling, the clients list and revoke
+stay in the client UI, and the wire commands behind them are described on
+the [socket page](../../socket.md).
+
+**Enrolment is a person's press.** Nothing enrols on a lock frame or on a
+start; pressing the enrol action while the vault is open is the only door
+that writes a row, and a revoked device cannot re-register itself. An
+enrolled device unlocks with its gesture; a device that never enrolled, or
+was revoked, falls back to the Vaultwarden master password and its optional
+2FA code.
+
+The page root is `<main class="wrap vault-page">` on every branch.
+
+## What it draws
+
+| Region | Shows | Read from |
+|---|---|---|
+| Header | the brand mark and `forge`, the page's name `vault` over the subtitle `the shared session and the clients enrolled against it` (the short `this client · clients` under 760), and the way back to the home (`← home`) | `ClientSettings.mark` from the greeting; the route |
+| Session row | the shared session's state as a word and a disc: `unlocked` (`ok`) or `locked` (`warn`), the idle bound `locks after N minutes without use` or `no idle lock`, the locked line `the next vault call asks for a device gesture or the Vaultwarden password`, and a `lock` press while unlocked | `vault` |
+| This-client row | this client's own gate and enrolment state - its word, its lines and its one action - and the inline form it opens | `biometric`; `readDeviceGate()`; the stored enrolment id |
+| Clients block | the heading `clients` with the count and the tail `every device the core holds; revoke drops one purpose's blob`, then the clients card, the empty box or the read-failure line | `biometric`; the stored enrolment id |
+| Inline forms | the enrol form and the unlock form, expanded inside the this-client row card under a hairline | the row's action; the gate read |
+
+**The session row.** `unlocked` draws the ok disc and the idle bound; `lock`
+dispatches `vault_lock` and moves the home wire through `vault_lock_changed`.
+`locked` draws the warn disc, the next-call sentence
+`the next vault call asks for a device gesture or the Vaultwarden password`
+and no lock press. A bound reads `locks after 15 minutes without use`
+(singular `1 minute`), and an absent bound reads `no idle lock`.
+
+**This client's row and every state it can draw.**
+
+| State | Word and lines | Action |
+|---|---|---|
+| Reading | `checking this client` before the local gate read resolves | none |
+| Not enrolled | `not enrolled`, `no key for the vault is held on this device yet` | `enrol this client` |
+| Enrolled | `enrolled`, `the gesture unlocks the vault here`, and the device name - the matching clients row's `device` when the list carries one, else `platform().biometricDeviceName(id)` | `unlock` only while the session is locked |
+| Server row gone | `enrolled here`, `the server has no row - enrol again`, drawn only when the enrolment list read succeeded and no row carries this client's id with the `vault` purpose | `enrol again` |
+| Unavailable | `unavailable`, `cannot use this device's gesture: <reason>` | `unlock` only while locked; its unlock form has no gesture button |
+| Enrolling | `enrolling`, `enrolling this client` | the action is disabled in flight |
+| Failed | `not enrolled`, the bad-tone line `the enrolment did not land: <reason>` | `enrol again` |
+| Focus refusal | the state stays `enrolled` (or `enrolled here`) and a `role="status"` note beside the row carries the platform's own sentence, such as `the page was not focused when the passkey prompt opened; click again with this page focused` | retry the press |
+
+An enrolment list that could not be read never claims the server row is
+gone: an enrolled client's row stays the plain `enrolled` state with its
+gesture line and device name.
+
+**Pressing the row's action.** While the vault is unlocked, `enrol this
+client` or `enrol again` runs the enrol flow at once, with no form: the
+client mints a wrapping key, stores it behind the platform gate, reads the
+vault material with `vault_enrolment_material`, seals the material under the
+key and sends `biometric_enrol`; on success the row moves to `enrolled`, the
+minted id is kept on this machine, and the connection claims it. While the
+vault is locked, the same action opens the enrol form inside the row card,
+whose submit unlocks the session through `vault_unlock` and then runs the
+same flow. The outcomes the row draws: a core that answers no material keeps
+the form open with `the vault session has no enrolment material to hand
+over; retry`, or `the vault locked again; unlock it to enrol` when the
+session locked again in the meantime; a focus refusal keeps an enrolled
+state and draws its note; any other failure moves the row to `failed` with
+the reason; a device that cannot hold a key moves it to `unavailable` with
+the reason.
+
+**The enrol form.** It opens when the vault is locked and the action is
+`enrol this client` or `enrol again`, inside the this-client row card. Its
+title is `unlock to enrol this client` and its body is `Enrolling binds a
+key to this device, and the vault must be open to read its material. Enter
+the Vaultwarden master password; add the 2FA code when your account asks for
+one.` Its two labelled fields are `master password` (a password input,
+placeholder `master password`) and `2FA code (optional)` (placeholder `6
+digits`, numeric input mode); its actions are the primary `Unlock and enrol`
+and the link `cancel`. A refused unlock draws its reason in the bad tone
+under the form and leaves the form open; while the press runs the submit
+reads `unlocking...` and is disabled.
+
+**The unlock form.** It opens from the `unlock` action inside the
+this-client row card. With an answering gate, its title is `unlock the
+vault`, its body is `The vault is locked. Release it with this device, or
+enter the Vaultwarden password.`, its gesture button is `Unlock with this
+device` (`Unlock with the device password` when the gate is available but
+its gesture is the device password rather than a biometric one), and the
+link `use the Vaultwarden password` reveals the same two labelled fields
+with the primary `Unlock` action and `cancel`. The gesture press calls
+`releaseVaultMaterial` (`biometric_release` through the gate, then opening
+the sealed bytes) and sends `vault_unlock { released }`; a release that
+finds nothing enrolled draws `this device has nothing enrolled; use the
+password`, and a refused unlock draws its reason. The password submit sends
+`vault_unlock { password, two_factor }`. On `unlocked` the form closes. With
+the gate `unavailable`, the form draws no gesture button, opens directly on
+the password fields with the body `This device has no gesture to offer, so
+enter the Vaultwarden password.`, and submits through the same `Unlock`
+action. While a press runs the submit reads `unlocking...` and the gesture
+button reads `waiting for this device...` (`waiting for the device
+password...` on the fallback), both disabled.
+
+**The two inline forms.** Both expand inside the this-client row card, full
+width and capped at 640px on desktop, under a hairline. Each carries a
+`cancel` link because an inline form has no backdrop to dismiss it, and
+Enter submits the active form. Opening a form moves the keyboard to its
+first control - the gesture button on an available unlock form, else the
+master password field; revealing the password fields by the link moves focus
+to the password field. Closing the form, or cancelling it, returns the
+keyboard to the button that opened it. A refusal draws in the bad tone under
+the form; a focus refusal draws as the status note beside the client row.
+
+**The field layout.** `.fields` is a flex row with `align-items: flex-end`,
+so the columns share one baseline and a longer label cannot move its input.
+Each `.field` is a flex column holding its label above its input, and labels
+stay on one line (`white-space: nowrap`); the master-password column flexes
+and the 2FA column is `flex: 0 0 200px`. Under 760px the fields stack full
+width (`flex: 0 0 auto; width: 100%`) with 44px inputs, and the actions sit
+under them.
+
+**The clients block.** The heading `clients` carries its count - omitted
+when the list read failed - and the tail `every device the core holds;
+revoke drops one purpose's blob`. A failed list draws the bad-tone line `The
+enrolment list could not be read: <reason>` in place of the card. An empty
+list draws the dashed box: the ring lock mark, `No client has enrolled`, and
+`Enrol this client while the vault is unlocked; later starts can unlock the
+vault with this device's gesture instead of the password.` Otherwise one
+clients card holds a block per device: the device name, a `this client` chip
+when its id is this client's stored id, and `enrolled {ago} ago`; each
+purpose line carries the raw purpose string in a pill, the stamp `last used
+{ago} ago` or `never used` when it has none, and a bordered `revoke` button
+whose label is `revoke <purpose> on <device>`. Under the card the note reads
+`A revoked device falls back to the Vaultwarden password on its next start
+until someone enrols it again. The list is the core's runtime state, not a
+forge.toml key.` Ages come from `ago(secs, nowSeconds)`.
+
+**Revoke.** Pressing `revoke` dispatches `biometric_revoke { enrolment,
+purpose }`. When it is this client's own `vault` purpose - the enrolment id
+is the stored id and the purpose is `vault` - the page also forgets the
+material and rotation it held, removes the local gate record for the vault
+purpose, and re-reads the device gate. Revoking another device, or another
+purpose on this client, leaves the local record alone.
+
+## The states the page can be in
+
+- **Loading**: `wire === null` draws `<p class="pending">Reading the
+  vault...</p>` in the page root, with no header and no blocks.
+- **No vault configured**: `vault === null` draws the header and `No [vault]
+  is configured, so there is no session to enrol against.` in place of the
+  blocks.
+- **Ordinary**: the session row, the this-client row in its gate state, and
+  the clients list.
+- **Unreadable list**: the clients block draws `The enrolment list could
+  not be read: <reason>` in the bad tone, the count is omitted, and no
+  row-gone claim is made on the this-client row.
+- **Empty list**: the dashed box with `No client has enrolled` and its
+  sentence.
+- **A form open**: the enrol or unlock form inside the this-client row card.
+- **Refusals**: a refused unlock draws in the bad tone under its form; an
+  enrolment failure is the row's bad-tone line; a web focus refusal is a
+  status note beside the row.
+
+## The pieces it takes from the pages beside it
+
+- The header - the brand lockup, the page root's padding and the shared
+  `header.top.pagetop` title-and-back chrome - from the home and the pages
+  beside it.
+- The `hd4` heading with its mono tail from the models page, and the band
+  card's ground as the row and clients card surfaces.
+- The dashed empty box from the models page's own empty treatment.
+- The flat dot discs from the band's state vocabulary.
+- The one-line pending treatment for the reading and no-vault lines.
+- The page's rules are one `.vault-page` block in `client/src/assets/web.css`,
+  scoped under the root and reading existing tokens only.
+
+## The two widths
+
+The page is checked at **1600** and at **430**, against the drawing beside
+it. At 760 the row cards put the role and the action on one line with the
+facts beneath, the clients card and its meta stack, the header subtitle
+switches to `this client · clients`, the `hd4` tails hide, and the form
+fields stack full width at 44px; on desktop the fields share one baseline
+side by side. Nothing overflows horizontally at either width.
+
+## Touch
+
+Every button, revoke press, form field, gesture button and the back link
+takes the 44px target under `@media (pointer: coarse)`. No affordance lives
+on hover alone: the revoke button is bordered at rest and only reddens on
+hover. The inline forms are not overlays and push no history entry; the page
+is its own route entry, the back link returns to the home, and backward
+navigation returns to the page before it.

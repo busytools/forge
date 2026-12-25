@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { boardWire, homeWire } from '../dev/fixture.data';
 import { boardFrom, type BoardWire } from '../wire/board';
 import type {
   AgentRow,
   AttentionRow,
+  BiometricEnrolment,
   BoardRow,
   DictateModel,
   FleetRow,
@@ -20,6 +21,10 @@ import type {
   WorkState,
 } from '../wire/home';
 import { attentionFrom, homeFrom, missFrom } from '../wire/home';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('an agent row from a server that names no failure', () => {
   /**
@@ -1008,6 +1013,7 @@ describe('a row over the fleet', () => {
       'server',
       'dictation',
       'accounts',
+      'vault',
     ]);
   });
 
@@ -1207,6 +1213,117 @@ describe('the cells the reshape made drawable', () => {
   });
 });
 
+describe('the vault card', () => {
+  const AT = { secs_since_epoch: 1_790_000_000, nanos_since_epoch: 0 };
+  const ENROLMENT_KEY = 'forge.biometric.device';
+
+  const row = (id: string, purposes: string[]): BiometricEnrolment => ({
+    id,
+    device: `device ${id}`,
+    created_at: AT,
+    purposes: purposes.map((purpose) => ({
+      purpose,
+      created_at: AT,
+      last_used_at: null,
+    })),
+  });
+
+  const card = (over: Partial<HomeWire>) =>
+    homeView({ ...homeWire, ...over }, '').band.find((entry) => entry.title === 'vault');
+
+  it('reads no vault as the off state and still opens the vault page', () => {
+    expect(card({})).toEqual({
+      title: 'vault',
+      tone: 'off',
+      value: 'no vault',
+      detail: 'no [vault] configured',
+      href: '/vault',
+    });
+  });
+
+  it('reads an unreadable enrolment list as a warning rather than none', () => {
+    expect(
+      card({
+        vault: { locked: false, idle_minutes: 15 },
+        biometric: { outcome: 'failed', value: 'the table is down' },
+      }),
+    ).toEqual({
+      title: 'vault',
+      tone: 'warn',
+      value: 'unreadable',
+      detail: 'the enrolment list could not be read',
+      href: '/vault',
+    });
+  });
+
+  it('words the session state and the client count, singular and plural', () => {
+    expect(card({ vault: { locked: false, idle_minutes: 15 } })).toEqual({
+      title: 'vault',
+      tone: 'ready',
+      value: 'unlocked \u{b7} no clients',
+      detail: 'this client not enrolled',
+      href: '/vault',
+    });
+    expect(
+      card({
+        vault: { locked: false, idle_minutes: 15 },
+        biometric: { outcome: 'read', value: [row('one', ['vault'])] },
+      })?.value,
+      'one client reads singular',
+    ).toBe('unlocked \u{b7} 1 client');
+    expect(
+      card({
+        vault: { locked: true, idle_minutes: 15 },
+        biometric: {
+          outcome: 'read',
+          value: [row('one', ['vault']), row('two', ['vault'])],
+        },
+      }),
+      'a locked session carries the warning tone and the plural count',
+    ).toEqual({
+      title: 'vault',
+      tone: 'warn',
+      value: 'locked \u{b7} 2 clients',
+      detail: 'this client not enrolled',
+      href: '/vault',
+    });
+  });
+
+  it('names this client enrolled only when its id carries the vault purpose', () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        stored.set(key, value);
+      },
+      removeItem: (key: string) => {
+        stored.delete(key);
+      },
+    });
+    stored.set(ENROLMENT_KEY, 'mine');
+    expect(
+      card({
+        vault: { locked: false, idle_minutes: 15 },
+        biometric: {
+          outcome: 'read',
+          value: [row('mine', ['vault']), row('other', ['sso'])],
+        },
+      })?.detail,
+      'the matching row with the vault purpose is this client',
+    ).toBe('this client enrolled');
+    expect(
+      card({
+        vault: { locked: true, idle_minutes: 15 },
+        biometric: {
+          outcome: 'read',
+          value: [row('mine', ['sso']), row('other', ['vault'])],
+        },
+      })?.detail,
+      'a row without the vault purpose is not a vault enrolment',
+    ).toBe('this client not enrolled');
+  });
+});
+
 describe('the dictation card', () => {
   /**
    * Two of the seven states cross as objects rather than strings, so a
@@ -1339,10 +1456,11 @@ describe('the band', () => {
 
   /**
    * The band is where a reader looks for each page: dictation opens the
-   * models page, and the server card opens the connect screen - its own
-   * pattern, and the way to point the client at another forge.
+   * models page, the vault card opens the vault page, and the server card
+   * opens the connect screen - its own pattern, and the way to point the
+   * client at another forge.
    */
-  it('opens the models page and the connect screen from their own cards', () => {
+  it('opens the models page, the vault page and the connect screen from their own cards', () => {
     const cards = homeView(homeWire, '').band;
 
     expect(cards.map((entry) => entry.title)).toEqual([
@@ -1350,8 +1468,9 @@ describe('the band', () => {
       'server',
       'dictation',
       'accounts',
+      'vault',
     ]);
-    expect(cards.map((entry) => entry.href)).toEqual([null, '/connect', '/models', null]);
+    expect(cards.map((entry) => entry.href)).toEqual([null, '/connect', '/models', null, '/vault']);
   });
 
   it('reads dictation as off when the config turned it off', () => {

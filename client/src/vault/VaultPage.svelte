@@ -1,0 +1,560 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+
+  import { reasonOf, remove } from '../biometric';
+  import { readDeviceGate, type DeviceGate } from '../biometric/device';
+  import {
+    enrolVault,
+    enrolmentIdIfMinted,
+    forgetVaultMaterial,
+    forgetVaultRotation,
+    releaseVaultMaterial,
+    unlockVault,
+  } from '../biometric/vault-enrolment';
+  import { VAULT_PURPOSE } from '../biometric/vault';
+  import Brand from '../components/Brand.svelte';
+  import { platform } from '../platform';
+  import { hrefFor } from '../routes';
+  import type { Connection } from '../socket';
+  import type { HomeWire } from '../wire/home';
+  import {
+    clientRows,
+    deviceRow,
+    gestureLabel,
+    sessionRow,
+    unlockBody,
+    type DeviceAction,
+  } from './view';
+
+  /**
+   * The vault page: the shared session, this client's own enrolment and
+   * every client the core holds.
+   *
+   * The session, the clients list and this client's row all cross on the
+   * home wire the route hands over; the gate read is local and starts
+   * `reading`. The inline enrol and unlock forms open inside the this-client
+   * row card, so a press never leaves the page, and every action's outcome is
+   * drawn: the gate read, the form's refusal, the row's own state.
+   */
+  let {
+    connection,
+    wire,
+    mark = null,
+  }: {
+    connection: Connection;
+    wire: HomeWire | null;
+    mark?: string | null;
+  } = $props();
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+
+  /** This client's gate state; `reading` until the local read lands. */
+  let device = $state<DeviceGate>({ outcome: 'reading' });
+  /** This client's minted enrolment id, read from storage when it moves. */
+  let myId = $state<string | null>(enrolmentIdIfMinted());
+  /** The inline form open in the this-client row card. */
+  let form = $state<null | 'enrol' | 'unlock'>(null);
+  /** Which action is in flight, if any, so a second press cannot interleave. */
+  let busy = $state<null | 'enrol' | 'gesture' | 'unlock'>(null);
+  /** The refusal under the active form, in the bad tone. */
+  let refusal = $state<string | null>(null);
+  /** Whether the unlock form's password fields were revealed by the link. */
+  let passwordRevealed = $state(false);
+  let password = $state('');
+  let code = $state('');
+  /** The control that opened the active form, to return the keyboard to. */
+  let trigger: HTMLElement | null = null;
+  let passwordEl: HTMLInputElement | undefined = $state();
+  let gestureEl: HTMLButtonElement | undefined = $state();
+
+  const vault = $derived(wire?.vault ?? null);
+  const list = $derived(wire?.biometric ?? null);
+  const sessionState = $derived(vault === null ? null : sessionRow(vault));
+  const count = $derived(list === null || list.outcome !== 'read' ? null : list.value.length);
+  const listFailure = $derived(list === null || list.outcome !== 'failed' ? null : list.value);
+  const rows = $derived(
+    list === null || list.outcome !== 'read' ? [] : clientRows(list.value, myId, nowSeconds),
+  );
+  const myRow = $derived(
+    list === null || list.outcome !== 'read' || myId === null
+      ? null
+      : (list.value.find((row) => row.id === myId) ?? null),
+  );
+  const deviceName = $derived(
+    myRow?.device ?? (myId === null ? null : platform().biometricDeviceName(myId)),
+  );
+  const clientState = $derived.by(() => {
+    if (vault === null || list === null) return null;
+    return deviceRow({
+      gate: device,
+      locked: vault.locked,
+      biometric: list,
+      myId,
+      deviceName,
+    });
+  });
+  const gestureAvailable = $derived(device.outcome !== 'unavailable');
+  const biometricGesture = $derived(biometricOf(device));
+  const gestureWord = $derived(gestureLabel(biometricGesture));
+  const unlockFormBody = $derived(unlockBody(gestureAvailable));
+  const showPasswordFields = $derived(!gestureAvailable || passwordRevealed);
+
+  /** Whether the gate's gesture is biometric, from a state that knows. */
+  function biometricOf(gate: DeviceGate): boolean {
+    return gate.outcome === 'ready' || gate.outcome === 'enrolled' ? gate.biometric : true;
+  }
+
+  /** Read this client's gate state again and keep the minted id in step. */
+  async function refreshDevice(): Promise<void> {
+    try {
+      const next = await readDeviceGate();
+      device = next;
+    } catch (why) {
+      device = { outcome: 'unavailable', reason: reasonOf(why) };
+    }
+    myId = enrolmentIdIfMinted();
+  }
+
+  onMount(() => {
+    void refreshDevice();
+  });
+
+  /** Put the keyboard where the opened form begins. */
+  async function focusForm(kind: 'enrol' | 'unlock'): Promise<void> {
+    await tick();
+    if (form !== kind) return;
+    if (kind === 'unlock' && gestureAvailable) {
+      gestureEl?.focus();
+      return;
+    }
+    passwordEl?.focus();
+  }
+
+  async function focusPassword(): Promise<void> {
+    await tick();
+    if (form !== 'unlock' || !passwordRevealed) return;
+    passwordEl?.focus();
+  }
+
+  function openForm(kind: 'enrol' | 'unlock', from: HTMLElement | null): void {
+    refusal = null;
+    busy = null;
+    password = '';
+    code = '';
+    passwordRevealed = false;
+    trigger = from;
+    form = kind;
+    void focusForm(kind);
+  }
+
+  function closeForm(): void {
+    const wasOpen = form !== null;
+    form = null;
+    refusal = null;
+    busy = null;
+    password = '';
+    code = '';
+    passwordRevealed = false;
+    const back = trigger;
+    trigger = null;
+    if (wasOpen && back?.isConnected === true) back.focus();
+  }
+
+  function cancelForm(): void {
+    closeForm();
+  }
+
+  function revealPasswordFields(): void {
+    passwordRevealed = true;
+    void focusPassword();
+  }
+
+  /** The this-client row's one action: open its form, or enrol at once when open. */
+  function deviceAction(action: DeviceAction | null, event: MouseEvent): void {
+    if (action === null) return;
+    const from = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    if (action.kind === 'unlock') {
+      openForm('unlock', from);
+      return;
+    }
+    if (wire?.vault?.locked === false) {
+      trigger = from;
+      void enrolDevice(from);
+      return;
+    }
+    openForm('enrol', from);
+  }
+
+  /** Enrol this client against the material the open session hands out. */
+  async function enrolDevice(from: HTMLElement | null): Promise<void> {
+    if (device.outcome === 'enrolling') return;
+    const previous = device;
+    device = { outcome: 'enrolling' };
+    const result = await enrolVault(connection);
+    if (result.outcome === 'enrolled') {
+      myId = enrolmentIdIfMinted();
+      device = { outcome: 'enrolled', biometric: biometricOf(previous) };
+      closeForm();
+      void refreshDevice();
+      return;
+    }
+    if (result.outcome === 'no_material') {
+      device = previous;
+      if (form !== 'enrol') openForm('enrol', from);
+      refusal =
+        wire?.vault?.locked === false
+          ? 'the vault session has no enrolment material to hand over; retry'
+          : 'the vault locked again; unlock it to enrol';
+      return;
+    }
+    if (result.outcome === 'unchanged') {
+      device =
+        previous.outcome === 'enrolled'
+          ? { ...previous, note: result.reason }
+          : { outcome: 'failed', reason: result.reason };
+      closeForm();
+      return;
+    }
+    device =
+      result.outcome === 'unavailable'
+        ? { outcome: 'unavailable', reason: result.reason }
+        : { outcome: 'failed', reason: result.reason };
+    closeForm();
+  }
+
+  /** The unlock form's gesture press: release the material, then unlock. */
+  async function unlockWithGesture(): Promise<void> {
+    if (busy !== null) return;
+    busy = 'gesture';
+    refusal = null;
+    try {
+      const released = await releaseVaultMaterial(connection);
+      if (released.outcome === 'released') {
+        const answer = await unlockVault(connection, { released: released.material });
+        if (answer.outcome === 'unlocked') {
+          closeForm();
+          return;
+        }
+        refusal = answer.reason;
+        return;
+      }
+      refusal =
+        released.outcome === 'not_enrolled'
+          ? 'this device has nothing enrolled; use the password'
+          : released.reason;
+    } catch (why) {
+      refusal = reasonOf(why);
+    } finally {
+      busy = null;
+    }
+  }
+
+  /** The enrol form: unlock the vault with the password, then enrol. */
+  async function submitEnrol(): Promise<void> {
+    if (busy !== null) return;
+    busy = 'enrol';
+    refusal = null;
+    try {
+      const answer = await unlockVault(connection, { password, two_factor: code });
+      if (answer.outcome === 'refused') {
+        refusal = answer.reason;
+        return;
+      }
+      await enrolDevice(trigger);
+    } catch (why) {
+      refusal = reasonOf(why);
+    } finally {
+      busy = null;
+    }
+  }
+
+  /** The unlock form's password path. */
+  async function submitUnlock(): Promise<void> {
+    if (busy !== null) return;
+    busy = 'unlock';
+    refusal = null;
+    try {
+      const answer = await unlockVault(connection, { password, two_factor: code });
+      if (answer.outcome === 'refused') {
+        refusal = answer.reason;
+        return;
+      }
+      closeForm();
+    } catch (why) {
+      refusal = reasonOf(why);
+    } finally {
+      busy = null;
+    }
+  }
+
+  function submitEnrolForm(event: SubmitEvent): void {
+    event.preventDefault();
+    void submitEnrol();
+  }
+
+  function submitUnlockForm(event: SubmitEvent): void {
+    event.preventDefault();
+    void submitUnlock();
+  }
+
+  function lock(): void {
+    void connection.dispatch('vault_lock');
+  }
+
+  /** Revoke one purpose's blob, dropping this device's own local record with it. */
+  function revoke(enrolment: string, purpose: string): void {
+    void connection.dispatch({ biometric_revoke: { enrolment, purpose } });
+    if (purpose === VAULT_PURPOSE && enrolment === enrolmentIdIfMinted()) {
+      forgetVaultMaterial();
+      forgetVaultRotation();
+      void remove(VAULT_PURPOSE)
+        .catch(() => {})
+        .then(refreshDevice);
+    }
+  }
+</script>
+
+{#if wire === null}
+  <main class="wrap vault-page">
+    <p class="pending">Reading the vault...</p>
+  </main>
+{:else}
+  <main class="wrap vault-page">
+    <header class="top pagetop">
+      <div class="brand">
+        <Brand name={mark} />
+        <span class="word">forge</span>
+      </div>
+      <div class="title">
+        <h1 class="t">vault</h1>
+        <span class="s">the shared session and the clients enrolled against it</span>
+        <span class="s short">this client &middot; clients</span>
+      </div>
+      <a class="back" href={hrefFor({ name: 'home' })}>&larr; home</a>
+    </header>
+
+    {#if vault === null}
+      <p class="pending">No [vault] is configured, so there is no session to enrol against.</p>
+    {:else if sessionState !== null && clientState !== null}
+      <section class="block">
+        <h2 class="hd4">vault <span class="why">the shared session and this client</span></h2>
+        <div class="rowcard">
+          <span class="role">session</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot {sessionState.dot}"></span>{sessionState.word}</div>
+            <div class="rmeta">{sessionState.idle}</div>
+            {#if sessionState.detail !== null}
+              <div class="rmeta">{sessionState.detail}</div>
+            {/if}
+          </div>
+          {#if sessionState.canLock}
+            <div class="rside">
+              <button type="button" class="btn" onclick={lock}>lock</button>
+            </div>
+          {/if}
+        </div>
+        <div class="rowcard">
+          <span class="role">this client</span>
+          <div class="rfacts">
+            <div class="rnm"><span class="dot {clientState.dot}"></span>{clientState.word}</div>
+            {#each clientState.lines as line, i (`${i}/${line.text}`)}
+              <div class="rmeta" class:bad={line.bad === true}>{line.text}</div>
+            {/each}
+            {#if clientState.note !== null}
+              <p class="note" role="status">{clientState.note}</p>
+            {/if}
+          </div>
+          {#if clientState.action !== null}
+            <div class="rside">
+              <button
+                type="button"
+                class="btn go"
+                disabled={clientState.action.disabled}
+                onclick={(event) => deviceAction(clientState.action, event)}
+              >
+                {clientState.action.label}
+              </button>
+            </div>
+          {/if}
+          {#if form === 'enrol'}
+            <form class="vform" onsubmit={submitEnrolForm}>
+              <div class="ft">unlock to enrol this client</div>
+              <div class="fb">
+                Enrolling binds a key to this device, and the vault must be open to read its
+                material. Enter the Vaultwarden master password; add the 2FA code when your account
+                asks for one.
+              </div>
+              <div class="fields">
+                <div class="field main">
+                  <label for="vault-enrol-password">master password</label>
+                  <input
+                    class="fld"
+                    data-editor="nowhere"
+                    id="vault-enrol-password"
+                    type="password"
+                    autocomplete="current-password"
+                    placeholder="master password"
+                    bind:value={password}
+                    bind:this={passwordEl}
+                  />
+                </div>
+                <div class="field code">
+                  <label for="vault-enrol-code">2FA code (optional)</label>
+                  <input
+                    class="fld"
+                    data-editor="nowhere"
+                    id="vault-enrol-code"
+                    type="text"
+                    autocomplete="one-time-code"
+                    inputmode="numeric"
+                    placeholder="6 digits"
+                    bind:value={code}
+                  />
+                </div>
+              </div>
+              <div class="acts">
+                <button type="submit" class="btn go" disabled={busy !== null}>
+                  {busy === 'enrol' ? 'unlocking...' : 'Unlock and enrol'}
+                </button>
+                <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+              </div>
+              {#if refusal !== null}
+                <p class="refusal" role="alert">{refusal}</p>
+              {/if}
+            </form>
+          {/if}
+          {#if form === 'unlock'}
+            <form class="vform" onsubmit={submitUnlockForm}>
+              <div class="ft">unlock the vault</div>
+              <div class="fb">{unlockFormBody}</div>
+              {#if gestureAvailable}
+                <button
+                  type="button"
+                  class="gesture"
+                  bind:this={gestureEl}
+                  disabled={busy !== null}
+                  onclick={() => void unlockWithGesture()}
+                >
+                  {busy === 'gesture'
+                    ? `waiting for ${biometricGesture ? 'this device' : 'the device password'}...`
+                    : gestureWord}
+                </button>
+              {/if}
+              {#if showPasswordFields}
+                <div class="fields">
+                  <div class="field main">
+                    <label for="vault-unlock-password">master password</label>
+                    <input
+                      class="fld"
+                      data-editor="nowhere"
+                      id="vault-unlock-password"
+                      type="password"
+                      autocomplete="current-password"
+                      placeholder="master password"
+                      bind:value={password}
+                      bind:this={passwordEl}
+                    />
+                  </div>
+                  <div class="field code">
+                    <label for="vault-unlock-code">2FA code (optional)</label>
+                    <input
+                      class="fld"
+                      data-editor="nowhere"
+                      id="vault-unlock-code"
+                      type="text"
+                      autocomplete="one-time-code"
+                      inputmode="numeric"
+                      placeholder="6 digits"
+                      bind:value={code}
+                    />
+                  </div>
+                </div>
+                <div class="acts">
+                  <button type="submit" class="btn go" disabled={busy !== null}>
+                    {busy === 'unlock' ? 'unlocking...' : 'Unlock'}
+                  </button>
+                  <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+                </div>
+              {:else}
+                <div class="acts">
+                  <button type="button" class="btn link" onclick={revealPasswordFields}>
+                    use the Vaultwarden password
+                  </button>
+                  <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+                </div>
+              {/if}
+              {#if refusal !== null}
+                <p class="refusal" role="alert">{refusal}</p>
+              {/if}
+            </form>
+          {/if}
+        </div>
+      </section>
+
+      <section class="block">
+        <h2 class="hd4">
+          clients
+          {#if count !== null}<span class="ct">{count}</span>{/if}
+          <span class="why">every device the core holds; revoke drops one purpose's blob</span>
+        </h2>
+        {#if listFailure !== null}
+          <p class="refusal">The enrolment list could not be read: {listFailure}</p>
+        {:else if rows.length === 0}
+          <div class="empty">
+            <span class="emark" aria-hidden="true">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <rect x="4" y="10.5" width="16" height="10" rx="2.5" />
+                <path d="M8 10.5V7.5a4 4 0 0 1 8 0v3" />
+                <circle cx="12" cy="15.5" r="1.3" fill="currentColor" stroke="none" />
+              </svg>
+            </span>
+            <div class="t">No client has enrolled</div>
+            <div class="d">
+              Enrol this client while the vault is unlocked; later starts can unlock the vault with
+              this device's gesture instead of the password.
+            </div>
+          </div>
+        {:else}
+          <div class="clients-card">
+            {#each rows as entry (entry.id)}
+              <div class="client">
+                <div class="chead">
+                  <div class="nm">
+                    {entry.device}
+                    {#if entry.mine}<span class="mine">this client</span>{/if}
+                  </div>
+                  <div class="when">{entry.enrolled}</div>
+                </div>
+                <div class="plist">
+                  {#each entry.purposes as purpose (purpose.purpose)}
+                    <div class="prow">
+                      <span class="pcode">{purpose.purpose}</span>
+                      <span class="use">{purpose.use}</span>
+                      <button
+                        type="button"
+                        class="rev"
+                        aria-label={purpose.ariaLabel}
+                        onclick={() => revoke(entry.id, purpose.purpose)}>revoke</button
+                      >
+                    </div>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          </div>
+          <p class="note">
+            A revoked device falls back to the Vaultwarden password on its next start until someone
+            enrols it again. The list is the core's runtime state, not a <code>forge.toml</code> key.
+          </p>
+        {/if}
+      </section>
+    {/if}
+  </main>
+{/if}
