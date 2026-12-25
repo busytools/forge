@@ -625,10 +625,12 @@ export type ClientMessage =
  * What a `dispatch_page` read found: the frames it carries, no frames at all,
  * or a dispatch that could not be read.
  *
- * `empty` means the answer carries no frames: a dispatch with none at all, or
- * an earlier-page ask that reached the start of the retained store or sidecar.
- * On an earlier `empty` answer the client keeps its drawn timeline and drops
- * its Load earlier control.
+ * `empty` means the answer carries no frames: a dispatch the server knows with
+ * none yet (a sidecar meta exists for it with no frames; a store entry with no
+ * frames is treated as absent and falls through), or an older-page ask that
+ * reached the start of what the store or sidecar kept. On an earlier `empty`
+ * answer the client keeps its drawn timeline and drops its Load earlier
+ * control.
  */
 export type DispatchPageState = 'frames' | 'empty' | 'unavailable';
 
@@ -737,9 +739,11 @@ export type ServerMessage =
    * and cut arithmetic. `cursor` is the `u:<uuid>` ask for the page above when
    * the server holds older frames, else `null`. `state` says what the read
    * found: `frames` when messages are carried, `empty` when the answer carries
-   * no frames (a dispatch with none at all, or an earlier page asked at the
-   * start of the retained store or sidecar), `unavailable` when the dispatch
-   * could not be read.
+   * no frames (a dispatch the server knows with none yet (a sidecar meta exists
+   * for it with no frames; a store entry with no frames is treated as absent
+   * and falls through), or an older-page ask that reached the start of what
+   * the store or sidecar kept), `unavailable` when the dispatch could not be
+   * read.
    */
   | {
       kind: 'dispatch_page';

@@ -4171,9 +4171,14 @@ branch main, nothing to commit</div>
   <span class="mono">parent_tool_use_id</span>); the own frames count against the page
   budget and sit outside the cursor. A sidecar page prepends the call frame alone when
   the main transcript carries it. The sidecar read spends one aggregate 8 MiB byte
-  budget across every selected sidecar body of the dispatch's tree; when the budget
-  cannot admit them all, the read refuses and the page answers unavailable rather than
-  a partial tree. The brief, the prompt the call carried, draws from
+  budget across every selected sidecar body of the dispatch's tree; every selected body
+  must be given its full first read window (its newest 1 MiB, or the whole body when
+  smaller) up front, or the read refuses and the page answers unavailable rather than a
+  partial tree. Growth of the loaded windows stops when the budget is spent: a tree
+  whose first windows fit but whose bodies exceed the budget serves pages cut under the
+  page budget, each carrying a cursor, until the pagination reaches an unread window
+  that cannot be loaded, where the page answers unavailable. The brief, the prompt the
+  call carried, draws from
   the own frames. A frame the fetched page and the watch both carry joins by identity
   - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
   none - so one line draws once. The page read and the watch see one boundary: the
@@ -4192,10 +4197,9 @@ branch main, nothing to commit</div>
   collapsing sends the watch false and drops the fetched frames only when the last of
   them closes; reopening asks for the newest page again, and a reconnect re-arms the
   watch and refetches every open row. The expanded row's states are drawn below: a
-  dispatch the server knows with none yet (a sidecar meta exists for it with no
-  frames; a store entry with no frames is treated as absent and falls through) or
-  an older-page ask that reached the start of what the store or sidecar kept
-  answers empty and draws
+  first-page empty answer - a dispatch the server knows with none yet (a sidecar meta
+  exists for it with no frames; a store entry with no frames is treated as absent and
+  falls through) - draws
   <span class="mono">No agent transcript yet</span>, a ready row whose timeline has no
   lines (its own call frame alone) draws the brief and
   <span class="mono">No agent transcript yet</span> under it, and an unavailable
@@ -4203,9 +4207,14 @@ branch main, nothing to commit</div>
   unknown dispatch (neither a store entry nor a sidecar meta knows it; a cold seat -
   the server holds no copy of the seat's conversation - with no sidecar meta naming
   it), a store entry the page cannot serve (unwitnessed with no call row, trimmed,
-  or behind the boundary) whose sidecar meta is absent, a sidecar tree the sidecar
-  read's aggregate byte budget cannot admit, an unreadable sidecar, a malformed
-  dispatch or cursor, or a read that did not finish.
+  or behind the boundary) whose sidecar meta is absent, a sidecar tree whose selected
+  bodies cannot each be given a first read window under the sidecar read's aggregate
+  8 MiB byte budget, a sidecar tree the sidecar read cannot place or grow before
+  serving because the budget is spent or a window reached its cap, a page whose top
+  boundary reaches an unread frontier that cannot grow, older rows remaining with no
+  cursor-bearing row reachable without stepping below a frontier within the loaded
+  windows and the aggregate byte budget, an unreadable sidecar, a malformed dispatch
+  or cursor, or a read that did not finish.
   A dispatch error for
   the seat on a page still loading, or a send the connection could not take, draws
   <span class="mono">Could not load the agent transcript</span>. An empty answer to an

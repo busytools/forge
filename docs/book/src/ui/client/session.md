@@ -302,16 +302,22 @@ of its own.
   identity join - matching a frame by its top-level `uuid`, or by its
   serialised shape where it has none - carrying the overlap once. The sidecar
   read spends one aggregate 8 MiB byte budget across every selected sidecar
-  body of the dispatch's tree; when the budget cannot admit them all, the
-  read refuses and the page answers `unavailable` rather than a partial tree.
+  body of the dispatch's tree; every selected body must be given its full
+  first read window (its newest 1 MiB, or the whole body when smaller) up
+  front, or the read refuses and the page answers `unavailable` rather than a
+  partial tree. Growth of the loaded windows stops when the budget is spent: a
+  tree whose first windows fit but whose bodies exceed the budget serves pages
+  cut under the page budget, each carrying a cursor, until the pagination
+  reaches an unread window that cannot be loaded, where the page answers
+  `unavailable`.
   A store entry that never recorded the call frame resolves it through the
-  same call-frame read the sidecar path prepends - the main transcript's call
-  row, else the parent chain's sidecar rows for a nested dispatch - and falls
-  through to the sidecar only when that read finds none; one that trimmed its
-  oldest frames is not complete either. A read that reaches the oldest frame
-  of an incomplete entry (unwitnessed or trimmed) falls through to the sidecar
-  rather than ending the older-page walk, while a complete store answers
-  `empty` at its start. The page is cut under
+  same call-frame read whose frame the sidecar path prepends - the main
+  transcript's call row, else the parent chain's sidecar rows for a nested
+  dispatch - and falls through to the sidecar only when that read finds none;
+  one that trimmed its oldest frames is not complete either. A read that
+  reaches the oldest frame of an incomplete entry (unwitnessed or trimmed)
+  falls through to the sidecar rather than ending the older-page walk, while a
+  complete store answers `empty` at its start. The page is cut under
   the same `[server] more_page_cap_kb` budget as any `more` page: a page that
   serves frames carries at least one, while an empty answer carries none; a
   call and its result stay on the same page by stepping back up to 8 frames
@@ -358,19 +364,24 @@ of its own.
   frame promotes a loading, empty, unavailable or failed entry to the ready
   timeline, and a first-page `unavailable` answer keeps the frames already
   buffered. A ready row whose timeline has no lines - its own call frame
-  alone - draws the brief and `No agent transcript yet` under it. An empty
-  answer - a dispatch the server knows with none yet (a sidecar meta exists
-  for it with no frames; a store entry with no frames is treated as absent
-  and falls through) or an older-page ask that reached the start of what the
-  store or sidecar kept - draws
+  alone - draws the brief and `No agent transcript yet` under it. A first-page
+  empty answer - a dispatch the server knows with none yet (a sidecar meta
+  exists for it with no frames; a store entry with no frames is treated as
+  absent and falls through) - draws
   `No agent transcript yet`. An unavailable answer - an unknown dispatch
   (neither a store entry nor a sidecar meta knows it; a cold seat - the
   server holds no copy of the seat's conversation, after a restart, an
   eviction or an older session - with no sidecar meta naming it), a store
   entry the page cannot serve (unwitnessed with no call row, trimmed, or
-  behind the boundary) whose sidecar meta is absent, a sidecar tree the
-  sidecar read's aggregate byte budget cannot admit, an unreadable sidecar, a
-  malformed dispatch or cursor, or a read that did not finish - draws
+  behind the boundary) whose sidecar meta is absent, a sidecar tree whose
+  selected bodies cannot each be given a first read window under the sidecar
+  read's aggregate 8 MiB byte budget, a sidecar tree the sidecar read cannot
+  place or grow before serving because the budget is spent or a window reached
+  its cap, a page whose top boundary reaches an unread frontier that cannot
+  grow, older rows remaining with no cursor-bearing row reachable
+  without stepping below a frontier within the loaded windows and the aggregate
+  byte budget, an unreadable sidecar, a malformed dispatch or cursor, or a read
+  that did not finish - draws
   `Agent transcript not available`; a dispatch error for the
   seat on a loading entry (a seat forge holds no session for) or a send the
   connection could not take draws `Could not load the agent transcript`; that
