@@ -676,18 +676,36 @@ pub fn validate(name: &str, input: &Value) -> Option<NativeInvalid> {
                 }
             }
             for field in ["allowed_domains", "blocked_domains"] {
-                if let Some(value) = fields.get(field)
-                    && !value.as_array().is_some_and(|items| items.iter().all(Value::is_string))
-                {
-                    lines.push(format!(
-                        "The parameter `{field}` type is expected as `array` but provided as `unknown`"
-                    ));
-                    issues.push(json!({
-                        "expected": "array",
-                        "code": "invalid_type",
-                        "path": [field],
-                        "message": "Invalid input",
-                    }));
+                let Some(value) = fields.get(field) else {
+                    continue;
+                };
+                match value.as_array() {
+                    Some(items) => {
+                        for (index, item) in items.iter().enumerate() {
+                            if !item.is_string() {
+                                lines.push(format!(
+                                    "The parameter `{field}[{index}]` type is expected as `string` but provided as `unknown`"
+                                ));
+                                issues.push(json!({
+                                    "expected": "string",
+                                    "code": "invalid_type",
+                                    "path": [field, index],
+                                    "message": "Invalid input",
+                                }));
+                            }
+                        }
+                    }
+                    None => {
+                        lines.push(format!(
+                            "The parameter `{field}` type is expected as `array` but provided as `unknown`"
+                        ));
+                        issues.push(json!({
+                            "expected": "array",
+                            "code": "invalid_type",
+                            "path": [field],
+                            "message": "Invalid input",
+                        }));
+                    }
                 }
             }
             unexpected(

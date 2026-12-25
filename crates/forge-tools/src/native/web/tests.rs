@@ -42,6 +42,116 @@ fn web_search_query_length_counts_utf16_code_units() {
 }
 
 #[test]
+fn web_search_domain_arrays_report_per_element_issues() {
+    let issue = |field: &str, index: usize| {
+        format!(
+            "  {{\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"{field}\",\n      {index}\n    ],\n    \"message\": \"Invalid input\"\n  }}"
+        )
+    };
+    let invalid = validate("WebSearch", &json!({"query": "probe search", "allowed_domains": [5]}))
+        .expect("a number element");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!("InputValidationError: [\n{}\n]", issue("allowed_domains", 0))
+    );
+    // A valid element before the bad one reports only the bad index.
+    let invalid = validate(
+        "WebSearch",
+        &json!({"query": "probe search", "allowed_domains": ["ok.example", 5]}),
+    )
+    .expect("a mixed array");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains[1]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!("InputValidationError: [\n{}\n]", issue("allowed_domains", 1))
+    );
+    // Two bad elements pluralize the sentence and list indexes in order.
+    let invalid =
+        validate("WebSearch", &json!({"query": "probe search", "allowed_domains": [5, true]}))
+            .expect("two bad elements");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issues:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`\nThe parameter `allowed_domains[1]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!(
+            "InputValidationError: [\n{},\n{}\n]",
+            issue("allowed_domains", 0),
+            issue("allowed_domains", 1)
+        )
+    );
+    // Both fields report allowed_domains before blocked_domains.
+    let invalid = validate(
+        "WebSearch",
+        &json!({"query": "probe search", "allowed_domains": [5], "blocked_domains": [true]}),
+    )
+    .expect("both fields bad");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issues:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`\nThe parameter `blocked_domains[0]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!(
+            "InputValidationError: [\n{},\n{}\n]",
+            issue("allowed_domains", 0),
+            issue("blocked_domains", 0)
+        )
+    );
+    // Null, nested-array and object elements are all non-string elements.
+    for (field, value) in [
+        ("allowed_domains", json!([null])),
+        ("allowed_domains", json!([["x"]])),
+        ("allowed_domains", json!([{}])),
+        ("blocked_domains", json!([null])),
+        ("blocked_domains", json!([true])),
+        ("blocked_domains", json!(["ok.example", 7])),
+    ] {
+        let input = json!({"query": "probe search", field: value});
+        let invalid = validate("WebSearch", &input).expect("a non-string element");
+        let expected = if field == "blocked_domains"
+            && value.as_array().is_some_and(|items| items.len() == 2)
+        {
+            1
+        } else {
+            0
+        };
+        assert!(
+            invalid.content.contains(&format!(
+                "The parameter `{field}[{expected}]` type is expected as `string`"
+            )),
+            "{}",
+            invalid.content
+        );
+    }
+    // A non-array field keeps the whole-field array issue.
+    let invalid =
+        validate("WebSearch", &json!({"query": "probe search", "allowed_domains": "example.com"}))
+            .expect("a string field");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains` type is expected as `array` but provided as `unknown`</tool_use_error>"
+    );
+    assert!(invalid.tool_use_result.contains("\"expected\": \"array\""));
+    // Valid string arrays and empty arrays pass.
+    for input in [
+        json!({"query": "probe search", "allowed_domains": ["example.com"]}),
+        json!({"query": "probe search", "blocked_domains": []}),
+        json!({"query": "probe search", "allowed_domains": [], "blocked_domains": []}),
+    ] {
+        assert_eq!(validate("WebSearch", &input), None);
+    }
+}
+
+#[test]
 fn web_search_results_format_like_the_reference() {
     let host = MockWebHost::new();
     let data = json!({
