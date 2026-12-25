@@ -7,7 +7,6 @@
     wire,
     phase,
     oncancel,
-    spread = false,
     silent = null,
   }: {
     /**
@@ -38,15 +37,6 @@
      */
     phase: 'ready' | 'recording' | 'transcribing';
     oncancel: () => void;
-    /**
-     * Whether the card spans a line - the composer's take line, the dock's
-     * words row - rather than sitting as the pill. **The graph follows the
-     * shape**: the pill keeps its per-cell bars, and a spread card draws the
-     * same readings as one smooth envelope (the maintainer, 2026-10-11: at the row's
-     * width the cells' gaps read as chunks, and a path through the same
-     * readings moves as a line).
-     */
-    spread?: boolean;
     /**
      * What the row says when the device is feeding this capture nothing, on a
      * surface whose reader can act on it. `null` where the surface says
@@ -210,24 +200,16 @@
          says so rather than drawing a graph of silence. -->
     <span class="count">ready</span>
   {:else}
-    {#if spread}
-      <svg
-        class="wave"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-        role="presentation"
-      >
-        <path class="area" d={waveArea} />
-        <path class="edge" d={waveLine} />
-      </svg>
-    {:else}
-      <span class="bars" aria-hidden="true">
-        {#each cells as cell, at (at)}
-          <i class={cell.tone} style={`height:${String(cell.height)}%`}></i>
-        {/each}
-      </span>
-    {/if}
+    <svg
+      class="wave"
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      role="presentation"
+    >
+      <path class="area" d={waveArea} />
+      <path class="edge" d={waveLine} />
+    </svg>
     {#if done > 0}<span class="ready">{done} ready</span>{/if}
   {/if}
   {#if silent !== null}

@@ -119,7 +119,7 @@ export function activeSource(from: ActiveFrom): string {
     case 'pin':
       return 'compiled default';
     case 'unknown':
-      return 'set by a newer forge';
+      return 'set by another forge build';
   }
 }
 

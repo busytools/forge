@@ -37,6 +37,7 @@ CLEARED_ENV = (
     "FORGE_SCRIPT_TEST_JOBS",
     "FAKE_LOG",
     "PCS_STUB_FAIL",
+    "PCS_STUB_VITE",
     "PCS_NPM_VERSION",
     "PCS_BAD_RC_MODE",
 )
@@ -137,6 +138,21 @@ class RunScriptTestsTest(unittest.TestCase):
         )
         (scripts / "fake_fail2.py").write_text(
             'print("fake_fail2: boom")\nraise SystemExit(3)\n'
+        )
+        (scripts / "fake_signal.py").write_text(
+            "import signal\n"
+            "ignored = [\n"
+            "    name\n"
+            "    for name, sig in (\n"
+            '        ("SIGINT", signal.SIGINT),\n'
+            '        ("SIGQUIT", signal.SIGQUIT),\n'
+            "    )\n"
+            "    if signal.getsignal(sig) == signal.SIG_IGN\n"
+            "]\n"
+            "if ignored:\n"
+            '    print("fake_signal: ignored " + ",".join(ignored))\n'
+            "    raise SystemExit(2)\n"
+            'print("fake_signal: ok")\n'
         )
         git_init_commit(self.root)
 
@@ -504,6 +520,13 @@ class RunScriptTestsTest(unittest.TestCase):
                 self.assertEqual(self.log_lines(), ["fake_ok"])
                 self.assertEqual(len(self.markers()), 1)
 
+    def test_16_pool_suites_get_default_sigint_and_sigquit(self) -> None:
+        result = self.run_suites(
+            "fake_signal", extra={"FORGE_SCRIPT_TEST_JOBS": "2"}
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("fake_signal: ok", result.stdout)
+
     def test_12_serial_failure_stops_at_first_failed_suite(self) -> None:
         result = self.run_suites(
             "fake_fail", "fake_ok", extra={"FORGE_NO_CHECK_CACHE": "1"}
@@ -580,6 +603,10 @@ class RunClientTestGateTest(unittest.TestCase):
             "fi\n"
             'if [ "$*" = "--prefix client run test" ]; then\n'
             '  if [ "${PCS_STUB_FAIL:-}" = "1" ]; then exit 1; fi\n'
+            '  if [ "${PCS_STUB_VITE:-}" = "1" ]; then\n'
+            "    mkdir -p client/node_modules/.vite client/node_modules/.vite-temp \\\n"
+            "      client/node_modules/.vitest-tmp client/node_modules/.cache\n"
+            "  fi\n"
             "  exit 0\n"
             "fi\n"
             "exit 0\n"
@@ -871,6 +898,29 @@ class RunClientTestGateTest(unittest.TestCase):
         self.assertEqual(self.client_run_calls(), ["--prefix client run test"])
         self.assertEqual(self.markers(), [])
         self.assertTrue(self.cache.is_file())
+
+    def test_17_client_gate_ignores_vitest_cache_dirs(self) -> None:
+        (self.root / "client" / "node_modules").mkdir(parents=True)
+        volatile_dirs = (".vite", ".vite-temp", ".vitest-tmp", ".cache")
+
+        first = self.run_client(extra={"PCS_STUB_VITE": "1"})
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(len(self.client_run_calls()), 1)
+        self.assertEqual(len(self.markers()), 1)
+        for name in volatile_dirs:
+            self.assertTrue(
+                (self.root / "client" / "node_modules" / name).is_dir(),
+                f"stub did not create {name}",
+            )
+
+        second = self.run_client(extra={"PCS_STUB_VITE": "1"})
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn(
+            "[OK] client-test: cached - exact inputs unchanged since",
+            second.stdout,
+        )
+        self.assertEqual(len(self.client_run_calls()), 1, "cached hit ran npm test")
+        self.assertEqual(len(self.markers()), 1)
 
 
 if __name__ == "__main__":

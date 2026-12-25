@@ -88,24 +88,11 @@ describe('the shared hand-off bar', () => {
     expect(untitled.querySelector('.hf-sub')?.getAttribute('title')).toBeNull();
   });
 
-  it('names the region for the keyboard only when the surface asks for it', () => {
-    const bare = drawn();
-    expect(bare.querySelector('.hf-bar')?.getAttribute('role')).toBeNull();
-    expect(bare.querySelector('.hf-bar')?.hasAttribute('tabindex'), 'not a stop by default').toBe(
-      false,
-    );
-    if (app !== null) void unmount(app);
-    app = null;
-    document.body.innerHTML = '';
-
-    const region = drawn({
-      ariaLabel: 'the browser takeover',
-      ariaKeyshortcuts: 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp',
-    });
-    const bar = region.querySelector('.hf-bar');
-    expect(bar?.getAttribute('role'), 'a named bar is a region').toBe('region');
-    expect(bar?.getAttribute('aria-label')).toBe('the browser takeover');
-    expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
-    expect(bar?.getAttribute('tabindex'), 'the region is a programmatic stop').toBe('-1');
+  it('leaves the default bar without region or keyboard-stop attributes', () => {
+    const bar = drawn().querySelector('.hf-bar');
+    expect(bar?.getAttribute('role'), 'no region by default').toBeNull();
+    expect(bar?.getAttribute('aria-label'), 'no label by default').toBeNull();
+    expect(bar?.getAttribute('aria-keyshortcuts'), 'no shortcuts by default').toBeNull();
+    expect(bar?.hasAttribute('tabindex'), 'not a stop by default').toBe(false);
   });
 });

@@ -5,7 +5,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import BrowserSurface from '../browser/BrowserSurface.svelte';
-import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
+import { focusBar, focusPage } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
 import { setPlatform } from '../platform';
 import { chooseFilesPrompt } from '../platform/picker';
@@ -39,14 +39,12 @@ const barTake: Take = {
 
 const SHEET = readFileSync('src/assets/web.css', 'utf8');
 
-/** The two doors a native page adds: whether it holds the keyboard, and the
- *  ask that gives it back. A page with no shell has neither, which is the
- *  default here. */
+/** The pane focus asks are mocked so the bar can be driven between its two
+ *  panes; a page with no shell has neither by default. */
 vi.mock('../browser/link', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../browser/link')>();
   return {
     ...actual,
-    pageHoldsKeyboard: vi.fn(() => false),
     focusPage: vi.fn(() => Promise.resolve()),
     focusBar: vi.fn(() => Promise.resolve()),
   };
@@ -1176,7 +1174,6 @@ describe("the takeover bar's deck height observer", () => {
  * move to, so the bar keeps the keyboard.
  */
 describe("the takeover bar's keyboard over the page canvas", () => {
-  const holds = vi.mocked(pageHoldsKeyboard);
   const ask = vi.mocked(focusPage);
   const askBar = vi.mocked(focusBar);
 
@@ -1216,7 +1213,6 @@ describe("the takeover bar's keyboard over the page canvas", () => {
   }
 
   beforeEach(() => {
-    holds.mockReturnValue(false);
     ask.mockReset();
     ask.mockReturnValue(Promise.resolve());
     askBar.mockReset();
@@ -1369,33 +1365,6 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     window.dispatchEvent(new Event('forge-page-focus'));
     flushSync();
     expect(document.activeElement, 'the ring goes with the keyboard').not.toBe(button);
-  });
-
-  /// **A focus inside the bar is the keyboard's too**: a take's landing puts
-  /// the caret in the note field while a native page still holds AppKit's
-  /// first responder, so a link that wraps one is asked to hand the keys over.
-  it('asks the shell for the keyboard when focus lands inside it', async () => {
-    holds.mockReturnValue(true);
-    const target = await canvasBar('live');
-    askBar.mockClear();
-    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
-    if (button === null) throw new Error('the bar drew no control');
-    button.focus();
-    flushSync();
-    expect(
-      askBar,
-      'the webview must take the keys for the DOM focus to mean anything',
-    ).toHaveBeenCalledTimes(1);
-  });
-
-  it('asks for nothing where this document already owns the keyboard', async () => {
-    holds.mockReturnValue(false);
-    const target = await canvasBar('live');
-    const button = target.querySelector<HTMLButtonElement>('.hf-btn');
-    if (button === null) throw new Error('the bar drew no control');
-    button.focus();
-    flushSync();
-    expect(askBar, 'no native page holds a keyboard to take back').not.toHaveBeenCalled();
   });
 
   /// **A watcher has no page keyboard to drive**, so the chord keeps the

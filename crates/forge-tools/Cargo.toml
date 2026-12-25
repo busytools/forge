@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, and the settings and documents MCP families."
+description = "One module per integration: the Gotify connector, the Slack and cron families' subsystems, facades and tools, the outbound Vaultwarden client, the vault family's session, tools and held asks, the settings and documents MCP families, and the native-tool seam for the LSP and web tools moved from the claude-headless port."
 publish = false
 
 [lints]
@@ -44,9 +44,16 @@ croner = { workspace = true }
 data-encoding = "2"
 form_urlencoded = "1.2"
 futures = { workspace = true }
+# The native web tools' HTML-to-markdown conversion and its fence escape:
+# html5ever's parser behind turndown's rule table, and the regex,
+# normalization and hyper status-phrase pieces the web module reads.
+html5ever = "0.40"
 hmac = "0.13"
+hyper = { workspace = true }
 libc = "0.2"
+markup5ever_rcdom = "0.40"
 parking_lot = { workspace = true }
+regex = "1"
 reqwest = { workspace = true, features = ["multipart"] }
 rsa = "0.10.0"
 rustix = { workspace = true, features = ["fs"] }
@@ -59,6 +66,7 @@ time = { workspace = true }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
+unicode-normalization = { workspace = true }
 url = "2"
 uuid = { workspace = true }
 zeroize = "1"

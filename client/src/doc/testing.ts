@@ -3,11 +3,27 @@
  * answers a test scripts it with.
  */
 
+import { flushSync } from 'svelte';
+
+import type { Ask } from '../composer/wire';
 import type { DocumentKind, ServerMessage } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
 export const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+export const PATH = '/proj/docs/plan.md';
+
+/** A document hand-off ask the page tests park. */
+export function documentAsk(
+  id = 'h-1',
+  reason = 'Read the plan and approve it or send it back with what is off.',
+  path = PATH,
+): Ask {
+  return {
+    kind: 'document_hand_off',
+    request: { id, path, reviewable: true, reason },
+  };
+}
 
 /** What the server answers a read with. */
 export type DocAnswer =
@@ -47,7 +63,7 @@ interface FakeDoc {
  * has to answer what the server answers, or a test proves a hand-off
  * behaviour the binary does not have.
  */
-const TEXT_EXTENSIONS = new Set([
+export const TEXT_EXTENSIONS = new Set([
   'rs',
   'ts',
   'mts',
@@ -85,9 +101,85 @@ const TEXT_EXTENSIONS = new Set([
  * a kind in the extension set is reviewable; a PDF, an image or an
  * extensionless file opens read-only.
  */
-function reviewableKind(kind: DocumentKind): boolean {
+export function reviewableKind(kind: DocumentKind): boolean {
   if (kind === 'markdown' || kind === 'text' || kind === 'html' || kind === 'svg') return true;
   return typeof kind === 'object' && TEXT_EXTENSIONS.has(kind.other);
+}
+
+/** Bytes as a document read carries them. */
+export function enc(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+/** The button whose trimmed text is `text`. */
+export function buttonByText(text: string): HTMLButtonElement {
+  const found = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === text,
+  );
+  if (!(found instanceof HTMLButtonElement)) throw new Error(`no button reads "${text}"`);
+  return found;
+}
+
+/** The comment target whose rendered text contains `text`. */
+export function blockTarget(text: string): HTMLElement {
+  const found = [...document.querySelectorAll('.doc-block')].find((block) =>
+    block.textContent?.includes(text),
+  );
+  if (!(found instanceof HTMLElement)) throw new Error(`no block reads "${text}"`);
+  return found;
+}
+
+/** Press the comment button and settle the submit. */
+export function submitComment(): void {
+  buttonByText('comment').click();
+  flushSync();
+}
+
+/**
+ * Open a comment target's composer, write one comment and press comment.
+ * `target` is a block whose rendered text contains the string, or the element to click directly.
+ */
+export function commentOn(target: string | HTMLElement | null | undefined, text: string): void {
+  const element = typeof target === 'string' ? blockTarget(target) : target;
+  element?.click();
+  flushSync();
+  const box = document.querySelector('textarea');
+  if (!(box instanceof HTMLTextAreaElement)) throw new Error('no composer');
+  box.value = text;
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  submitComment();
+}
+
+/**
+ * A keydown event as the page's keyboard flows construct one: bubbling and
+ * cancelable unless the caller says otherwise.
+ */
+export function keydown(init: KeyboardEventInit = {}): KeyboardEvent {
+  return new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+}
+
+/**
+ * A landed markdown read: the default three-line body and hash, with any field
+ * the caller overrides.
+ */
+export function markdownDoc(
+  over: {
+    bytes?: Uint8Array;
+    reviewable?: boolean;
+    content_hash?: string;
+    threads?: unknown[];
+    reviews?: unknown[];
+  } = {},
+): Extract<DocAnswer, { kind: 'landed' }> {
+  return {
+    kind: 'landed',
+    document_kind: 'markdown',
+    bytes: enc('# hi\nline two\nline three'),
+    reviewable: true,
+    content_hash: '42',
+    ...over,
+  };
 }
 
 /**

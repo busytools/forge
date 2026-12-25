@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 64,
+  "version": 65,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v64. v59
+`version` is the protocol the server speaks; this revision is v65. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -215,18 +215,54 @@ section below); nothing else changes shape. From v64: the models read is a
 status view only - `dictate_models` carries `enabled`, `models_dir`,
 `in_use` (each row without `at`, and `from` carries the config key
 (`[dictate]`/`[tts]`) and the model variant the key names, or the compiled
-default (the compiled pin) - the runtime-pick value
-(`installed` with its `variant`) is gone alongside `at`) and `speaking`
-(`enabled`, `models_dir`, `voices`, `voice`) - and the `check`, `updates`,
-`rows`, `install`, `activate`, `installed`, `bench`, `results`,
-`speaking_bench`, `speaking_results` and `read_aloud` fields are gone with
-the thirteen
+default (the compiled pin) - the runtime-pick value (`from: "installed"`
+with its `variant`) is gone alongside `at`) and `speaking` (`enabled`,
+`models_dir`, `voices`, `voice`) - and the `check`, `updates`, `rows`,
+`install`, `activate`, `installed`, `bench`, `results`, `speaking_bench`,
+`speaking_results` and `read_aloud` fields are gone with the thirteen
 model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 `dictate_activate`, `dictate_deactivate`, `dictate_uninstall`,
 `dictate_bench`, `dictate_bench_stop`, `dictate_bench_delete`,
 `voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
 `dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
-changes shape.
+changes shape. A v63 client reading the v64 record fails on the removed
+required `installed` field, the installed-model list - its `modelsFrom`
+(`client/src/wire/models.ts`) defaults every removed top-level field except
+`installed`, so the v1.2.40 client's Models page (`benchTargets`) and
+dictation panel (`roleModels`, both in `client/src/models/view.ts`) throw a
+`TypeError` on the absent list (V8 words it `installed is not iterable`)
+when the record lands - while its lifecycle command frames are refused as
+`dispatch` errors naming the restart. A new client defaults every field its
+`modelsFrom` reader takes - the v64 reader reads only `enabled`,
+`models_dir`, `speaking` and `in_use`, and ignores the removed fields - so a
+server at a skew in either direction never makes it throw; the shipped
+v1.2.40 client cannot be changed retroactively. From v65: chat pages, the
+subscribe snapshot, settled-turn
+deltas and the seat update stream carry main-thread frames only - the
+session's own frames, carrying no non-blank `parent_tool_use_id`; a parented
+frame is one a sub-agent ran under. A parented `chat_appended` crosses a seat
+subscriber as the numbered `dispatch_elided` placeholder (same seq and span,
+no content) while the real frame feeds a per-seat, per-dispatch store - one
+per sub-agent run, keyed by the tool-use id of its `Task`/`Agent` call -
+charged in `[server] conversation_memory_budget_bytes` with the seat's held
+copy (the server's in-memory copy of the seat's conversation) and evicted with
+it. An expanded agent row reads that dispatch on demand with the new
+`dispatch {conversation, dispatch, before, turns}` message, answered by
+`dispatch_page {conversation, dispatch, messages, cursor, state}` (state
+`frames`, `empty` or `unavailable`, cursor `u:<uuid>`), falls back to the
+dispatch's sidecar - the sub-agent's own transcript beside the session
+transcript, its `.meta.json` metadata file's `toolUseId` linking it to the
+dispatch - on a cold seat
+(one whose conversation the server holds no copy of, after a restart, an
+eviction or an older session), and watches a dispatch with
+`watch_dispatch {conversation, dispatch, watch}` (at most 32 per connection,
+set semantics), receiving its new frames as
+`dispatch_frame {conversation, dispatch, msg}`. A `chat_appended` in a page
+or update no longer carries a dispatched frame. The resume read still folds
+the dispatch sidecars so the resumed seat's agent cards restore, while the
+history a `connected` update - the seat update that announces an occupant
+with its session id and history - carries is main-only: its parented frames
+are stripped, as they are from the chat copy seeded from it.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -237,7 +273,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v64. A server that predates either message would answer it as a
+around this v65. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -785,7 +821,7 @@ variants, 54 of them struct variants; the one unit variant,
 `vault_lock`, crosses as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 72 of `SessionUpdate`'s 74 variants are struct variants too. The other
+and 73 of `SessionUpdate`'s 75 variants are struct variants too. The other
 two are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"` and `"dictate_availability"`.
 
@@ -1649,6 +1685,134 @@ with `seq: null` and `span: 1`. The watch is connection-scoped - a new
 connection starts with none - and `read_call_output` stays for a row opened
 on an already-settled call. Nothing is parsed out of prose on either side.
 
+**`dispatch {conversation, dispatch, before, turns}`** - one dispatch's own
+transcript, read on demand for an open agent row. A dispatch is one sub-agent
+run; `dispatch` is the `Task`/`Agent` call's tool-use id, matched against
+sidecar meta `toolUseId` values and never a path. `before` is the `u:<uuid>`
+cursor a `dispatch_page` answered with, or null for the newest page; `turns`
+is a turn count - the same turns the session's own `more` walk asks with -
+clamped to 1..=20 like `more`'s: it sizes the sidecar row read to
+`turns * 150` rows (150 rows per turn), and both the store page and the
+sidecar page are cut under `[server] more_page_cap_kb`. The answer is a
+`dispatch_page`: the retained per-seat dispatch store first, then the
+dispatch's sidecar off disk on a cold seat or an older dispatch page past
+what the store retained. The store keeps, as a dispatch's own frames, its
+`Task`/`Agent` call frame - the dispatch's witness, recorded when the call
+frame crossed the stream - and at most the newest own task lifecycle frames
+(`task_started` and `task_notification` per kind, repeated `task_progress`
+coalesced to the newest or dropped), count- and byte-capped inside the
+dispatch and seat caps (64 MiB per seat, 64 MiB per dispatch and 4,000
+frames) and the total budget (the `conversation_memory_budget_bytes` row in
+[configuration](./configuration.md)); a trim drops the oldest non-witness own
+frames first (keeping the newest) and never the call frame. When the seat's
+store is still over its byte cap with only call-frame-only entries left, the
+store evicts those entries whole (heaviest first), subtracting their charge
+from the store and the total budget, and a later read falls through to the
+sidecar; the call frame of a kept entry is never dropped. A store entry that
+never recorded the call frame resolves it through the same call-frame read
+whose frame the sidecar path prepends - the main transcript's call row, else
+the parent chain's sidecar rows for a nested dispatch - and falls through to
+the sidecar only when that read finds none; one that trimmed its oldest
+frames is not complete either. A read that reaches the oldest frame of an
+incomplete entry
+(unwitnessed or trimmed) falls through to the sidecar rather than ending the
+older-page walk, while a complete store answers `empty` at its start. The
+sidecar is the sub-agent's own transcript beside the session transcript,
+each body named by a meta (`.meta.json`) whose
+`toolUseId` links it to the dispatch and whose `parentAgentId` links a nested
+agent. A sidecar read prepends the dispatch's own call frame alone, when the
+main transcript carries it - a nested dispatch whose call frame is not in the
+main transcript resolves it from the parent chain's sidecar rows - and a
+cursor it cannot resolve serves its newest rows instead, the page's identity
+join - matching a frame by its top-level `uuid`, or by its serialised shape
+where it has none - carrying the overlap once. The sidecar read spends one
+aggregate 8 MiB byte budget across every selected sidecar body of the
+dispatch's tree; every selected body must be given its full first read window
+(its newest 1 MiB, or the whole body when smaller) up front, or the read
+refuses and the page answers `unavailable` rather than a partial tree. Growth
+of the loaded windows stops when the budget is spent: once every nested
+sidecar's rows are placed and every selected body with unread bytes holds a
+loaded row, a tree whose first windows fit but whose bodies exceed the budget
+serves pages cut under the page budget, each carrying a cursor, until the
+pagination reaches an unread window that cannot be loaded, where the page
+answers `unavailable`; a tree that cannot place a nested sidecar's rows while
+another selected body still holds unread bytes, or grow a body with no loaded
+row, within the budget answers `unavailable` before any page; a nested
+sidecar that no loaded row names is emitted after the root sidecars once
+every other selected body has reached its start and its own body has
+reached its start or holds a loaded row, its own unread rows remaining a
+frontier, and it stays there once every body is read. Every selected
+sidecar body is a body whose `.meta.json` `toolUseId` names the dispatch (a
+root sidecar), or a descendant of one through `parentAgentId` (a nested
+sidecar). **A nested sidecar's rows are placed after the row naming its
+dispatch** - directly after it when the row names one, otherwise in that
+row's tool-use order (a second child of the same row follows the first
+child's block); a nested sidecar no loaded row names yet is unplaced until
+growth reaches its naming row, and one that no loaded row names is emitted
+after the root sidecars once every other selected body has reached its
+start and its own body has reached its start or holds a loaded row, its
+own unread rows remaining a frontier, and it stays there once every body
+is read. A body's read window doubles from 1 MiB up to a maximum of
+64 MiB. A body's
+frontier is the row in the combined dispatch timeline where its loaded rows
+meet its unread older rows, and a page never spans a frontier - the read
+never steps past a frontier into its unread older rows; a page's top boundary
+is the row it stops before: its `before` row when that row resolves, or the
+newest end when `before` is absent or cannot be resolved; and a row is
+cursor-bearing when the fold keeps it and its uuid fits the `u:<uuid>` cursor. The page
+carries the dispatch's own frames first - the `Task`/`Agent` call frame and the
+own task lifecycle frames the store kept - then the page slice of its parented
+frames; the own frames count against the page budget and sit outside the cursor
+and cut arithmetic. A call and its tool result stay on the same page - when the
+oldest served frame is a result whose call is not on the page, the cut steps
+back up to 8 frames past the budget to reach the call, which may exceed the
+budget, and a call further than 8 frames back leaves the result served alone.
+A `frames` page carries at least one frame; `empty` means the answer carries
+no frames at all - a dispatch the server knows with none yet (a sidecar meta
+exists for it with no frames; a store entry with no frames is treated as
+absent and falls through) or an older-page ask that reached the start of what
+the store or sidecar kept - and `unavailable` answers a dispatch that could
+not be read: an unknown dispatch (neither a store entry nor a sidecar meta
+knows it), a store entry the page cannot serve (unwitnessed with no call row,
+trimmed, or behind the boundary) whose sidecar meta is absent, a sidecar tree
+whose selected bodies cannot each be given a first read window under the
+sidecar read's aggregate 8 MiB byte budget, a sidecar tree the sidecar read
+cannot grow before serving: a nested sidecar's rows unplaced while another
+selected body holds unread bytes, or a body with unread bytes holding no
+loaded row, and the budget is spent or a window reached its cap, a page
+whose top boundary reaches an unread frontier that cannot grow, older rows
+remaining with no cursor-bearing row reachable without stepping past a frontier
+into its unread older rows within the loaded windows and the aggregate byte
+budget, an unreadable sidecar, a malformed id or cursor, or a read that
+did not finish. A seat forge holds
+no session for answers an `error` naming `dispatch`. **A page read and a
+watch see one boundary.** The client registers the watch
+(`watch_dispatch {watch: true}`) before it asks for the page, on opening the
+row and on reconnect. The page's
+boundary is the seat stream position - the newest numbered seat frame -
+recorded when the server registers the watch when a watch for that dispatch
+is held, else where the stream stood when the ask arrived; the read waits,
+bounded (250 ms), for the server's frame fold (its in-order handling of the
+seat's frames) to consume the seat's frames up to that boundary, so a frame
+minted before it is either in the page or has already arrived as a
+`dispatch_frame`. The store page is served only when the fold has consumed to
+the boundary at snapshot time; with no copy held yet, a store rebuilding
+(after a restart, an eviction, a reseed, or a copy that fell behind its
+window), or the fold behind the boundary - the bounded wait expired before it
+reached - the read falls through to the sidecar rather than serving the store
+as a complete page.
+
+**`watch_dispatch {conversation, dispatch, watch}`** starts or stops tailing
+that dispatch's new frames on this connection, with no reply: set semantics
+per `(connection, seat, dispatch)`, at most 32 watches, an invalid watch - a
+malformed dispatch id or a seat forge holds no session for - or an over-cap
+watch ignored, and a seat's last subscription release or the connection
+closing clears its entries. A watched dispatch's new frames - its own task
+lifecycle frames minted live and its parented frames - arrive as
+`dispatch_frame`, capped like any live frame. The seat stream still carries
+the own frames as main chat rows and the parented ones as `dispatch_elided`
+placeholders.
+
 ## What a client receives
 
 - **`pong`** - the answer to a `ping`, with no fields. It is the client's
@@ -1812,9 +1976,45 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   rather than emitting into the stream: the `read_call_output` answer
   (`call_output`) carries its seat, `seq: null` and `span: 1`, because it
   stands nowhere in the sequence.
+
+  **A parented `chat_appended` is elided for every client path.** The chat
+  copy, pages, snapshot and settled deltas hold main-thread frames only; a
+  parented frame crosses a seat subscriber as the numbered
+  `dispatch_elided {key}` placeholder (the same `seq` and `span`, no content,
+  no chat row), while a connection watching that dispatch also receives the
+  real frame as a `dispatch_frame`. A parented frame draws no home or board
+  row either.
 - **`page {conversation, turns, cursor}`** - in answer to `more`. A fired
   prompt's row in `turns` carries its own `cron` block, as the session
   snapshot's rows do.
+- **`dispatch_page {conversation, dispatch, messages, cursor, state}`** - in
+  answer to a `dispatch`: the dispatch's own frames first (the `Task`/`Agent`
+  call frame and the own task lifecycle frames the store kept, counted
+  against the page budget), then the page slice of its parented frames,
+  oldest first within the page, the `u:<uuid>` cursor for the page above
+  when older frames exist, and the state the read found - `frames` when
+  messages are carried, `empty` when the answer carries no frames - a
+  dispatch the server knows with none yet (a sidecar meta exists for it with
+  no frames; a store entry with no frames is treated as absent and falls
+  through) or an older-page ask that reached the start of what the store or
+  sidecar kept - and `unavailable` when it could not be read: an unknown
+  dispatch (neither a store entry nor a sidecar meta knows it), a store entry
+  the page cannot serve (unwitnessed with no call row, trimmed, or behind the
+  boundary) whose sidecar meta is absent, a sidecar tree whose selected bodies
+  cannot each be given a first read window under the sidecar read's aggregate
+  8 MiB byte budget, a sidecar tree the sidecar read cannot grow before
+  serving: a nested sidecar's rows unplaced while another selected body
+  holds unread bytes, or a body with unread bytes holding no loaded row, and
+  the budget is spent or a window reached its cap, a page whose top boundary
+  reaches an unread frontier that cannot grow, older rows remaining with no
+  cursor-bearing row reachable without stepping past a frontier into its
+  unread older rows within the loaded windows and the aggregate byte budget,
+  an unreadable sidecar, a malformed id or cursor, or a read that did not finish.
+- **`dispatch_frame {conversation, dispatch, msg}`** - one new frame of an
+  open, watched dispatch, pushed to the connection that watches it and no
+  other; the frame is the dispatch's own task lifecycle frame minted live or
+  one of its parented frames, and `msg` is one of the CLI's frames, capped
+  like any live frame's record.
 - **`settled_turns {slot, turns, seq, reread}`** - the turns a turn end
   settled, pushed right after the `update` tagged `turn_complete` or
   `turn_cancelled` for the same seat, to a connection subscribed to that

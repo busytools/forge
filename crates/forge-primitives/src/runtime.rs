@@ -1,7 +1,9 @@
 //! Runtime status - mode/model state, available models/commands/agents,
 //! retry classification, session status, terminal reason, monitor
 //! records. Wire-shape state the agent ↔ UI channel passes around to
-//! describe "what's the live session doing right now".
+//! describe "what's the live session doing right now". The CLI's own
+//! `CliAvailable*` row shapes for the commands, agents and models tables
+//! sit beside the forge view shapes of the same names.
 
 use serde::de::Deserializer;
 use serde::ser::Serializer;
@@ -153,6 +155,73 @@ impl AvailableModel {
         self.supports_auto_mode = supports_auto_mode;
         self
     }
+}
+
+/// The CLI wire row for one command, as the initialize and reload
+/// responses list it. Wire shape: `AvailableCommand`, camelCase.
+///
+/// `argumentHint` is always present (`""` when the command takes no
+/// argument); `aliases` is omitted when empty and `builtin` only when
+/// true. Distinct from the forge view [`AvailableCommand`], whose
+/// snake_case `input_hint` shape the agent channel carries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliAvailableCommand {
+    /// Command name, without the leading slash.
+    pub name: String,
+    /// Command description.
+    pub description: String,
+    /// Argument hint; always emitted, `""` when the command takes none.
+    pub argument_hint: String,
+    /// Alias names; the key is omitted when the list is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// Whether the command is built in; the key is emitted only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builtin: bool,
+}
+
+/// The CLI wire row for one agent, as the initialize and reload
+/// responses list it. Wire shape: `AvailableAgent`.
+///
+/// `model` is omitted when the definition names none, where the forge
+/// view [`AvailableAgent`] serializes the same absence as `null`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliAvailableAgent {
+    /// Agent name.
+    pub name: String,
+    /// Agent description.
+    pub description: String,
+    /// Model the agent runs on; the key is omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// The CLI wire row for one selectable model, as the initialize response's
+/// `models` list carries it. Wire shape: `AvailableModel`, camelCase.
+///
+/// Every field is always present, with the opaque picker `value` beside the
+/// resolved id; distinct from the forge view [`AvailableModel`], whose
+/// snake_case shape names the same model `id` and `display_name`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CliAvailableModel {
+    /// Opaque value the picker sends back.
+    pub value: String,
+    /// Model id the value resolves to.
+    pub resolved_model: String,
+    /// Display name the picker shows.
+    pub display_name: String,
+    /// Row description.
+    pub description: String,
+    /// Whether the model supports reasoning effort.
+    pub supports_effort: bool,
+    /// Effort levels the model accepts.
+    pub supported_effort_levels: Vec<EffortLevel>,
+    /// Whether the model supports adaptive thinking.
+    pub supports_adaptive_thinking: bool,
+    /// Whether the model supports auto mode.
+    pub supports_auto_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,5 +472,128 @@ mod tests_runtime_wire_enums {
         let retry: ApiRetryError = serde_json::from_value(json!(foreign)).expect("decode");
         assert_eq!(retry, ApiRetryError::Unknown(foreign.to_owned()));
         assert_eq!(serde_json::to_value(&retry).expect("encode"), json!(foreign));
+    }
+}
+
+#[cfg(test)]
+mod tests_cli_available_rows {
+    use super::*;
+
+    #[test]
+    fn cli_available_command_serializes_minimal_and_full_rows_in_wire_order() {
+        let minimal = CliAvailableCommand {
+            name: "compact".to_owned(),
+            description: "Compact the conversation".to_owned(),
+            argument_hint: String::new(),
+            aliases: Vec::new(),
+            builtin: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&minimal).expect("encode"),
+            r#"{"name":"compact","description":"Compact the conversation","argumentHint":""}"#
+        );
+
+        let full = CliAvailableCommand {
+            name: "clear".to_owned(),
+            description: "Clear the conversation".to_owned(),
+            argument_hint: "[name]".to_owned(),
+            aliases: vec!["reset".to_owned(), "new".to_owned()],
+            builtin: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&full).expect("encode"),
+            r#"{"name":"clear","description":"Clear the conversation","argumentHint":"[name]","aliases":["reset","new"],"builtin":true}"#
+        );
+    }
+
+    #[test]
+    fn cli_available_command_round_trips_its_wire_rows() {
+        for wire in [
+            r#"{"name":"compact","description":"Compact the conversation","argumentHint":""}"#,
+            r#"{"name":"clear","description":"Clear the conversation","argumentHint":"[name]","aliases":["reset","new"],"builtin":true}"#,
+        ] {
+            let decoded: CliAvailableCommand = serde_json::from_str(wire).expect("decode");
+            assert_eq!(serde_json::to_string(&decoded).expect("encode"), wire);
+        }
+    }
+
+    #[test]
+    fn cli_available_model_serializes_minimal_and_full_rows_in_wire_order() {
+        let minimal = CliAvailableModel {
+            value: "default".to_owned(),
+            resolved_model: "default".to_owned(),
+            display_name: "Default".to_owned(),
+            description: String::new(),
+            supports_effort: false,
+            supported_effort_levels: Vec::new(),
+            supports_adaptive_thinking: false,
+            supports_auto_mode: false,
+        };
+        assert_eq!(
+            serde_json::to_string(&minimal).expect("encode"),
+            r#"{"value":"default","resolvedModel":"default","displayName":"Default","description":"","supportsEffort":false,"supportedEffortLevels":[],"supportsAdaptiveThinking":false,"supportsAutoMode":false}"#
+        );
+
+        let full = CliAvailableModel {
+            value: "deepseek-v4.1-flash".to_owned(),
+            resolved_model: "deepseek-v4.1-flash".to_owned(),
+            display_name: "deepseek-v4.1-flash".to_owned(),
+            description: "Custom model".to_owned(),
+            supports_effort: true,
+            supported_effort_levels: vec![
+                EffortLevel::Low,
+                EffortLevel::Medium,
+                EffortLevel::High,
+                EffortLevel::Xhigh,
+                EffortLevel::Max,
+            ],
+            supports_adaptive_thinking: true,
+            supports_auto_mode: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&full).expect("encode"),
+            r#"{"value":"deepseek-v4.1-flash","resolvedModel":"deepseek-v4.1-flash","displayName":"deepseek-v4.1-flash","description":"Custom model","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsAdaptiveThinking":true,"supportsAutoMode":true}"#
+        );
+    }
+
+    #[test]
+    fn cli_available_model_round_trips_the_measured_row() {
+        let wire = r#"{"value":"deepseek-v4.1-flash","resolvedModel":"deepseek-v4.1-flash","displayName":"deepseek-v4.1-flash","description":"Custom model","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"],"supportsAdaptiveThinking":true,"supportsAutoMode":true}"#;
+        let decoded: CliAvailableModel = serde_json::from_str(wire).expect("decode");
+        assert_eq!(serde_json::to_string(&decoded).expect("encode"), wire);
+    }
+
+    #[test]
+    fn cli_available_agent_serializes_minimal_and_full_rows_in_wire_order() {
+        let minimal = CliAvailableAgent {
+            name: "general-purpose".to_owned(),
+            description: "General-purpose agent".to_owned(),
+            model: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&minimal).expect("encode"),
+            r#"{"name":"general-purpose","description":"General-purpose agent"}"#
+        );
+
+        let full = CliAvailableAgent {
+            name: "Explore".to_owned(),
+            description: "Fast read-only search agent".to_owned(),
+            model: Some("inherit".to_owned()),
+        };
+        assert_eq!(
+            serde_json::to_string(&full).expect("encode"),
+            r#"{"name":"Explore","description":"Fast read-only search agent","model":"inherit"}"#
+        );
+    }
+
+    #[test]
+    fn cli_available_agent_round_trips_its_wire_rows() {
+        for wire in [
+            r#"{"name":"general-purpose","description":"General-purpose agent"}"#,
+            r#"{"name":"Explore","description":"Fast read-only search agent","model":"inherit"}"#,
+        ] {
+            let decoded: CliAvailableAgent = serde_json::from_str(wire).expect("decode");
+            assert_eq!(serde_json::to_string(&decoded).expect("encode"), wire);
+        }
     }
 }

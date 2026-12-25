@@ -61,7 +61,13 @@ root = sys.argv[1]
 if not os.path.isdir(root):
     print("absent")
 else:
-    names = sorted(os.listdir(os.fsencode(root)))
+    # These are created by vitest/vite and the client format/lint/typecheck
+    # caches, not install content; hashing them would miss the gate on every
+    # second unchanged run.
+    volatile = {b".vite", b".vite-temp", b".vitest-tmp", b".cache"}
+    names = sorted(
+        name for name in os.listdir(os.fsencode(root)) if name not in volatile
+    )
     print(hashlib.sha256(b"\0".join(names)).hexdigest())
 PY
 ) || nm_manifest=""

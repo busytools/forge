@@ -43,7 +43,8 @@ export interface CatalogueJoin {
  * Where a role's model came from.
  *
  * `config` is `forge.toml` naming the model; `pin` is the compiled default.
- * `unknown` is a source this client is older than.
+ * `unknown` is a source outside config and pin: a skew in either direction,
+ * including the retired `installed` runtime pick a v1.2.40 server still sends.
  */
 export type ActiveFrom =
   { from: 'config'; key: string; variant: string } | { from: 'pin' } | { from: 'unknown' };

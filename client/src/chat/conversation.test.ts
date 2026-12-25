@@ -2263,7 +2263,7 @@ describe('the conversation the chat draws', () => {
       't1',
       't0',
     ]);
-    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-0');
+    expect(held.cursor, 'the oldest kept turn names the page above it').toBe('cursor-1');
     // **A trim moves the head, and the list has to be told.** The row list
     // keys its measured heights by position, so rows dropped from the front
     // would otherwise leave every kept row on its dropped neighbour's size.
@@ -2308,9 +2308,9 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A trimmed stretch is still reachable.** The oldest kept turn carries the
-   * cursor its page was asked with, so the next `more` asks for the page above
-   * it and the trimmed rows come back.
+   * **A trimmed stretch is still reachable.** The oldest kept turn carries its
+   * landing page's own response cursor - the ask for the page above it - so the
+   * next `more` asks for the trimmed page and the trimmed rows come back.
    */
   it('re-fetches the trimmed rows from the kept cursor', () => {
     const { server, chat, stop } = startedChat();
@@ -2328,34 +2328,146 @@ describe('the conversation the chat draws', () => {
     chat.following(false);
     const kept = get(chat.value);
     const cursor = kept.cursor;
-    // The kept top turn came from the page asked with the cursor one below
-    // its own: asking for it is the ask that walks back into the trimmed
-    // stretch rather than one that skips it.
+    // The kept top turn's own response cursor names the page above it: the
+    // first trimmed page, not the ask that fetched the kept top page itself.
     const top = Number((kept.turns[0]?.key ?? 't0').slice(1));
-    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(
-      `cursor-${Math.max(0, top - 1)}`,
-    );
+    expect(cursor, 'the cursor points at the page above the kept top turn').toBe(`cursor-${top}`);
 
+    const asked = server.more().length;
     expect(chat.older(), 'the trimmed stretch is askable').toBe(true);
+    expect(server.more().length - asked, 'the pull sends one ask').toBe(1);
     expect(server.more().at(-1), 'from the cursor the oldest kept turn carries').toEqual({
       kind: 'more',
       conversation: ORCHESTRATOR,
-      before: cursor,
+      before: `cursor-${top}`,
       turns: 20,
     });
-    server.send(
-      page([turn('t0', big('t0', 1)), turn('restored', big('restored', 1))], 'older-than-t0'),
-    );
+    expect(
+      server.more().at(-1)?.before,
+      'the ask names the trimmed page, not the kept top page that fetched it',
+    ).not.toBe(`cursor-${top - 1}`);
+    // The page that cursor names carries the first trimmed row; the kept top
+    // page is not repeated.
+    server.send(page([turn(`t${top + 1}`, big(`trimmed-${top + 1}`, 1))], `cursor-${top + 1}`));
 
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'the trimmed rows land back above the kept ones',
-    ).toContain('restored');
-    expect(
-      get(chat.value).turns.map((row) => row.key),
-      'and the held window stays',
-    ).toContain(kept.turns[0]?.key);
+    const restored = get(chat.value).turns.map((row) => row.key);
+    expect(restored, 'the trimmed rows land back above the kept ones').toContain(`t${top + 1}`);
+    expect(restored, 'and the held window stays').toContain(kept.turns[0]?.key);
     stop();
+  });
+
+  /** A chat whose only trim guard is the trimmed cursor (no page cut). */
+  function trimmedCursorArmed(): ReturnType<typeof startedChat> {
+    const started = startedChat();
+    const { server, chat } = started;
+    server.send(page([turn('seed', big('seed', 2))], 'c1'));
+    server.send(page([turn('older', big('older', 5))], 'c2'));
+    expect(chat.refresh(), 'precondition: the newest page is asked again').toBe(true);
+    server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+    // The held tail sits above the new page, so the landing may arm a walk
+    // step; answering it with the same cursor ends the walk and leaves no ask
+    // in flight for the seam to resolve.
+    server.send(page([turn('t0', big('t0', 0.1))], 'c0'));
+    chat.trim();
+    expect(chat.automaticOlder(), 'precondition: the trim guard stops the fill').toBe(false);
+    return started;
+  }
+
+  it('clears the trimmed cursor when the seat is shown again', () => {
+    const { chat, stop } = trimmedCursorArmed();
+    try {
+      chat.leaving();
+      chat.showing();
+      expect(chat.automaticOlder(), 'showing the seat re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a reconnect', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.reach('closed');
+      server.reach('open');
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the reconnect re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on a refresh', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.refresh(), 'the refresh asks the newest page').toBe(true);
+      server.send(page([turn('n1', big('n1', 0.5)), turn('n2', big('n2', 0.5))], 'c0'));
+      expect(chat.automaticOlder(), 'the refresh re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor when the occupant is replaced', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+      // The new occupant's page names the same cursor the trimmed window did,
+      // so only the replacement's own clear retires the guard.
+      server.send(recordOf('next', [turn('x', 'fresh'), turn('y', 'fresh-two')], 'c1'));
+      expect(chat.automaticOlder(), 'the replacement re-enables the automatic fill').toBe(true);
+    } finally {
+      stop();
+    }
+  });
+
+  it('clears the trimmed cursor on an older landing with a different cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      expect(chat.older(), 'the reader pulls the older page').toBe(true);
+      server.send(page([turn('old', big('old', 0.1))], 'c9'));
+      expect(chat.automaticOlder(), 'the older landing re-enables the automatic fill').toBe(true);
+      server.send(page([turn('back', big('back', 0.1))], 'c1'));
+      expect(chat.automaticOlder(), 'and a later landing on the old cursor keeps it enabled').toBe(
+        true,
+      );
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the trim guard when a landing answers with the trimmed cursor', () => {
+    const { server, chat, stop } = trimmedCursorArmed();
+    try {
+      const guard = get(chat.value).cursor;
+      expect(guard, 'precondition: the trimmed cursor is held').not.toBeNull();
+      const asked = server.more().length;
+      expect(chat.older(), 'the reader pulls the trimmed page').toBe(true);
+      expect(server.more().length, 'the pull asks from the guard cursor').toBe(asked + 1);
+      server.send(page([turn('same', big('same', 0.1))], guard ?? null));
+      expect(chat.automaticOlder(), 'a landing on the trimmed cursor keeps the fill stopped').toBe(
+        false,
+      );
+      expect(server.more().length, 'and asks nothing').toBe(asked + 1);
+    } finally {
+      stop();
+    }
+  });
+
+  /**
+   * **A null cursor is not a trim guard match.** With no trim cursor and no
+   * history above, the fill still consults `older` rather than short-circuiting
+   * on a null comparison.
+   */
+  it('consults the older ask when both trim cursors are null', () => {
+    const { chat, stop } = startedChat();
+    const older = vi.spyOn(chat, 'older').mockReturnValue(true);
+    try {
+      expect(chat.automaticOlder(), 'the fill asks when both cursors are null').toBe(true);
+      expect(older, 'through older rather than the null guard').toHaveBeenCalledTimes(1);
+    } finally {
+      older.mockRestore();
+      stop();
+    }
   });
 
   /**
@@ -5932,8 +6044,8 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).cursor, 'the late older answer took its handle').toBe('c1');
     expect(
       get(chat.value).turns.find((row) => row.key === 't1')?.before,
-      'the crossing older row carries the superseded ask cursor',
-    ).toBe('c2');
+      "the crossing older row carries its landing page's response cursor",
+    ).toBe('c1');
 
     // The newer ask's own answer pairs with its own token and folds normally.
     server.send(page([turn('t0', 'newer older')], 'c2'));
@@ -11077,6 +11189,34 @@ describe('the conversation the chat draws', () => {
     });
 
     expect(words(chat), 'the repaired notice did not fold').toContain('missed tally');
+    stop();
+  });
+
+  it('folds a repaired dispatch_elided placeholder into no row and no ask', () => {
+    const { server, chat, stop } = startedChat();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1', false, 3));
+    const before = server.more().length;
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        { seq: 4, update: { dispatch_elided: { key: ORCHESTRATOR } } },
+        {
+          seq: 5,
+          update: {
+            chat_appended: { key: ORCHESTRATOR, msg: said('after the placeholder') },
+          },
+        },
+      ],
+    });
+
+    const text = words(chat);
+    expect(text, 'the placeholder draws no row').not.toContain('dispatch_elided');
+    expect(text, 'the frame numbered after it still folds').toContain('after the placeholder');
+    expect(text, 'the page it held stays').toContain('first');
+    expect(server.more().length, 'and the placeholder asks no page').toBe(before);
     stop();
   });
 
