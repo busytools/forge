@@ -647,13 +647,13 @@ pub mod wire;
 /// compiled default (the compiled pin) - the runtime-pick value (`installed`
 /// with its `variant`) is gone alongside `at`. A v63 client reading the v64
 /// record fails on the removed required `installed` field: its `modelsFrom`
-/// defaults every removed field except `installed`, so `benchTargets` and
-/// `roleModels` throw `TypeError: installed is not iterable` when the Models
-/// page or the dictation panel reads the record. Its lifecycle command frames
-/// are refused as `dispatch` errors, whose refusal names the restart. A new
-/// client defaults every removed field in its `modelsFrom` reader so a
-/// skewed server's record never throws; the shipped v1.2.40 client cannot be
-/// changed retroactively.
+/// defaults every removed top-level field except `installed`, so
+/// `benchTargets` and `roleModels` throw `TypeError: installed is not
+/// iterable` when the Models page or the dictation panel reads the record.
+/// Its lifecycle command frames are refused as `dispatch` errors, whose
+/// refusal names the restart. A new client defaults every removed field in
+/// its `modelsFrom` reader so a skewed server's record never throws; the
+/// shipped v1.2.40 client cannot be changed retroactively.
 /// `baselines/socket/64/` is the record a v64 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
