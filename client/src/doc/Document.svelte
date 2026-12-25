@@ -1247,7 +1247,9 @@
   /** **An edit box whose item left the page closes with it.** A filing
    *  clears the scope's drafts and a re-read can resolve or remove the edited
    *  thread, unmounting the box while its id stayed set; clearing the state
-   *  here keeps `editBoxOpen` off a box nothing draws. */
+   *  here keeps `editBoxOpen` off a box nothing draws. A reading gap holds
+   *  no threads, so the thread check waits for a landed read rather than
+   *  closing the box and cancelling its take on an empty revision. */
   $effect(() => {
     if (edit.draftId !== null) {
       const id = edit.draftId;
@@ -1259,15 +1261,17 @@
     }
     if (edit.thread !== null) {
       const id = edit.thread;
-      const drawn = held.threads.some(
-        (thread) =>
-          thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
-      );
-      if (!drawn) {
-        edit.thread = null;
-        edit.index = null;
-        edit.draft = '';
-        clearClosedEditState();
+      if (held.state === 'landed') {
+        const drawn = held.threads.some(
+          (thread) =>
+            thread.id === id && (statusName(thread.status) !== 'resolved' || opened.has(id)),
+        );
+        if (!drawn) {
+          edit.thread = null;
+          edit.index = null;
+          edit.draft = '';
+          clearClosedEditState();
+        }
       }
     }
   });

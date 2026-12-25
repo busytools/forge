@@ -8727,6 +8727,140 @@ describe("the block's own take", () => {
     );
   });
 
+  /** **A re-hand's reading gap leaves a thread edit box, its typed draft and
+   *  its live take alone.** The read resets to reading before the re-handed
+   *  document lands, and the box re-resolves on the landed revision with the
+   *  draft still in it and the take still running. */
+  it('keeps a thread edit box, its draft and its live take across a re-hand reading gap', async () => {
+    const thread = {
+      id: 't-edit-gap',
+      anchor: {
+        path: PATH,
+        side: 'New',
+        line: 2,
+        content_hash: anchorHash('line two').toString(),
+        context: ['line two'],
+        base_ref: `doc:${PATH}`,
+      },
+      comments: [{ author: 'User', text: 'from before', at: 'x', review_id: null }],
+      status: 'Open',
+      created_at: 'x',
+      updated_at: 'x',
+      commit: null,
+      resolution: { state: 'placed', line: 2, moved_from: null },
+    };
+    const page = fakeDoc({ kind: 'silent' });
+    const props = boxed<{
+      slot: typeof SLOT;
+      path: string;
+      reviewable: boolean;
+      handoff: string | null;
+      connection: typeof page.connection;
+      dictation: boolean;
+    }>({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: 'h-1',
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    pushAsk('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+      reviews: [],
+    });
+    flushSync();
+
+    const edit = document.querySelector<HTMLButtonElement>('.doc-note button.rv-edit');
+    if (edit === null) throw new Error('the thread turn drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.rv-turnedit .rv-txarea');
+    if (box === null) throw new Error('the thread edit box did not open');
+    box.value = 'a draft edit on the thread';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    vi.spyOn(Microphone, 'open').mockResolvedValue({
+      onFrame: null,
+      resolved: undefined,
+      flush: () => null,
+      flushWorklet: () => undefined,
+      stop: () => undefined,
+    } as unknown as OpenedMic);
+    const mic = document.querySelector<HTMLButtonElement>('.rv-turnedit .mic');
+    if (mic === null) throw new Error('the thread edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.rv-turnedit .takeline'),
+          'precondition: the edit take is running',
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+
+    props.handoff = 'h-2';
+    flushSync();
+    expect(
+      document.querySelector('.pending'),
+      'precondition: the read is in flight',
+    ).not.toBeNull();
+    expect(page.sent, 'the reading gap did not cancel the live edit take').not.toContainEqual({
+      dictate_stop: { key: SLOT, submit: false },
+    });
+
+    page.emit({
+      kind: 'document_read',
+      session: SLOT,
+      path: PATH,
+      document_kind: 'markdown',
+      bytes: btoa('# hi\n\nline two\n\nline three'),
+      reviewable: true,
+      content_hash: '43',
+      threads: [thread],
+      reviews: [],
+    });
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'the thread edit box is drawn again after the re-hand',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.rv-turnedit .takeline'),
+      'the live edit take still runs after the re-hand',
+    ).not.toBeNull();
+    const abandon = document.querySelector<HTMLButtonElement>(
+      '.rv-turnedit [aria-label="abandon the take"]',
+    );
+    if (abandon === null) throw new Error('the take card drew no abandon act');
+    abandon.click();
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.rv-turnedit .rv-txarea')?.value,
+      'the typed draft survived the reading gap',
+    ).toBe('a draft edit on the thread');
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.rv-turnedit .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+  });
+
   /** **A landing that arrives while the read is in a re-hand's reading gap
    *  waits for the landed read.** The arm is not spent and the take is not
    *  forgotten on a reading state that holds no row for it: the words settle
