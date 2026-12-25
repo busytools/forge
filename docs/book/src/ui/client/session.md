@@ -79,7 +79,7 @@ of its own.
   search looked for (`workspaceSymbol · renderGroup`), because the glyph
   already says lsp.
 - **A forge call** draws a card for its family - tasks, agents, cron,
-  documents, gotify, handoff, review, slack, terminal, vault, voice - and
+  documents, gotify, handoff, review, settings, slack, terminal, vault, voice - and
   the
   System One decisions
   draw as their own family, so a reader scanning for what the session decided
@@ -457,10 +457,14 @@ That is the CLI's order, which is the order the chat draws.
 
 **A handoff opens a new chat.** When forge replaces a session with a fresh
 one that continues from a brief - at a turn boundary past 85% of its window
-by default, after a compaction, or when one is asked for - the successor's
-transcript opens with the brief forge delivered, and that prompt draws as
-the handoff procedure: the row wears the handoff's own mark, names itself,
-and holds the whole brief behind its open. PART 1 is what forge captured at
+by default, after a compaction, or when one is asked for - the session
+handing over runs its judgment turn: its own last turn, opened by forge's
+judgment prompt, where it writes its hand-off note and ends (the swap stops
+its background work). The successor's transcript opens with the brief forge
+delivered. Each draws as the handoff procedure, wearing the handoff's own
+mark and naming itself: the handing-over session's judgment-prompt row
+draws folded, its text behind its open, and the successor's brief row draws
+open on the whole of what it said. PART 1 is what forge captured at
 the swap and what no query can reconstruct - the seat, the working directory,
 the branch and HEAD at that moment, the role, how much of the tree was
 uncommitted, and the transcript the record names - with one line saying the
@@ -1020,14 +1024,38 @@ page describes that draw. The column keeps one thing for the read wait: a
 send made before the page arrived is drawn there as the reader's own row, so
 words already on their way are never invisible.
 
+## The command palette
+
+**Cmd+K's search overlay draws over the page**: the fleet grouped its own
+way - the seats that want a person, the ones working, the ones asleep -
+then forge's commands, then the doings - peek at the fleet, go home,
+copy the session id and close this seat. The walk starts on the current
+project's orchestrator, so Cmd+K then Enter lands there, and typing
+filters across every group. A coarse pointer reaches the same palette
+through the magnifier beside the chip; the drawing is
+[web-session.html](./web-session.html).
+
+**The palette wears the page's mic beside its search box.** The page's
+chat surface owns a single dictation - one take, the composer's (the
+terminal surface raised over it carries its own; [the composer page](./composer.md)
+draws the take) - and the palette's mic drives that same take: the take's
+card replaces the search box with the mic beside it, and the words land
+in the query. That mic is press-only and opens no settings panel (the
+composer's panel stays the page's one), so a press starts or stops the take
+and a hold or Shift+Enter opens nothing. Closing the palette abandons a live
+take and lets a submitted take's words fall into the composer's draft;
+Escape cancels an in-flight palette take instead of closing the palette.
+
 ## The two widths
 
 The page is checked at **1600** and at **430**, against the drawing beside
 it. **The rail is a column by default**, remembered per device; the hover mode,
 or a window below the width a column stops making sense at, gives the chip
 instead: hovering summons the peek, Cmd+Left or the palette opens it to
-stay, and Escape or Back closes it. At 430 the chat keeps its
-single column,
+stay, and Escape or Back closes it. On a coarse pointer a projects-pane door
+beside the chip opens that same rail to stay, since a phone has neither
+hover nor Cmd+Left; it stays away where the rail is already the column. At
+430 the chat keeps its single column,
 the facts row folds under `more`, and nothing overflows horizontally at
 either width - save the ending row's own table, which scrolls in its own
 door while it does not fit and stacks like any prose table below the 760px
@@ -1044,5 +1072,5 @@ edge-to-edge, so the Android native host (`MainActivity.kt`) measures the
 status bar and the gesture bar and writes the four lengths as `--safe-*` into
 the page; the header row, the chat's foot and the summoned rail are each
 padded by them. A tap in the status bar's band goes to the system before the
-page sees it, so the chip and the palette's magnifier - the touch door to the
-rail - have to sit clear of it.
+page sees it, so the chip, the rail's pane door and the palette's magnifier -
+the touch door to the palette - have to sit clear of it.

@@ -89,6 +89,11 @@
   .files-filter { display: block; width: 100%; background: none; border: 0;
     border-bottom: 1px solid var(--line); color: var(--text); font-family: var(--mono);
     font-size: var(--fs-label); padding: 4px 2px 8px; margin-bottom: 8px; }
+  .files-filterrow { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .files-filterrow .files-filter { flex: 1; min-width: 0; margin-bottom: 0; }
+  .files-filterrow .mic { flex: none; width: 24px; height: 24px; display: grid;
+    place-items: center; color: var(--dim); }
+  .files-filterrow .mic .ic { width: 15px; height: 15px; display: block; }
   .rv-dir { display: flex; align-items: baseline; gap: 6px; width: 100%; text-align: left;
     background: none; border: 0; padding: 5px 6px 2px calc(4px + var(--d, 0) * 12px);
     cursor: pointer; font: inherit; color: var(--text); }
@@ -300,7 +305,10 @@
 
   <div class="files-body">
     <div class="files-side">
-      <input class="files-filter" type="text" placeholder="filter files">
+      <div class="files-filterrow">
+        <input class="files-filter" type="text" placeholder="filter files">
+        <span class="mic" title="dictation"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="10" height="12" x="7" y="3" rx="5"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></span>
+      </div>
       <nav class="rv-files" aria-label="the seat's tree">
         <h2 class="rv-h">Tree <span class="rv-n">1,166</span></h2>
         <div class="rv-root">

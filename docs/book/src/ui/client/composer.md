@@ -141,16 +141,18 @@ call's refusal, so it revises and calls again, and the revision parks as its own
 posts until the reader approves that one. The press stands the card down, a line where it stood
 says the feedback is on its way, and a refusal replaces that line with its reason.
 
-**The send-back field takes dictation.** It wears the same `DictateControl` as every other text
-box, so a reader can speak the correction rather than type it. While its take runs the take's
-card replaces the field in the send-back row, and the same `DictateControl` stays beside the
-card - its mic orange and the row live - so a second press finishes the take; the card's own way
-out abandons it. A take begun there lands its words in the send-back field, not the composer's
-draft behind the card; so does a take begun with the push-to-talk key while the field is open and
-holds the caret, because the key names no box of its own. A take whose field closes before its
-words land keeps them in the composer's draft instead, so nothing spoken is lost. A take that
-never starts says so in the dock's refusal line at its foot, because the box's own notice row is
-not on screen while a prompt holds the slot.
+**Both send-back boxes take dictation through the one shared row.** The held post's feedback box
+and the vault/vault_batch note draw the same send-back row: its field, the same `DictateControl`
+beside it as every other text box, and the Send back button. While a box's take runs the take's
+card replaces the field in the row, and the same `DictateControl` stays beside the card - its mic
+orange and the send-back row goes live - so a second press finishes the take; the card's own way
+out abandons it. A take begun there lands its words in the box that began it - the held post's
+feedback box or the vault note - not the composer's draft behind the card; so does a take begun
+with the push-to-talk key while either box is open and holds the caret, because the key names no
+box of its own. A take whose box closes before its words land keeps them in the composer's
+draft instead, so nothing spoken is lost. A take that never starts draws its refusal line in the
+dock's own line under the card, because the composer's notice row is not on screen while a
+prompt holds the slot.
 
 **A hand-off draws the one shared card, and its raised surface wears the
 shared shell.** The card, the bar and the deck are the shell family in
@@ -327,7 +329,9 @@ an enrolment, or where the platform has no gate, the card is the password one: a
 master-password field and an optional 2FA code, with `Approve` unavailable until the password
 is entered, because the approval is what performs the unlock. Its verbs are `Approve`, `Send
 back with a note` and `Decline` - the gesture taking the Approve's place where it leads - and
-the send-back opens the same words field a held post's does. **The card stands until the
+the send-back opens the shared send-back row a held post's does: its field with the mic beside
+it, the take's card in the field's place while a take runs, and the take's words landing back
+in the note. **The card stands until the
 core's own read takes it.** A press does not stand the vault card down: it stays, says the
 answer is on its way, and only the seat's pending read dropping the ask takes it away, so a
 press whose frame never crossed leaves the parked call on screen. A refusal, or a press that
@@ -566,11 +570,13 @@ holes in it, then resubscribes the switch if this client still wants voice.
 
 The mic sits at the body row's end; a take runs `ready` (the capture is
 open, nothing said yet), `recording` from the first real sample, and
-`transcribing` after the release. The take's card draws in the body's own row in every phase - a
+`transcribing` after the release. The take's card draws in every phase - a
 dot while it records, a spinner while it transcribes, the clock, the level graph or section
-bar, the counts and the way out - except a take begun in the send-back box, whose card draws in
-the send-back row in place of its field. There is no second take shape anywhere, no pill or
-badge on the live row. Push-to-talk is `forge.toml`'s own
+bar, the counts and the way out - in the body's own row for the composer's draft, in the dock's
+words row in place of its field, in the send-back row in place of its field for a send-back
+take, in the hand-off note row in place of its field, and in the palette's search row in place
+of its search input, the composer's body row then drawing its field. There is no second take
+shape anywhere, no pill or badge on the live row. Push-to-talk is `forge.toml`'s own
 binding (right or left Cmd, or off), in one of three modes: a clean
 press-release under 300ms is a tap, and whether a tap keeps recording or
 finishes is the mode's business. The panel opens from the mic: the three
@@ -651,8 +657,9 @@ own lines. A panic that unwinds through a foreign frame still aborts; no
 catch at either layer can reach it.
 
 **Every landing copies its words, silently.** After a take's words land in a
-box - the composer's draft, the dock's words row or the send-back field - the
-same text is written to the clipboard, overwriting what was there. In the
+box - the composer's draft, the dock's words row, the hand-off note row, the
+send-back field or the palette's query - the same text is written to the
+clipboard, overwriting what was there. In the
 shell - the desktop and Android apps - the copy goes through Tauri's
 clipboard plugin, because a landing is not a user activation and the
 desktop's webview refuses an async clipboard write without one. A browser
