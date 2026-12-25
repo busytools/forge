@@ -16648,6 +16648,75 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A refused composer press draws its line in the composer.** A take
+   *  still live on the seat the route left refuses the new seat's block
+   *  composer mic, and that press owes its busy line to the composer's own
+   *  box even though no take ever bound to it. */
+  it('draws a refused block-composer press line in its composer', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    addDraft(docScope(PATH), {
+      id: 'd-refused-compose',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    props.slot = SLOT2;
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer opened on the new seat',
+    ).not.toBeNull();
+    const composerMic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (composerMic === null) throw new Error('the block composer drew no mic');
+    composerMic.click();
+    flushSync();
+
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+      'the refused press draws in the composer that was pressed',
+    ).toContain('the microphone is in use by session');
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the deep-link box does not repeat it',
+    ).toBeNull();
+  });
+
   it('hides the reason row when the pending ask carries no reason', () => {
     mountHtml(SAMPLE_HTML, { handoff: 'h-1' });
     pushAsk('h-1', '');

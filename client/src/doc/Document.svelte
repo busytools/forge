@@ -1856,10 +1856,12 @@
   );
   const noticeTakeLine = $derived(noticeLine(composer.notice, landing.holds(composer.notice)));
 
-  /** Whether a box is drawn on the page: the composer on the taken target,
-   *  the edit box, or either feedback box home. */
-  function boxDrawn(box: 'composing' | 'feedback' | 'edit'): boolean {
-    if (box === 'composing') return composerOwnsTake();
+  /** Whether a box's own line is drawn on the page: the composer open, the
+   *  edit box, or either feedback box home. A refused press stamps its line
+   *  with no take bound, so the box that draws it is the one on screen rather
+   *  than one owning a running take. */
+  function lineDrawn(box: 'composing' | 'feedback' | 'edit'): boolean {
+    if (box === 'composing') return composing !== null;
     if (box === 'edit') return editBoxOpen;
     return feedbackHome;
   }
@@ -1870,8 +1872,8 @@
    *  line shows only in the box that owns the take. */
   function boxLine(box: 'composing' | 'feedback' | 'edit'): TakeLine | null {
     if (dictateLine !== null) {
-      if (lineIn === box && boxDrawn(box)) return dictateLine;
-      if (lineIn === null || boxDrawn(lineIn)) return null;
+      if (lineIn === box && lineDrawn(box)) return dictateLine;
+      if (lineIn === null || lineDrawn(lineIn)) return null;
     }
     return noticeBox === box ? noticeTakeLine : null;
   }
