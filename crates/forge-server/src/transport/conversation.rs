@@ -1392,30 +1392,32 @@ fn trim_dispatch_store(
     // so each pop mutates by borrowed key without rescanning the map or
     // cloning an id per frame. An entry whose only frames are its witness is
     // not a victim here: nothing in it may be dropped.
-    let mut droppable: std::collections::BinaryHeap<(usize, String)> = store
-        .by_dispatch
-        .iter()
-        .filter(|(_, entry)| entry.has_droppable())
-        .map(|(id, entry)| (entry.charged, id.clone()))
-        .collect();
-    while store.charged > seat_cap_bytes {
-        let Some((_, id)) = droppable.pop() else {
-            break;
-        };
-        let Some(entry) = store.by_dispatch.get_mut(&id) else {
-            continue;
-        };
-        let Some(charge) = entry.pop_droppable() else {
-            continue;
-        };
-        let removed = charge.min(entry.charged);
-        entry.charged = entry.charged.saturating_sub(removed);
-        store.charged = store.charged.saturating_sub(removed);
-        dropped = dropped.saturating_add(removed);
-        let still_droppable = entry.has_droppable();
-        let charged = entry.charged;
-        if still_droppable {
-            droppable.push((charged, id));
+    if store.charged > seat_cap_bytes {
+        let mut droppable: std::collections::BinaryHeap<(usize, String)> = store
+            .by_dispatch
+            .iter()
+            .filter(|(_, entry)| entry.has_droppable())
+            .map(|(id, entry)| (entry.charged, id.clone()))
+            .collect();
+        while store.charged > seat_cap_bytes {
+            let Some((_, id)) = droppable.pop() else {
+                break;
+            };
+            let Some(entry) = store.by_dispatch.get_mut(&id) else {
+                continue;
+            };
+            let Some(charge) = entry.pop_droppable() else {
+                continue;
+            };
+            let removed = charge.min(entry.charged);
+            entry.charged = entry.charged.saturating_sub(removed);
+            store.charged = store.charged.saturating_sub(removed);
+            dropped = dropped.saturating_add(removed);
+            let still_droppable = entry.has_droppable();
+            let charged = entry.charged;
+            if still_droppable {
+                droppable.push((charged, id));
+            }
         }
     }
     // **Witness-only entries evict whole once nothing is droppable (C23).**
