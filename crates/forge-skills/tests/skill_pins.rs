@@ -3666,6 +3666,7 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "before any markup is written",
         "no is a fine answer",
         "Stop when no gap is left",
+        "the user's words win",
         "look online for available design references",
         "the question itself always goes through AskUserQuestion",
         "one small self-contained HTML page",
@@ -3691,6 +3692,7 @@ fn design_skills_carry_the_reference_round_and_design_md() {
         "The YAML tokens are the normative values",
         "takes a stated default",
         "credit the source",
+        "name the collection and its licence",
         "licence notice",
         "YAML token tree",
         "forge-learn-taste",
@@ -3722,6 +3724,15 @@ fn design_skills_carry_the_reference_round_and_design_md() {
                 .any(|line| line.contains("DESIGN.md") && line.contains("forge-design-direction")),
             "{skill} carries no DESIGN.md pointer to forge-design-direction",
         );
+    }
+    let ui_build = body("forge-ui-build").expect("forge-ui-build ships SKILL.md");
+    let ui_flat = ui_build.split_whitespace().collect::<Vec<_>>().join(" ");
+    for clause in [
+        "Every overlay is pushed onto history",
+        "visible door for touch",
+        "Discard restores the last saved values",
+    ] {
+        assert!(ui_flat.contains(clause), "forge-ui-build drops '{clause}'");
     }
     let taste = body("forge-learn-taste").expect("forge-learn-taste ships SKILL.md");
     assert!(
