@@ -35,17 +35,6 @@ use crate::native::web::fence::escape_fence;
 use crate::native::web::turndown::turndown;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
-/// Which streaming event assembly [`WebHost::stream_messages`] runs: the
-/// port's `streaming_content_and_usage` for a session-style call, or
-/// `streaming_content_and_usage_non_agentic` for a nested non-agentic one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamKind {
-    /// The port's `streaming_content_and_usage`.
-    Agentic,
-    /// The port's `streaming_content_and_usage_non_agentic`.
-    NonAgentic,
-}
-
 /// What the moved web tools need from their host: the port-specific pieces
 /// the modules no longer own. Implemented by the connector.
 #[async_trait::async_trait]
@@ -59,20 +48,12 @@ pub trait WebHost: Send + Sync {
     /// error chain (`api::client::certificate_text_code`).
     fn certificate_text_code(&self, text: &str) -> Option<&'static str>;
 
-    /// One non-streaming Messages API call; the error string is the port's
-    /// rendered error.
-    async fn message(&self, request: &Value) -> Result<Value, String>;
-
     /// One streaming Messages API call (the WebFetch summarizer and the
     /// WebSearch nested request): the assembled content blocks and the
     /// stream's final usage, assembled the way the port's
-    /// `streaming_content_and_usage{,_non_agentic}` do, chosen by
-    /// [`StreamKind`].
-    async fn stream_messages(
-        &self,
-        request: &Value,
-        kind: StreamKind,
-    ) -> Result<(Vec<Value>, Option<Value>), String>;
+    /// `streaming_content_and_usage_query` does.
+    async fn stream_messages(&self, request: &Value)
+    -> Result<(Vec<Value>, Option<Value>), String>;
 
     /// The session's base system identity (`SDK_IDENTITY`).
     fn sdk_identity(&self) -> &str;
@@ -1743,7 +1724,7 @@ async fn summarize(
             ],
         }],
     });
-    match web.stream_messages(&request, StreamKind::Agentic).await {
+    match web.stream_messages(&request).await {
         Ok((content, usage)) => {
             // The summarizer call joins the turn's ledger: the reference
             // counts it in `modelUsage` and the turn's cost (measured
@@ -2273,7 +2254,7 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
     if !output_config.is_null() {
         request["output_config"] = output_config;
     }
-    let content = match web.stream_messages(&request, StreamKind::Agentic).await {
+    let content = match web.stream_messages(&request).await {
         Ok((content, usage)) => {
             // The search request is a session model call: the reference
             // counts it in `modelUsage` and the turn's cost but not in the

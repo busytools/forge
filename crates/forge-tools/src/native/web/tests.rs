@@ -926,15 +926,9 @@ impl WebHost for MockWebHost {
         None
     }
 
-    async fn message(&self, request: &Value) -> Result<Value, String> {
-        self.requests.lock().expect("the mock request log").push(request.clone());
-        Ok(json!({"content": [{"type": "text", "text": "summary"}]}))
-    }
-
     async fn stream_messages(
         &self,
         request: &Value,
-        _kind: StreamKind,
     ) -> Result<(Vec<Value>, Option<Value>), String> {
         self.requests.lock().expect("the mock request log").push(request.clone());
         Ok((self.stream_content.clone(), self.stream_usage.clone()))
