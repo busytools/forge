@@ -11470,21 +11470,9 @@ fn dispatch_store_page(
         witnessed_start,
     } = snapshot;
     let covered = witnessed_start && !trimmed_older;
-    // **A store entry born without its call frame asks the main transcript
-    // for it**, the same read the sidecar path prepends: a cold seed, reseed
-    // or ring rebuild leaves the entry unwitnessed, and serving its parented
-    // frames alone would lose the brief and model until an earlier page. A
-    // call frame the transcript cannot supply falls through to the sidecar.
-    let has_own_call = own_frames.iter().any(|frame| {
-        crate::transport::conversation::dispatch_calls(frame).any(|id| id == dispatch)
-    });
-    if !witnessed_start && !has_own_call {
-        let Some(frame) = surface.dispatch_call_frame(seat, cwd, dispatch) else {
-            return DispatchStoreRead::FallThrough;
-        };
-        own_frames.push(Arc::new(frame));
-    }
-    let (own, own_bytes) = dispatch_own_values(own_frames, cap, seat);
+    // **The cursor and coverage decisions come before any own serialisation**:
+    // an empty or fall-through answer carries no own frames, so it must not
+    // pay to serialise them.
     let max_index = match before_uuid {
         None => messages.len(),
         Some(uuid) => {
@@ -11503,12 +11491,11 @@ fn dispatch_store_page(
             at
         }
     };
-    let cut =
-        page_dispatch_frames(&messages, max_index, budget.saturating_sub(own_bytes), cap, seat);
-    if cut.messages.is_empty() {
+    if max_index == 0 {
         // A first page with no parented frame still carries the dispatch's
-        // own frames; an earlier-page ask at the start carries none (C5).
-        if covered && before_uuid.is_none() && !own.is_empty() {
+        // kept own frames; an earlier-page ask at the start carries none (C5).
+        if covered && before_uuid.is_none() && !own_frames.is_empty() {
+            let (own, _) = dispatch_own_values(own_frames, cap, seat);
             return DispatchStoreRead::Frames {
                 messages: fit_dispatch_page(own, Vec::new(), budget),
                 cursor: None,
@@ -11516,6 +11503,23 @@ fn dispatch_store_page(
         }
         return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
+    // **A store entry born without its call frame asks the main transcript
+    // for it**, the same read the sidecar path prepends: a cold seed, reseed
+    // or ring rebuild leaves the entry unwitnessed, and serving its parented
+    // frames alone would lose the brief and model until an earlier page. A
+    // call frame the transcript cannot supply falls through to the sidecar.
+    let has_own_call = own_frames.iter().any(|frame| {
+        crate::transport::conversation::dispatch_calls(frame).any(|id| id == dispatch)
+    });
+    if !witnessed_start && !has_own_call {
+        let Some(frame) = surface.dispatch_call_frame(seat, cwd, dispatch) else {
+            return DispatchStoreRead::FallThrough;
+        };
+        own_frames.push(Arc::new(frame));
+    }
+    let (own, own_bytes) = dispatch_own_values(own_frames, cap, seat);
+    let cut =
+        page_dispatch_frames(&messages, max_index, budget.saturating_sub(own_bytes), cap, seat);
     let older_exists = cut.start > 0 || !covered;
     let cursor = if older_exists { dispatch_cursor_for(&cut.messages) } else { None };
     if older_exists && cursor.is_none() {
@@ -11524,6 +11528,11 @@ fn dispatch_store_page(
     let served = fit_dispatch_page(own, cut.messages, budget);
     DispatchStoreRead::Frames { messages: served, cursor }
 }
+
+/// Own-frame uuids serialised by [`dispatch_own_values`], test-only, so a
+/// test can prove an empty or fall-through answer carried none.
+#[cfg(test)]
+static OWN_SERIALIZED_PROBE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// Serialise a dispatch's own frames for a page, record-capped like any
 /// client frame. **Own frames are prepended to every page and never counted
@@ -11540,6 +11549,13 @@ fn dispatch_own_values(
         let mut message = (*message).clone();
         cap_message_record(&mut message, cap, seat);
         let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
+        #[cfg(test)]
+        if let Some(uuid) = value.get("uuid").and_then(serde_json::Value::as_str) {
+            OWN_SERIALIZED_PROBE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(uuid.to_owned());
+        }
         used = used.saturating_add(json_wire_bytes(&value));
         values.push(value);
     }
@@ -37804,6 +37820,74 @@ mod tests {
             "the own frame is the nested Agent call",
         );
         assert_eq!(cursor, None, "the whole nested sidecar fits one page");
+    }
+
+    /// **Own frames are serialised only when the store answers Frames**: an
+    /// empty or fall-through answer decides first and carries no own values.
+    #[tokio::test]
+    async fn a_dispatch_store_page_serialises_own_frames_only_on_frames() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.apply(
+            &a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "probe-own-18")),
+            Some(1),
+        );
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-1", "child")),
+            Some(2),
+        );
+        let serialised = |uuid: &str| {
+            OWN_SERIALIZED_PROBE.lock().expect("the probe log").iter().any(|seen| seen == uuid)
+        };
+
+        // An earlier-page ask at the store's oldest frame answers Empty: no
+        // own frames cross and none are serialised.
+        let empty = dispatch_page(
+            &state,
+            seat.clone(),
+            "toolu_dispatch".to_owned(),
+            Some("u:d-1".to_owned()),
+            1,
+            0,
+        )
+        .await;
+        assert!(
+            matches!(empty, ServerMessage::DispatchPage { state: DispatchPageState::Empty, .. }),
+            "the cursor at the store's start answers empty",
+        );
+        assert!(!serialised("probe-own-18"), "an Empty answer serialised no own frame",);
+
+        // An unknown cursor falls through to the sidecar before own frames
+        // are serialised either.
+        let unknown = dispatch_page(
+            &state,
+            seat.clone(),
+            "toolu_dispatch".to_owned(),
+            Some("u:absent".to_owned()),
+            1,
+            0,
+        )
+        .await;
+        assert!(
+            matches!(
+                unknown,
+                ServerMessage::DispatchPage { state: DispatchPageState::Unavailable, .. }
+            ),
+            "the missing sidecar leaves the cursor unanswered",
+        );
+        assert!(!serialised("probe-own-18"), "a FallThrough answer serialised no own frame",);
+
+        let frames =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        assert!(
+            matches!(frames, ServerMessage::DispatchPage { state: DispatchPageState::Frames, .. }),
+            "the first page answers Frames",
+        );
+        assert!(serialised("probe-own-18"), "the Frames answer serialised its own frame");
     }
 
     /// **A cold seat's sidecar page prepends the dispatch's own Task/Agent
