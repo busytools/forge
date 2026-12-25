@@ -433,6 +433,14 @@ impl Workspace {
         self.clear_vault_seat_approvals(seat);
     }
 
+    /// The material a client wraps to enrol this device, from the shared
+    /// session - or `None` when it is locked or no `[vault]` is configured.
+    pub(crate) fn vault_enrolment_material(
+        &self,
+    ) -> Option<forge_primitives::vault::VaultReleased> {
+        self.vault.read().as_ref()?.enrolment_material()
+    }
+
     /// **An enrolment claim**: `Some` whenever this device's vault purpose
     /// row exists, with the refresh token the session holds now when it holds
     /// one.
@@ -544,8 +552,8 @@ mod tests {
     /// **The vault lock is a command**, so its dispatch arm is pinned:
     /// `VaultLock` locks the shared session, clears the whole approval cache
     /// (a cached read after the lock has to park again for the password),
-    /// and announces the change every view redraws on. No shipped client has
-    /// a lock press; the enrolment rotation's watcher is the only dispatcher.
+    /// and announces the change every view redraws on. The vault page's lock
+    /// press and the enrolment rotation's watcher dispatch it.
     #[test]
     fn the_lock_command_locks_the_shared_session() {
         let (workspace, _rx) = Workspace::testing_stub();

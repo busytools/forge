@@ -366,6 +366,35 @@ pub enum Command {
         id: uuid::Uuid,
         answer: forge_primitives::vault::VaultAskAnswer,
     },
+    /// A client enrolled one purpose's wrapped secret under its device's
+    /// enrolment. The blob is opaque: the client wrapped it under the platform
+    /// authenticator's key, and the core stores the bytes without decoding
+    /// them.
+    ///
+    /// `enrolment` is the id the client minted for the device; an id the core
+    /// has not seen starts the enrolment, and a known one adds or replaces the
+    /// purpose's blob - a rotation's rewrite is the same command again.
+    /// App-level (`key()` returns `None`); the outcome rides
+    /// [`SessionUpdate::BiometricEnrolmentsChanged`].
+    ///
+    /// **The vault page is its only shipped sender**: a person's press while
+    /// the vault is open starts an enrolment, and nothing enrols on its own.
+    BiometricEnrol {
+        enrolment: uuid::Uuid,
+        /// The device's own name for itself; the vault page draws it in the
+        /// clients list.
+        device: String,
+        /// The consumer the blob belongs to (`"vault"` in v1).
+        purpose: String,
+        /// The wrapped secret, base64.
+        blob: String,
+        /// Answers `true` when the blob was stored. **A store failure is a
+        /// dispatch refusal, never `false`**, so the two cannot be mistaken
+        /// for each other. The rotation rewrite reads the answer to decide
+        /// whether the vault must lock (decision 15).
+        #[serde(skip)]
+        respond: Option<oneshot::Sender<bool>>,
+    },
     /// A rotation's rewrite of an **existing** enrolment: the same purpose
     /// and a fresh blob on an id the core already holds.
     ///
@@ -393,14 +422,56 @@ pub enum Command {
         #[serde(skip)]
         respond: Option<oneshot::Sender<Option<forge_primitives::biometric::BiometricBlob>>>,
     },
+    /// The reader dropped one purpose's enrolment, or (`purpose: None`) the
+    /// device's whole enrolment. App-level; the outcome rides
+    /// [`SessionUpdate::BiometricEnrolmentsChanged`].
+    BiometricRevoke {
+        enrolment: uuid::Uuid,
+        purpose: Option<String>,
+    },
     /// The reader locked the shared vault now, rather than waiting for the
     /// idle clock. **App-level**: the process holds one vault session, so no
     /// seat has a better claim to it than another. Workspace state rather
     /// than agent traffic, and the parked cards are re-stamped so a dock that
-    /// already drew one asks for the password again. **No shipped client has
-    /// a lock press**: the only dispatcher is the enrolment rotation's
-    /// watcher, when a sealed blob could not be brought current.
+    /// already drew one asks for the password again. **The vault page's lock
+    /// press and the enrolment rotation's watcher** (`vault-enrolment.ts`,
+    /// when a sealed blob could not be brought current) are its dispatchers.
     VaultLock,
+    /// The material a client wraps to enrol this device: the shared session's
+    /// current refresh token and the account's user key, base64. Answers
+    /// through `reply_to` with [`forge_primitives::vault::VaultReleased`],
+    /// and `null` while the session is locked - the state a device cannot
+    /// enrol from.
+    ///
+    /// **It is the vault's material, not the biometric gate's.** The gate
+    /// stores and releases whatever blob a consumer wraps; only the vault
+    /// knows what its own material is, so the command lives on the vault's
+    /// surface.
+    VaultEnrolmentMaterial {
+        #[serde(skip)]
+        respond: Option<oneshot::Sender<Option<forge_primitives::vault::VaultReleased>>>,
+    },
+    /// A client's direct unlock of the shared vault: the master
+    /// password with the optional 2FA code, or the material a platform
+    /// authenticator released. The held-call answer carries the same two
+    /// paths; this is a client's own door, sent by the vault page's unlock
+    /// form.
+    ///
+    /// **The password and the code are secrets.** They cross the local
+    /// socket, are zeroized in the handler, and never appear in `Debug`.
+    /// Answers through `respond` with the outcome; a failed unlock answers
+    /// `Refused`, never a dispatch refusal, so the caller can draw it.
+    VaultUnlock {
+        /// The master password, when the caller sent the password path.
+        password: Option<String>,
+        /// The 2FA code, only with a password.
+        two_factor: Option<String>,
+        /// The material a platform authenticator released, when the caller
+        /// sent the gesture path.
+        released: Option<forge_primitives::vault::VaultReleased>,
+        #[serde(skip)]
+        respond: Option<oneshot::Sender<forge_primitives::vault::VaultUnlockOutcome>>,
+    },
     RespondQuestion {
         key: SessionSlot,
         tool_id: String,
@@ -912,9 +983,13 @@ impl Command {
             | Self::TaskReserve { .. }
             | Self::TaskRestore { .. }
             | Self::TaskDetail { .. }
+            | Self::BiometricEnrol { .. }
             | Self::BiometricRelease { .. }
+            | Self::BiometricRevoke { .. }
             | Self::BiometricRewrite { .. }
-            | Self::VaultLock => None,
+            | Self::VaultLock
+            | Self::VaultEnrolmentMaterial { .. }
+            | Self::VaultUnlock { .. } => None,
         }
     }
 
@@ -1017,17 +1092,35 @@ impl std::fmt::Debug for Command {
                 .field("id", id)
                 .field("answer", answer)
                 .finish_non_exhaustive(),
+            Self::BiometricEnrol { enrolment, device, purpose, .. } => f
+                .debug_struct("BiometricEnrol")
+                .field("enrolment", enrolment)
+                .field("device", device)
+                .field("purpose", purpose)
+                .finish_non_exhaustive(),
             Self::BiometricRelease { enrolment, purpose, .. } => f
                 .debug_struct("BiometricRelease")
                 .field("enrolment", enrolment)
                 .field("purpose", purpose)
                 .finish_non_exhaustive(),
+            Self::BiometricRevoke { enrolment, purpose } => f
+                .debug_struct("BiometricRevoke")
+                .field("enrolment", enrolment)
+                .field("purpose", purpose)
+                .finish(),
             Self::BiometricRewrite { enrolment, purpose, .. } => f
                 .debug_struct("BiometricRewrite")
                 .field("enrolment", enrolment)
                 .field("purpose", purpose)
                 .finish_non_exhaustive(),
             Self::VaultLock => f.write_str("VaultLock"),
+            Self::VaultEnrolmentMaterial { .. } => f.write_str("VaultEnrolmentMaterial"),
+            Self::VaultUnlock { password, two_factor, released, .. } => f
+                .debug_struct("VaultUnlock")
+                .field("password", &password.as_ref().map(|_| "[redacted]"))
+                .field("two_factor", &two_factor.as_ref().map(|_| "[redacted]"))
+                .field("released", &released.as_ref().map(|_| "[redacted]"))
+                .finish(),
             Self::AnswerDocumentHandOff { key, id, answer } => f
                 .debug_struct("AnswerDocumentHandOff")
                 .field("key", key)
@@ -2209,8 +2302,8 @@ pub enum SessionUpdate {
     /// The device enrolments moved, as the whole set the core holds. Pushed
     /// rather than read: an enrol, a release's stamp and a revoke each leave a
     /// set a client can draw, and the home read carries the same set - so a
-    /// second client redraws without asking. No shipped client draws the list
-    /// since the settings page's removal. No wrapped blob rides here; see
+    /// second client redraws without asking. The vault page draws the list;
+    /// no wrapped blob rides here; see
     /// [`forge_primitives::biometric::BiometricEnrolment`].
     BiometricEnrolmentsChanged {
         enrolments: Vec<forge_primitives::biometric::BiometricEnrolment>,
@@ -3811,5 +3904,55 @@ mod threads_command_tests {
             }
             other => panic!("parsed as {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod vault_unlock_command_tests {
+    use super::*;
+
+    #[test]
+    fn the_unlock_command_round_trips_both_paths() {
+        let password = Command::VaultUnlock {
+            password: Some("open sesame".to_owned()),
+            two_factor: Some("123456".to_owned()),
+            released: None,
+            respond: None,
+        };
+        let encoded = serde_json::to_value(&password).expect("encodes");
+        assert!(encoded.get("vault_unlock").is_some(), "the command names its variant");
+        assert_eq!(encoded["vault_unlock"]["password"], "open sesame");
+        let back: Command = serde_json::from_value(encoded).expect("decodes");
+        assert!(matches!(back, Command::VaultUnlock { password: Some(_), .. }));
+
+        let released = Command::VaultUnlock {
+            password: None,
+            two_factor: None,
+            released: Some(forge_primitives::vault::VaultReleased {
+                refresh_token: "refresh".to_owned(),
+                user_key: "user-key".to_owned(),
+            }),
+            respond: None,
+        };
+        let encoded = serde_json::to_value(&released).expect("encodes");
+        assert_eq!(encoded["vault_unlock"]["released"]["refresh_token"], "refresh");
+    }
+
+    #[test]
+    fn the_unlock_command_debug_redacts_every_secret() {
+        let command = Command::VaultUnlock {
+            password: Some("open sesame".to_owned()),
+            two_factor: Some("123456".to_owned()),
+            released: Some(forge_primitives::vault::VaultReleased {
+                refresh_token: "refresh-secret".to_owned(),
+                user_key: "user-key-secret".to_owned(),
+            }),
+            respond: None,
+        };
+        let shown = format!("{command:?}");
+        for secret in ["open sesame", "123456", "refresh-secret", "user-key-secret"] {
+            assert!(!shown.contains(secret), "the Debug line carries {secret}");
+        }
+        assert!(shown.contains("VaultUnlock"), "the variant still names itself");
     }
 }

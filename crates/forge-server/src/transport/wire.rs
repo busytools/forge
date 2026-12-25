@@ -98,10 +98,10 @@ impl<T> From<std::result::Result<T, String>> for ReadWire<T> {
 
 /// The home, as a client sees it: every read a home-scoped view makes.
 ///
-/// The last two are the App-level state that reaches a home subscriber as
-/// an update and nothing else - a subject's snapshot has to cover every
-/// update that subject receives, or a late subscriber sees a smaller world
-/// than one that attached at boot.
+/// **The snapshot carries every field a home update can move**, or a late
+/// subscriber sees a smaller world than one that attached at boot: the
+/// account pool, the service status, the device enrolment list and the
+/// vault's lock state each arrive as an update and ride the read beside it.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct HomeWire {
@@ -163,6 +163,26 @@ pub struct HomeWire {
     /// by it, so no two runs can be confused.
     pub boot_id: String,
     pub service_status: Option<Value>,
+    /// The device enrolments the home read carries. **No wrapped blob is
+    /// here**: the list names which purposes a device holds and when each was
+    /// last used, and the bytes stay behind a release. The vault page draws
+    /// it.
+    pub biometric: ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>,
+    /// The shared vault session's lock state and idle bound, carried on the
+    /// home read. **No token or key is here**: it says whether the vault is
+    /// open and when it locks itself.
+    pub vault: Option<VaultWire>,
+}
+
+/// The shared vault session's lock state and idle bound, carried on the home
+/// read.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct VaultWire {
+    /// Whether the session holds its keys open right now.
+    pub locked: bool,
+    /// The idle bound the config set, or `null` for no idle lock.
+    pub idle_minutes: Option<u64>,
 }
 
 /// One project on the home wire.
@@ -3709,6 +3729,10 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
         forge_version_short: crate::FORGE_VERSION_SHORT.to_owned(),
         boot_id: boot_id().to_owned(),
         service_status: surface.service_status().and_then(|issue| serde_json::to_value(issue).ok()),
+        biometric: surface.biometric_enrolments().into(),
+        vault: surface
+            .vault_state()
+            .map(|state| VaultWire { locked: state.locked, idle_minutes: state.idle_minutes }),
         agents: agent_rows,
         unseen: agents
             .all()
@@ -5243,6 +5267,10 @@ pub struct HomePatch {
     pub boot_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_status: Option<Option<Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub biometric: Option<ReadWire<Vec<forge_primitives::biometric::BiometricEnrolment>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<Option<VaultWire>>,
 }
 
 /// One board change: only the projects whose detail moved.
@@ -5802,6 +5830,8 @@ mod patches {
             forge_version_short,
             boot_id,
             service_status,
+            biometric,
+            vault,
         } = record;
         HomePatch {
             projects: Some(
@@ -5838,6 +5868,8 @@ mod patches {
             forge_version_short: Some(forge_version_short),
             boot_id: Some(boot_id),
             service_status: Some(service_status),
+            biometric: Some(biometric),
+            vault: Some(vault),
         }
     }
 
@@ -6158,6 +6190,8 @@ mod patches {
             "forge_version_short": "abc",
             "boot_id": "boot",
             "service_status": null,
+            "biometric": { "outcome": "read", "value": [] },
+            "vault": null,
         })
     }
 
@@ -6256,6 +6290,47 @@ mod patches {
                 "forge_version": "2.0.0",
             }),
             "the removed project is named and the whole field is replaced",
+        );
+    }
+
+    /// **The vault fields cross the home patch when they move**: the
+    /// enrolment list is replaced whole, and the vault state crosses both a
+    /// set and a clear as `null`.
+    #[test]
+    fn a_home_patch_carries_the_biometric_and_vault_fields_when_they_move() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["biometric"] = serde_json::json!({
+            "outcome": "read",
+            "value": [{
+                "id": "00000000-0000-0000-0000-000000000001",
+                "device": "this device",
+                "created_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 },
+                "purposes": [{
+                    "purpose": "vault",
+                    "created_at": { "secs_since_epoch": 1, "nanos_since_epoch": 0 },
+                }],
+            }],
+        });
+        new["vault"] = serde_json::json!({ "locked": true, "idle_minutes": 15 });
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "biometric": new["biometric"],
+                "vault": new["vault"],
+            }),
+            "only the two moved vault fields cross",
+        );
+
+        let cleared = patch_for_record(&Subject::Home, &new, &old).expect("a patch");
+        assert_eq!(
+            cleared,
+            serde_json::json!({
+                "biometric": old["biometric"],
+                "vault": null,
+            }),
+            "clearing the vault is a present null, not an absent key",
         );
     }
 
@@ -9272,6 +9347,51 @@ provider = "anthropic"
         for row in seeded["projects"].as_array().expect("projects") {
             assert!(row["project"].get("sessions").is_none(), "a catalog crossed: {row}");
         }
+    }
+
+    /// **The home read carries the enrolment list and the vault state**, the
+    /// two fields the vault page draws, with no wrapped blob in the list.
+    #[tokio::test]
+    async fn a_home_snapshot_carries_biometric_and_vault() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let id = uuid::Uuid::new_v4();
+        workspace
+            .dispatch(forge_workspace::Command::BiometricEnrol {
+                enrolment: id,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: forge_primitives::biometric::BiometricBlob::encode(b"wrapped").blob,
+                respond: None,
+            })
+            .expect("the enrolment lands");
+        let config = forge_tools::vault::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: Some(15),
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        workspace.test_install_vault_session(session);
+        let state = state_for(&fleet);
+
+        let encoded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        assert_eq!(encoded["biometric"]["outcome"], "read", "the list read succeeded");
+        let row = &encoded["biometric"]["value"][0];
+        assert_eq!(row["id"], id.to_string());
+        assert_eq!(row["device"], "this device");
+        assert_eq!(row["purposes"][0]["purpose"], "vault");
+        assert!(
+            row.get("blob").is_none() && row["purposes"][0].get("blob").is_none(),
+            "the home list carries no wrapped blob: {row}",
+        );
+        assert_eq!(
+            encoded["vault"],
+            serde_json::json!({ "locked": true, "idle_minutes": 15 }),
+            "the vault state crosses with its lock and idle bound",
+        );
     }
 
     /// A seat between heal attempts crosses the home with its state and its

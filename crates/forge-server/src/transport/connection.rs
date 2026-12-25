@@ -7737,21 +7737,6 @@ fn forward_queued(
         .collect()
 }
 
-/// Whether a home subscriber hears this frame only to have it forwarded.
-///
-/// **Delivery and the dirty mark are different questions.** The vault
-/// consumer reads these two frames on its own, so a home subscriber must
-/// still hear them (`Subject::Home::covers`); but the enrolment list and the
-/// lock state left the home read with the settings page's residue, so no
-/// field of its answer moves with either and forwarding one must not buy a
-/// whole home re-encode.
-fn home_forwards_only(update: &SessionUpdate) -> bool {
-    matches!(
-        update,
-        SessionUpdate::VaultLockChanged { .. } | SessionUpdate::BiometricEnrolmentsChanged { .. }
-    )
-}
-
 /// Which of this connection's watched records the frame can have moved.
 ///
 /// **A seat is dirtied only by what its own frames do not carry**: its
@@ -7790,7 +7775,6 @@ fn mark_patches(
                 let held = watching.streams.get_mut(&subject);
                 seat_slices_moved(surface, seat, held, patching, update)
             }
-            Subject::Home if home_forwards_only(update) => false,
             subject => subject.covers(update),
         };
         if dirty {
@@ -9417,9 +9401,26 @@ fn dispatch_answering(
             let command = Command::BiometricRelease { enrolment, purpose, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
+        Command::BiometricEnrol { enrolment, device, purpose, blob, .. } => {
+            let (tx, rx) = oneshot::channel();
+            let command =
+                Command::BiometricEnrol { enrolment, device, purpose, blob, respond: Some(tx) };
+            answered(state, command, to, rx, reply_tx);
+        }
         Command::BiometricRewrite { enrolment, purpose, blob, .. } => {
             let (tx, rx) = oneshot::channel();
             let command = Command::BiometricRewrite { enrolment, purpose, blob, respond: Some(tx) };
+            answered(state, command, to, rx, reply_tx);
+        }
+        Command::VaultEnrolmentMaterial { .. } => {
+            let (tx, rx) = oneshot::channel();
+            let command = Command::VaultEnrolmentMaterial { respond: Some(tx) };
+            answered(state, command, to, rx, reply_tx);
+        }
+        Command::VaultUnlock { password, two_factor, released, .. } => {
+            let (tx, rx) = oneshot::channel();
+            let command =
+                Command::VaultUnlock { password, two_factor, released, respond: Some(tx) };
             answered(state, command, to, rx, reply_tx);
         }
         // Every other command is fire-and-forget: success sends nothing
@@ -9638,7 +9639,10 @@ fn answers_through_a_reply(command: &Command) -> bool {
             | Command::DeleteReviewThread { .. }
             | Command::SubmitReview { .. }
             | Command::BiometricRelease { .. }
+            | Command::BiometricEnrol { .. }
             | Command::BiometricRewrite { .. }
+            | Command::VaultEnrolmentMaterial { .. }
+            | Command::VaultUnlock { .. }
             // The file uploads are the transport's own, answered from the
             // inbox registry before the workspace sees them.
             | Command::FileUploadBegin { .. }
@@ -12098,6 +12102,170 @@ mod tests {
         };
         assert_eq!(reply_to, 8);
         assert_eq!(body, serde_json::json!(false), "an unknown id cannot be created");
+    }
+
+    /// **The enrol answers through the reply route.** Missing from
+    /// `dispatch_answering` it falls to the fire-and-forget arm with no
+    /// sender; missing from `answers_through_a_reply` the transport refuses
+    /// it before dispatch. Either omission leaves the vault page waiting on
+    /// an enrolment that already landed.
+    #[tokio::test]
+    async fn a_biometric_enrol_answers_through_its_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let transport = a_transport(&workspace);
+        let enrolment = uuid::Uuid::new_v4();
+        let blob = base64::engine::general_purpose::STANDARD.encode(b"sealed");
+        assert!(
+            answers_through_a_reply(&Command::BiometricEnrol {
+                enrolment,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob: blob.clone(),
+                respond: None,
+            }),
+            "the enrol reports through its reply",
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch_answering(
+            &transport,
+            Command::BiometricEnrol {
+                enrolment,
+                device: "this device".to_owned(),
+                purpose: "vault".to_owned(),
+                blob,
+                respond: None,
+            },
+            7,
+            &tx,
+        );
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the enrol's answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the enrol's answer is not a reply");
+        };
+        assert_eq!(reply_to, 7);
+        assert_eq!(body, serde_json::json!(true), "a stored enrolment answers true");
+        let enrolments = workspace.biometric_enrolments().expect("the list reads");
+        assert_eq!(enrolments.len(), 1, "the enrol landed in the store");
+        assert_eq!(enrolments[0].id, enrolment);
+    }
+
+    /// **The material request answers through the reply route.** Missing from
+    /// `dispatch_answering` it falls to the fire-and-forget arm with no
+    /// sender; missing from `answers_through_a_reply` the transport refuses
+    /// it before dispatch. A locked or absent session answers `null`; an
+    /// unlocked one hands over the session's material.
+    #[tokio::test]
+    async fn a_vault_enrolment_material_answers_through_its_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let transport = a_transport(&workspace);
+        assert!(
+            answers_through_a_reply(&Command::VaultEnrolmentMaterial { respond: None }),
+            "the material request reports through its reply",
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 7, &tx);
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the material answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the material answer is not a reply");
+        };
+        assert_eq!(reply_to, 7);
+        assert_eq!(body, serde_json::Value::Null, "no [vault] answers null");
+
+        let config = forge_tools::vault::VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(
+            forge_tools::vault::session::test_session(&config, None, "test").expect("a session"),
+        );
+        forge_tools::vault::session::test_install_unlocked(
+            &session,
+            forge_tools::vault::crypto::Unlocked {
+                user_key: forge_tools::vault::crypto::make_symmetric_key(),
+                private_key: None,
+                org_keys: std::collections::HashMap::new(),
+                failed_orgs: Vec::new(),
+                user_key_fingerprint: String::new(),
+            },
+        );
+        workspace.test_install_vault_session(session);
+
+        dispatch_answering(&transport, Command::VaultEnrolmentMaterial { respond: None }, 8, &tx);
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the unlocked material answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the unlocked material answer is not a reply");
+        };
+        assert_eq!(reply_to, 8);
+        assert_eq!(body["refresh_token"], "test-refresh", "the session's token rides the reply");
+        assert!(
+            body["user_key"].as_str().is_some_and(|key| !key.is_empty()),
+            "the account's user key rides with it",
+        );
+    }
+
+    /// **The unlock answers through the reply route.** Missing from
+    /// `dispatch_answering` it falls to the fire-and-forget arm with no
+    /// sender; missing from `answers_through_a_reply` the transport refuses
+    /// it before dispatch. Either omission leaves the vault dialog busy
+    /// until its bound with nothing saying why - the same double omission
+    /// the rewrite's test names, and the one the live dialog hit.
+    #[tokio::test]
+    async fn a_vault_unlock_answers_through_its_reply() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let workspace = fleet.workspace();
+        let transport = a_transport(&workspace);
+
+        assert!(
+            answers_through_a_reply(&Command::VaultUnlock {
+                password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: None,
+            }),
+            "the unlock reports through its reply",
+        );
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        dispatch_answering(
+            &transport,
+            Command::VaultUnlock {
+                password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+                respond: None,
+            },
+            7,
+            &tx,
+        );
+        let Some(Answer::Reply(message)) = rx.try_recv().ok() else {
+            panic!("the unlock's answer is written inside its dispatch");
+        };
+        let ServerMessage::Reply { reply_to, body } = *message else {
+            panic!("the unlock's answer is not a reply");
+        };
+        assert_eq!(reply_to, 7);
+        assert_eq!(body["outcome"], "refused", "no vault refuses by name");
+        assert!(
+            body["reason"].as_str().is_some_and(|reason| reason.contains("[vault]")),
+            "the refusal names the missing section: {body}",
+        );
     }
 
     /// The transport answers a call's output read from its own held copy: the
@@ -29814,13 +29982,11 @@ mod tests {
         let _ = driven.await;
     }
 
-    /// **A frame the home only forwards must not buy a home re-encode.**
-    /// The two vault frames are still delivered to a home subscriber - the
-    /// vault consumer reads them on its own - but the enrolment list and
-    /// the lock state left the home read, so the mark would re-encode an
-    /// answer that cannot differ.
+    /// **The two vault frames move home fields, so they dirty `Subject::Home`.**
+    /// The enrolment list and the lock state are carried by the home snapshot
+    /// and patch again, so each frame must buy the patch that draws them.
     #[test]
-    fn the_vault_frames_the_home_no_longer_carries_dirty_nothing() {
+    fn the_vault_frames_the_home_carries_dirty_home() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let surface = crate::surface::ViewSurface::new(workspace);
         let mut watching = Watching::default();
@@ -29836,19 +30002,24 @@ mod tests {
             Instant::now(),
         );
         assert!(
-            !watching.dirty.contains(&Subject::Home),
-            "the enrolments frame moves no home field",
+            watching.dirty.contains(&Subject::Home),
+            "the enrolments frame moves the home's biometric list",
         );
 
+        watching.dirty.clear();
         mark_patches(
             &surface,
             &mut watching,
             &SessionUpdate::VaultLockChanged { locked: true },
             Instant::now(),
         );
-        assert!(!watching.dirty.contains(&Subject::Home), "the lock frame moves no home field");
+        assert!(
+            watching.dirty.contains(&Subject::Home),
+            "the lock frame moves the home's vault state",
+        );
 
-        // A frame the home read does carry still dirties it.
+        // A frame the home read carries still dirties it.
+        watching.dirty.clear();
         mark_patches(
             &surface,
             &mut watching,

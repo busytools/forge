@@ -650,10 +650,20 @@ pub mod wire;
 /// refused as unknown commands.
 /// `baselines/socket/64/` is the record a v64 server emits.
 ///
+/// **v65 restores the vault biometric enrolment and revoke commands.** The
+/// app-level `biometric_enrol`, `biometric_revoke`, `vault_enrolment_material`
+/// and `vault_unlock` commands are back, and the home read carries `biometric`
+/// (the enrolment list) and `vault` (the shared session's lock state and idle
+/// bound) again. A v64 server refuses the four commands as unknown, and a v64
+/// client reading the v65 snapshot draws neither field. The two updates
+/// `biometric_enrolments_changed` and `vault_lock_changed` move those home
+/// fields again, so a home subscriber is sent the patch when either moves.
+/// `baselines/socket/65/` is the record a v65 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

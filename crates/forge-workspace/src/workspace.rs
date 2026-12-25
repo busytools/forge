@@ -9096,6 +9096,17 @@ impl Workspace {
                     };
                     self.push_task(task);
                 }
+                Command::BiometricEnrol { enrolment, device, purpose, blob, respond } => {
+                    // The write's own answer rides the reply: `false` is what
+                    // a rotation rewrite turns into a lock (decision 15), and
+                    // a refusal is a dispatch error so the two cannot be
+                    // mistaken for each other.
+                    self.enrol_biometric(enrolment, &device, &purpose, &blob)
+                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                    if let Some(respond) = respond {
+                        let _ = respond.send(true);
+                    }
+                }
                 Command::BiometricRewrite { enrolment, purpose, blob, respond } => {
                     // **Update-only**: an unknown id or purpose answers
                     // `false`, which the rotation turns into a lock rather
@@ -9119,11 +9130,29 @@ impl Workspace {
                         let _ = respond.send(answer);
                     }
                 }
+                Command::BiometricRevoke { enrolment, purpose } => {
+                    self.revoke_biometric(enrolment, purpose.as_deref())
+                        .map_err(|reason| DispatchError::BiometricRefused { reason })?;
+                }
                 // The shared vault's lock is workspace state, never agent
                 // traffic; the dispatch is answered by the re-stamped cards,
                 // and the change is carried on the home read.
                 Command::VaultLock => {
                     self.lock_vault();
+                }
+                Command::VaultEnrolmentMaterial { respond } => {
+                    // The material rides the reply alone: a locked session
+                    // answers `null`, which is the state a device cannot
+                    // enrol from.
+                    let material = self.vault_enrolment_material();
+                    if let Some(respond) = respond {
+                        let _ = respond.send(material);
+                    }
+                }
+                // The client's own direct unlock: the session's network work
+                // runs in its spawned task and the outcome rides the reply.
+                Command::VaultUnlock { password, two_factor, released, respond } => {
+                    self.start_vault_unlock(password, two_factor, released, respond);
                 }
                 // **The socket's own.** A file upload's registry, its
                 // partials and its inbox write live on the transport,

@@ -154,7 +154,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 64,
+  "version": 65,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -170,7 +170,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v64. v59
+`version` is the protocol the server speaks; this revision is v65. v59
 combined v57 and v58 on one wire. From v57: a `snapshot` carries
 exactly one identity - `ask` answering a `subscribe`, or `push` (`session` or
 `replacement`) for a whole record the server pushed on a live subscription -
@@ -237,7 +237,7 @@ raises the notice beside them. Connection is never refused over a version.
 `ping` and its `vault_enrolment_claim` whatever number the greeting names.
 Both messages predate the shipped revision by a wide margin (`ping`/`pong`
 since v20, the claim since v40); the skew forge supports is one release
-around this v64. A server that predates either message would answer it as a
+around this v65. A server that predates either message would answer it as a
 message it does not know, and with no ask echoed the client attributes the
 refusal to its oldest outstanding subscribe, as described below.
 **Nothing is negotiated in either direction**: the server reads no version
@@ -780,8 +780,8 @@ variant's own name rather than on `kind`:
 }
 ```
 
-A command's variant is its name around its field bag - `Command` has 55
-variants, 54 of them struct variants; the one unit variant,
+A command's variant is its name around its field bag - `Command` has 59
+variants, 58 of them struct variants; the one unit variant,
 `vault_lock`, crosses as the name alone. An update is
 the same shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
