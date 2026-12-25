@@ -17633,6 +17633,82 @@ describe('the HTML and SVG document viewer', () => {
     expect(document.activeElement, 'the editor takes focus').toBe(box);
   });
 
+  it('keeps an unplaceable draft edit box open across a narrow sheet close', () => {
+    const gone = anchorFor('gone-key', 'Vanished words.', 'Document · p');
+    addDraft(docScope(HTML_PATH), {
+      id: 'draft-stale-edit',
+      line: 1,
+      text: 'a vanished draft',
+      context: [gone.quote],
+      html: gone,
+    });
+    mountHtml('<p data-anchor="keep">Kept words.</p>', {
+      threads: [
+        htmlThread('placed', anchorFor('keep', 'Kept words.', 'Document · p'), { line: 1 }),
+      ],
+    });
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-stale .doc-draft .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the unplaceable draft drew no edit act');
+    edit.click();
+    flushSync();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea');
+    if (box === null) throw new Error('the unplaceable draft editor did not open');
+    box.value = 'the typed words';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet opened',
+    ).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel'),
+      'precondition: the narrow sheet closed',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'the unplaceable draft editor survives the sheet close',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+      'the typed words stay in the unplaceable editor',
+    ).toBe('the typed words');
+  });
+
+  it('clears a placed thread edit box when the narrow sheet closes', () => {
+    const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
+    mountHtml(SAMPLE_HTML, {
+      threads: [htmlThread('t-sheet-edit', anchor, { line: 2 })],
+    });
+    commentsControl()?.click();
+    flushSync();
+    const edit = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-html-panel .doc-html-card .rv-a'),
+    ].find((button) => button.textContent?.trim() === 'edit');
+    if (edit === undefined) throw new Error('the placed thread card drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .rv-turnedit'),
+      'precondition: the edit box is open in the sheet',
+    ).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.doc-html-panel-close')?.click();
+    flushSync();
+    expect(document.querySelector('.doc-html-panel'), 'precondition: the sheet closed').toBeNull();
+    commentsControl()?.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-html-panel .rv-turnedit'),
+      'the sheet close cleared the placed thread edit state',
+    ).toBeNull();
+  });
+
   it('opens the narrow composer at the top of the bottom sheet without reflowing the document', () => {
     const anchor = anchorFor('pricing-model', 'The model bills per seat.', 'Pricing · p');
     mountHtml(SAMPLE_HTML, { threads: [htmlThread('t1', anchor, { line: 2 })] });

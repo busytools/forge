@@ -3089,6 +3089,22 @@
     }
   }
 
+  /** Whether the open edit box belongs to one of the narrow sheet's cards,
+   *  which the sheet close unmounts. An HTML/SVG unplaceable item's editor
+   *  draws in the document body outside the sheet and stays open. */
+  function editInSheet(): boolean {
+    if (layoutWide || !panelOpen) return false;
+    if (edit.draftId !== null) {
+      const id = edit.draftId;
+      return panelCards.some((card) => card.kind === 'draft' && card.placement.draft.id === id);
+    }
+    if (edit.thread !== null) {
+      const id = edit.thread;
+      return panelCards.some((card) => card.kind === 'thread' && card.placement.thread.id === id);
+    }
+    return false;
+  }
+
   /** The close itself: no history, just the state and the keyboard. An open
    *  sheet composer goes with the sheet, without focusing the composer's own
    *  trigger (the panel's opener handles the return). */
@@ -3107,7 +3123,7 @@
       revealPending = false;
       clearComposerState();
     }
-    if (edit.thread !== null || edit.draftId !== null) {
+    if (editInSheet()) {
       edit.thread = null;
       edit.draftId = null;
       edit.index = null;
