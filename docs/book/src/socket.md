@@ -226,7 +226,14 @@ model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 `dictate_bench`, `dictate_bench_stop`, `dictate_bench_delete`,
 `voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
 `dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
-changes shape.
+changes shape. A v63 client reading the v64 record fails on the removed required
+`installed` field - its `modelsFrom` defaults every removed field except
+`installed`, so the Models page and the dictation panel throw `TypeError:
+installed is not iterable` when the record lands - while its lifecycle
+command frames are refused as `dispatch` errors naming the restart. A new
+client defaults every removed field in its `modelsFrom` reader so a skewed
+server's record never throws; the shipped v1.2.40 client cannot be changed
+retroactively.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
