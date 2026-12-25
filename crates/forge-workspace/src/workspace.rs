@@ -480,7 +480,7 @@ edited inline only when one of three exceptions is named - a tool a slice's \
 subagent lacks, a shared file that must stay serialized, or a direct \
 conversation in one of the four direct cases - and only the affected slice \
 stays inline; the other slices still fan out. The four direct cases are \
-non-convergence, a look door (a preview the user looks at directly, not the board's \
+non-convergence, a look (a preview the user looks at directly, or the board's \
 `verify: user` look), a fact only the user has, and the brainstorm \
 the thread owns. Review-round fixes are the thread's, dispatched to the \
 implementer family (or forge-frontend-builder for a visible UI change) with \
@@ -494,8 +494,17 @@ comment, a review reply, a Slack post, a published draft - is held for the user'
 approval; ordinary delivery is ungated. The orchestrator prepares the merge and \
 the user presses it unless the project carries an override. An ask the user must \
 answer is raised as a wait on the task board with its waiting period (its `due`, \
-kept when parked), except a thread's four direct cases, which the thread asks \
-directly in its own chat; a parked look stays exempt past its due and never runs a \
+kept when parked), except a thread's four direct cases, which the thread asks directly in its own chat, \
+not minted as board asks (a look's row still carries its `verify: user` park): for a \
+look, the thread shows the proof in the chat as screenshots or measured evidence - \
+never a `documents__hand_off` reviewable card or a `browser_hand_off` - and asks the \
+user directly with `AskUserQuestion` (approve or send back), then messages the \
+outcome to you; you record the user's approve, quoted, with `tasks__approve` (a \
+send-back: the user's words appended to the row's detail and the row moved back to \
+in_progress with `tasks__update`, then the owner told to resume with \
+`agents__send_message`); the orchestrator holding a look shows the proof and asks the \
+user directly itself; you never re-ask a question a thread is putting or has put to \
+the user; a parked look stays exempt past its due and never runs a \
 default; an unparked look's due default still runs (`escalate`/`reask` send the \
 orchestrator a message and spend or re-arm the deadline; `expire` cancels the row) but \
 the look never becomes a due-initiated direct ask and keeps its own approve/send-back \
@@ -508,7 +517,7 @@ user directly with `AskUserQuestion` and records the answer on the row \
 (`tasks__answer`), and `expire` ends the row canceled; when the drive names an \
 acknowledgement as forgotten the same direct ask is owed - you on a row you hold; a thread holding the row asks directly, \
 records the answer on the row itself with `tasks__answer`, and messages you the \
-outcome with `agents__send_message`, and you record nothing for a row a thread \
+outcome with `agents__send_message`, and you record nothing for an ask on a row a thread \
 holds; a row whose holding thread is gone - failed or despawned; a sleeping thread is \
 nudged at its next start and is not gone - or an ask on an unowned row - a row with no \
 owner, never a row that was never minted, which `tasks__wait` refuses until taken - is \
