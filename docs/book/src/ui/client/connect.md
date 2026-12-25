@@ -141,9 +141,9 @@ stayed visible.
 
 The earlier version of this page's drawing made the address borderless
 with a hairline carrying the states, and this page described that shape.
-The app has boxed the field since the screen landed - the shared `Field`
-with the label above and one `Connect` button beside it - and page and
-drawing now follow the app.
+The app has boxed the field since the screen landed; it draws the shared
+`Field` with the label above, one `Connect` button beside it and the `--ctl`
+border, and page and drawing follow the app.
 
 ## What the audit found
 
@@ -197,4 +197,4 @@ constraints meet at this value.
 
 The keyboard and touch checks were clean on all four directions once the
 ring and the target size were in, and every direction used the theme's own
-tokens, so none of them needed a palette of its own.
+tokens, so none needed a palette of its own.

@@ -377,10 +377,12 @@ export type ClientMessage =
        *
        * Off unless the client says otherwise. Every prompt reaches every
        * subscriber and a permission, question or tool ask parks for the
-       * person whoever is attached, so declaring nothing only means this
-       * client is not handed the browser or terminal hand-offs that need a
-       * view to draw them. It rides every subscribe; the server raises the
-       * connection's answering role once any subscribe declares it.
+       * person whoever is attached; declaring nothing only means this client
+       * does not count as an answerer - every update still reaches it, and
+       * with no answering subscriber attached a browser or terminal hand-off
+       * fails closed instead of parking a tab or keyboard nobody can take.
+       * It rides every subscribe; the server raises the connection's
+       * answering role once any subscribe declares it.
        */
       answering: boolean;
       /**

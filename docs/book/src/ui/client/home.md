@@ -105,8 +105,8 @@ as well as a colour, so the row reads without colour:
 
 A project that cannot start does not draw a state of its own: the refusal is
 one of the named misses instead, which is the same fact placed where a miss
-already lives. A row that failed carries its reason as a line under it, and
-so does a row a session ENDED on - the lifecycle beside the mark is the
+already lives. On the rail, a failed row draws its reason under it, and a
+session-ended row too - the lifecycle beside the mark is the
 truth about now, so a seat that came back is counted live by the fleet and
 the header and is somewhere the close walk can land while the mark and the
 line say what happened; the mark goes the moment the seat is opened. A
@@ -114,9 +114,9 @@ failed TURN has no reason text of its own (the failure's words are in the
 seat's conversation), so its line is the words `a turn failed`. A seat
 between heal attempts reads `restarting (N of M)` - the attempt forge is
 on and the cap from `[sessions] heal_attempts`, or `restarting (attempt N)`
-when the server names no cap - under the project's name, and beside the
-seat on the rail: the mark says the seat is working, the line says what is
-happening to it, and nothing about it is the reader's to act on.
+when the server names no cap - under the project's name on the fleet row,
+and beside the seat on the rail: the mark says the seat is working, the line
+says what is happening to it, and nothing about it is the reader's to act on.
 
 ## The states the page can be in
 

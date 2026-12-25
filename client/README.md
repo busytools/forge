@@ -21,10 +21,12 @@ npm run typecheck
 `devUrl` at it.
 
 A `node_modules` from before the client's own update existed fails the tests
-that touch `@tauri-apps/api` at import until `npm install` refreshes it: 15
-test files reference or mock it - 14 mock it, 2 of those and 2 production
-files import it, and one more test only scans for the name - and the update
-calls are what brought it in.
+that touch `@tauri-apps/api` at import until `npm install` refreshes it: 14
+test files reference or mock it - 13 mock it, 1 of those and 3 production
+files import it, and one more test only scans for the name. The update work
+and the browser-host work added `@tauri-apps/api` independently; the merged
+range is the browser-host's (`^2.12.0`), and the update calls now go through
+`platform/tauri.ts`'s `invoke`.
 
 `just client-dev` runs the app itself in development: the window over that
 dev server, reloading on a frontend edit, with nothing installed and no
@@ -55,10 +57,12 @@ updates and the perf sink, and on macOS the local key monitor for the browser
 takeover's chords; it holds none of the socket, the records or the browser
 viewer and canvas. The crate is its own cargo workspace
 root, so the repo's cargo gates and CI's other cargo jobs do not reach it:
-CI's `client-tauri` job runs its clippy and tests, and the `cargo fmt
---check` job runs the rustfmt check against its manifest. Both run when the
-shell, `crates/forge-capture`, `clippy.toml`, the root `Cargo.toml` or the
-toolchain changes. The ruleset requires two
+CI's `client-tauri` (Linux) and `client-tauri-macos` (macOS) jobs run its
+clippy and tests, and the `cargo fmt --check` job runs the rustfmt check
+against its manifest. They run when the shell, `crates/forge-capture`,
+`clippy.toml`, the root `Cargo.toml` or the toolchain changes, and on the
+gate's files (`justfile`, `ci.yml`, `.github/actions`); the macOS job also
+runs on browser-graph paths and `scripts/` changes. The ruleset requires two
 checks: `ci-required`, which
 fails if a job whose paths changed was skipped, and the docs workflow's
 `build site`. `just check`
@@ -279,9 +283,10 @@ same shape, written by the server to its own `forge-perf-web.log`.
 ## Notifications
 
 An ask raised on a seat the person is not looking at becomes one OS
-notification: a question, a permission, a browser hand-off or a document
-hand-off, read from the home roster's per-seat pending state and fired on the
-transition into it, once per ask. The seat on screen is not announced while
+notification: a question, a permission, a Slack draft, a browser, terminal or
+document hand-off, a settings write or a vault call, read from the home
+roster's per-seat pending state and fired on the transition into it, once per
+ask. The seat on screen is not announced while
 the page has focus, and answering an ask clears its mark so the next one on
 that seat is news again. A decision wait on the board notifies once per raise,
 with no focus exemption. The page runs the rule on every client

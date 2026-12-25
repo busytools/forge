@@ -1,6 +1,8 @@
 # Hand-authored, not Prettier's output; reformatting it rewrites the whole sheet.
 src/assets/web.css
-# Pinned byte for byte against the server's fixtures by src/salvage.test.ts.
+# board.json, home.json and session.json are pinned byte for byte against the
+# server's fixtures by src/salvage.test.ts; session-load.json and
+# board-by-width.json are local samples it does not check.
 src/dev/fixtures/*.json
 # Build output.
 dist/
