@@ -11227,8 +11227,8 @@ struct DispatchCut {
 /// within [`DISPATCH_CALL_STEP`] frames - over the budget, mirroring the
 /// one-frame minimum. A call not found inside the bound leaves the result
 /// served alone rather than walking further back.
-fn page_dispatch_frames(
-    frames: &[forge_primitives::Message],
+fn page_dispatch_frames<M: std::borrow::Borrow<forge_primitives::Message>>(
+    frames: &[M],
     max_index: usize,
     budget: usize,
     cap: usize,
@@ -11244,7 +11244,7 @@ fn page_dispatch_frames(
     let mut s = end;
     while s > 0 {
         let candidate = s - 1;
-        let mut message = frames[candidate].clone();
+        let mut message = frames[candidate].borrow().clone();
         cap_message_record(&mut message, cap, seat);
         let value = serde_json::to_value(&message).unwrap_or(serde_json::Value::Null);
         let bytes = json_wire_bytes(&value);
@@ -11259,13 +11259,15 @@ fn page_dispatch_frames(
     // its call on the same page, over the budget, within the bound.
     if s > 0
         && s < end
-        && let Some(call) = tool_result_call(&frames[s])
-        && !frames[s..end].iter().any(|message| carries_tool_call(message, call))
+        && let Some(call) = tool_result_call(frames[s].borrow())
+        && !frames[s..end].iter().any(|message| carries_tool_call(message.borrow(), call))
     {
         let lowest = s.saturating_sub(DISPATCH_CALL_STEP);
-        if let Some(call_at) = (lowest..s).rev().find(|&at| carries_tool_call(&frames[at], call)) {
+        if let Some(call_at) =
+            (lowest..s).rev().find(|&at| carries_tool_call(frames[at].borrow(), call))
+        {
             for at in (call_at..s).rev() {
-                let mut message = frames[at].clone();
+                let mut message = frames[at].borrow().clone();
                 cap_message_record(&mut message, cap, seat);
                 newest_first
                     .push(serde_json::to_value(&message).unwrap_or(serde_json::Value::Null));
@@ -11353,12 +11355,13 @@ fn dispatch_store_page(
 /// client frame. **Own frames are prepended to every page and never counted
 /// in the page cut or cursor arithmetic.**
 fn dispatch_own_values(
-    own: Vec<forge_primitives::Message>,
+    own: Vec<std::sync::Arc<forge_primitives::Message>>,
     cap: usize,
     seat: &SessionSlot,
 ) -> Vec<serde_json::Value> {
     own.into_iter()
-        .map(|mut message| {
+        .map(|message| {
+            let mut message = (*message).clone();
             cap_message_record(&mut message, cap, seat);
             serde_json::to_value(&message).unwrap_or(serde_json::Value::Null)
         })
@@ -11548,7 +11551,11 @@ async fn dispatch_page(
     // cursor arithmetic see only the parented sidecar rows.
     let mut messages = rows.messages;
     let own_count = rows.own_count.min(messages.len());
-    let own = dispatch_own_values(messages.drain(..own_count).collect(), cap, &conversation);
+    let own = dispatch_own_values(
+        messages.drain(..own_count).map(std::sync::Arc::new).collect(),
+        cap,
+        &conversation,
+    );
     if messages.is_empty() {
         if first_page && !own.is_empty() {
             return ServerMessage::DispatchPage {

@@ -35,7 +35,7 @@
 //! not ask for. The seat's copy is therefore kept for the seat's life, and
 //! what that costs is bounded by the cap below rather than by the transcript.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use axum::extract::ws::Message as WsMessage;
@@ -1178,16 +1178,22 @@ pub(crate) struct DispatchStore {
     charged: usize,
 }
 
+/// One retained parented frame and the bytes it was charged when it entered,
+/// so dropping the oldest needs no re-serialisation.
+type ChargedFrame = (Arc<Message>, usize);
+
 /// One dispatch's retained frames, newest kept.
 pub(crate) struct DispatchEntry {
     /// The newest parented frames, oldest first, within the per-dispatch
     /// caps. Cursor and page-cut arithmetic count these and never `own`.
-    messages: Vec<Message>,
+    /// **A deque of shared pointers with their charge**: dropping the oldest
+    /// is `pop_front` and a snapshot clones pointers only.
+    messages: VecDeque<ChargedFrame>,
     /// The frames the dispatch itself owns as they crossed the main stream:
     /// its Task/Agent call frame (the brief and model it launched with) and
     /// its own task lifecycle frames. **Prepend to every page, ahead of the
     /// parented slice, and keep out of cursor and cut arithmetic.**
-    own: Vec<Message>,
+    own: Vec<Arc<Message>>,
     /// Charged bytes of `messages` and `own`.
     charged: usize,
     /// Whether any older parented frame was dropped by a cap, so a read past
@@ -1200,11 +1206,11 @@ pub(crate) struct DispatchEntry {
     witnessed_start: bool,
 }
 
-/// The retained frames of one dispatch, copied out from under the store's
-/// lock for the read handler's page cut.
+/// The retained frames of one dispatch, shared pointers copied out from under
+/// the store's lock for the read handler's page cut.
 pub(crate) struct DispatchSnapshot {
-    pub(crate) messages: Vec<Message>,
-    pub(crate) own: Vec<Message>,
+    pub(crate) messages: Vec<Arc<Message>>,
+    pub(crate) own: Vec<Arc<Message>>,
     pub(crate) trimmed_older: bool,
     pub(crate) witnessed_start: bool,
 }
@@ -1267,11 +1273,10 @@ fn trim_dispatch_store(
         // The per-dispatch ceilings: drop the oldest frames until the
         // dispatch fits both its count and its byte cap.
         while entry.messages.len() > cap_count || entry.charged > dispatch_cap_bytes {
-            let Some(oldest) = entry.messages.first() else {
+            let Some((_, charge)) = entry.messages.pop_front() else {
                 break;
             };
-            let removed = dispatch_frame_charge(oldest).min(entry.charged);
-            entry.messages.remove(0);
+            let removed = charge.min(entry.charged);
             entry.charged = entry.charged.saturating_sub(removed);
             entry.trimmed_older = true;
             store.charged = store.charged.saturating_sub(removed);
@@ -1295,8 +1300,10 @@ fn trim_dispatch_store(
         let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
             break;
         };
-        let oldest = entry.messages.remove(0);
-        let removed = dispatch_frame_charge(&oldest).min(entry.charged);
+        let Some((_, charge)) = entry.messages.pop_front() else {
+            break;
+        };
+        let removed = charge.min(entry.charged);
         entry.charged = entry.charged.saturating_sub(removed);
         entry.trimmed_older = true;
         store.charged = store.charged.saturating_sub(removed);
@@ -1796,13 +1803,13 @@ impl Conversations {
             for dispatch in starts {
                 let entry =
                     store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
-                        messages: Vec::new(),
+                        messages: VecDeque::new(),
                         own: Vec::new(),
                         charged: 0,
                         trimmed_older: false,
                         witnessed_start: false,
                     });
-                entry.own.push(message.clone());
+                entry.own.push(Arc::new(message.clone()));
                 entry.charged = entry.charged.saturating_add(size);
                 store.charged = store.charged.saturating_add(size);
                 entry.witnessed_start = true;
@@ -1822,7 +1829,7 @@ impl Conversations {
                 && store.by_dispatch.contains_key(call)
             {
                 if let Some(entry) = store.by_dispatch.get_mut(call) {
-                    entry.own.push(message.clone());
+                    entry.own.push(Arc::new(message.clone()));
                     entry.charged = entry.charged.saturating_add(size);
                     store.charged = store.charged.saturating_add(size);
                 }
@@ -1846,7 +1853,7 @@ impl Conversations {
         let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
         let store = dispatches.entry(slot.clone()).or_default();
         let entry = store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
-            messages: Vec::new(),
+            messages: VecDeque::new(),
             own: Vec::new(),
             charged: 0,
             trimmed_older: false,
@@ -1909,13 +1916,13 @@ impl Conversations {
             let store = dispatches.entry(slot.clone()).or_default();
             let entry =
                 store.by_dispatch.entry(dispatch.to_owned()).or_insert_with(|| DispatchEntry {
-                    messages: Vec::new(),
+                    messages: VecDeque::new(),
                     own: Vec::new(),
                     charged: 0,
                     trimmed_older: false,
                     witnessed_start: false,
                 });
-            entry.messages.push(message.clone());
+            entry.messages.push_back((Arc::new(message.clone()), size));
             entry.charged = entry.charged.saturating_add(size);
             store.charged = store.charged.saturating_add(size);
             let dropped =
@@ -1953,7 +1960,7 @@ impl Conversations {
             return None;
         }
         Some(DispatchSnapshot {
-            messages: entry.messages.clone(),
+            messages: entry.messages.iter().map(|(message, _)| Arc::clone(message)).collect(),
             own: entry.own.clone(),
             trimmed_older: entry.trimmed_older,
             witnessed_start: entry.witnessed_start,
@@ -6685,7 +6692,8 @@ mod tests {
             assert_eq!(copy.watermark(), 4, "and covers the newest parented frame's number");
         }
         let a = held.dispatch_snapshot(&seat, "dispatch-a").expect("dispatch a stored");
-        let a_uuids: Vec<Option<&str>> = a.messages.iter().map(frame_id).collect();
+        let a_uuids: Vec<Option<&str>> =
+            a.messages.iter().map(|message| frame_id(message)).collect();
         assert_eq!(
             a_uuids,
             vec![Some("a-1"), Some("a-2")],
@@ -6693,7 +6701,8 @@ mod tests {
         );
         assert!(!a.trimmed_older, "and nothing was dropped");
         let b = held.dispatch_snapshot(&seat, "dispatch-b").expect("dispatch b stored");
-        let b_uuids: Vec<Option<&str>> = b.messages.iter().map(frame_id).collect();
+        let b_uuids: Vec<Option<&str>> =
+            b.messages.iter().map(|message| frame_id(message)).collect();
         assert_eq!(b_uuids, vec![Some("b-1")], "dispatch b keeps its own");
         assert!(
             held.dispatch_snapshot(&seat, "dispatch-c").is_none(),
@@ -6766,7 +6775,8 @@ mod tests {
             );
         }
         let snapshot = counted.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
-        let uuids: Vec<Option<&str>> = snapshot.messages.iter().map(frame_id).collect();
+        let uuids: Vec<Option<&str>> =
+            snapshot.messages.iter().map(|message| frame_id(message)).collect();
         assert_eq!(uuids, vec![Some("1"), Some("2"), Some("3")], "the newest three kept");
         assert!(snapshot.trimmed_older, "and the count cap marked the trim");
 
@@ -6784,7 +6794,8 @@ mod tests {
             );
         }
         let snapshot = by_bytes.dispatch_snapshot(&seat, "dispatch-a").expect("stored");
-        let uuids: Vec<Option<&str>> = snapshot.messages.iter().map(frame_id).collect();
+        let uuids: Vec<Option<&str>> =
+            snapshot.messages.iter().map(|message| frame_id(message)).collect();
         assert_eq!(uuids, vec![Some("1"), Some("2")], "the byte ceiling keeps the newest two");
         assert!(snapshot.trimmed_older, "and marks the trim");
 
