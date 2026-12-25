@@ -314,7 +314,10 @@ of its own.
   grow a body with no loaded row within the budget answers `unavailable`
   before any page. Every selected sidecar body is a body whose `.meta.json`
   `toolUseId` names the dispatch, or a descendant of one through
-  `parentAgentId`.
+  `parentAgentId`. **A nested sidecar's rows are placed directly after the
+  row naming its dispatch**; a nested sidecar no loaded row names yet is
+  unplaced until growth reaches its naming row. A body's read window doubles
+  from 1 MiB up to a maximum of 64 MiB.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
   transcript's call row, else the parent chain's sidecar rows for a nested

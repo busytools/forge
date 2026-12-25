@@ -4183,7 +4183,11 @@ branch main, nothing to commit</div>
   before any page. Every selected sidecar body is a body whose
   <span class="mono">.meta.json</span> <span class="mono">toolUseId</span> names the
   dispatch, or a descendant of one through
-  <span class="mono">parentAgentId</span>. The brief, the prompt the
+  <span class="mono">parentAgentId</span>.
+  <b>A nested sidecar's rows are placed directly after the row naming its dispatch</b>;
+  a nested sidecar no loaded row names yet is unplaced until growth reaches its naming
+  row. A body's read window doubles from 1 MiB up to a maximum of 64 MiB. The brief,
+  the prompt the
   call carried, draws from
   the own frames. A frame the fetched page and the watch both carry joins by identity
   - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
