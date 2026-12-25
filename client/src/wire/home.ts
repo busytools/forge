@@ -1447,17 +1447,42 @@ function biometricFrom(value: unknown): HomeWire['biometric'] {
 
 /**
  * One enrolment's fields, checked where they enter. The id and device are
- * validated as strings and the purposes as a list; an entry this build cannot
- * read fails the read rather than being dropped. The purpose records ride in
- * the server's own shape, which the vault page reads.
+ * validated as strings, the stamps as wire times and each purpose entry as
+ * its own record; an entry this build cannot read fails the read rather than
+ * being dropped. The vault page dereferences each purpose's stamps.
  */
 function biometricEntry(value: unknown): BiometricEnrolment | null {
   const held =
     value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   if (held === null) return null;
   if (typeof held['id'] !== 'string' || typeof held['device'] !== 'string') return null;
+  const created = timeAt(held['created_at']);
+  if (created === null) return null;
   if (!Array.isArray(held['purposes'])) return null;
-  return value as BiometricEnrolment;
+  const purposes: BiometricPurpose[] = [];
+  for (const raw of held['purposes']) {
+    const parsed = biometricPurpose(raw);
+    if (parsed === null) return null;
+    purposes.push(parsed);
+  }
+  return { id: held['id'], device: held['device'], created_at: created, purposes };
+}
+
+/** One purpose's record, narrowed to the stamps the vault page reads. */
+function biometricPurpose(value: unknown): BiometricPurpose | null {
+  const held =
+    value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
+  if (held === null) return null;
+  const purpose = held['purpose'];
+  if (typeof purpose !== 'string') return null;
+  const created = timeAt(held['created_at']);
+  if (created === null) return null;
+  const last = held['last_used_at'];
+  if (last === undefined) return { purpose, created_at: created };
+  if (last === null) return { purpose, created_at: created, last_used_at: null };
+  const lastUsed = timeAt(last);
+  if (lastUsed === null) return null;
+  return { purpose, created_at: created, last_used_at: lastUsed };
 }
 
 /**

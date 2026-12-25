@@ -219,6 +219,75 @@ describe('the vault fields on the home read', () => {
     expect(unreadable.biometric.outcome).toBe('failed');
   });
 
+  /** **A purpose's stamps are read by the vault page**, so an entry whose
+   *  purpose record this build cannot read fails here instead of throwing
+   *  there. */
+  it('fails an enrolment whose purpose record or stamp is unreadable', () => {
+    const failed = {
+      outcome: 'failed',
+      value: 'the enrolment list held an entry this build cannot read',
+    };
+    const malformedPurpose = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 7, created_at: enrolment.created_at, last_used_at: null }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(malformedPurpose.biometric).toEqual(failed);
+
+    const badPurposeStamp = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 'vault', created_at: 'yesterday', last_used_at: null }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(badPurposeStamp.biometric).toEqual(failed);
+
+    const badLastUsed = homeFrom({
+      ...wire([]),
+      biometric: {
+        outcome: 'read',
+        value: [
+          {
+            ...enrolment,
+            purposes: [{ purpose: 'vault', created_at: enrolment.created_at, last_used_at: 5 }],
+          },
+        ],
+      },
+    } as unknown as HomeWire);
+    expect(badLastUsed.biometric).toEqual(failed);
+
+    const missingCreated = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, created_at: undefined }] },
+    } as unknown as HomeWire);
+    expect(missingCreated.biometric).toEqual(failed);
+
+    const nonObjectCreated = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, created_at: 12 }] },
+    } as unknown as HomeWire);
+    expect(nonObjectCreated.biometric).toEqual(failed);
+
+    const nonObjectPurpose = homeFrom({
+      ...wire([]),
+      biometric: { outcome: 'read', value: [{ ...enrolment, purposes: ['vault'] }] },
+    } as unknown as HomeWire);
+    expect(nonObjectPurpose.biometric).toEqual(failed);
+  });
+
   it("passes the server's own failure reason through", () => {
     const read = homeFrom({
       ...wire([]),
