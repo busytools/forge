@@ -3008,9 +3008,9 @@ fn scan_dispatch_call_row(
 ///   keeps it and its uuid fits the grammar (a row the fold drops cannot
 ///   mint a cursor); a top boundary on a frontier refuses; when the cut page
 ///   names no cursor and no cursor-bearing row is reachable without stepping
-///   below the frontier, the read refuses. Older rows never remain without a
-///   cursor unless no cursor-bearing row is reachable without stepping below
-///   a frontier.
+///   past the frontier into its unread older rows, the read refuses. Older
+///   rows never remain without a cursor unless no cursor-bearing row is
+///   reachable without stepping past a frontier into its unread older rows.
 ///
 /// `None` when the session id is not a valid uuid, `before` is empty, the
 /// session transcript is missing, no meta names `dispatch`, a selected meta
