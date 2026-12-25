@@ -1635,6 +1635,11 @@ pub struct Conversations {
     /// complete in that window on purpose. One-shot.
     #[cfg(any(test, feature = "testing"))]
     dispatch_snapshot_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next dispatch store page read between its first
+    /// boundary check and its snapshot, so a test can drop the consumed
+    /// watermark below the boundary in that window on purpose. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    dispatch_store_hold: Mutex<Option<DispatchStoreHold>>,
     /// A test's hold on the next sessionless subscribe's failure before its
     /// answer, so a session can be made to start while the read is in flight.
     /// One-shot: the read that finds it takes it.
@@ -1750,6 +1755,18 @@ pub struct RebuildHold {
     /// Signalled once the rebuild has replayed one frame.
     pub entered: Arc<tokio::sync::Notify>,
     /// Sends the release that lets the rebuild continue.
+    pub release: std::sync::mpsc::Receiver<()>,
+}
+
+/// A test's hold partway through a dispatch store page read: the blocking
+/// thread announces it has passed the first boundary check and parks until the
+/// test releases it, so the test can drop the consumed watermark before the
+/// snapshot re-check.
+#[cfg(any(test, feature = "testing"))]
+pub struct DispatchStoreHold {
+    /// Signalled once the store page parked after its first boundary check.
+    pub entered: Arc<tokio::sync::Notify>,
+    /// Sends the release that lets the store page continue.
     pub release: std::sync::mpsc::Receiver<()>,
 }
 
@@ -2616,6 +2633,26 @@ impl Conversations {
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next dispatch store page read between its first boundary check
+    /// and its snapshot, so a test can drop the consumed watermark below the
+    /// boundary in that window. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_dispatch_store(&self, hold: DispatchStoreHold) {
+        *self.dispatch_store_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's dispatch store hold when one is armed: announce it has
+    /// arrived, then wait for release. One-shot and synchronous, because the
+    /// store page runs on a blocking thread.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pass_the_dispatch_store_hold(&self) {
+        let hold = self.dispatch_store_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _ = hold.release.recv();
         }
     }
 

@@ -11480,6 +11480,8 @@ fn dispatch_store_page(
     if !boundary_held() {
         return DispatchStoreRead::FallThrough;
     }
+    #[cfg(any(test, feature = "testing"))]
+    conversations.pass_the_dispatch_store_hold();
     let Some(snapshot) = conversations.dispatch_snapshot(seat, dispatch) else {
         return DispatchStoreRead::FallThrough;
     };
@@ -38054,6 +38056,62 @@ mod tests {
             }
             std::task::Poll::Pending => panic!("the wait did not answer at the consumed boundary"),
         }
+    }
+
+    /// **The store page re-checks the boundary after its snapshot**: a
+    /// consumed watermark that drops below the boundary while the page is
+    /// parked between the first check and the snapshot falls through to the
+    /// sidecar rather than answering from the stale store.
+    #[tokio::test]
+    async fn a_dispatch_store_page_rechecks_the_boundary_after_its_snapshot() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state.conversations.dispatch_witness_start(&seat, "toolu_dispatch");
+        state.conversations.dispatch_append(
+            &seat,
+            "toolu_dispatch",
+            &a_parented_frame("toolu_dispatch", "d-1", "child"),
+        );
+        state.conversations.consumed(&seat, 2);
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        state.conversations.hold_the_dispatch_store(
+            crate::transport::conversation::DispatchStoreHold {
+                entered: Arc::clone(&entered),
+                release: release_rx,
+            },
+        );
+        let budget = state.surface.more_page_cap_bytes();
+        let cap = state.surface.tool_record_cap_bytes();
+        let read_state = Arc::clone(&state);
+        let read_seat = seat.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            dispatch_store_page(
+                &read_state.conversations,
+                &read_state.surface,
+                Path::new("/tmp"),
+                &read_seat,
+                "toolu_dispatch",
+                None,
+                2,
+                budget,
+                cap,
+            )
+        });
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
+            .await
+            .expect("the store page parked after its first boundary check");
+        state.conversations.consumed(&seat, 1);
+        release_tx.send(()).expect("the hold releases");
+        let read = read.await.expect("the store page joins");
+        assert!(
+            matches!(read, DispatchStoreRead::FallThrough),
+            "a consumed watermark dropped below the boundary before the snapshot falls through",
+        );
     }
 
     /// **A no-copy fill completing between the boundary check and the store
