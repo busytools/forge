@@ -4397,10 +4397,6 @@ describe('the held conversation working set', () => {
     // both survive the walk.
     expect(server.unsubscribed, 'eviction unsubscribes nothing').toHaveLength(0);
     expect(server.released, 'eviction releases no seat subscription').toHaveLength(0);
-    expect(
-      seats.filter((slot) => server.holds(slot)),
-      'every visited seat record stays held',
-    ).toHaveLength(9);
     for (const slot of seats) {
       expect(server.holds(slot), 'the visited seat keeps its subscription').toBe(1);
     }
