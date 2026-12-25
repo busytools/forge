@@ -293,20 +293,23 @@ of its own.
   their charge from the store and the total budget, and a later read falls
   through to the sidecar; the call frame of a kept entry is never dropped.
   The sidecar is the sub-agent's own transcript beside the session transcript,
-  each file named by a meta
-  whose `toolUseId` links it to its dispatch and whose `parentAgentId` links a
+  each sidecar body paired with a metadata file (`.meta.json`) whose
+  `toolUseId` links it to its dispatch and whose `parentAgentId` links a
   nested agent; a sidecar read prepends the dispatch's own call frame alone,
   when the main transcript carries it - a nested dispatch whose call frame is
   not in the main transcript resolves it from the parent chain's sidecar rows -
   and a cursor it cannot resolve serves its newest rows instead, the page's
   identity join - matching a frame by its top-level `uuid`, or by its
-  serialised shape where it has none - carrying the overlap once. A store
-  entry that never recorded the call frame resolves it through the same read
-  the sidecar path prepends - the main transcript's call row, else the parent
-  chain's sidecar rows for a nested dispatch - and falls through to the
-  sidecar only when that read finds none; one that trimmed its oldest frames
-  is not complete either. A read that reaches the oldest frame of an
-  incomplete entry (unwitnessed or trimmed) falls through to the sidecar
+  serialised shape where it has none - carrying the overlap once. The sidecar
+  read spends one aggregate 8 MiB byte budget across every selected sidecar
+  body of the dispatch's tree; when the budget cannot admit them all, the
+  read refuses and the page answers `unavailable` rather than a partial tree.
+  A store entry that never recorded the call frame resolves it through the
+  same call-frame read the sidecar path prepends - the main transcript's call
+  row, else the parent chain's sidecar rows for a nested dispatch - and falls
+  through to the sidecar only when that read finds none; one that trimmed its
+  oldest frames is not complete either. A read that reaches the oldest frame
+  of an incomplete entry (unwitnessed or trimmed) falls through to the sidecar
   rather than ending the older-page walk, while a complete store answers
   `empty` at its start. The page is cut under
   the same `[server] more_page_cap_kb` budget as any `more` page: a page that
@@ -326,9 +329,10 @@ of its own.
   seat's frames) to consume the seat's frames up to it, so a frame minted
   before it is either in the page or arrives as a `dispatch_frame`. The store page is
   served only when the fold has consumed to the boundary at snapshot time;
-  with no copy held yet, a store rebuilding, or the fold behind the boundary -
-  the bounded wait expired before it reached - the read falls through to the
-  sidecar rather than serving the store as a complete page. The open row
+  with no copy held yet, a store rebuilding (after a restart, an eviction, a
+  reseed, or a copy that fell behind its window), or the fold behind the
+  boundary - the bounded wait expired before it reached - the read falls
+  through to the sidecar rather than serving the store as a complete page. The open row
   watches the dispatch, so its new frames arrive live as `dispatch_frame`
   pushes - its own task lifecycle frames minted live
   and its parented frames; the seat stream still carries the own frames as
@@ -355,12 +359,17 @@ of its own.
   timeline, and a first-page `unavailable` answer keeps the frames already
   buffered. A ready row whose timeline has no lines - its own call frame
   alone - draws the brief and `No agent transcript yet` under it. An empty
-  answer - a dispatch the server knows with no frames at all (a store entry
-  or a sidecar meta exists for it, with no frames) - draws
-  `No agent transcript yet`. An unavailable answer - a dispatch neither a
-  store entry nor a sidecar meta knows (a cold seat - the server holds no
-  copy of the seat's conversation, after a restart, an eviction or an older
-  session - with no sidecar meta naming it), an unreadable sidecar, a
+  answer - a dispatch the server knows with none yet (a sidecar meta exists
+  for it with no frames; a store entry with no frames is treated as absent
+  and falls through) or an older-page ask that reached the start of what the
+  store or sidecar kept - draws
+  `No agent transcript yet`. An unavailable answer - an unknown dispatch
+  (neither a store entry nor a sidecar meta knows it; a cold seat - the
+  server holds no copy of the seat's conversation, after a restart, an
+  eviction or an older session - with no sidecar meta naming it), a store
+  entry the page cannot serve (unwitnessed with no call row, trimmed, or
+  behind the boundary) whose sidecar meta is absent, a sidecar tree the
+  sidecar read's aggregate byte budget cannot admit, an unreadable sidecar, a
   malformed dispatch or cursor, or a read that did not finish - draws
   `Agent transcript not available`; a dispatch error for the
   seat on a loading entry (a seat forge holds no session for) or a send the
