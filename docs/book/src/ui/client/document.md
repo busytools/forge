@@ -78,7 +78,7 @@ PDF opens read-only, with no comment affordance anywhere.
 | Could not be placed   | for markdown and text, a thread whose captured line is past this version's last line and whose anchored identity line matches no row by content score (or a top tie past the last line); for HTML and SVG, every thread or draft the client could not place - a thread's quote or captured lines and its turns, a draft's quote, and the reason in words (`text not found`, `matches N places`, `no HTML anchor on this thread`) | the client's re-anchor against the document's line count, or for HTML/SVG the client's placement against the rendered DOM           |
 | Editing and deleting  | `edit` on a user turn - filed or migrated with its thread - opens the page's own box over its words, mic and all, and `save` rewrites it; `delete` takes the thread or the draft away, asking first. Either way the document is re-read, so the card draws what the store now holds | `upsert_review_thread` and `delete_review_thread`; the reply, then the `document_read` re-ask                                                                 |
 | Resolved              | every open thread carries `resolve` beside its `delete`, writing the same status command the review page rides; the agent's reply never resolves. A resolved comment collapses to its marker line like every other surface's, opened by a press, where `reopen` and `collapse` sit | the thread's status, and the page's own opened set                                                                          |
-| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), the refusal sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link with drafts waiting, the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs) with its status line above the row - `opening the microphone...`, a failed take's or refused press's sentence, a landed take's truncation warning - stacked above the one `done` row naming the drafts it would file, with the mic at the far end of that row and the done button disabled while a take owns the box (as it does while sending) | the parked ask, the page's finish state and the drafts |
+| The bottom slot       | one slot in the shell: while a hand-off is parked, the docked ask deck - the reason under the `ask` tag; its status line above the row - `opening the microphone...`, the take line (the take's own status line; a take is one dictation pass), a refused answer's sentence; the row holding the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs), its mic and the **Approve**, **send feedback** and **Not now** answers; the hint under the row and the dictation settings panel when open; after an answer, the finish line; on a deep link with drafts waiting, the feedback box (`feedback on the document...`, two rows; the take's card replaces it while a take runs) with its status line above the row - `opening the microphone...`, a failed take's or a refused mic press's sentence, a landed take's truncation warning - stacked above the one `done` row naming the drafts it would file, with the mic at the far end of that row and the done button disabled while a take owns the box (as it does while sending); a refused `done` filing draws its `.doc-said` sentence above the box instead | the parked ask, the page's finish state and the drafts |
 | The answer            | **Approve** and **send feedback**, with the one feedback box beside them in the row. Approve is the one signal the agent may proceed on; send feedback needs words and sends it back to revise and hand off again, and the row says so under the box. The box's words are the answer's note and, when the drafts file a round, the round's summary; approve or send feedback files the drafts as one round and answers the parked call. **Not now** answers the decline, and words in the box go as a prompt under that answer so nothing typed is dropped. An empty feedback press turns the hint into the warning and sends nothing | `submit_review`'s reply, then `answer_document_hand_off` with the chosen ending, the review id and the note                    |
 | The done              | a deep link has no call to answer, so it keeps one `done (n)` that files the drafts with the feedback box's words as the round's summary, pushes the review-ready line and returns; the button stands disabled while a take owns the box (as it does while sending) | `submit_review`'s reply                                                                                                      |
 | The chat line         | `Review #N ready on the document - scope doc:<path>. Read it back under that scope`, the page's own nudge                                                                               | the page's own dispatch after the round is filed                                                                             |
@@ -581,11 +581,12 @@ feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
 on the focused mic) opens the dictation settings panel for that box; and the
 take's bar takes the box's own line while the take runs. A line a take
 leaves draws in the box that began it and never in another box: the
-feedback boxes draw their opening line and a take's line - a failed open, a
-refused press or a landed take's truncation warning - in the status line
-above their row; the block composer draws its line in its own
-`.doc-dictateline` and an edit take's in its `.rv-dictateline`, both below
-their acts; the opening line is the feedback boxes' only.
+feedback boxes draw their opening line and a take's line - a failed take's
+sentence, a refused mic press's sentence or a landed take's truncation
+warning - in the status line above their row; the block composer draws its
+line in its own `.doc-dictateline` and an edit take's in its `.rv-dictateline`,
+both below their acts; the opening line is the feedback boxes' only. A
+refused `done` filing draws its `.doc-said` sentence above the box instead.
 When the take settles, the words are appended to the end of the box that began it, read
 off the seat's record. A dictation take whose comment box closed or moved
 before its words landed - a take the reader submitted, finished with the
@@ -863,11 +864,12 @@ scope.
   a take runs) stacks above the `done (n)` row, with the mic at the far end
   of the done row, no hint line and no answer buttons; the done button stands
   disabled while a take owns the box. The feedback box draws its status line
-  above the row - the opening line, a failed take's or refused press's
-  sentence, or a landed take's truncation warning; the block composer and the
-  edit box draw a take's line in their own `.doc-dictateline` and
-  `.rv-dictateline` below their acts, and a line a take leaves stays with the
-  box that began it.
+  above the row - the opening line, a failed take's sentence, a refused mic
+  press's sentence, or a landed take's truncation warning; a refused `done`
+  filing draws its `.doc-said` sentence above the box instead; the block
+  composer and the edit box draw a take's line in their own `.doc-dictateline`
+  and `.rv-dictateline` below their acts, and a line a take leaves stays with
+  the box that began it.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
