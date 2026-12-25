@@ -651,8 +651,9 @@ pub fn validate(name: &str, input: &Value) -> Option<NativeInvalid> {
             unexpected(fields, &["url", "prompt"], &mut lines, &mut issues);
         }
         "WebSearch" => {
+            // Zod's minLength(2) counts JavaScript UTF-16 code units.
             match fields.get("query") {
-                Some(Value::String(query)) if query.chars().count() >= 2 => {}
+                Some(Value::String(query)) if utf16_len(query) >= 2 => {}
                 Some(Value::String(_)) => issues.push(json!({
                     "origin": "string",
                     "code": "too_small",

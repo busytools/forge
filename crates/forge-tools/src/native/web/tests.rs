@@ -30,6 +30,18 @@ fn web_input_validation_reports_the_reference_shapes() {
 }
 
 #[test]
+fn web_search_query_length_counts_utf16_code_units() {
+    // Zod's string minLength counts JavaScript UTF-16 code units: one
+    // astral character is two units and passes, the combining pair is two.
+    assert_eq!(validate("WebSearch", &json!({"query": "\u{1F600}"})), None);
+    assert_eq!(validate("WebSearch", &json!({"query": "e\u{0301}"})), None);
+    assert_eq!(validate("WebSearch", &json!({"query": "\u{1F600}a"})), None);
+    let invalid = validate("WebSearch", &json!({"query": "a"})).expect("too short");
+    assert!(invalid.content.contains("\"minimum\": 2"));
+    assert!(invalid.content.contains("\"path\": [\n      \"query\"\n    ]"));
+}
+
+#[test]
 fn web_search_results_format_like_the_reference() {
     let host = MockWebHost::new();
     let data = json!({
