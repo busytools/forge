@@ -20,7 +20,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 
 import { withoutPromptState } from '../platform/prompt-state';
-import type { BrowserTabList } from '../protocol';
+import { sameSlot, type BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { whyText } from './host';
@@ -891,11 +891,6 @@ function tabs(list: BrowserTabList): void {
       }
     }
   }
-}
-
-/** Whether two seats name the same slot. */
-function sameSlot(one: SessionSlot, other: SessionSlot): boolean {
-  return one.org === other.org && one.project === other.project && one.label === other.label;
 }
 
 /**

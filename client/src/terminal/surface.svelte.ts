@@ -14,6 +14,7 @@
 import { SvelteSet } from 'svelte/reactivity';
 
 import type { HandoffLine } from '../handoff/ask';
+import { sameSlot } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import {
@@ -62,11 +63,6 @@ export const surface: TerminalSurface = $state({
   control_pending: null,
   control_reason: null,
 });
-
-/** Whether two slots name the same seat. */
-export function sameSeat(one: SessionSlot, other: SessionSlot): boolean {
-  return one.org === other.org && one.project === other.project && one.label === other.label;
-}
 
 /** The newest repaint, for a component that mounts after it landed. */
 let newestScreen: string | null = null;
@@ -164,7 +160,7 @@ export function installTerminalSurface(connection: Connection): () => void {
   const link = terminalLink();
   const stopView = link.onView((view) => {
     if (surface.phase === 'closed') return;
-    if (surface.seat !== null && !sameSeat(surface.seat, view.seat)) return;
+    if (surface.seat !== null && !sameSlot(surface.seat, view.seat)) return;
     if (surface.id !== null && view.id !== surface.id) return;
     // **The attach's own answer names the terminal.** A first open names
     // none in its request, so this is where the id first lands - before the
@@ -219,7 +215,7 @@ export function installTerminalSurface(connection: Connection): () => void {
   });
   const stopControl = link.onControl((state) => {
     if (surface.phase === 'closed') return;
-    if (surface.seat !== null && !sameSeat(surface.seat, state.seat)) return;
+    if (surface.seat !== null && !sameSlot(surface.seat, state.seat)) return;
     if (surface.id !== null && state.id !== surface.id) return;
     // **Losing the keyboard is said, not merely drawn.** A client that held
     // the role and finds it gone hears which kind of hand took it: another
@@ -410,7 +406,7 @@ export function reconcileSurfaceSize(cols: number, rows: number): boolean {
 export async function lowerForOtherSeat(seat: SessionSlot): Promise<void> {
   const at = surface.seat;
   if (surface.phase === 'closed' || at === null) return;
-  if (sameSeat(at, seat)) return;
+  if (sameSlot(at, seat)) return;
   await closeTerminal();
 }
 

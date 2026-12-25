@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { applySettings, fontStack, rootTokens, type StyleTarget } from './theme';
 import { DEFAULT_AXES } from './session/wire';
+import type { ClientSettings } from './wire/types';
 import { RAW_SHEET as sheet, sheetRuleBodies } from './testing/sheet';
-import { FONT_NAMES, THEME_NAMES, type ClientSettings } from './wire/types';
+
+/** Mirrors forge_primitives::client::THEME_NAMES and FONT_NAMES; test-only parity values. */
+const THEME_NAMES = ['dark'] as const;
+const FONT_NAMES = ['system'] as const;
 
 /**
  * Every first capture group. `noUncheckedIndexedAccess` types an indexed

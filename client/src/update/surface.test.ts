@@ -1,23 +1,24 @@
 // @vitest-environment jsdom
 import { flushSync, mount, unmount } from 'svelte';
 import { get } from 'svelte/store';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { homeWire } from '../dev/fixture.data';
 import Home from '../home/Home.svelte';
-import { installUpdate, restartApp } from './check';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
 import { updateState } from './state';
 
-vi.mock('./check', () => ({
-  checkForUpdate: vi.fn(),
-  installUpdate: vi.fn(),
-  restartApp: vi.fn(),
-}));
+const mockInstall = vi.fn((): Promise<'restart' | 'browser'> => Promise.resolve('restart'));
+const mockRestart = vi.fn((): Promise<void> => Promise.resolve());
 
-const mockInstall = vi.mocked(installUpdate);
-const mockRestart = vi.mocked(restartApp);
+beforeEach(() => {
+  vi.resetAllMocks();
+  setPlatform(fakePlatform({ installUpdate: mockInstall, restartApp: mockRestart }));
+});
 
 afterEach(() => {
+  setPlatform(null);
   updateState.set({ stage: 'current' });
 });
 
