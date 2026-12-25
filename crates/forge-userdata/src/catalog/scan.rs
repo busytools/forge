@@ -2302,10 +2302,11 @@ struct SidecarWindowReader {
 impl SidecarWindowReader {
     /// Open a selected body with its full first window reserved from
     /// `budget`: [`SPAN_STEP_BYTES`] bytes at most, or the whole body when it
-    /// is smaller. A body is admitted whole or not at all: answers `None`
-    /// when the remaining budget cannot fund that window in full, which
-    /// refuses the read rather than serving a partial tree. An empty body is
-    /// admitted with nothing to read and counts as having reached its start.
+    /// is smaller. A body is admitted with its first window whole or not at
+    /// all: answers `None` when the remaining budget cannot fund that window
+    /// in full, which refuses the read rather than serving a partial tree. An
+    /// empty body is admitted with nothing to read and counts as having
+    /// reached its start.
     fn open(file: fs::File, len: u64, budget: &mut DispatchSidecarBudget) -> Option<Self> {
         let started = len == 0;
         if started {
