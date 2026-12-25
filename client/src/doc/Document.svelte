@@ -43,14 +43,15 @@
   import {
     bindPushToTalk,
     Dictation,
-    OPEN_DRAWN_MS,
     openCapture,
+    openingTimer,
+    seatDictation,
     takeCounts,
     takePhase,
     takeSilenceLine,
     type TakeLine,
   } from '../composer/dictate.svelte';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from '../composer/dictation';
+  import { axesFor, deviceFor } from '../composer/dictation';
   import DictateControl from '../composer/DictateControl.svelte';
   import DictationPanel from '../composer/DictationPanel.svelte';
   import Field from '../composer/Field.svelte';
@@ -62,6 +63,7 @@
   import HandoffBar from '../handoff/HandoffBar.svelte';
   import { REFUSED_ANSWER, handoffTitle, type HandoffLine } from '../handoff/ask';
   import type { ReplyBox, TurnEditor, Voice } from '../review/boxes';
+  import { dictationVoice } from '../review/boxes';
   import ResolvedMarker from '../review/ResolvedMarker.svelte';
   import ThreadDelete from '../review/ThreadDelete.svelte';
   import ThreadTurn from '../review/ThreadTurn.svelte';
@@ -69,7 +71,6 @@
   import { deleteCommand, statusCommand, upsertCommand, withEditedTurn } from '../review/write';
   import WordsBox from '../review/WordsBox.svelte';
   import { watchSession, type SessionRead } from '../session/live';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { SessionSlot } from '../wire/types';
   import {
     addDraft,
@@ -1416,22 +1417,10 @@
    * The axes and input this seat dictates with, held as the composer's page
    * holds its own and written back to this machine's storage.
    */
-  let axesEdit = $state<DictateAxes | null>(null);
-  let deviceEdit = $state<string | null>(null);
-  const key = $derived(boxKey(slot));
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  const axes = $derived(axesEdit ?? axesFor(key, defaults));
-  const device = $derived(deviceEdit ?? deviceFor(key));
-
-  function setAxes(next: DictateAxes): void {
-    axesEdit = next;
-    rememberAxes(key, next);
-  }
-
-  function setDevice(next: string | null): void {
-    deviceEdit = next;
-    rememberDevice(key, next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => boxKey(slot),
+    configured: () => connection.settings()?.dictate,
+  });
 
   /**
    * The take this page owns: the same one the composer wears, addressed to
@@ -1442,7 +1431,7 @@
     seat: () => slot,
     surface,
     shown: () => composer.take !== null,
-    options: () => axesFor(boxKey(slot), defaults),
+    options: () => axesFor(boxKey(slot), dictationSettings.defaults),
     device: () => deviceFor(boxKey(slot)),
     capture: openCapture,
     onStart: () => {
@@ -1501,28 +1490,14 @@
     },
   });
 
-  /** Whether the open has outlasted `OPEN_DRAWN_MS` - the composer's own
-   *  `openingShown`: false for the first 180ms and never true for an open
-   *  that lands inside it, so a quick press flashes nothing. */
-  let openingShown = $state(false);
-  $effect(() => {
-    if (!dictate.opening) {
-      openingShown = false;
-      return;
-    }
-    const at = setTimeout(() => {
-      openingShown = true;
-    }, OPEN_DRAWN_MS);
-    return () => {
-      clearTimeout(at);
-    };
-  });
+  /** Whether the open has outlasted the drawn delay; a quick press flashes nothing. */
+  const opening = openingTimer(() => dictate.opening);
 
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
   /** What the deck's take row is doing: only a take the deck itself began. */
   const deckPhase = $derived(takeIn === 'feedback' ? rowPhase : null);
   /** Whether the deck's own microphone open has outlasted the delay. */
-  const feedbackOpening = $derived(takeIn === 'feedback' && openingShown);
+  const feedbackOpening = $derived(takeIn === 'feedback' && opening.shown);
   /** Whether a feedback take's microphone is still opening: its opening line
    *  owns the status slot, so a landed warning waits until the take is over
    *  or the opening line appears. */
@@ -1539,36 +1514,18 @@
   const rowSilent = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
 
   /** What dictation means to this page, in the shape the shared boxes read. */
-  const voice: Voice = {
+  const voice: Voice = dictationVoice({
     dictate,
-    get offered() {
-      return dictation;
-    },
-    get connection() {
-      return connection;
-    },
-    get bind() {
-      return composer.bind;
-    },
-    get mode() {
-      return composer.mode;
-    },
-    get axes() {
-      return axes;
-    },
-    get device() {
-      return device;
-    },
-    get defaults() {
-      return defaults;
-    },
-    onaxes: setAxes,
-    ondevice: setDevice,
+    offered: () => dictation,
+    connection: () => connection,
+    bind: () => composer.bind,
+    mode: () => composer.mode,
+    settings: dictationSettings,
     abandon: () => {
       landing.drop();
       dictate.act('cancel');
     },
-  };
+  });
 
   /**
    * The thread cards' edit surface, over this page's one edit box: the
@@ -3634,13 +3591,13 @@
   {#if dictate.panel && pressedFeedback}
     <DictationPanel
       {connection}
-      {axes}
-      {defaults}
+      axes={dictationSettings.axes}
+      defaults={dictationSettings.defaults}
       bind={composer.bind}
       mode={composer.mode}
-      {device}
-      onaxes={setAxes}
-      ondevice={setDevice}
+      device={dictationSettings.device}
+      onaxes={dictationSettings.setAxes}
+      ondevice={dictationSettings.setDevice}
       onclose={() => {
         dictate.panel = false;
         pressedFeedback = false;
@@ -3763,13 +3720,13 @@
     {#if dictate.panel && !pressedFeedback && !pressedEdit}
       <DictationPanel
         {connection}
-        {axes}
-        {defaults}
+        axes={dictationSettings.axes}
+        defaults={dictationSettings.defaults}
         bind={composer.bind}
         mode={composer.mode}
-        {device}
-        onaxes={setAxes}
-        ondevice={setDevice}
+        device={dictationSettings.device}
+        onaxes={dictationSettings.setAxes}
+        ondevice={dictationSettings.setDevice}
         onclose={() => {
           dictate.panel = false;
           // The keyboard goes back where Escape puts it, so closing by the
