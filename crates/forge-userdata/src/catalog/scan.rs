@@ -8005,10 +8005,7 @@ mod tests {
                     (11..=15).map(|at| format!("r{at}")).collect::<Vec<_>>(),
                     Some("u:r11".to_owned()),
                 ),
-                (
-                    (6..=10).map(|at| format!("r{at}")).collect::<Vec<_>>(),
-                    Some("u:r6".to_owned()),
-                ),
+                ((6..=10).map(|at| format!("r{at}")).collect::<Vec<_>>(), Some("u:r6".to_owned()),),
                 (
                     ["r1", "r2", "r3", "r4", "h0"].map(str::to_owned).to_vec(),
                     Some("u:r1".to_owned()),
@@ -8017,7 +8014,8 @@ mod tests {
             ],
             "the walk serves the long row with the older rows below it",
         );
-        let mut collected: Vec<String> = pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        let mut collected: Vec<String> =
+            pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
         assert_eq!(collected.len(), 16, "the walk serves every row once");
         collected.sort();
         let mut expected: Vec<String> = (0..5).map(|at| format!("r{at}")).collect();
@@ -8067,10 +8065,7 @@ mod tests {
             3 * SPAN_STEP_BYTES,
         )
         .expect("a budget that funds the retry's full window serves the row");
-        assert_eq!(
-            control.messages.iter().filter_map(served_uuid).collect::<Vec<_>>(),
-            vec!["c0"],
-        );
+        assert_eq!(control.messages.iter().filter_map(served_uuid).collect::<Vec<_>>(), vec!["c0"],);
         assert_eq!(control.cursor, None, "the whole body fits the page");
     }
 
@@ -8141,10 +8136,7 @@ mod tests {
             "each row is served once, the oldest copy of a repeated uuid kept",
         );
         assert!(serialized.contains("first-copy"), "the d1 page carries the first copy");
-        assert!(
-            !serialized.contains("second-copy"),
-            "the re-appended copy is never served",
-        );
+        assert!(!serialized.contains("second-copy"), "the re-appended copy is never served",);
 
         let bigger_session = "550e8400-e29b-41d4-a716-446655440040";
         let (bigger_config, bigger_sidecars) = dispatch_sidecar_fixture(bigger_session, directory);
