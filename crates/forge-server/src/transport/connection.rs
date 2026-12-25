@@ -11532,11 +11532,13 @@ fn dispatch_store_page(
         }
         return if covered { DispatchStoreRead::Empty } else { DispatchStoreRead::FallThrough };
     }
-    // **A store entry born without its call frame asks the main transcript
-    // for it**, the same read the sidecar path prepends: a cold seed, reseed
-    // or ring rebuild leaves the entry unwitnessed, and serving its parented
-    // frames alone would lose the brief and model until an earlier page. A
-    // call frame the transcript cannot supply falls through to the sidecar.
+    // **A store entry born without its call frame asks the dispatch's own
+    // call-frame read**: the main transcript's call row, else the parent
+    // chain's sidecar rows for a nested dispatch, the same read the sidecar
+    // path prepends. A cold seed, reseed or ring rebuild leaves the entry
+    // unwitnessed, and serving its parented frames alone would lose the brief
+    // and model until an earlier page. The read falls through to the sidecar
+    // only when that read finds none.
     let has_own_call = own_frames.iter().any(|frame| {
         crate::transport::conversation::dispatch_calls(frame).any(|id| id == dispatch)
     });

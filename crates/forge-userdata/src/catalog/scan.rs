@@ -2556,12 +2556,14 @@ fn dispatch_call_row_cache()
         .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
 }
 
-/// The dispatch's own Task/Agent call frame in the main transcript, when the
-/// transcript carries it: the same read the sidecar path prepends. A store
-/// page born without the call frame asks for it here.
+/// The dispatch's own Task/Agent call frame: the main transcript's call row,
+/// else the parent chain's sidecar rows for a nested dispatch, the same read
+/// the sidecar path prepends. A store page born without the call frame asks
+/// for it here, and falls through to the sidecar only when that read finds
+/// none.
 ///
-/// `None` when the session id is malformed, the transcript is absent, or no
-/// Task/Agent call names `dispatch`.
+/// `None` when the session id is malformed, the transcript is absent, or
+/// neither the main transcript nor the parent chain names the dispatch.
 pub fn dispatch_call_frame(
     config_dir: &Path,
     session_id: &str,

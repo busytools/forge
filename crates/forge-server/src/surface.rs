@@ -549,9 +549,10 @@ impl ViewSurface {
         Some(span)
     }
 
-    /// One dispatch's own Task/Agent call frame from the main transcript,
-    /// when the transcript carries it: the same read the sidecar path
-    /// prepends, for a store page born without its own call frame.
+    /// One dispatch's own Task/Agent call frame: the main transcript's call
+    /// row, else the parent chain's sidecar rows for a nested dispatch, the
+    /// same read the sidecar path prepends, for a store page born without
+    /// its own call frame. `None` only when that read finds none.
     pub fn dispatch_call_frame(
         &self,
         slot: &SessionSlot,
