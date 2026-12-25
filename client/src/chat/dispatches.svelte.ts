@@ -426,7 +426,15 @@ class Dispatches {
     if (status !== 'open') {
       // A dead socket takes every answer its asks were owed, and the
       // reconnect asks again; leaving them queued would let an old answer
-      // consume the new ask.
+      // consume the new ask. **Frames buffered on the dead link are dropped
+      // too**: the reconnect's first page replaces the entry's messages and
+      // joins only what the new watch buffer, so a frame that arrived while
+      // the old refetch was pending must not resurface on the next one.
+      for (const [key, entry] of [...this.#entries]) {
+        if (entry.connection !== connection) continue;
+        if (entry.buffered.length === 0) continue;
+        this.#entries.set(key, { ...entry, buffered: [] });
+      }
       this.#pending.delete(connection);
       this.#detachIfIdle(connection);
       return;

@@ -1113,6 +1113,77 @@ describe('the dispatch row, mounted', () => {
     }
   });
 
+  it('keeps a live frame arriving before a cut page after the page in order', () => {
+    const m = mounted();
+    try {
+      m.open();
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-live', 'live-newer'),
+      });
+      answer(
+        m,
+        [dispatchFrame(), prose('p-old', 'page-older'), prose('p-new', 'page-newer')],
+        'u:c1',
+      );
+      const text = m.row().textContent ?? '';
+      const count = (needle: string): number => text.split(needle).length - 1;
+      expect(count('page-older'), 'the older page line draws once').toBe(1);
+      expect(count('page-newer'), 'the newer page line draws once').toBe(1);
+      expect(count('live-newer'), 'the live frame draws once').toBe(1);
+      expect(
+        text.indexOf('page-older') < text.indexOf('page-newer'),
+        'the page stays oldest-first',
+      ).toBe(true);
+      expect(
+        text.indexOf('page-newer') < text.indexOf('live-newer'),
+        'the live frame lands after the cut page',
+      ).toBe(true);
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
+  it('clears frames buffered on a dead link before the reconnect refetch answers', () => {
+    const m = mounted();
+    try {
+      m.open();
+      answer(m, [dispatchFrame(), prose('p1', 'first-line')], 'u:c1');
+      m.stub.status('closed');
+      m.stub.status('open');
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-stale', 'stale-buffered'),
+      });
+      expect(
+        m.row().textContent ?? '',
+        'precondition: the frame buffered on the first reconnect drew',
+      ).toContain('stale-buffered');
+
+      // The link drops again before the refetch page lands.
+      m.stub.status('closed');
+      m.stub.status('open');
+      m.stub.send({
+        kind: 'dispatch_frame',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        msg: prose('p-fresh', 'fresh-buffered'),
+      });
+      answer(m, [dispatchFrame(), prose('p2', 'refetched-page')], null);
+      const text = m.row().textContent ?? '';
+      expect(text, 'the fresh page draws').toContain('refetched-page');
+      expect(text, 'and the frame buffered on the new link joins it').toContain('fresh-buffered');
+      expect(text, 'while the stale buffered frame is gone').not.toContain('stale-buffered');
+      expect(text, 'and the old page is replaced').not.toContain('first-line');
+    } finally {
+      void unmount(m.app);
+    }
+  });
+
   it('collapse sends watch false and drops the entry; re-expand asks again', () => {
     const m = mounted();
     try {
