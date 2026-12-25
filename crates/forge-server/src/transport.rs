@@ -644,9 +644,10 @@ pub mod wire;
 /// `dictate_read_aloud_stop`, `dictate_read_aloud_delete`) and the
 /// runtime-pick record are gone, and `in_use[].from` carries the config key
 /// (`[dictate]`/`[tts]`) and the model variant the key names, or the
-/// compiled default (the compiled pin) - the runtime-pick value (`installed`
-/// with its `variant`) is gone alongside `at`. A v63 client reading the v64
-/// record fails on the removed required `installed` field: its `modelsFrom`
+/// compiled default (the compiled pin) - the runtime-pick value
+/// (`from: "installed"` with its `variant`) is gone alongside `at`. A v63
+/// client reading the v64 record fails on the removed required `installed`
+/// field, the installed-model list: its `modelsFrom`
 /// (`client/src/wire/models.ts`) defaults every removed top-level field
 /// except `installed`, so `benchTargets` and `roleModels`
 /// (`client/src/models/view.ts`) throw a `TypeError` on the absent list (V8

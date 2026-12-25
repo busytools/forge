@@ -216,7 +216,7 @@ status view only - `dictate_models` carries `enabled`, `models_dir`,
 `in_use` (each row without `at`, and `from` carries the config key
 (`[dictate]`/`[tts]`) and the model variant the key names, or the compiled
 default (the compiled pin) - the runtime-pick value
-(`installed` with its `variant`) is gone alongside `at`) and `speaking`
+(`from: "installed"` with its `variant`) is gone alongside `at`) and `speaking`
 (`enabled`, `models_dir`, `voices`, `voice`) - and the `check`, `updates`,
 `rows`, `install`, `activate`, `installed`, `bench`, `results`,
 `speaking_bench`, `speaking_results` and `read_aloud` fields are gone with
@@ -227,17 +227,17 @@ model-lifecycle commands (`dictate_catalogue_check`, `dictate_install`,
 `voice_bench_start`, `voice_bench_stop`, `dictate_read_aloud_start`,
 `dictate_read_aloud_stop`, `dictate_read_aloud_delete`); nothing else
 changes shape. A v63 client reading the v64 record fails on the removed required
-`installed` field - its `modelsFrom` (`client/src/wire/models.ts`) defaults
-every removed top-level field except `installed`, so the Models page
-(`benchTargets`) and the dictation panel (`roleModels`, both in
-`client/src/models/view.ts`) throw a `TypeError` on the absent list (V8
-words it `installed is not iterable`) when the record lands - while its
-lifecycle command frames are refused as `dispatch` errors naming the
-restart. A new client defaults every field its `modelsFrom` reader takes -
-the v64 reader reads only `enabled`, `models_dir`, `speaking` and `in_use`,
-and ignores the removed fields - so a server at a skew in either direction
-never makes it throw; the shipped v1.2.40 client cannot be changed
-retroactively.
+`installed` field, the installed-model list - its `modelsFrom`
+(`client/src/wire/models.ts`) defaults every removed top-level field except
+`installed`, so the Models page (`benchTargets`) and the dictation panel
+(`roleModels`, both in `client/src/models/view.ts`) throw a `TypeError` on
+the absent list (V8 words it `installed is not iterable`) when the record
+lands - while its lifecycle command frames are refused as `dispatch` errors
+naming the restart. A new client defaults every field its `modelsFrom`
+reader takes - the v64 reader reads only `enabled`, `models_dir`, `speaking`
+and `in_use`, and ignores the removed fields - so a server at a skew in
+either direction never makes it throw; the shipped v1.2.40 client cannot be
+changed retroactively.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
