@@ -80,6 +80,11 @@ impl NativeResult {
 
     /// A failed single-text-block result: the message the reference renders,
     /// with no structured `tool_use_result` and zero line counts.
+    ///
+    /// A result with `is_error: true` maps to the connector's failed-tool
+    /// event, whose `tool_use_result` is the `Error: <message>` string
+    /// derived from the result's text; [`NativeResult::tool_use_result`]
+    /// carries the structured success value only.
     pub fn failed(message: impl Into<String>) -> Self {
         Self {
             blocks: vec![NativeBlock::Text(message.into())],
@@ -123,7 +128,10 @@ pub struct NativeInvalid {
 #[derive(Debug, Clone, PartialEq)]
 pub enum NativeOutcome {
     /// The tool answered; [`NativeResult::is_error`] says whether the result
-    /// is a failure.
+    /// is a failure. A result with `is_error: true` maps to the connector's
+    /// failed-tool event, whose `tool_use_result` is the `Error: <message>`
+    /// string derived from the result's text; [`NativeResult::tool_use_result`]
+    /// is the structured success value only.
     Answered(NativeResult),
     /// The input failed the tool's own validation before execution.
     Invalid(NativeInvalid),
