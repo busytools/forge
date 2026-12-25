@@ -97,6 +97,11 @@ pub trait WebHost: Send + Sync {
     /// The prompts' current local month for the WebSearch description.
     fn current_month(&self) -> String;
 
+    /// The session's WebSearch call counter: returns the count before this
+    /// call and advances it (`fetch_add(1)` semantics, so the first call
+    /// returns 0).
+    fn next_web_search_call(&self) -> u64;
+
     /// The session's tool-results directory for a persisted binary body.
     fn tool_results_dir(&self, session_id: &str) -> Option<PathBuf>;
 }
@@ -2042,8 +2047,6 @@ fn search_budget(web: &dyn WebHost) -> u64 {
         .unwrap_or(200)
 }
 
-static SEARCH_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// `Vk`: the results the nested search response contributes.
 fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
     let mut results: Vec<Value> = Vec::new();
@@ -2121,7 +2124,7 @@ fn search_content(data: &Value) -> String {
 pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
     let query = input["query"].as_str().unwrap_or_default().to_owned();
     let budget = search_budget(web);
-    let calls = SEARCH_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let calls = web.next_web_search_call();
     let started = Instant::now();
     if calls >= budget {
         let data = json!({

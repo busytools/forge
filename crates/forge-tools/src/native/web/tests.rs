@@ -569,6 +569,7 @@ struct MockWebHost {
     stream_usage: Option<Value>,
     skip_preflight: bool,
     output_config: Value,
+    search_calls: std::sync::atomic::AtomicU64,
 }
 
 impl MockWebHost {
@@ -584,6 +585,7 @@ impl MockWebHost {
             stream_usage: None,
             skip_preflight: true,
             output_config: Value::Null,
+            search_calls: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -658,6 +660,10 @@ impl WebHost for MockWebHost {
 
     fn current_month(&self) -> String {
         self.month.clone()
+    }
+
+    fn next_web_search_call(&self) -> u64 {
+        self.search_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     }
 
     fn tool_results_dir(&self, _session_id: &str) -> Option<PathBuf> {
@@ -789,4 +795,26 @@ async fn search_maps_the_nested_request_and_result_through_the_host() {
     host.env.insert("CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION".to_owned(), "0".to_owned());
     let outcome = search(&host, &input).await;
     assert!(outcome_text(&outcome).contains("this session has used its web search budget"));
+}
+
+#[tokio::test]
+async fn web_search_call_counts_are_per_host() {
+    let input = json!({"query": "rust"});
+    let mut host_a = MockWebHost::new();
+    host_a.env.insert("CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION".to_owned(), "1".to_owned());
+    // The mock streams no content, so neither call touches the network.
+    let first = search(&host_a, &input).await;
+    assert!(!outcome_text(&first).contains("web search budget"), "{}", outcome_text(&first));
+    let second = search(&host_a, &input).await;
+    assert!(
+        outcome_text(&second).contains("this session has used its web search budget"),
+        "{}",
+        outcome_text(&second)
+    );
+    // A fresh host carries its own counter: another host's exhausted budget
+    // does not block its first search.
+    let mut host_b = MockWebHost::new();
+    host_b.env.insert("CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION".to_owned(), "1".to_owned());
+    let fresh = search(&host_b, &input).await;
+    assert!(!outcome_text(&fresh).contains("web search budget"), "{}", outcome_text(&fresh));
 }
