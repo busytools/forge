@@ -5391,6 +5391,10 @@ describe("the block's own take", () => {
     try {
       deckMic().click();
       flushSync();
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent ?? '',
+        'a quick press flashes nothing over the landed warning',
+      ).toBe('');
       await vi.advanceTimersByTimeAsync(260);
       flushSync();
       const status = document.querySelector('.hf-ask .hf-line');
