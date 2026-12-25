@@ -2393,16 +2393,102 @@ fn fold_dispatch_rows(
     DispatchSidecarRows { messages, own_count: 0, cursor }
 }
 
+/// How many dispatch call-row lookups the bounded memo holds.
+const DISPATCH_CALL_ROW_CACHE: usize = 64;
+
+/// One memoised dispatch call-row lookup: the file identity it was read
+/// under and the row it answered.
+struct DispatchCallRowEntry {
+    path: PathBuf,
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+    session_id: String,
+    dispatch: String,
+    frame: Option<forge_primitives::Message>,
+}
+
+impl DispatchCallRowEntry {
+    fn matches(
+        &self,
+        path: &Path,
+        length: u64,
+        modified: Option<std::time::SystemTime>,
+        session_id: &str,
+        dispatch: &str,
+    ) -> bool {
+        self.path == path
+            && self.length == length
+            && self.modified == modified
+            && self.session_id == session_id
+            && self.dispatch == dispatch
+    }
+}
+
+/// The bounded memo of dispatch call-row lookups.
+///
+/// **Load-earlier pages ask for the same call row on every page.** The main
+/// transcript can be large, so streaming it again per page would spend the
+/// whole read on a row that has not moved. The key is the file's own length
+/// and mtime beside the dispatch id: an appended or rewritten transcript
+/// moves it and misses, while a run of pages over one file answers from here.
+/// Bounded to [`DISPATCH_CALL_ROW_CACHE`] entries, oldest evicted first.
+static DISPATCH_CALL_ROW_CACHE_ENTRIES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::VecDeque<DispatchCallRowEntry>>,
+> = std::sync::OnceLock::new();
+
+fn dispatch_call_row_cache()
+-> &'static std::sync::Mutex<std::collections::VecDeque<DispatchCallRowEntry>> {
+    DISPATCH_CALL_ROW_CACHE_ENTRIES
+        .get_or_init(|| std::sync::Mutex::new(std::collections::VecDeque::new()))
+}
+
 /// The dispatch's own Task/Agent call frame in the main transcript, when the
 /// transcript carries it: the assistant row holding a `Task`/`Agent` tool_use
 /// whose id is the dispatch. A cold page prepends it so the expanded row
 /// keeps the brief and model it launched with; it is never part of the page
 /// cut or cursor arithmetic.
 ///
-/// **Streamed line by line, parsing only lines that mention `dispatch`**: the
-/// main transcript can be large and the one row this wants usually names the
-/// dispatch it looks for.
+/// **Streamed line by line, parsing only lines that mention `dispatch`**:
+/// the main transcript can be large and the one row this wants usually names
+/// the dispatch it looks for. Repeated lookups against the same file version
+/// answer from the bounded memo above rather than walking it again.
 fn dispatch_call_row(
+    transcript: &Path,
+    session_id: &str,
+    dispatch: &str,
+) -> Option<forge_primitives::Message> {
+    let metadata = fs::metadata(transcript).ok()?;
+    let length = metadata.len();
+    let modified = metadata.modified().ok();
+    {
+        let cache =
+            dispatch_call_row_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache
+            .iter()
+            .find(|entry| entry.matches(transcript, length, modified, session_id, dispatch))
+        {
+            return entry.frame.clone();
+        }
+    }
+    let frame = scan_dispatch_call_row(transcript, session_id, dispatch);
+    let mut cache =
+        dispatch_call_row_cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.len() >= DISPATCH_CALL_ROW_CACHE {
+        cache.pop_front();
+    }
+    cache.push_back(DispatchCallRowEntry {
+        path: transcript.to_path_buf(),
+        length,
+        modified,
+        session_id: session_id.to_owned(),
+        dispatch: dispatch.to_owned(),
+        frame: frame.clone(),
+    });
+    frame
+}
+
+/// The uncached scan behind [`dispatch_call_row`].
+fn scan_dispatch_call_row(
     transcript: &Path,
     session_id: &str,
     dispatch: &str,
@@ -5969,6 +6055,79 @@ mod tests {
             "an earlier-page ask at the sidecar's start carries no frames",
         );
         assert_eq!(exhausted.cursor, None);
+    }
+
+    /// **A repeated sidecar page re-reads its dispatch call row from the
+    /// bounded memo** rather than walking the main transcript again, and a
+    /// moved file version misses the memo and reads fresh.
+    #[test]
+    fn a_repeated_dispatch_call_row_read_hits_the_bounded_memo() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440018";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        let project = project_dir_for(config_dir.path(), directory);
+        let transcript = project.join(format!("{session_id}.jsonl"));
+        write_session_jsonl(
+            &project,
+            session_id,
+            "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_call\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_dispatch\",\"name\":\"Agent\",\"input\":{\"prompt\":\"explore\"}}]},\"uuid\":\"a1\",\"session_id\":\"s1\"}\n\
+             {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"main\"},\"uuid\":\"a2\",\"session_id\":\"s1\"}\n",
+        );
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(
+            sidecars.join("agent-abc.jsonl"),
+            "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_u1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}]},\"uuid\":\"u1\"}\n\
+             {\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"id\":\"msg_u2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}]},\"uuid\":\"u2\"}\n",
+        )
+        .unwrap();
+        let read = |before: Option<&str>| {
+            dispatch_sidecar_rows(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                before,
+                1,
+            )
+            .expect("the sidecar page")
+        };
+        let first = read(None);
+        assert_eq!(served_uuid(&first.messages[0]), Some("a1"), "the call row opens the page");
+        let original = fs::metadata(&transcript).unwrap();
+        let original_modified = original.modified().unwrap();
+        // Same byte length, different call uuid, same mtime: the key the memo
+        // holds has not moved, so the repeated page answers from it.
+        let swapped =
+            fs::read_to_string(&transcript).unwrap().replace("\"uuid\":\"a1\"", "\"uuid\":\"a9\"");
+        assert_eq!(swapped.len(), original.len() as usize, "precondition: same length");
+        fs::write(&transcript, &swapped).unwrap();
+        let handle = fs::OpenOptions::new().write(true).open(&transcript).unwrap();
+        handle.set_modified(original_modified).unwrap();
+        let unchanged = fs::metadata(&transcript).unwrap();
+        assert_eq!(unchanged.len(), original.len(), "precondition: the length still matches");
+        assert_eq!(
+            unchanged.modified().unwrap(),
+            original_modified,
+            "precondition: the mtime was restored",
+        );
+        let cached = read(None);
+        assert_eq!(
+            served_uuid(&cached.messages[0]),
+            Some("a1"),
+            "a repeated page over the same file version answers from the memo",
+        );
+        // A newer mtime misses the memo and reads the rewritten row.
+        handle.set_modified(original_modified + std::time::Duration::from_secs(1)).unwrap();
+        let fresh = read(None);
+        assert_eq!(
+            served_uuid(&fresh.messages[0]),
+            Some("a9"),
+            "a moved mtime misses the memo and reads the call row fresh",
+        );
     }
 
     /// **A cursor is minted only from a grammar-valid uuid**, so a
