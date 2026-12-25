@@ -354,7 +354,7 @@ export interface TerminalHandOff {
 export type Ask =
   | { kind: 'permission'; request: PermissionRequest }
   | { kind: 'question'; request: QuestionRequest }
-  /** A held Slack post, which this composer draws no dock for. */
+  /** A held Slack post, which the dock draws with its preview and verbs. */
   | { kind: 'slack_draft'; request: SlackDraft }
   | { kind: 'browser_hand_off'; request: BrowserHandOff }
   | { kind: 'terminal_hand_off'; request: TerminalHandOff }
