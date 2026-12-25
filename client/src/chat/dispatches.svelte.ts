@@ -81,30 +81,46 @@ function keyOf(slot: SessionSlot, dispatch: string): string {
   return `${subjectKey({ session: slot })}|${dispatch}`;
 }
 
+/** Frame identities already serialised, so a held frame is hashed once. */
+const identities = new WeakMap<object, string>();
+
 /**
  * A frame's identity for the page/watch join.
  *
  * The CLI stamps its top-level frames with a `uuid`; a frame without one is
  * joined on its own serialised shape, which is the most two copies can share.
+ * The answer is cached per frame object so a page join over held frames does
+ * not re-serialise each one on every incoming frame.
  */
 function identityOf(frame: unknown): string {
   if (typeof frame === 'object' && frame !== null) {
+    const cached = identities.get(frame);
+    if (cached !== undefined) return cached;
     const uuid = (frame as { uuid?: unknown }).uuid;
-    if (typeof uuid === 'string' && uuid !== '') return uuid;
+    const id =
+      typeof uuid === 'string' && uuid !== ''
+        ? `u:${uuid}`
+        : `j:${JSON.stringify(frame) ?? String(frame)}`;
+    identities.set(frame, id);
+    return id;
   }
-  return JSON.stringify(frame) ?? String(frame);
+  return `p:${typeof frame}:${String(frame)}`;
 }
 
 /** Concatenate two frame runs, keeping the first occurrence of each identity. */
 function joinFrames(older: readonly unknown[], newer: readonly unknown[]): unknown[] {
-  const seen: string[] = [];
+  const seen = new Set<string>();
   const out: unknown[] = [];
-  for (const frame of [...older, ...newer]) {
-    const id = identityOf(frame);
-    if (seen.includes(id)) continue;
-    seen.push(id);
-    out.push(frame);
-  }
+  const add = (frames: readonly unknown[]): void => {
+    for (const frame of frames) {
+      const id = identityOf(frame);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(frame);
+    }
+  };
+  add(older);
+  add(newer);
   return out;
 }
 
