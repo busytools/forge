@@ -2068,6 +2068,22 @@ fn search_budget(web: &dyn WebHost) -> u64 {
         .unwrap_or(200)
 }
 
+/// One `web_search_result` entry as `JSON.stringify` writes it: JavaScript
+/// property access reads an absent key as `undefined`, which `stringify`
+/// omits, and boxes a primitive entry so both properties read `undefined`.
+fn search_link(item: &Value) -> Value {
+    let mut link = Map::new();
+    if let Value::Object(fields) = item {
+        if let Some(title) = fields.get("title") {
+            link.insert("title".to_owned(), title.clone());
+        }
+        if let Some(url) = fields.get("url") {
+            link.insert("url".to_owned(), url.clone());
+        }
+    }
+    Value::Object(link)
+}
+
 /// `Vk`: the results the nested search response contributes.
 fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
     let mut results: Vec<Value> = Vec::new();
@@ -2086,10 +2102,7 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
             Some("web_search_tool_result") => {
                 searches += 1;
                 if let Some(items) = block["content"].as_array() {
-                    let links: Vec<Value> = items
-                        .iter()
-                        .map(|item| json!({"title": item["title"], "url": item["url"]}))
-                        .collect();
+                    let links: Vec<Value> = items.iter().map(search_link).collect();
                     results.push(json!({
                         "tool_use_id": block["tool_use_id"],
                         "content": links,

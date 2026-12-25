@@ -61,6 +61,70 @@ fn web_search_results_format_like_the_reference() {
     assert_eq!(built["searchCount"], 0);
 }
 
+#[test]
+fn web_search_links_omit_absent_fields_and_box_primitive_entries() {
+    let host = MockWebHost::new();
+    let build = |items: Vec<Value>| {
+        let content = vec![json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "t",
+            "content": items,
+        })];
+        search_results(&content, "q", 0.0)
+    };
+    // JavaScript property access: an absent key is `undefined` and
+    // JSON.stringify omits it; an explicit null stays.
+    assert_eq!(
+        build(vec![json!({
+            "type": "web_search_result",
+            "url": "https://example.com/a",
+            "encrypted_content": "probe",
+            "page_age": null,
+        })])["results"][0]["content"],
+        json!([{"url": "https://example.com/a"}])
+    );
+    assert_eq!(
+        build(vec![json!({
+            "type": "web_search_result",
+            "title": "t",
+            "encrypted_content": "probe",
+            "page_age": null,
+        })])["results"][0]["content"],
+        json!([{"title": "t"}])
+    );
+    let bare = build(vec![json!({"type": "web_search_result", "encrypted_content": "probe"})]);
+    assert_eq!(bare["results"][0]["content"], json!([{}]));
+    // Non-object entries read both properties as undefined on JS boxing.
+    for entry in [json!({}), json!("str"), json!(42), json!([[]])] {
+        assert_eq!(build(vec![entry])["results"][0]["content"], json!([{}]));
+    }
+    // A mixed array keeps the valid entry and boxes the primitive to `{}`.
+    let mixed = build(vec![
+        json!({"type": "web_search_result", "title": "One", "url": "https://one.example/"}),
+        json!("x"),
+    ]);
+    assert_eq!(
+        mixed["results"][0]["content"],
+        json!([{"title": "One", "url": "https://one.example/"}, {}])
+    );
+    // Explicit nulls and non-string values are kept as they are.
+    assert_eq!(
+        build(vec![json!({"title": null, "url": null})])["results"][0]["content"],
+        json!([{"title": null, "url": null}])
+    );
+    assert_eq!(
+        build(vec![json!({"title": 42, "url": true})])["results"][0]["content"],
+        json!([{"title": 42, "url": true}])
+    );
+    // The rendered Links line carries the omitted keys.
+    let rendered = build(vec![json!({"url": "https://example.com/a"})]);
+    assert!(
+        search_content(&host, &rendered).contains("Links: [{\"url\":\"https://example.com/a\"}]"),
+        "{}",
+        search_content(&host, &rendered)
+    );
+}
+
 #[tokio::test]
 async fn the_search_links_line_comes_from_the_host_json_string() {
     let mut host = MockWebHost::new();
