@@ -305,11 +305,14 @@ of its own.
   body of the dispatch's tree; every selected body must be given its full
   first read window (its newest 1 MiB, or the whole body when smaller) up
   front, or the read refuses and the page answers `unavailable` rather than a
-  partial tree. Growth of the loaded windows stops when the budget is spent: a
-  tree whose first windows fit but whose bodies exceed the budget serves pages
-  cut under the page budget, each carrying a cursor, until the pagination
-  reaches an unread window that cannot be loaded, where the page answers
-  `unavailable`.
+  partial tree. Growth of the loaded windows stops when the budget is spent:
+  once every nested block is placed and every source with unread bytes holds
+  a loaded row, a tree whose first windows fit but whose bodies exceed the
+  budget serves pages cut under the page budget, each carrying a cursor,
+  until the pagination reaches an unread window that cannot be loaded, where
+  the page answers `unavailable`; a tree that cannot place a nested block or
+  grow a body with no loaded row within the budget answers `unavailable`
+  before any page.
   A store entry that never recorded the call frame resolves it through the
   same call-frame read whose frame the sidecar path prepends - the main
   transcript's call row, else the parent chain's sidecar rows for a nested

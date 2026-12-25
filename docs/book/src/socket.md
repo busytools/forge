@@ -1719,10 +1719,13 @@ aggregate 8 MiB byte budget across every selected sidecar body of the
 dispatch's tree; every selected body must be given its full first read window
 (its newest 1 MiB, or the whole body when smaller) up front, or the read
 refuses and the page answers `unavailable` rather than a partial tree. Growth
-of the loaded windows stops when the budget is spent: a tree whose first
-windows fit but whose bodies exceed the budget serves pages cut under the
-page budget, each carrying a cursor, until the pagination reaches an unread
-window that cannot be loaded, where the page answers `unavailable`. The page
+of the loaded windows stops when the budget is spent: once every nested block
+is placed and every source with unread bytes holds a loaded row, a tree whose
+first windows fit but whose bodies exceed the budget serves pages cut under
+the page budget, each carrying a cursor, until the pagination reaches an
+unread window that cannot be loaded, where the page answers `unavailable`; a
+tree that cannot place a nested block or grow a body with no loaded row
+within the budget answers `unavailable` before any page. The page
 carries the dispatch's own frames first - the `Task`/`Agent` call frame and the
 own task lifecycle frames the store kept - then the page slice of its parented
 frames; the own frames count against the page budget and sit outside the cursor

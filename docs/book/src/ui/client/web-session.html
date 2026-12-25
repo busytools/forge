@@ -4174,10 +4174,13 @@ branch main, nothing to commit</div>
   budget across every selected sidecar body of the dispatch's tree; every selected body
   must be given its full first read window (its newest 1 MiB, or the whole body when
   smaller) up front, or the read refuses and the page answers unavailable rather than a
-  partial tree. Growth of the loaded windows stops when the budget is spent: a tree
+  partial tree. Growth of the loaded windows stops when the budget is spent: once every
+  nested block is placed and every source with unread bytes holds a loaded row, a tree
   whose first windows fit but whose bodies exceed the budget serves pages cut under the
   page budget, each carrying a cursor, until the pagination reaches an unread window
-  that cannot be loaded, where the page answers unavailable. The brief, the prompt the
+  that cannot be loaded, where the page answers unavailable; a tree that cannot place a
+  nested block or grow a body with no loaded row within the budget answers unavailable
+  before any page. The brief, the prompt the
   call carried, draws from
   the own frames. A frame the fetched page and the watch both carry joins by identity
   - its top-level <span class="mono">uuid</span>, or its serialised shape where it has
