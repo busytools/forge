@@ -163,6 +163,13 @@ fn deeply_nested_elements_convert_without_a_stack_overflow() {
     assert_eq!(turndown(&html), "hello");
 }
 
+/// ECMAScript's whitespace set keeps U+0085 (NEL), which Rust's Unicode
+/// `is_whitespace` includes: a paragraph holding only U+0085 is not blank.
+#[test]
+fn a_paragraph_of_u_0085_only_is_not_blank() {
+    assert_eq!(turndown("<p>\u{0085}</p>"), "\u{0085}");
+}
+
 #[test]
 fn the_measured_turndown_corpus_matches_the_reference() {
     // A dropped case must not shrink the corpus silently.

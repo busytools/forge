@@ -13,6 +13,8 @@ use html5ever::{ParseOpts, parse_document};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
 use regex::Regex;
 
+use crate::native::js::{is_js_space, js_trim};
+
 /// Turndown's block-level tag set.
 const BLOCK_TAGS: &[&str] = &[
     "address",
@@ -319,15 +321,6 @@ fn is_blank(node: &Handle) -> bool {
         && js_trim(&text_content(node)).is_empty()
         && !has_descendant_in(node, VOID_TAGS)
         && !has_descendant_in(node, BLANK_EXEMPT)
-}
-
-/// JavaScript's `\s` set: Unicode White_Space plus U+FEFF.
-fn is_js_space(character: char) -> bool {
-    character.is_whitespace() || character == '\u{FEFF}'
-}
-
-fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_space)
 }
 
 /// A text node's leading and trailing whitespace split like `Kf`.
