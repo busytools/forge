@@ -8136,7 +8136,7 @@ mod tests {
             "each row is served once, the oldest copy of a repeated uuid kept",
         );
         assert!(serialized.contains("first-copy"), "the d1 page carries the first copy");
-        assert!(!serialized.contains("second-copy"), "the re-appended copy is never served",);
+        assert!(!serialized.contains("second-copy"), "the re-appended copy is never served");
 
         let bigger_session = "550e8400-e29b-41d4-a716-446655440040";
         let (bigger_config, bigger_sidecars) = dispatch_sidecar_fixture(bigger_session, directory);
