@@ -2381,16 +2381,23 @@ impl SidecarWindowReader {
             }
             return Ok(());
         }
-        let mut seen = std::collections::HashSet::new();
-        let mut fresh: Vec<SessionMessage> = rows
-            .into_iter()
-            .map(|(row, _)| row)
-            .filter(|row| !already_kept(&mut seen, &row.uuid))
+        let mut taken: std::collections::HashSet<String> = self
+            .rows
+            .iter()
+            .filter(|row| !row.uuid.is_empty())
+            .map(|row| row.uuid.clone())
             .collect();
-        // **A re-appended block is served once.** The window is the older
-        // copy, so any newer copy already loaded for a uuid it carries is
-        // dropped before the window's rows are prepended.
-        self.rows.retain(|row| row.uuid.is_empty() || !seen.contains(&row.uuid));
+        // **A re-appended block is served once, newest copy kept.** A row
+        // whose uuid is already loaded, or already taken by a newer row of
+        // this window, is an older duplicate and is skipped; loaded rows are
+        // never dropped or reordered.
+        let mut fresh: Vec<SessionMessage> = Vec::with_capacity(rows.len());
+        for (row, _) in rows.into_iter().rev() {
+            if row.uuid.is_empty() || taken.insert(row.uuid.clone()) {
+                fresh.push(row);
+            }
+        }
+        fresh.reverse();
         fresh.append(&mut self.rows);
         self.rows = fresh;
         if self.reached_start || self.take >= SPAN_CAP_BYTES || budget.remaining() == 0 {
@@ -8070,8 +8077,8 @@ mod tests {
     }
 
     /// **A re-appended block is served once.** Two copies of the same rows
-    /// share their uuids, so the older copy is the one kept and any newer
-    /// copy already loaded is dropped; the walk serves each row once and
+    /// share their uuids, so the copy nearest the file's end is kept and the
+    /// older copy is skipped as it arrives; the walk serves each row once and
     /// terminates. The larger duplicated block serves its 25 distinct rows
     /// once.
     #[test]
@@ -8133,10 +8140,10 @@ mod tests {
                 (vec!["r1".to_owned()], Some("u:r1".to_owned())),
                 (vec!["r0".to_owned()], None),
             ],
-            "each row is served once, the oldest copy of a repeated uuid kept",
+            "each row is served once, the newest copy of a repeated uuid kept",
         );
-        assert!(serialized.contains("first-copy"), "the d1 page carries the first copy");
-        assert!(!serialized.contains("second-copy"), "the re-appended copy is never served");
+        assert!(serialized.contains("second-copy"), "the d1 page carries the second copy");
+        assert!(!serialized.contains("first-copy"), "the older copy is never served");
 
         let bigger_session = "550e8400-e29b-41d4-a716-446655440040";
         let (bigger_config, bigger_sidecars) = dispatch_sidecar_fixture(bigger_session, directory);
@@ -8165,6 +8172,79 @@ mod tests {
         let mut expected: Vec<String> = (0..5).map(|at| format!("r{at}")).collect();
         expected.extend((1..=20).map(|at| format!("d{at}")));
         expected.sort();
+        assert_eq!(served, expected);
+    }
+
+    /// **A re-appended block straddling a read window is served once.** Two
+    /// copies of 250 rows are larger than one window: the copy nearest the
+    /// file's end is kept, the older copy's tail is skipped as its window
+    /// arrives, and the walk serves every row once without losing or
+    /// reordering any. A second body of 8 rows padded to 100,000 bytes each
+    /// exercises the same straddle at `rows_wanted` 1.
+    #[test]
+    fn a_dispatch_sidecar_duplicate_block_across_windows_serves_each_row_once() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440041";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for _copy in 0..2 {
+            for at in 1..=250 {
+                let _ = write!(body, "{}", sidecar_text_row_line(&format!("a{at}"), 3_000));
+            }
+        }
+        assert!(
+            u64::try_from(body.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the body spans more than its first window",
+        );
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let pages = walk_dispatch_sidecar_pages(config_dir.path(), session_id, directory, 150);
+        assert_eq!(pages.len(), 2, "the walk reaches the oldest page in two pages");
+        let first: Vec<String> = (101..=250).map(|at| format!("a{at}")).collect();
+        assert_eq!(pages[0].0, first, "page 1: the newest copy's 150 newest rows");
+        assert_eq!(pages[0].1.as_deref(), Some("u:a101"));
+        let second: Vec<String> = (1..=100).map(|at| format!("a{at}")).collect();
+        assert_eq!(pages[1].0, second, "page 2: the newest copy's oldest 100 rows");
+        assert_eq!(pages[1].1, None, "page 2 reaches the body's start");
+        let mut collected: Vec<String> =
+            pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(collected.len(), 250, "every row is served once");
+        collected.sort();
+        let mut expected: Vec<String> = (1..=250).map(|at| format!("a{at}")).collect();
+        expected.sort();
+        assert_eq!(collected, expected, "the walk covers both copies' rows exactly once");
+
+        let padded_session = "550e8400-e29b-41d4-a716-446655440042";
+        let (padded_config, padded_sidecars) = dispatch_sidecar_fixture(padded_session, directory);
+        fs::write(
+            padded_sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut padded = String::new();
+        for _copy in 0..2 {
+            for at in 1..=8 {
+                let _ = write!(padded, "{}", sidecar_text_row_line(&format!("a{at}"), 100_000));
+            }
+        }
+        assert!(
+            u64::try_from(padded.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the padded body spans more than its first window",
+        );
+        fs::write(padded_sidecars.join("agent-abc.jsonl"), padded).unwrap();
+        let padded_pages =
+            walk_dispatch_sidecar_pages(padded_config.path(), padded_session, directory, 1);
+        let mut served: Vec<String> =
+            padded_pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(served.len(), 8, "the padded walk terminates and serves each row once");
+        served.sort();
+        let expected: Vec<String> = (1..=8).map(|at| format!("a{at}")).collect();
         assert_eq!(served, expected);
     }
 
