@@ -2423,7 +2423,10 @@ details.leaf.ending > .body .prose .tbl { overflow-x: auto; }
 /* A dispatch row's own fields, joined from the record's card: the agent type,
    the background chip, and - once settled - the figures at the row's right.
    Namespaced `sg-` so no bare name of the sheet's other surfaces catches
-   them, the same rule the card's classes follow. */
+   them, the same rule the card's classes follow. The fields ride one wrapper
+   so the narrow layout can give them a line of their own; `display: contents`
+   leaves the desktop summary's flex items exactly as they were. */
+details.leaf > summary .sg-fields { display: contents; }
 details.leaf > summary .sg-ty { color: var(--dim); font-size: var(--fs-data); flex: none; }
 details.leaf > summary .sg-ty::before { content: '\00b7'; color: var(--line); margin-right: 6px; }
 details.leaf > summary .sg-chip { font-family: var(--mono); font-size: var(--fs-label);
@@ -2432,8 +2435,32 @@ details.leaf > summary .sg-chip { font-family: var(--mono); font-size: var(--fs-
 details.leaf > summary .sg-fig { margin-left: auto; color: var(--dim); flex: none;
   font-family: var(--mono); font-size: var(--fs-data); }
 /* The figures take the free space when they are there, so the chevron tucks in
-   behind them instead of splitting the gap with them. */
-details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
+   behind them instead of splitting the gap with them. The fields ride one
+   wrapper (`.sg-fields`), so the sibling the arrow sees is the wrapper, not the
+   figure inside it. */
+details.leaf > summary .sg-fields:has(.sg-fig) + .arw { margin-left: 8px; }
+/* **A narrow agent row keeps its name and wraps its fields onto a second
+   line** (the chat-page-trim-loop design review, 2026-12-25). On one line the
+   fixed type, chip and figures took the whole row at phone width, leaving the
+   title zero pixels wide and pushing the last figure past the row's edge.
+   The name and chevron keep the first line; the fields share a second line
+   indented under the name, wrapping among themselves if even that is too
+   narrow. Every field stays drawn - none is hidden. Scoped to the agent-row
+   summary so no other chat row moves at this width. */
+@media (max-width: 560px) {
+  details.leaf > summary:has(.sg-fields) { flex-wrap: wrap; row-gap: 2px; }
+  details.leaf > summary:has(.sg-fields) .tn { flex: 1 1 0; min-width: 0; }
+  details.leaf > summary .sg-fields { display: flex; flex: 1 1 100%;
+    order: 1; min-width: 0; flex-wrap: wrap; align-items: center;
+    gap: 2px 8px; padding-left: 22px; }
+  details.leaf > summary .sg-fields .sg-ty,
+  details.leaf > summary .sg-fields .sg-chip,
+  details.leaf > summary .sg-fields .sg-fig { flex: 0 1 auto; margin-left: 0;
+    min-width: 0; }
+  details.leaf > summary .sg-fields .sg-ty { overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; }
+  details.leaf > summary .sg-fields .sg-ty::before { content: none; }
+}
 
 /* The instance's own expansion: the brief, the live line, the timeline of its
    calls (each opening onto what it ran and what came back), the heartbeat on

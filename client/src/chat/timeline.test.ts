@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { dispatchFrames, dispatchTimeline } from './timeline';
+import { dispatchFrames } from './timeline';
 
 /** The dispatch itself, as the session's own assistant frame carries it. */
 const dispatch = (over: Record<string, unknown> = {}) => ({
@@ -718,21 +718,24 @@ describe('a dispatch read into its timeline', () => {
   });
 });
 
-describe('the page frames a timeline reads', () => {
-  /** The whole-walk answer, which the carried one may never differ from. */
-  const whole = (turns: { messages: unknown[] }[], dispatchId: string) =>
-    dispatchFrames(
-      turns.flatMap((turn) => turn.messages),
-      dispatchId,
+describe('the frames a dispatch timeline reads', () => {
+  /** The lines a read draws, named so an assertion states the order. */
+  const shape = (frames: ReturnType<typeof dispatchFrames>): string[] =>
+    frames.lines.map((line) =>
+      line.kind === 'call'
+        ? `call:${line.leaf.id}`
+        : line.kind === 'prose'
+          ? `prose:${line.text}`
+          : line.kind,
     );
 
   /**
-   * **The carry may not move a line.** A dispatch's own frames can arrive in
-   * turns after the one that opened it - a result answering an earlier turn's
-   * call, a heartbeat whose answer lands later - so the carried read has to
-   * equal the whole walk across the page, frame for frame.
+   * **A result answers the call an earlier turn made.** The server serves a
+   * dispatch's own frames as one list, so the timeline folds frames that
+   * lived in different turns of the page together: a result, a heartbeat, a
+   * task's ending all settle a call an earlier stretch opened.
    */
-  it('answers the carried page as the whole walk does, across turns', () => {
+  it('folds the dispatch frames across turns, keeping results and beats on their calls', () => {
     const turns = [
       {
         messages: [
@@ -779,8 +782,17 @@ describe('the page frames a timeline reads', () => {
       },
     ];
 
-    const carried = dispatchTimeline(turns, 'tu-task');
-    expect(carried, 'the carried page').toEqual(whole(turns, 'tu-task'));
+    const carried = dispatchFrames(
+      turns.flatMap((turn): unknown[] => turn.messages),
+      'tu-task',
+    );
+    expect(shape(carried), 'the whole dispatch in arrival order').toEqual([
+      'call:c1',
+      'prose:between',
+      'call:c2',
+      'call:c4',
+      'call:c3',
+    ]);
     // A result answers the call an EARLIER turn made, and the beat on the one
     // still running is the caller's: a per-turn read would drop both.
     expect(carried.beats, 'the open call keeps its beat').toEqual(new Set(['c2']));
@@ -792,19 +804,17 @@ describe('the page frames a timeline reads', () => {
       return line?.kind === 'call' ? line.leaf.status : null;
     };
     expect(status('c1'), 'a task settled by its patch').toBe('failed');
+    expect(status('c2'), 'a call answered in the next turn').toBe('completed');
     expect(status('c3'), 'a task stopped by its notification').toBe('killed');
     expect(status('c4'), 'a refused call settled by its stamped refusal').toBe('failed');
-    // The carried answer is the same one a second call gets.
-    expect(dispatchTimeline(turns, 'tu-task'), 'answered again').toEqual(whole(turns, 'tu-task'));
   });
 
   /**
-   * **Each dispatch carries its own frames.** Two instances on one page mean
-   * two carries over the same turns: a shared kind would hand the second row
-   * the first one's frames, and a filter that took every parented frame would
-   * keep the other instance's.
+   * **Each dispatch reads its own frames.** Two instances on one seat mean
+   * two walks over the same frame shape: a filter that took every parented
+   * frame would keep the other instance's.
    */
-  it('keeps two dispatches apart, and answers each as its whole walk', () => {
+  it('keeps two dispatches apart, and answers each as its own walk', () => {
     const other = (): unknown => ({
       type: 'assistant',
       parent_tool_use_id: null,
@@ -830,93 +840,48 @@ describe('the page frames a timeline reads', () => {
         messages: [answer('c1', '3 matches'), underOther(answer('o1', 'ok')), said('between')],
       },
     ];
+    const messages = turns.flatMap((turn): unknown[] => turn.messages);
 
-    const first = dispatchTimeline(turns, 'tu-task');
-    expect(first, 'the first dispatch').toEqual(whole(turns, 'tu-task'));
-    const second = dispatchTimeline(turns, 'tu-other');
-    expect(second, 'the second dispatch, off the same turns').toEqual(whole(turns, 'tu-other'));
-    expect(dispatchTimeline(turns, 'tu-task'), 'and the first again').toEqual(
-      whole(turns, 'tu-task'),
-    );
-    const ids = (lines: typeof first.lines): string[] =>
-      lines.flatMap((line) => (line.kind === 'call' ? [line.leaf.id] : []));
-    expect(ids(first.lines), "the first instance's own call").toEqual(['c1']);
-    expect(ids(second.lines), "the second instance's, and nothing of the first").toEqual(['o1']);
+    const first = dispatchFrames(messages, 'tu-task');
+    expect(shape(first), 'the first dispatch reads only its own frames').toEqual([
+      'call:c1',
+      'prose:between',
+    ]);
+    expect(first.brief, 'and its own brief').toBe('Read the pane and report two nits.');
+    const second = dispatchFrames(messages, 'tu-other');
+    expect(shape(second), 'the second dispatch reads only its own frames').toEqual(['call:o1']);
+    expect(second.brief, 'and its own brief').toBe('sweep');
+    expect(shape(dispatchFrames(messages, 'tu-task')), 'the first read again is the same').toEqual([
+      'call:c1',
+      'prose:between',
+    ]);
   });
 
   /**
-   * **A frame landing while the row is open is read on the next walk.** The
-   * store grows a turn by replacing its array, which the carry follows; a
-   * materialised copy of the page taken when the walk started would not.
-   *
-   * **The carried answer is compared, not a substring of it.** The second read
-   * is the memo's own path, so a carry that failed to take the growth in would
-   * still be answered from what it folded before - and a `toContain` on one
-   * frame would miss every other line that went with it.
+   * **A repeated tool_use id draws beside its twin.** The CLI can repeat one
+   * id across two parented assistant frames of a dispatch; keying the lines
+   * by the bare id would make Svelte's keyed each throw `each_key_duplicate`
+   * and leave the timeline undrawn. A key comes from the carrying frame and
+   * the block's place in it, so a repeat draws, and a Load earlier prepend
+   * adds keys at the front without moving the ones already drawn.
    */
-  it('follows a turn that grows while the row is open', () => {
-    const first = said('first');
-    const second = said('second');
-    const late = said('late');
-    const turns = [{ messages: [first] }, { messages: [second] }];
-    expect(dispatchTimeline(turns, 'tu-task').lines, 'before the growth').toEqual(
-      whole(turns, 'tu-task').lines,
-    );
+  it('keys repeated tool_use ids by frame and block, stable across a prepend', () => {
+    const repeated = (uuid: string, command: string) => ({
+      ...call('c1', 'Bash', { command }),
+      uuid,
+    });
+    const newer = [repeated('a-two', 'echo two'), repeated('a-three', 'echo three')];
+    const keys = (messages: unknown[]): string[] =>
+      dispatchFrames(messages, 'tu-task').lines.flatMap((line) =>
+        line.kind === 'call' ? [line.key] : [],
+      );
 
-    // The store's own growth shape: the turn replaced, its array extended.
-    const grown = [{ messages: [first] }, { messages: [second, late] }];
-    expect(dispatchTimeline(grown, 'tu-task'), 'the late frame is read').toEqual(
-      whole(grown, 'tu-task'),
-    );
-    // The same page again: the second read is answered from the carry.
-    expect(dispatchTimeline(grown, 'tu-task'), 'and answered from the carry').toEqual(
-      whole(grown, 'tu-task'),
-    );
-
-    // **A push in place is a growth too.** Nothing in the store grows a turn
-    // this way, but the carry's growth test is the only thing between a
-    // caller that does and a frame nobody ever reads: the folded length is
-    // what keeps it honest.
-    const pushed = [{ messages: [first] }, { messages: [second] as unknown[] }];
-    expect(dispatchTimeline(pushed, 'tu-task'), 'before the push').toEqual(
-      whole(pushed, 'tu-task'),
-    );
-    (pushed[1]?.messages as unknown[]).push(said('pushed'));
-    expect(dispatchTimeline(pushed, 'tu-task'), 'an in-place frame is read').toEqual(
-      whole(pushed, 'tu-task'),
-    );
-
-    // **A cut in place is not a growth.** The store always replaces a turn's
-    // array, so nothing shrinks one under the carry today - but a caller that
-    // did would have the seam read it as an append of nothing, and the folded
-    // length is what keeps the value off frames the page no longer has. The
-    // cut's own frames, so another case's memo on the same opening cannot
-    // answer for it.
-    const cutBefore = said('cut-before');
-    const cutAfter = said('cut-after');
-    const cut = [{ messages: [first] }, { messages: [cutBefore, cutAfter] as unknown[] }];
-    expect(dispatchTimeline(cut, 'tu-task'), 'before the cut').toEqual(whole(cut, 'tu-task'));
-    (cut[1]?.messages as unknown[]).pop();
-    expect(dispatchTimeline(cut, 'tu-task'), 'a cut in place is read afresh').toEqual(
-      whole(cut, 'tu-task'),
-    );
-
-    // A REPLACEMENT cut, whose carried head makes the growth test run: a
-    // shorter array in a new identity is a miss through `extendsFrom`'s own
-    // length check, even without the folded length. The in-place case above is
-    // what pins the guard; this pins the replacement shape beside it.
-    const replHead = said('replacement-head');
-    const replBefore = [
-      { messages: [first] },
-      { messages: [replHead, said('replacement-tail')] as unknown[] },
-    ];
-    expect(dispatchTimeline(replBefore, 'tu-task'), 'before the replacement').toEqual(
-      whole(replBefore, 'tu-task'),
-    );
-    const replCut = [{ messages: [first] }, { messages: [replHead] as unknown[] }];
-    expect(dispatchTimeline(replCut, 'tu-task'), 'a replacement cut is read afresh').toEqual(
-      whole(replCut, 'tu-task'),
-    );
+    const before = keys(newer);
+    expect(new Set(before).size, 'the repeated id drew both calls under distinct keys').toBe(2);
+    expect(
+      keys([repeated('a-one', 'echo one'), ...newer]).slice(1),
+      'the prepend moves none',
+    ).toEqual(before);
   });
 
   it('chips a pending vault call waiting while the ask is pending and running once it resolves', () => {
@@ -930,8 +895,9 @@ describe('the page frames a timeline reads', () => {
         ],
       },
     ];
+    const messages = turns.flatMap((turn): unknown[] => turn.messages);
     const chipsOf = (vaultAskPending: boolean): string[] =>
-      dispatchTimeline(turns, 'tu-task', false, vaultAskPending).lines.flatMap((line) =>
+      dispatchFrames(messages, 'tu-task', false, vaultAskPending).lines.flatMap((line) =>
         line.kind === 'call'
           ? (line.leaf.forge?.chips ?? []).map((chip) => `${chip.text} ${chip.tone}`)
           : [],

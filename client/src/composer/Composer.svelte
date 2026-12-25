@@ -1484,6 +1484,11 @@
         return;
       }
       if (message.what !== 'dispatch') return;
+      // **A seat-named dispatch error is a transcript read's refusal, not a
+      // command's.** Only the dispatch store answers it; a command refusal
+      // names no seat, so the composer must not take the read error for a
+      // refused answer, a take or an outstanding send.
+      if (message.seat !== null && message.seat !== undefined) return;
       // **A numbered refusal belongs to the press it names, matched or not.**
       // The send minted a dispatch id and the core echoes it, so two seats
       // waiting on a send are not both marked, and a refusal that lands after
@@ -2011,12 +2016,14 @@
       if (event.key === 'Tab') {
         // A field outside this box keeps its own Tab; inside it - and from
         // anywhere else on the page - the keyboard cycles the box. The pile's
-        // ending stop and the hold box's Retry chip keep their own Tab so the
-        // ending retry controls are reachable.
+        // ending stop, the hold box's Retry chip and a conversation leaf's
+        // disclosures and controls keep their own Tab so those are reachable.
         if (typing && (at === null || !at.contains(active))) return;
         if (
           active instanceof Element &&
-          (active.closest('.pile') !== null || active.closest('.conv .hold') !== null)
+          (active.closest('.pile') !== null ||
+            active.closest('.conv .hold') !== null ||
+            active.closest('details.leaf') !== null)
         )
           return;
         const list = tabbables();
@@ -2040,17 +2047,22 @@
         field?.focus({ preventScroll: true });
         return;
       }
-      // **A keyboard-reached retry control keeps its own Space.** Space
-      // activates a focused button natively, so the printable-key landing
-      // leaves that one key to the pile's ending stop and the refused
-      // conversation's Retry chip; every other printable key still lands in
-      // the box.
-      if (
-        active instanceof HTMLButtonElement &&
-        active.closest('.pile, .conv .hold') !== null &&
-        event.key === ' '
-      )
-        return;
+      // **A keyboard-reached control keeps its own Space.** Space activates a
+      // focused button or a focused summary natively, so the printable-key
+      // landing leaves that one key to the pile's ending stop, the refused
+      // conversation's Retry chip, a button inside a conversation leaf (the
+      // load-earlier control), and the leaf summary the Tab exemption admits;
+      // every other printable key still lands in the box.
+      if (event.key === ' ') {
+        const nativeButton =
+          active instanceof HTMLButtonElement &&
+          active.closest('.pile, .conv .hold, details.leaf') !== null;
+        const leafSummary =
+          active instanceof HTMLElement &&
+          active.tagName === 'SUMMARY' &&
+          active.closest('details.leaf') !== null;
+        if (nativeButton || leafSummary) return;
+      }
       if (typing || event.key.length !== 1) return;
       const element = field;
       if (element === null) return;

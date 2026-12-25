@@ -71,6 +71,8 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
       return Promise.resolve(null);
     },
     more: () => false,
+    dispatchPage: () => false,
+    watchDispatch: () => false,
     commitDiff: () => false,
     fileContent: () => false,
     readDocument: () => false,

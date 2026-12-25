@@ -217,6 +217,22 @@ export interface Connection {
    */
   more(conversation: SessionSlot, before?: string | null, turns?: number): boolean;
   /**
+   * Ask for one dispatch's own transcript, newest page or the page above a
+   * cursor, answering whether the ask went.
+   *
+   * `false` means the socket was not open and no page is coming. The answer is
+   * a `dispatch_page` message read off `onMessage`, naming the conversation
+   * and dispatch back so several open rows route their own pages.
+   */
+  dispatchPage(conversation: SessionSlot, dispatch: string, before: string | null): boolean;
+  /**
+   * Start or stop tailing one dispatch's new frames on this connection.
+   *
+   * A state assertion, not a request: set semantics on the server, and
+   * nothing answers it. `false` means the socket was not open.
+   */
+  watchDispatch(conversation: SessionSlot, dispatch: string, watch: boolean): boolean;
+  /**
    * Ask for one commit's own diff, for a review page's commit scopes.
    *
    * Answered by a `commit_diff` message on `onMessage` or an `error` naming
@@ -1432,8 +1448,11 @@ export function connect(
         return;
       // `page` is the conversation's and `settled_turns` its turn-end delta;
       // `commit_diff` the review canvas': a surface that draws one reads it
-      // from `onMessage`.
+      // from `onMessage`. `dispatch_page` and `dispatch_frame` are the
+      // dispatch store's, the same way.
       case 'page':
+      case 'dispatch_page':
+      case 'dispatch_frame':
       case 'settled_turns':
       case 'commit_diff':
       case 'file_content':
@@ -2221,6 +2240,18 @@ export function connect(
       if (!isOpen()) return false;
       sendNow({ kind: 'more', conversation, before, turns });
       return true;
+    },
+    dispatchPage(conversation, dispatch, before) {
+      return sendClient({
+        kind: 'dispatch',
+        conversation,
+        dispatch,
+        before,
+        turns: MORE_TURNS,
+      });
+    },
+    watchDispatch(conversation, dispatch, watch) {
+      return sendClient({ kind: 'watch_dispatch', conversation, dispatch, watch });
     },
     commitDiff(session, sha) {
       if (!isOpen()) return false;

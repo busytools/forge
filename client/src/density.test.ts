@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { cssRules } from './testing/css';
-import { SHEET } from './testing/sheet';
+import { SHEET, sheetOf } from './testing/sheet';
 
 /**
  * The conversation's density, pinned to numbers.
@@ -21,6 +23,16 @@ import { SHEET } from './testing/sheet';
  * assertion names the number it is protecting so a change to one is a
  * deliberate edit here rather than a silent drift.
  */
+
+/**
+ * Call.svelte's own style block, read through the shared sheet helper -
+ * comments stripped - with Svelte's `:global(...)` wrappers unwrapped so an
+ * element can be matched against the selectors the rules actually use.
+ */
+const CALL_SHEET = sheetOf(readFileSync('src/chat/Call.svelte', 'utf8')).replace(
+  /:global\(([^()]*)\)/g,
+  '$1',
+);
 
 /**
  * The declarations of the first rule whose selector contains `fragment`.
@@ -422,6 +434,49 @@ describe('the models page targets', () => {
     );
     for (const rule of back) {
       expect(rule.declarations, 'the way back keeps its 44px target').toContain('min-height: 44px');
+    }
+  });
+});
+
+describe('the dispatch row targets', () => {
+  /**
+   * **The two controls an expanded dispatch row adds are finger targets.** The
+   * tight line is right for a fine pointer; a coarse one takes the 44px target
+   * on both controls, matched against real elements rather than compared as
+   * selector text so a renamed or split rule still has to reach them.
+   */
+  it('gives Load earlier and Retry a 44px target under a coarse pointer', () => {
+    const bodies = [
+      ...CALL_SHEET.matchAll(
+        /@media \(([^{}]*pointer: coarse[^{}]*)\) \{((?:[^{}]|\{[^{}]*\})*)\}/g,
+      ),
+    ].map((hit) => hit[2] ?? '');
+    expect(bodies.length, 'Call.svelte carries no coarse-pointer block').toBeGreaterThan(0);
+
+    const rules = bodies.flatMap((text) =>
+      [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((hit) => ({
+        selectors: (hit[1] ?? '')
+          .split(',')
+          .map((selector) => selector.trim())
+          .filter((selector) => selector !== ''),
+        declarations: hit[2] ?? '',
+      })),
+    );
+    for (const name of ['sg-older', 'sg-retry']) {
+      const element = document.createElement('button');
+      element.className = name;
+      const reaching = rules.filter((rule) =>
+        rule.selectors.some((selector) => element.matches(selector)),
+      );
+      expect(reaching.length, `no coarse rule reaches .${name}`).toBeGreaterThan(0);
+      expect(
+        reaching.some(
+          (rule) =>
+            /min-height:\s*44px/.test(rule.declarations) &&
+            /min-width:\s*44px/.test(rule.declarations),
+        ),
+        `no coarse rule gives .${name} a 44px target`,
+      ).toBe(true);
     }
   });
 });

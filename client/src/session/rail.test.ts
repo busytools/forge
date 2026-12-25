@@ -53,6 +53,8 @@ function untouched(): Connection {
     release: refuse,
     dispatch: refuse,
     more: refuse,
+    dispatchPage: refuse,
+    watchDispatch: refuse,
     commitDiff: refuse,
     fileContent: refuse,
     readDocument: refuse,
