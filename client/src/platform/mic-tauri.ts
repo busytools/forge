@@ -18,6 +18,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { listenUntilClosed } from './listen';
 
 import { report } from '../report';
 import { mintPromptId } from '../wire/ids';
@@ -80,7 +81,11 @@ export class ShellMic implements MicSource {
    * no seat (one-argument tests and helpers), and renders `session none`
    * there. Every take passes its seat through `Platform.openMic`.
    */
-  static async open(device: string | null, seat: SessionSlot | null = null): Promise<ShellMic> {
+  static async open(
+    this: void,
+    device: string | null,
+    seat: SessionSlot | null = null,
+  ): Promise<ShellMic> {
     const take = mintPromptId();
     const held: { mic: ShellMic | null } = { mic: null };
     const hearing = await listen<number[]>('client://mic', (event) => {
@@ -152,17 +157,11 @@ export class ShellMic implements MicSource {
  * The shell's capture, as a take opens it. `seat` is the session whose work
  * the take serves; `null` is the default for callers with no seat.
  */
-export function openShellMic(
-  device: string | null,
-  seat: SessionSlot | null = null,
-): Promise<MicSource> {
-  return ShellMic.open(device, seat);
-}
+export const openShellMic = ShellMic.open;
 
 /** The inputs this machine can record from, through the shell's own list. */
-export async function micDevices(): Promise<MicDevice[]> {
-  const listed = await invoke<{ id: string; label: string }[]>('client_mic_devices');
-  return listed.map((held) => ({ id: held.id, label: held.label }));
+export function micDevices(): Promise<MicDevice[]> {
+  return invoke<MicDevice[]>('client_mic_devices');
 }
 
 /**
@@ -238,20 +237,11 @@ export function setShellMicHidden(hidden: boolean): void {
  * route it is on, and does nothing where dictation is not offered.
  */
 export function onShellMicAwake(awake: () => void): () => void {
-  let closed = false;
-  let stop: UnlistenFn | null = null;
-  void listen(MIC_AWAKE, () => {
-    awake();
-  })
-    .then((off) => {
-      if (closed) off();
-      else stop = off;
-    })
-    .catch((why: unknown) => {
+  return listenUntilClosed(
+    MIC_AWAKE,
+    () => awake(),
+    (why: unknown) => {
       report('the microphone wake route did not open', why);
-    });
-  return () => {
-    closed = true;
-    stop?.();
-  };
+    },
+  );
 }

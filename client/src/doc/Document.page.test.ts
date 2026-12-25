@@ -286,7 +286,7 @@ describe('the document viewer', () => {
    * A PDF rides the surface's own viewer: an embed over a blob of the
    * bytes, which is what WKWebView and every browser render natively.
    * (The Android WebView has no PDF viewer and takes the pdf.js branch,
-   * pinned in `pdf.test.ts`.)
+   * pinned in `platform.test.ts`.)
    */
   it('embeds a PDF for the platform viewer', () => {
     draw({ kind: 'landed', document_kind: 'pdf', bytes: enc('%PDF-1.4 fake') });

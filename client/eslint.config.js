@@ -85,12 +85,12 @@ export default tseslint.config(
     },
   },
   // LAST, because it has to override the blocks above rather than be
-  // overridden by them: the client's own config files and the shell's
-  // maintenance scripts are Node programs outside the TypeScript project, so
-  // the project service refuses them and every type-aware rule has nothing to
-  // read. The standard's type-aware half is for the app.
+  // overridden by them: the client's own config files are Node programs
+  // outside the TypeScript project, so the project service refuses them and
+  // every type-aware rule has nothing to read. The standard's type-aware half
+  // is for the app.
   {
-    files: ['*.config.js', 'src-tauri/scripts/*.mjs'],
+    files: ['*.config.js'],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       ...tseslint.configs.disableTypeChecked.languageOptions,

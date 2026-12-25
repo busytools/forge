@@ -25,7 +25,14 @@ import { writable, type Readable } from 'svelte/store';
 
 import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
-import { MORE_TURNS, RELEASED_BEFORE_ANSWER, seatOfSubject, slotOf, subjectKey } from '../protocol';
+import {
+  MORE_TURNS,
+  RELEASED_BEFORE_ANSWER,
+  sameSlot,
+  seatOfSubject,
+  slotOf,
+  subjectKey,
+} from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
@@ -6153,14 +6160,6 @@ export class Chat {
     // the column's count: it bumps `dropped` to reset the whole debt and
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
-    // **And the empty-page beat goes with it.** The backoff belonged to the
-    // walk over the occupant that left, and the new one decides its own pacing
-    // from its own first page. Defensive rather than load-bearing today: every
-    // landing re-stamps `emptyAt`, and `older()` cannot run before one,
-    // because the swap leaves `loaded` false - so no test can tell this line
-    // from its absence, and it stays for the path that would.
-    this.emptyAt = 0;
-    this.emptyBeats = 0;
     // **A swap asks no page of its own.** A numbered `session_replaced`
     // arrives on the subscription the client already holds and the server
     // pushes the new occupant's full record on it; that record's conversation
@@ -7295,10 +7294,4 @@ function pageTurns(rows: unknown): PageTurn[] {
     out.push({ key: typeof key === 'string' ? key : null, messages });
   }
   return out;
-}
-
-/** Whether an update or a page belongs to one seat. */
-function sameSlot(one: SessionSlot | null, other: SessionSlot): boolean {
-  if (one === null) return false;
-  return one.org === other.org && one.project === other.project && one.label === other.label;
 }

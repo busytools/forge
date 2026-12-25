@@ -186,16 +186,10 @@ export interface ChatMove {
  * - `refresh`: a bound or retry re-asking for a subject already held.
  * - `reread`: a seat's record asked again because a frame said it moved.
  * - `resubscribe`: a connection re-asking what it held after a reconnect.
- * - `more`: a `page` frame - a conversation's history answer. The server
- *   only builds `Page` for a `more` ask, so the record names it without a
- *   queued ask and spends none.
- * - `settled`: a `settled_turns` delta - the server's folded turn rows
- *   pushed at a turn end. It is not an ask and spends no queued ask.
  * - `push`: a whole record the server pushed on a live subscription. It is
  *   not an ask and spends no queued ask.
  */
-export type Ask =
-  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'more' | 'settled' | 'push';
+export type Ask = 'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'push';
 
 /** One line of the perf log, as the client writes it. */
 export interface PerfRecord {
@@ -328,11 +322,6 @@ export interface PerfRecord {
   auto?: boolean;
   /** A `subscribe`: the declare flag the frame carried. */
   declare?: boolean;
-  /** A `subscribe`: the former shell transport's queue-and-write wait before
-   *  it went (#2513). Every client's page writes its own frames now, so
-   *  nothing sets this; the field stays in the shared schema and
-   *  `ClientPerfRecord`. */
-  write_waited_ms?: number;
   /** A `subscribe`: ms since the click that preceded it; absent when no
    *  click did, so a reconnect never invents one. */
   since_click_ms?: number;
@@ -362,22 +351,15 @@ export interface PerfRecord {
    */
   ask?: Ask | 'unsolicited';
   /**
-   * A `snapshot`: `wire` for a frame this page parsed from the socket.
-   * `handoff` stays in the shared log schema for records the retired shell
-   * hand-off wrote; every client parses its own frames now, so no current
-   * producer sets it (a caller passing no origin still falls back to the
-   * zero-parse shape on a coarse clock).
+   * A snapshot: 'wire' - every client parses its own frames from the socket
+   * now, so the page probe always emits 'wire'; 'handoff' stays in the shared
+   * log schema for the retired shell transport's records.
    */
   via?: 'wire' | 'handoff';
   /**
-   * A `snapshot` record's framed message kind, as the frame carried it:
-   * `snapshot` for a whole record, `page` for a bounded history page (a
-   * `more` answer), `patch` for a seat patch, `settled_turns` for a turn
-   * end's pushed rows.
-   *
-   * **Every framed message with a subject used to read `snapshot`**, which
-   * made a trimmed seat's ~1 MB page re-fetch indistinguishable from a whole
-   * read (row 193d9eac).
+   * A snapshot record's framed message kind. The page socket logs 'snapshot'
+   * for every parsed frame; the shared schema's string field keeps the other
+   * kind names.
    */
   frame_kind?: string;
   /** A `connection` window's counts: subscribes sent, snapshot chars read. */
@@ -488,16 +470,8 @@ interface PerfProbe {
   /** A click on a seat, at the handler that takes it (#2513). */
   noteSeatClick(seat: string): void;
   /** A subscribe written to the socket, with the seat its subject names when
-   *  it names one (#2513). `write_waited_ms` is kept in the schema for the
-   *  retired shell transport's queue-and-write time; every client writes its
-   *  own frames now and passes none. */
-  noteSubscribe(
-    seat: string | null,
-    declare: boolean,
-    writeWaitedMs?: number,
-    subject?: string,
-    ask?: Ask,
-  ): void;
+   *  it names one (#2513). */
+  noteSubscribe(seat: string | null, subject?: string, ask?: Ask): void;
   /** A snapshot frame, after its JSON.parse: the frame's length, how long the
    *  parse took (#2513), and the ask it answers (or `unsolicited`). */
   noteSnapshot(
@@ -506,8 +480,6 @@ interface PerfProbe {
     parseMs: number,
     subject?: string,
     ask?: Ask | 'unsolicited',
-    via?: 'wire' | 'handoff',
-    frameKind?: string,
   ): void;
   /** One gesture handed to the browser, as it leaves this side (#2645). */
   noteBrowserInput(kind: string, tab: number, profile: string | null): void;
@@ -1430,13 +1402,7 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         session: seat,
       });
     },
-    noteSubscribe(
-      seat: string | null,
-      declare: boolean,
-      writeWaitedMs?: number,
-      subject?: string,
-      ask?: Ask,
-    ): void {
+    noteSubscribe(seat: string | null, subject?: string, ask?: Ask): void {
       const at = now();
       // **An unprompted subscribe follows a snapshot's completion.** No click
       // or conversation opening happened after that completion, which is the
@@ -1460,11 +1426,10 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         kind: 'subscribe',
         run_id: runId,
         ts_ms: Date.now(),
-        declare,
+        declare: false,
         auto,
         ...(subject === undefined ? {} : { subject }),
         ...(ask === undefined ? {} : { ask }),
-        ...(writeWaitedMs === undefined ? {} : { write_waited_ms: writeWaitedMs }),
         ...(sinceClick === undefined ? {} : { since_click_ms: sinceClick }),
         ...(seat === null ? {} : { session: seat }),
         surface,
@@ -1476,8 +1441,6 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
       parseMs: number,
       subject?: string,
       ask?: Ask | 'unsolicited',
-      via?: 'wire' | 'handoff',
-      frameKind?: string,
     ): void {
       lastSnapshotAt = now();
       connSnapshotChars += chars;
@@ -1490,14 +1453,10 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
         ts_ms: Date.now(),
         chars,
         parse_ms: parseMs,
-        // **The transport says what the frame is**; the parse time is only
-        // the fallback a direct caller has, because a browser's own parse can
-        // quantise to zero on a coarse clock and would read as a stored-record
-        // hand-off no current client sends (#aa9ff6bf).
-        via: via ?? (parseMs === 0 ? 'handoff' : 'wire'),
+        via: 'wire',
         ...(subject === undefined ? {} : { subject }),
         ...(ask === undefined ? {} : { ask }),
-        ...(frameKind === undefined ? {} : { frame_kind: frameKind }),
+        frame_kind: 'snapshot',
         ...(seat === null ? {} : { session: seat }),
         surface,
       });
@@ -1670,22 +1629,6 @@ const asks = new Map<string, Ask[]>();
 /** The most outstanding reads one subject's ask queue keeps. */
 const ASKS_PER_SUBJECT = 8;
 
-/**
- * The address a typed subject or a wire subject value is keyed by.
- *
- * **One reader for both shapes**: the page's transport keys typed
- * [`Subject`]s, while a raw wire subject value keys to the same address, so
- * an ask set from one shape is found by the other.
- */
-export function perfSubjectKey(value: unknown): string {
-  if (typeof value === 'string') return value;
-  const held = value as
-    { session?: SessionSlot; board?: { org: string; name: string } } | null | undefined;
-  if (held?.board !== undefined) return subjectKey({ board: held.board });
-  const session = held?.session;
-  return session === undefined ? 'session' : subjectKey({ session });
-}
-
 /** The name a record's `subject` field carries for a typed subject. */
 function subjectName(subject: Subject): string {
   if (typeof subject === 'string') return subject;
@@ -1745,13 +1688,11 @@ export function clearAsks(): void {
  * One subscribe was written to the socket (#2513). A string subject names no
  * seat, so its record carries none.
  */
-export function noteSubscribe(subject: Subject, declare: boolean): void {
-  const key = perfSubjectKey(subject);
+export function noteSubscribe(subject: Subject): void {
+  const key = subjectKey(subject);
   const seat = seatOfSubject(subject);
   running?.noteSubscribe(
     seat === null ? null : seatLabel(seat),
-    declare,
-    undefined,
     subjectName(subject),
     peekAsk(key),
   );
@@ -1764,35 +1705,10 @@ export function noteSnapshot(
   subject: Subject,
   chars: number,
   parseMs: number,
-  via?: 'wire' | 'handoff',
-  frameKind?: string,
   pushed = false,
 ): void {
-  const key = perfSubjectKey(subject);
-  // A pushed whole record always crossed the wire, whatever the parse clock
-  // says; only a non-push snapshot falls back on the zero-parse handoff rule
-  // the schema keeps for a caller that passes no origin.
-  const origin = pushed ? (via ?? 'wire') : (via ?? (parseMs === 0 ? 'handoff' : 'wire'));
-  // **A hand-off origin spends nothing.** The retired shell transport handed
-  // its stored record over whether or not a page read was in flight, so an
-  // origin the fallback marks `handoff` must not take the ask the wire answer
-  // owns - that answer would then read `unsolicited` and the pair would
-  // misstate itself (#aa9ff6bf). A wire answer is the one that spends.
-  // **A pushed whole record spends nothing either**: the server pushed it on
-  // a live subscription, so any outstanding ask still owns its own answer.
-  // **A page frame is a `more` answer, not a whole read**: the server only
-  // builds `Page` for a `more` ask. **A `settled_turns` frame is the turn
-  // end's push**: neither is an ask, so each names its own cause without a
-  // queued ask and leaves any subscribe ask outstanding.
-  const ask: Ask | 'unsolicited' = pushed
-    ? 'push'
-    : frameKind === 'settled_turns'
-      ? 'settled'
-      : frameKind === 'page'
-        ? 'more'
-        : origin === 'handoff'
-          ? (peekAsk(key) ?? 'unsolicited')
-          : takeAsk(key);
+  const key = subjectKey(subject);
+  const ask: Ask | 'unsolicited' = pushed ? 'push' : takeAsk(key);
   const seat = seatOfSubject(subject);
   running?.noteSnapshot(
     seat === null ? null : seatLabel(seat),
@@ -1800,8 +1716,6 @@ export function noteSnapshot(
     parseMs,
     subjectName(subject),
     ask,
-    origin,
-    frameKind,
   );
 }
 

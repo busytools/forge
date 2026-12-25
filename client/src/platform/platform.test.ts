@@ -12,6 +12,8 @@ const tauri = vi.hoisted(() => ({
   emit: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve()),
   listens: [] as { name: string; cb: (event: { payload: unknown }) => void }[],
   stops: [] as ReturnType<typeof vi.fn>[],
+  /** One-shot refusal of the next `listen` call, spent when it rejects. */
+  refuseListen: null as Error | null,
 }));
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -23,6 +25,11 @@ vi.mock('@tauri-apps/api/core', () => ({
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: (name: string, cb: (event: { payload: unknown }) => void) => {
+    if (tauri.refuseListen !== null) {
+      const why = tauri.refuseListen;
+      tauri.refuseListen = null;
+      return Promise.reject(why);
+    }
     tauri.listens.push({ name, cb });
     const stop = vi.fn();
     tauri.stops.push(stop);
@@ -31,6 +38,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   emit: (...args: unknown[]) => tauri.emit(...args),
 }));
 
+import { needsPdfJs } from '../doc/pdf';
 import { platform, setPlatform, type Platform } from './index';
 import { fakePlatform } from './testing';
 import { tauriPlatform } from './tauri';
@@ -76,6 +84,24 @@ const PLATFORM_MEMBERS = [
 ] as const;
 
 const OTHER = { org: 'Busytools', project: 'forge', label: 'thread' };
+const ANDROID =
+  'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) ' +
+  'Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36';
+const MAC =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) ' +
+  'Version/18.0 Safari/605.1.15';
+
+/** Run one assertion under a temporary user agent and restore the original. */
+function withUserAgent(userAgent: string, run: () => void): void {
+  const held = Object.getOwnPropertyDescriptor(navigator, 'userAgent');
+  try {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: userAgent });
+    run();
+  } finally {
+    if (held === undefined) Reflect.deleteProperty(navigator, 'userAgent');
+    else Object.defineProperty(navigator, 'userAgent', held);
+  }
+}
 
 /** A fresh `tauriPlatform` bound to a new module instance, so a test that
  *  exercises the module-level cache does not share it with another. */
@@ -91,6 +117,7 @@ beforeEach(() => {
   tauri.emit.mockImplementation(() => Promise.resolve());
   tauri.listens.length = 0;
   tauri.stops.length = 0;
+  tauri.refuseListen = null;
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   setPlatform(null);
 });
@@ -98,6 +125,7 @@ beforeEach(() => {
 afterEach(() => {
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
   setPlatform(null);
+  vi.unstubAllGlobals();
 });
 
 describe('platform selection', () => {
@@ -188,6 +216,41 @@ describe('the Tauri platform', () => {
     expect(tauri.stops.at(-1)).toHaveBeenCalled();
   });
 
+  it('reports a listener that could not be registered', async () => {
+    const cases: { name: string; message: string; start: () => () => void }[] = [
+      {
+        name: 'the foreground listener',
+        message: 'the foreground listener could not be installed',
+        start: () => tauriPlatform.onForeground(() => {}),
+      },
+      {
+        name: 'the browser chord listener',
+        message: 'the browser chord listener could not be installed',
+        start: () => tauriPlatform.onBrowserChord(() => {}),
+      },
+      {
+        name: 'the microphone wake route',
+        message: 'the microphone wake route did not open',
+        start: () => tauriPlatform.onMicAwake(() => {}),
+      },
+    ];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const c of cases) {
+        warn.mockClear();
+        const why = new Error(c.name);
+        tauri.refuseListen = why;
+        c.start();
+        await vi.waitFor(() =>
+          expect(warn, c.name).toHaveBeenCalledWith(`forge client: ${c.message}`, why),
+        );
+        expect(tauri.refuseListen, `${c.name} refusal is spent`).toBeNull();
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('tells the shell whether the page canvas holds the keyboard', async () => {
     await tauriPlatform.setBrowserKeyboard(true);
     expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: true });
@@ -227,6 +290,15 @@ describe('the Tauri platform', () => {
     expect(tauriPlatform.hasNativeUpdater()).toBe(true);
     expect(tauriPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.shell.seat-a');
   });
+
+  it('asks for pdf.js only in the Android shell', () => {
+    withUserAgent(ANDROID, () => {
+      expect(tauriPlatform.needsPdfJs(), 'the Android WebView has no PDF viewer').toBe(true);
+    });
+    withUserAgent(MAC, () => {
+      expect(tauriPlatform.needsPdfJs(), 'the desktop webview renders PDFs natively').toBe(false);
+    });
+  });
 });
 
 describe('the web platform', () => {
@@ -259,5 +331,97 @@ describe('the web platform', () => {
     expect(webPlatform.hasNativeUpdater()).toBe(false);
     expect(webPlatform.dictationDeviceKey('seat-a')).toBe('forge.dictate.device.seat-a');
     await expect(webPlatform.installUpdate()).resolves.toBe('browser');
+  });
+
+  it('keeps PDFs native in an Android browser', () => {
+    withUserAgent(ANDROID, () => {
+      expect(webPlatform.needsPdfJs(), 'an Android browser renders PDFs natively').toBe(false);
+    });
+  });
+});
+
+describe('the pdf.js gate', () => {
+  it('routes the pdf.js gate through the platform answer', () => {
+    setPlatform(fakePlatform({ needsPdfJs: () => true }));
+    expect(needsPdfJs(), 'the gate follows a true platform answer').toBe(true);
+    setPlatform(fakePlatform({ needsPdfJs: () => false }));
+    expect(needsPdfJs(), 'the gate follows a false platform answer').toBe(false);
+  });
+});
+
+describe('the updater', () => {
+  it('asks the shell for the version an update would install', async () => {
+    tauri.invoke.mockResolvedValue('1.0.116');
+
+    await expect(tauriPlatform.checkUpdate()).resolves.toBe('1.0.116');
+    expect(tauri.invoke).toHaveBeenCalledWith('check_update');
+  });
+
+  it('answers null when the build is current', async () => {
+    tauri.invoke.mockResolvedValue(null);
+
+    await expect(tauriPlatform.checkUpdate()).resolves.toBeNull();
+  });
+
+  it('answers null outside the shell without asking anything', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('no manifest'))),
+    );
+
+    await expect(webPlatform.checkUpdate()).resolves.toBeNull();
+    expect(tauri.invoke).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A check that failed is not a current build, and the header owns the two
+   * sentences: swallowing the shell's words here is what makes them draw the
+   * same, so the reason is raised rather than turned into `null`.
+   */
+  it("raises the shell's words when the check itself fails", async () => {
+    tauri.invoke.mockRejectedValue('No command check found for plugin FileNamePlugin');
+
+    await expect(tauriPlatform.checkUpdate()).rejects.toBe(
+      'No command check found for plugin FileNamePlugin',
+    );
+  });
+
+  it('asks the shell to install the found update, and answers the stage that finishes it', async () => {
+    tauri.invoke.mockResolvedValue('restart');
+
+    await expect(tauriPlatform.installUpdate()).resolves.toBe('restart');
+    expect(tauri.invoke).toHaveBeenCalledWith('install_update');
+  });
+
+  it('carries the phone browser stage through', async () => {
+    tauri.invoke.mockResolvedValue('browser');
+
+    await expect(tauriPlatform.installUpdate()).resolves.toBe('browser');
+  });
+
+  /**
+   * The one place the stage is narrowed, and it is loud: a value with no
+   * words would otherwise become a restart control the platform answers with
+   * nothing.
+   */
+  it('refuses a stage it has no words for', async () => {
+    tauri.invoke.mockResolvedValue('something-else');
+
+    await expect(tauriPlatform.installUpdate()).rejects.toThrow(
+      'the shell answered an unknown update stage: something-else',
+    );
+  });
+
+  it('propagates a failed install for the surface to draw', async () => {
+    tauri.invoke.mockRejectedValue(new Error('the download failed'));
+
+    await expect(tauriPlatform.installUpdate()).rejects.toThrow('the download failed');
+  });
+
+  it('asks the shell to restart into the installed update', async () => {
+    tauri.invoke.mockResolvedValue(undefined);
+
+    await tauriPlatform.restartApp();
+    expect(tauri.invoke).toHaveBeenCalledWith('restart_app');
   });
 });
