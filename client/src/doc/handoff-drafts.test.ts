@@ -58,6 +58,7 @@ import {
   draftsFor,
   filedReviewFor,
   forgetFiledReview,
+  noteFiledReview,
   scopeForHandoff,
 } from './comments';
 import type { DocDraft } from './comments';
@@ -1029,6 +1030,52 @@ describe('the dock approve files the viewer drafts', () => {
       forgetFiledReview('h-viewer');
     }
   });
+
+  /** **A known review stands when the scope's remaining draft is on the
+   *  wire.** A dock Approve over a draft already held by an earlier ask's
+   *  filing answers with the review the ask knows rather than joining the
+   *  foreign round or submitting again. */
+  it("keeps the known review on a dock retry while an earlier ask's filing is held", async () => {
+    await openAndDraft('h-known', ROUTE_PATH, PATH);
+    const scope = docScope(PATH);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    submitGate = gate;
+    const held = fileDocumentDrafts(connection, SLOT, scope, draftsFor(scope), null);
+    submitGate = null;
+    noteFiledReview('h-known', { reviewId: 'r9', number: 4 });
+    try {
+      const before = variants().length;
+      approveAction().click();
+      await vi.waitFor(() => {
+        expect(variants(), 'the dock answers').toContain('answer_document_hand_off');
+      });
+      expect(
+        commands().slice(before),
+        'the dock answers with the known review and files nothing',
+      ).toEqual([
+        {
+          answer_document_hand_off: {
+            key: SLOT,
+            id: 'h-known',
+            answer: { approve: { review_id: 'r9', note: null } },
+          },
+        },
+      ]);
+      expect(
+        variants().filter((name) => name === 'submit_review'),
+        'only the held filing went out',
+      ).toHaveLength(1);
+      expect(answered, 'the ask is marked answered').toEqual(['h-known']);
+    } finally {
+      forgetFiledReview('h-known');
+      release();
+      await held;
+      resetFilings();
+    }
+  });
 });
 
 describe('the document filing path', () => {
@@ -1298,6 +1345,128 @@ describe('the document filing path', () => {
       ).toEqual(['c1']);
     } finally {
       clearDrafts(scope, ['c1', 'c2']);
+      resetFilings();
+    }
+  });
+
+  /** **A press naming ids across two held rounds waits for both and answers
+   *  with the round that landed last.** Joining only the first entry would
+   *  answer with a review naming one draft while the other round is still on
+   *  the wire. */
+  it('joins every held filing a press names and answers with the last landed review', async () => {
+    const scope = docScope('/unit/join-multi.md');
+    const m1 = { id: 'm1', line: 1, text: 'one', context: ['line one'] };
+    const m2 = { id: 'm2', line: 2, text: 'two', context: ['line two'] };
+    addDraft(scope, m1);
+    addDraft(scope, m2);
+    const sent: unknown[] = [];
+    const releases: (() => void)[] = [];
+    const gates = [0, 1].map(
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+    let submits = 0;
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        sent.push(command);
+        if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+          const at = submits;
+          submits += 1;
+          const gate = gates[at];
+          const body = at === 0 ? { id: 'r1', number: 1 } : { id: 'r2', number: 2 };
+          return gate === undefined ? Promise.resolve(body) : gate.then(() => body);
+        }
+        return Promise.resolve(null);
+      },
+    };
+    const submitsOf = (): string[][] =>
+      sent
+        .filter(
+          (c): c is { submit_review: { thread_ids: string[] } } =>
+            typeof c === 'object' && c !== null && 'submit_review' in c,
+        )
+        .map((c) => c.submit_review.thread_ids);
+    try {
+      const one = fileDocumentDrafts(connection, SLOT, scope, [m1], null);
+      const two = fileDocumentDrafts(connection, SLOT, scope, [m1, m2], null);
+      const third = fileDocumentDrafts(connection, SLOT, scope, [m1, m2], null);
+      let thirdSettled = false;
+      void third.then(() => {
+        thirdSettled = true;
+      });
+      expect(submitsOf(), 'the second round files only the uncovered draft').toEqual([
+        ['m1'],
+        ['m2'],
+      ]);
+      // Release the later round first: the joined press still waits on the
+      // earlier one.
+      releases[1]?.();
+      expect(await two, 'the fresh round answers its own review').toEqual({
+        ok: true,
+        review: { reviewId: 'r2', number: 2 },
+      });
+      expect(thirdSettled, 'the joined press waits for every covering round').toBe(false);
+      releases[0]?.();
+      expect(await third, 'the joined press names the round that landed last').toEqual({
+        ok: true,
+        review: { reviewId: 'r2', number: 2 },
+      });
+      expect(await one).toEqual({ ok: true, review: { reviewId: 'r1', number: 1 } });
+      expect(submitsOf(), 'two submits, no duplicate').toEqual([['m1'], ['m2']]);
+      expect(draftsFor(scope)).toEqual([]);
+    } finally {
+      clearDrafts(scope, ['m1', 'm2']);
+      resetFilings();
+    }
+  });
+
+  /** **A covering failure fails the joined press.** A press naming ids on
+   *  the wire answers with the failure it met rather than another round's
+   *  success. */
+  it('returns a covering failure from a joined press', async () => {
+    const scope = docScope('/unit/join-fail.md');
+    const m1 = { id: 'f1', line: 1, text: 'one', context: ['line one'] };
+    const m2 = { id: 'f2', line: 2, text: 'two', context: ['line two'] };
+    addDraft(scope, m1);
+    addDraft(scope, m2);
+    const releases: (() => void)[] = [];
+    const gates = [0, 1].map(
+      () =>
+        new Promise<void>((resolve) => {
+          releases.push(resolve);
+        }),
+    );
+    let submits = 0;
+    const connection = {
+      dispatch: (command: unknown): Promise<unknown> => {
+        if (typeof command === 'object' && command !== null && 'submit_review' in command) {
+          const at = submits;
+          submits += 1;
+          const gate = gates[at] ?? Promise.resolve();
+          if (at === 0) return gate.then(() => ({ id: 'r1', number: 1 }));
+          return gate.then(() => {
+            throw new Error('the store is not open');
+          });
+        }
+        return Promise.resolve(null);
+      },
+    };
+    try {
+      const one = fileDocumentDrafts(connection, SLOT, scope, [m1], null);
+      const two = fileDocumentDrafts(connection, SLOT, scope, [m1, m2], null);
+      const third = fileDocumentDrafts(connection, SLOT, scope, [m1, m2], null);
+      releases[0]?.();
+      releases[1]?.();
+      expect(await third, 'the failure from a covering round is returned').toEqual({
+        ok: false,
+        why: 'the store is not open',
+      });
+      expect(await one).toEqual({ ok: true, review: { reviewId: 'r1', number: 1 } });
+      expect(await two).toEqual({ ok: false, why: 'the store is not open' });
+    } finally {
+      clearDrafts(scope, ['f1', 'f2']);
       resetFilings();
     }
   });

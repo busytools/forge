@@ -104,7 +104,7 @@
   } from './html';
   import type { HtmlAnchor, HtmlTarget } from './html-types';
   import { placeHtmlDrafts, type DocDraftPlacement } from './draft-placement';
-  import { fileDocumentDrafts } from './filing';
+  import { fileDocumentDrafts, uncoveredDrafts } from './filing';
   import { watchDocument, type DocRead } from './live';
   import { isOwnDocPanelState, mintDocPanelToken, setLiveDocPanelToken } from './panel-owner';
   import Pdf from './Pdf.svelte';
@@ -3049,6 +3049,11 @@
     if (drafts.length === 0) {
       return { reviewId: known?.reviewId ?? null, number: known?.number ?? null };
     }
+    // **A draft already on the wire is not this round's to file again.** When
+    // every draft left in the scope belongs to another round's held filing,
+    // the answer names the review this ask already knows rather than joining
+    // that foreign round (and its review or refusal).
+    if (known !== null && uncoveredDrafts(turnScope, drafts).length === 0) return known;
     const summary = feedbackText.trim();
     return fileDocumentDrafts(
       connection,

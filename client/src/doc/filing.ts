@@ -47,6 +47,12 @@ export function resetFilings(): void {
   running.clear();
 }
 
+/** The drafts whose id no filing already on the wire for this scope covers. */
+export function uncoveredDrafts(scope: string, drafts: DocDraft[]): DocDraft[] {
+  const covered = new Set((running.get(scope) ?? []).flatMap((entry) => entry.ids));
+  return drafts.filter((draft) => !covered.has(draft.id));
+}
+
 export function fileDocumentDrafts(
   connection: Pick<Connection, 'dispatch'>,
   slot: SessionSlot,
@@ -57,20 +63,32 @@ export function fileDocumentDrafts(
   const ids = drafts.map((draft) => draft.id);
   if (ids.length === 0)
     return Promise.resolve({ ok: true, review: { reviewId: null, number: null } });
-  const inFlight = running.get(scope) ?? [];
-  const covered = new Set(inFlight.flatMap((entry) => entry.ids));
-  const fresh = ids.filter((id) => !covered.has(id));
-  if (fresh.length === 0) {
-    // Every draft this press names is already on the wire: join the filing
-    // that carries the first of them instead of sending the same ids again.
-    const first = ids[0];
-    const entry =
-      first === undefined
-        ? undefined
-        : (inFlight.find((held) => held.ids.includes(first)) ?? inFlight[0]);
-    if (entry !== undefined) return entry.done;
+  const fresh = uncoveredDrafts(scope, drafts);
+  let dispatchIds = ids;
+  if (fresh.length > 0) {
+    dispatchIds = fresh.map((draft) => draft.id);
+  } else {
+    // Every draft this press names is already on the wire: join the filings
+    // that carry them instead of sending the same ids again. A press whose
+    // ids span two rounds waits for both, and a failure from either is the
+    // press's answer rather than another round's success.
+    const covering = (running.get(scope) ?? []).filter((entry) =>
+      ids.some((id) => entry.ids.includes(id)),
+    );
+    const only = covering[0];
+    if (covering.length === 1 && only !== undefined) return only.done;
+    if (covering.length > 1) {
+      return Promise.all(covering.map((entry) => entry.done)).then((results) => {
+        let latest: DocumentFiling = { ok: false, why: 'the review could not be filed' };
+        for (const result of results) {
+          if (!result.ok) return result;
+          latest = result;
+        }
+        return latest;
+      });
+    }
   }
-  const dispatchIds = fresh.length === 0 ? ids : fresh;
+  const inFlight = running.get(scope) ?? [];
   const entry: RunningFiling = {
     ids: dispatchIds,
     done: fileOne(connection, slot, scope, dispatchIds, summary),
