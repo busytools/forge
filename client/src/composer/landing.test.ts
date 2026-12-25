@@ -769,6 +769,20 @@ describe('a landing', () => {
     ).toBe('this read is the whole input');
   });
 
+  /// **A bare value with no run heard is refused**: nothing attributes it to
+  /// a run, and a restart's reused number could otherwise match it.
+  it('refuses a bare generation before any run has been heard', () => {
+    globalThis.localStorage?.setItem(`forge.dictate.take.${SEAT}`, '3');
+    const carried: Notice = {
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 3,
+      carried: true,
+    };
+    expect(new Landing('composer').place(SEAT, carried)).toBeNull();
+  });
+
   /**
    * **A take from another server run never places.** Generations start at 1
    * again on a restart, so a generation kept from the last run would match a
