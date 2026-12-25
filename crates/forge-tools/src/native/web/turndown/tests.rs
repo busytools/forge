@@ -151,6 +151,18 @@ fn ordered_lists_number_elements_and_parse_js_starts() {
     }
 }
 
+/// A page with thousands of nested block elements must convert without
+/// growing the stack. Every `<div>` is a block, so the text joins through
+/// each level and the trailing newlines strip at the top; the 10,000-deep
+/// case overflowed a 2 MiB worker stack when the DOM walk recursed.
+#[test]
+fn deeply_nested_elements_convert_without_a_stack_overflow() {
+    assert_eq!(turndown("<div>hello</div>"), "hello");
+    let depth = 10_000;
+    let html = format!("{}hello{}", "<div>".repeat(depth), "</div>".repeat(depth));
+    assert_eq!(turndown(&html), "hello");
+}
+
 #[test]
 fn the_measured_turndown_corpus_matches_the_reference() {
     // A dropped case must not shrink the corpus silently.

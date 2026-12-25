@@ -95,19 +95,20 @@ fn parse(html: &str) -> RcDom {
 }
 
 fn find_by_id(node: &Handle, id: &str) -> Option<Handle> {
-    if let NodeData::Element { attrs, .. } = &node.data {
-        let attrs = attrs.borrow();
-        if attrs
-            .iter()
-            .any(|attribute| &*attribute.name.local == "id" && attribute.value.as_ref() == id)
-        {
-            return Some(node.clone());
+    let mut stack: Vec<Handle> = vec![node.clone()];
+    while let Some(current) = stack.pop() {
+        let matches_id = match &current.data {
+            NodeData::Element { attrs, .. } => attrs
+                .borrow()
+                .iter()
+                .any(|attribute| &*attribute.name.local == "id" && attribute.value.as_ref() == id),
+            _ => false,
+        };
+        if matches_id {
+            return Some(current);
         }
-    }
-    for child in node.children.borrow().iter() {
-        if let Some(found) = find_by_id(child, id) {
-            return Some(found);
-        }
+        let children = current.children.borrow();
+        stack.extend(children.iter().rev().cloned());
     }
     None
 }
@@ -263,22 +264,25 @@ fn text_content(node: &Handle) -> String {
 }
 
 fn collect_text(node: &Handle, out: &mut String) {
-    if let NodeData::Text { contents } = &node.data {
-        out.push_str(&contents.borrow());
-        return;
-    }
-    for child in node.children.borrow().iter() {
-        collect_text(child, out);
+    let mut stack: Vec<Handle> = vec![node.clone()];
+    while let Some(current) = stack.pop() {
+        if let NodeData::Text { contents } = &current.data {
+            out.push_str(&contents.borrow());
+            continue;
+        }
+        let children = current.children.borrow();
+        stack.extend(children.iter().rev().cloned());
     }
 }
 
 fn has_descendant_in(node: &Handle, tags: &[&str]) -> bool {
-    for child in node.children.borrow().iter() {
-        if tag(child).is_some_and(|name| tags.contains(&name.as_str()))
-            || has_descendant_in(child, tags)
-        {
+    let mut stack: Vec<Handle> = node.children.borrow().iter().rev().cloned().collect();
+    while let Some(current) = stack.pop() {
+        if tag(&current).is_some_and(|name| tags.contains(&name.as_str())) {
             return true;
         }
+        let children = current.children.borrow();
+        stack.extend(children.iter().rev().cloned());
     }
     false
 }
@@ -608,10 +612,20 @@ fn repeated(character: &str, count: usize) -> String {
     character.repeat(count)
 }
 
-/// `Zf`: render one element through its rule.
-fn process_element(node: &Handle) -> String {
-    let rule = rule_for(node);
-    let mut inner = process_children(node);
+/// One element's pending child list in the iterative DOM walk: the element
+/// (with the rule selected for it, `None` for the synthetic root), its
+/// children, and the output joined so far.
+struct WalkFrame {
+    node: Handle,
+    rule: Option<Rule>,
+    children: Vec<Handle>,
+    next: usize,
+    out: String,
+}
+
+/// `Zf`: render one element through its rule, joining its already-rendered
+/// children.
+fn finish_element(node: &Handle, rule: Rule, mut inner: String) -> String {
     let (leading, trailing) = flanking_whitespace(node);
     if !leading.is_empty() || !trailing.is_empty() {
         inner = js_trim(&inner).to_owned();
@@ -619,19 +633,50 @@ fn process_element(node: &Handle) -> String {
     format!("{leading}{}{trailing}", replacement(rule, &inner, node))
 }
 
+/// `Zf`'s child walk, iterative so a deeply nested page cannot overflow the
+/// stack: children are collected and processed in order, and an element's
+/// frame is popped and finished once its children are done.
 fn process_children(node: &Handle) -> String {
-    let mut out = String::new();
-    for child in node.children.borrow().iter() {
-        let piece = if let Some(data) = text_data(child) {
-            if is_code(child) { data } else { escape_text(&data) }
-        } else if tag(child).is_some() {
-            process_element(child)
-        } else {
-            String::new()
+    let mut stack = vec![WalkFrame {
+        node: node.clone(),
+        rule: None,
+        children: node.children.borrow().iter().cloned().collect(),
+        next: 0,
+        out: String::new(),
+    }];
+    loop {
+        let Some(frame) = stack.last_mut() else {
+            return String::new();
         };
-        out = join(&out, &piece);
+        if frame.next < frame.children.len() {
+            let child = frame.children[frame.next].clone();
+            frame.next += 1;
+            if let Some(data) = text_data(&child) {
+                let piece = if is_code(&child) { data } else { escape_text(&data) };
+                frame.out = join(&frame.out, &piece);
+            } else if tag(&child).is_some() {
+                let rule = Some(rule_for(&child));
+                let children = child.children.borrow().iter().cloned().collect();
+                stack.push(WalkFrame { node: child, rule, children, next: 0, out: String::new() });
+            } else {
+                frame.out = join(&frame.out, "");
+            }
+        } else {
+            let Some(done) = stack.pop() else {
+                return String::new();
+            };
+            if stack.is_empty() {
+                return done.out;
+            }
+            let Some(rule) = done.rule else {
+                return done.out;
+            };
+            let piece = finish_element(&done.node, rule, done.out);
+            if let Some(parent) = stack.last_mut() {
+                parent.out = join(&parent.out, &piece);
+            }
+        }
     }
-    out
 }
 
 #[allow(
