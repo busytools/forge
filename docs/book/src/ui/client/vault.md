@@ -111,9 +111,12 @@ password`, and a refused unlock draws its reason. The password submit sends
 the gate `unavailable`, the form draws no gesture button, opens directly on
 the password fields with the body `This device has no gesture to offer, so
 enter the Vaultwarden password.`, and submits through the same `Unlock`
-action. While a press runs the submit reads `unlocking...` and the gesture
-button reads `waiting for this device...` (`waiting for the device
-password...` on the fallback), both disabled.
+action. While a press runs, each control shows its own in-flight label: the
+submit reads `unlocking...` while its own unlock or enrol press runs, and the
+gesture button reads `waiting for this device...` (`waiting for the device
+password...` on the fallback) during its gesture press. The other control is
+disabled and keeps its resting label, and with an answering gate and the
+password fields not yet revealed no submit is drawn at all.
 
 **The two inline forms.** Both expand inside the this-client row card, full
 width and capped at 640px on desktop, under a hairline. Each carries a
