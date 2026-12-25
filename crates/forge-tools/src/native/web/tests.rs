@@ -411,6 +411,30 @@ fn the_summarizer_content_caps_match_the_reference() {
     assert!(markdown.ends_with("\n\n[Content truncated due to length...]"));
 }
 
+#[tokio::test]
+async fn the_summarizer_streams_its_request() {
+    let mut host = MockWebHost::new();
+    host.stream_content = vec![json!({"type": "text", "text": "streamed summary"})];
+    host.stream_usage = Some(json!({"input_tokens": 3}));
+    let summary = summarize(&host, "what is it", "page content", false).await.expect("summary");
+    assert_eq!(summary, "streamed summary");
+    {
+        let requests = host.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the summarizer request");
+        assert_eq!(request["stream"], true);
+        assert_eq!(request["model"], "claude-test-model");
+        assert_eq!(request["system"][0]["text"], "You are Forge, an AI coding agent.");
+    }
+    let usages = host.usages.lock().expect("the mock usage log").clone();
+    assert_eq!(usages, vec![json!({"input_tokens": 3})]);
+    // A stream with no text block answers the same fallback sentence.
+    let empty = MockWebHost::new();
+    assert_eq!(
+        summarize(&empty, "what is it", "page content", false).await.expect("fallback"),
+        "No response from model"
+    );
+}
+
 #[test]
 fn preapproved_hosts_and_paths_match_the_reference() {
     // A hostname-only entry.

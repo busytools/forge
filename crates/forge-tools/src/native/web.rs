@@ -3,9 +3,9 @@
 //! the synchronous tool dispatch.
 //!
 //! What the host provides comes through [`WebHost`]: the fetch client's
-//! proxy/TLS trust, the Messages API calls (the non-streaming summarizer and
-//! the streaming search, with its event assembly), the session's model and
-//! token limits, the turn's usage ledger, the settings and env reads, the
+//! proxy/TLS trust, the Messages API calls (the streaming summarizer and
+//! search, with their event assembly), the session's model and token limits,
+//! the turn's usage ledger, the settings and env reads, the
 //! identity string, the JS-compatible compact JSON serializer for the
 //! WebSearch links payload and the session's tool-results directory for
 //! persisted bodies. The module supplies each tool's name, description and
@@ -59,14 +59,15 @@ pub trait WebHost: Send + Sync {
     /// error chain (`api::client::certificate_text_code`).
     fn certificate_text_code(&self, text: &str) -> Option<&'static str>;
 
-    /// One non-streaming Messages API call (the WebFetch summarizer); the
-    /// error string is the port's rendered error.
+    /// One non-streaming Messages API call; the error string is the port's
+    /// rendered error.
     async fn message(&self, request: &Value) -> Result<Value, String>;
 
-    /// One streaming Messages API call (the WebSearch nested request): the
-    /// assembled content blocks and the stream's final usage, assembled the
-    /// way the port's `streaming_content_and_usage{,_non_agentic}` do, chosen
-    /// by [`StreamKind`].
+    /// One streaming Messages API call (the WebFetch summarizer and the
+    /// WebSearch nested request): the assembled content blocks and the
+    /// stream's final usage, assembled the way the port's
+    /// `streaming_content_and_usage{,_non_agentic}` do, chosen by
+    /// [`StreamKind`].
     async fn stream_messages(
         &self,
         request: &Value,
@@ -1426,12 +1427,9 @@ fn status_text(status: u16) -> &'static str {
     }
 }
 
-/// The first text block of a message response.
-fn first_text(message: &Value) -> Option<String> {
-    message["content"]
-        .as_array()?
-        .iter()
-        .find_map(|block| block["text"].as_str().map(str::to_owned))
+/// The first content block's text, when the first block carries one.
+fn first_text_block(blocks: &[Value]) -> Option<String> {
+    blocks.first().and_then(|block| block["text"].as_str().map(str::to_owned))
 }
 
 /// Runs one `WebFetch` call: the URL checks, the fetch, and the model answer.
@@ -1732,10 +1730,12 @@ async fn summarize(
     let content = capped_content(content);
     let prompt_text = fetched_prompt(prompt, &content, preapproved);
     // The reference's `vYe` call carries the session's base system blocks -
-    // the SDK identity - not the agent's own system prompt.
+    // the SDK identity - not the agent's own system prompt, and it streams
+    // its Messages request like the main turn and the nested search.
     let request = json!({
         "model": web.model_wire(),
         "max_tokens": web.max_output_tokens(),
+        "stream": true,
         "system": [
             text_block(web.sdk_identity()),
         ],
@@ -1746,21 +1746,15 @@ async fn summarize(
             ],
         }],
     });
-    match web.message(&request).await {
-        Ok(message) => {
+    match web.stream_messages(&request, StreamKind::Agentic).await {
+        Ok((content, usage)) => {
             // The summarizer call joins the turn's ledger: the reference
             // counts it in `modelUsage` and the turn's cost (measured
             // 2026-11-26).
-            if let Some(usage) = message.get("usage") {
-                web.record_auxiliary_usage(usage);
+            if let Some(usage) = usage {
+                web.record_auxiliary_usage(&usage);
             }
-            // An API-error message is the reference's thrown error, not a
-            // fetched-page result.
-            if message["isApiErrorMessage"].as_bool() == Some(true) {
-                return Err(first_text(&message)
-                    .unwrap_or_else(|| "API error while summarizing".to_owned()));
-            }
-            Ok(first_text(&message).unwrap_or_else(|| "No response from model".to_owned()))
+            Ok(first_text_block(&content).unwrap_or_else(|| "No response from model".to_owned()))
         }
         Err(error) => Err(error),
     }
