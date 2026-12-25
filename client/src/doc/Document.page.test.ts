@@ -5816,6 +5816,171 @@ describe("the block's own take", () => {
     ).not.toContain(filler.text);
   });
 
+  /** **A refused composer press line goes with its box when it moves or
+   *  toggles.** The busy line stamped by the refused press draws only in the
+   *  composer that was pressed, never in a later one. */
+  it('clears a refused composer press line when its box moves or toggles', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    addDraft(docScope(PATH), {
+      id: 'd-refused-move',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    props.slot = SLOT2;
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    const composerMic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (composerMic === null) throw new Error('the block composer drew no mic');
+    composerMic.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+      'precondition: the refused press draws in the composer',
+    ).toContain('the microphone is in use by session');
+
+    blockTarget('hi').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer moved to another block',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the moved composer draws no stale busy line',
+    ).toBeNull();
+
+    blockTarget('hi').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer toggled closed',
+    ).toBeNull();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'a reopened composer draws no stale busy line',
+    ).toBeNull();
+  });
+
+  /** **A refused composer press line does not survive closing the box while
+   *  another box's take is still on its way back.** The submitted feedback
+   *  take keeps its binding, but the composer line still goes with its box. */
+  it('clears a refused composer press line when closed over a submitted take', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    addDraft(docScope(PATH), {
+      id: 'd-refused-close',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+      flushSync();
+      props.slot = SLOT2;
+      flushSync();
+      blockTarget('line two').click();
+      flushSync();
+      const composerMic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+      if (composerMic === null) throw new Error('the block composer drew no mic');
+      composerMic.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent,
+        'precondition: the refused press draws in the composer',
+      ).toContain('the microphone is in use by session');
+
+      const cancel = [
+        ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+      ].find((button) => button.textContent?.trim() === 'cancel');
+      if (cancel === undefined) throw new Error('the composer drew no cancel');
+      cancel.click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-compose'),
+        'precondition: the composer closed',
+      ).toBeNull();
+
+      blockTarget('line two').click();
+      flushSync();
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline'),
+        'the reopened composer draws no stale busy line',
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   /** **Deleting the draft whose edit box is open clears the box's state.**
    *  The unmounted editor leaves no stale edit binding hiding the feedback
    *  box's landed warning. */

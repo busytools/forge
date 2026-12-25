@@ -1196,10 +1196,15 @@
     noticeIn = null;
     noticeFor = null;
   }
-  /** Clear the composer's ownership of the record's notice: closing or moving
-   *  the box takes its landed warning with it. */
+  /** Clear the composer's own dictation state: closing or moving the box
+   *  takes its landed warning and any refused-press or failed-take line with
+   *  it. */
   function clearComposerState(): void {
     clearNotice('composing');
+    if (lineIn === 'composing') {
+      dictateLine = null;
+      lineIn = null;
+    }
   }
   /** Whether the take being attempted began at the feedback box's mic. */
   let pressedFeedback = $state(false);
@@ -1892,8 +1897,8 @@
       landing.drop();
       dictate.act('cancel');
     }
-    // A closed or moved box's own notice goes with it, whatever another
-    // box's take or arm says about a landing.
+    // A closed or moved box's own notice and line go with it, whatever
+    // another box's take or arm says about a landing.
     clearComposerState();
     // A take with no landing still on its way back loses its binding with
     // its box: no stale composer take may hide notices from the boxes that
@@ -1901,10 +1906,6 @@
     // keeps its binding so its landing can bring the box back with its words.
     if (!takeToLand()) {
       forgetTake();
-      if (lineIn === 'composing') {
-        dictateLine = null;
-        lineIn = null;
-      }
     }
   });
 
@@ -2510,15 +2511,9 @@
     dictate.panel = false;
     selectedOrdinal = null;
     revealPending = false;
-    // A failed composer take's line goes with its closed box unless a
+    // A failed composer take's line goes with its closed box even while a
     // submitted take is still on its way back to bring the box reopen.
     clearComposerState();
-    if (!takeToLand()) {
-      if (lineIn === 'composing') {
-        dictateLine = null;
-        lineIn = null;
-      }
-    }
     const trigger = composerTrigger;
     composerTrigger = null;
     let returned = false;
