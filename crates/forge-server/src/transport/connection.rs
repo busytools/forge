@@ -11756,7 +11756,14 @@ async fn dispatch_page_watched(
         // the same work the read just paid for.
         let mut messages = rows.messages;
         let own_count = rows.own_count.min(messages.len());
-        let own: Vec<forge_primitives::Message> = messages.drain(..own_count).collect();
+        let own_messages: Vec<forge_primitives::Message> = messages.drain(..own_count).collect();
+        // **Own serialisation runs here too**, on the blocking pool with the
+        // read and the page cut, never on the connection's runtime worker.
+        let own = dispatch_own_values(
+            own_messages.into_iter().map(std::sync::Arc::new).collect(),
+            cap,
+            &seat,
+        );
         let cut = (!messages.is_empty()).then(|| {
             let cut = page_dispatch_frames(&messages, messages.len(), budget, cap, &seat);
             ensure_dispatch_cut_cursor(&messages, cut, cap, &seat)
@@ -11783,11 +11790,7 @@ async fn dispatch_page_watched(
     // **Own frames ride ahead of the page and never through its cut**: the
     // sidecar read puts them first and counts them, so the page budget and
     // cursor arithmetic see only the parented sidecar rows.
-    let own = dispatch_own_values(
-        rows.own.into_iter().map(std::sync::Arc::new).collect(),
-        cap,
-        &conversation,
-    );
+    let own = rows.own;
     let Some(cut) = rows.cut else {
         if first_page && !own.is_empty() {
             return ServerMessage::DispatchPage {
@@ -11819,10 +11822,10 @@ async fn dispatch_page_watched(
 }
 
 /// One dispatch sidecar read's page cut, computed on the blocking pool: the
-/// dispatch's own frames, the parented page cut (`None` when the sidecar
-/// carried no parented row) and the scan's own cursor.
+/// dispatch's own frames as served values, the parented page cut (`None`
+/// when the sidecar carried no parented row) and the scan's own cursor.
 struct DispatchSidecarCut {
-    own: Vec<forge_primitives::Message>,
+    own: Vec<serde_json::Value>,
     cut: Option<DispatchCut>,
     scan_cursor: Option<String>,
 }
