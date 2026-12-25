@@ -883,12 +883,15 @@ row with no count, and done sends no command and returns to the session.
   only in the box that began it. A take's failed or refused line clears when
   its box closes, when a new take starts, or when the ask or document it
   belonged to resets (a parked deck's line stays with the deck across a
-  document change); a landed take's truncation warning stays in the box that
-  received the landing until a later take lands, that box closes, or the ask
-  or document resets (a parked deck keeps its warning across a document
-  change). While any box's failed or refused line stands it takes the page's
-  one status slot and hides a landed warning in the other boxes until it
-  clears.
+  document change); a landed take's truncation warning draws in the box that
+  received the landing while the seat's record still carries that notice: a
+  later take starting clears the record notice (so a started repeat take
+  that is cancelled leaves the box's words without the warning), a later
+  take's own landing replaces it, that box closing clears it, and the ask or
+  document resetting clears it (a parked deck keeps its warning across a
+  document change). While any box's failed or refused line stands it takes
+  the page's one status slot and hides a landed warning in the other boxes
+  until it clears.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,

@@ -5279,11 +5279,11 @@ describe("the block's own take", () => {
     ).not.toContain(TRUNCATED);
   });
 
-  /** **The truncated warning survives a repeat feedback take.** A landed
-   *  truncated notice stays on the record while the box's mic opens again:
-   *  the opening line owns the status slot until the take ends, and the
-   *  warning returns with the words still in the box once the take is
-   *  cancelled. */
+  /** **The truncated warning survives a repeat feedback take.** The repeat
+   *  take is cancelled while its microphone open is still pending - before
+   *  the take starts and the seat's record clears the landed notice - so
+   *  the opening line owns the status slot while it opens and the warning
+   *  returns with the words still in the box once the cancel settles. */
   it('keeps the truncated warning through a repeat feedback take', async () => {
     drawWithDictation(null);
     push(dictateSeat(DICTATE_IDLE));
@@ -5347,8 +5347,11 @@ describe("the block's own take", () => {
     }
   });
 
-  /** **The deck's landed warning survives its repeat take too**, drawing its
-   *  opening line in the deck's own slot and coming back after the cancel. */
+  /** **The deck's landed warning survives its repeat take too.** The repeat
+   *  take is cancelled while its microphone open is still pending - before
+   *  the take starts and the seat's record clears the landed notice - so
+   *  the opening line owns the deck's status slot while it opens and the
+   *  warning returns once the cancel settles. */
   it('keeps the truncated warning through a repeat deck feedback take', async () => {
     drawWithDictation('h-1');
     push(dictateSeat(DICTATE_IDLE));
