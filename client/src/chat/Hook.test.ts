@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom';
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
+import { cssRules, selectorMembers } from '../testing/css';
 import Hook from './Hook.svelte';
 import { BOOK, PAGE, SHEET, SHEETS } from './testing/book';
 import { closedSummary } from './testing/closed-summary';
@@ -602,14 +603,6 @@ function classesIn(selector: string): string[] {
  */
 const OTHER_LEAF_CLASSES = ['think', 'nudge', 'procedure', 'ending', 'inboundrow'];
 
-/** The members of a selector list, each with its whitespace normalised. */
-function selectorMembers(selector: string): string[] {
-  return selector
-    .split(',')
-    .map((member) => member.trim().replace(/\s+/g, ' '))
-    .filter((member) => member !== '');
-}
-
 /** The classes of the body's own that a selector names, if any member can reach it. */
 function reachesBody(selector: string): string[] {
   for (const member of selectorMembers(selector)) {
@@ -802,57 +795,11 @@ interface PlainRule {
  * the prelude is what tells apart.
  */
 function rulesIn(sheet: string): PlainRule[] {
-  const code = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
-  const out: PlainRule[] = [];
-  const open: string[] = [];
-  let held = '';
-  let at = 0;
-  while (at < code.length) {
-    const ch = code[at] ?? '';
-    if (ch === ';' && held.trim().startsWith('@')) {
-      // A statement at-rule ends at its semicolon and owns no block. Left in
-      // the buffer it would become the next rule's prelude, which is a rule
-      // read as something it is not.
-      held = '';
-      at += 1;
-      continue;
-    }
-    if (ch === '{') {
-      const prelude = held.trim();
-      held = '';
-      at += 1;
-      if (prelude.startsWith('@')) {
-        open.push(prelude);
-        continue;
-      }
-      let depth = 1;
-      const from = at;
-      while (at < code.length && depth > 0) {
-        if (code[at] === '{') depth += 1;
-        else if (code[at] === '}') depth -= 1;
-        at += 1;
-      }
-      out.push({
-        prelude: open.join(' '),
-        selector: prelude,
-        declarations: code
-          .slice(from, at - 1)
-          .split(';')
-          .map((declaration) => declaration.trim())
-          .filter((declaration) => declaration !== ''),
-      });
-      continue;
-    }
-    if (ch === '}') {
-      open.pop();
-      held = '';
-      at += 1;
-      continue;
-    }
-    held += ch;
-    at += 1;
-  }
-  return out;
+  return cssRules(sheet).map((rule) => ({
+    prelude: rule.preludes.join(' '),
+    selector: rule.selector,
+    declarations: rule.declarations,
+  }));
 }
 
 /**

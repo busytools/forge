@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
+
+import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 
 /**
  * The take row at a phone width under a finger, where the way out sat on the
@@ -14,8 +14,6 @@ import { describe, expect, it } from 'vitest';
  * request carries those numbers.
  */
 
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-
 /**
  * The reported phone, and the 320px floor this check holds the row to. The
  * client sets no minimum window width, so 320 is the smallest common Android
@@ -26,13 +24,6 @@ const PHONES = [390, 320];
 const FLOOR = 44;
 /** The controls on the row while a turn runs: mic, voice, stop, and the send a draft adds. */
 const CONTROL_COUNTS = [3, 4];
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = SHEET.indexOf(`${selector} {`);
-  expect(at, `the sheet has no rule for ${selector}`).toBeGreaterThan(-1);
-  return SHEET.slice(at, SHEET.indexOf('}', at));
-}
 
 /** A declaration's length in pixels, from the rule's own text. */
 function pixels(declared: string, property: string): number {

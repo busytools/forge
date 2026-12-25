@@ -32,23 +32,16 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
+
 const CONNECT = readFileSync(new URL('./Connect.svelte', import.meta.url), 'utf8');
 
 /** Every `selector { declarations }` in the component's own style block. */
 function rules(): { selector: string; body: string }[] {
   const style = /<style>([\s\S]*?)<\/style>/.exec(CONNECT)?.[1] ?? '';
-  const code = style.replace(/\/\*[\s\S]*?\*\//g, '');
-  const found: { selector: string; body: string }[] = [];
-  for (const held of code.split('}')) {
-    const at = held.indexOf('{');
-    if (at === -1) continue;
-    const selector = held.slice(0, at).trim().replace(/\s+/g, ' ');
-    // An at-rule's head opens a block rather than a rule, and this walk stops
-    // at the first `{` - so the nested rule is skipped with it.
-    if (selector === '' || selector.startsWith('@')) continue;
-    found.push({ selector, body: held.slice(at + 1) });
-  }
-  return found;
+  return cssRules(style)
+    .filter((rule) => rule.preludes.length === 0)
+    .map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
 /** The colour token the rule whose selector contains `fragment` borders with. */
