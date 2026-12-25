@@ -3,9 +3,9 @@
 //! the synchronous tool dispatch.
 //!
 //! What the host provides comes through [`WebHost`]: the fetch client's
-//! proxy/TLS trust, the Messages API calls (the non-streaming summarizer and
-//! the streaming search, with its event assembly), the session's model and
-//! token limits, the turn's usage ledger, the settings and env reads, the
+//! proxy/TLS trust, the Messages API calls (the streaming summarizer and
+//! search, with their event assembly), the session's model and token limits,
+//! the turn's usage ledger, the settings and env reads, the
 //! identity string, the JS-compatible compact JSON serializer for the
 //! WebSearch links payload and the session's tool-results directory for
 //! persisted bodies. The module supplies each tool's name, description and
@@ -35,17 +35,6 @@ use crate::native::web::fence::escape_fence;
 use crate::native::web::turndown::turndown;
 use crate::native::{NativeInvalid, NativeOutcome, NativeResult, NativeTool};
 
-/// Which streaming event assembly [`WebHost::stream_messages`] runs: the
-/// port's `streaming_content_and_usage` for a session-style call, or
-/// `streaming_content_and_usage_non_agentic` for a nested non-agentic one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StreamKind {
-    /// The port's `streaming_content_and_usage`.
-    Agentic,
-    /// The port's `streaming_content_and_usage_non_agentic`.
-    NonAgentic,
-}
-
 /// What the moved web tools need from their host: the port-specific pieces
 /// the modules no longer own. Implemented by the connector.
 #[async_trait::async_trait]
@@ -59,19 +48,12 @@ pub trait WebHost: Send + Sync {
     /// error chain (`api::client::certificate_text_code`).
     fn certificate_text_code(&self, text: &str) -> Option<&'static str>;
 
-    /// One non-streaming Messages API call (the WebFetch summarizer); the
-    /// error string is the port's rendered error.
-    async fn message(&self, request: &Value) -> Result<Value, String>;
-
-    /// One streaming Messages API call (the WebSearch nested request): the
-    /// assembled content blocks and the stream's final usage, assembled the
-    /// way the port's `streaming_content_and_usage{,_non_agentic}` do, chosen
-    /// by [`StreamKind`].
-    async fn stream_messages(
-        &self,
-        request: &Value,
-        kind: StreamKind,
-    ) -> Result<(Vec<Value>, Option<Value>), String>;
+    /// One streaming Messages API call (the WebFetch summarizer and the
+    /// WebSearch nested request): the assembled content blocks and the
+    /// stream's final usage, assembled the way the port's
+    /// `streaming_content_and_usage_query` does.
+    async fn stream_messages(&self, request: &Value)
+    -> Result<(Vec<Value>, Option<Value>), String>;
 
     /// The session's base system identity (`SDK_IDENTITY`).
     fn sdk_identity(&self) -> &str;
@@ -651,8 +633,9 @@ pub fn validate(name: &str, input: &Value) -> Option<NativeInvalid> {
             unexpected(fields, &["url", "prompt"], &mut lines, &mut issues);
         }
         "WebSearch" => {
+            // Zod's minLength(2) counts JavaScript UTF-16 code units.
             match fields.get("query") {
-                Some(Value::String(query)) if query.chars().count() >= 2 => {}
+                Some(Value::String(query)) if utf16_len(query) >= 2 => {}
                 Some(Value::String(_)) => issues.push(json!({
                     "origin": "string",
                     "code": "too_small",
@@ -675,9 +658,24 @@ pub fn validate(name: &str, input: &Value) -> Option<NativeInvalid> {
                 }
             }
             for field in ["allowed_domains", "blocked_domains"] {
-                if let Some(value) = fields.get(field)
-                    && !value.as_array().is_some_and(|items| items.iter().all(Value::is_string))
-                {
+                let Some(value) = fields.get(field) else {
+                    continue;
+                };
+                if let Some(items) = value.as_array() {
+                    for (index, item) in items.iter().enumerate() {
+                        if !item.is_string() {
+                            lines.push(format!(
+                                "The parameter `{field}[{index}]` type is expected as `string` but provided as `unknown`"
+                            ));
+                            issues.push(json!({
+                                "expected": "string",
+                                "code": "invalid_type",
+                                "path": [field, index],
+                                "message": "Invalid input",
+                            }));
+                        }
+                    }
+                } else {
                     lines.push(format!(
                         "The parameter `{field}` type is expected as `array` but provided as `unknown`"
                     ));
@@ -1407,12 +1405,9 @@ fn status_text(status: u16) -> &'static str {
     }
 }
 
-/// The first text block of a message response.
-fn first_text(message: &Value) -> Option<String> {
-    message["content"]
-        .as_array()?
-        .iter()
-        .find_map(|block| block["text"].as_str().map(str::to_owned))
+/// The first content block's text, when the first block carries one.
+fn first_text_block(blocks: &[Value]) -> Option<String> {
+    blocks.first().and_then(|block| block["text"].as_str().map(str::to_owned))
 }
 
 /// Runs one `WebFetch` call: the URL checks, the fetch, and the model answer.
@@ -1713,10 +1708,12 @@ async fn summarize(
     let content = capped_content(content);
     let prompt_text = fetched_prompt(prompt, &content, preapproved);
     // The reference's `vYe` call carries the session's base system blocks -
-    // the SDK identity - not the agent's own system prompt.
+    // the SDK identity - not the agent's own system prompt, and it streams
+    // its Messages request like the main turn and the nested search.
     let request = json!({
         "model": web.model_wire(),
         "max_tokens": web.max_output_tokens(),
+        "stream": true,
         "system": [
             text_block(web.sdk_identity()),
         ],
@@ -1727,21 +1724,15 @@ async fn summarize(
             ],
         }],
     });
-    match web.message(&request).await {
-        Ok(message) => {
+    match web.stream_messages(&request).await {
+        Ok((content, usage)) => {
             // The summarizer call joins the turn's ledger: the reference
             // counts it in `modelUsage` and the turn's cost (measured
             // 2026-11-26).
-            if let Some(usage) = message.get("usage") {
-                web.record_auxiliary_usage(usage);
+            if let Some(usage) = usage {
+                web.record_auxiliary_usage(&usage);
             }
-            // An API-error message is the reference's thrown error, not a
-            // fetched-page result.
-            if message["isApiErrorMessage"].as_bool() == Some(true) {
-                return Err(first_text(&message)
-                    .unwrap_or_else(|| "API error while summarizing".to_owned()));
-            }
-            Ok(first_text(&message).unwrap_or_else(|| "No response from model".to_owned()))
+            Ok(first_text_block(&content).unwrap_or_else(|| "No response from model".to_owned()))
         }
         Err(error) => Err(error),
     }
@@ -2068,13 +2059,76 @@ fn search_budget(web: &dyn WebHost) -> u64 {
         .unwrap_or(200)
 }
 
-/// `Vk`: the results the nested search response contributes.
-fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
+/// One `web_search_result` entry as `JSON.stringify` writes it: JavaScript
+/// property access reads an absent key as `undefined`, which `stringify`
+/// omits, boxes a primitive entry so both properties read `undefined`, and
+/// throws on a null entry.
+fn search_link(item: &Value) -> Result<Value, String> {
+    let Value::Object(fields) = item else {
+        if item.is_null() {
+            return Err("null is not an object (evaluating 'w.title')".to_owned());
+        }
+        return Ok(Value::Object(Map::new()));
+    };
+    let mut link = Map::new();
+    if let Some(title) = fields.get("title") {
+        link.insert("title".to_owned(), title.clone());
+    }
+    if let Some(url) = fields.get("url") {
+        link.insert("url".to_owned(), url.clone());
+    }
+    Ok(Value::Object(link))
+}
+
+/// JavaScript's `String(value)` for the search error code: null, booleans,
+/// number formatting, arrays joined with commas (null elements empty) and
+/// objects as `[object Object]`.
+fn js_search_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                integer.to_string()
+            } else if let Some(unsigned) = number.as_u64() {
+                unsigned.to_string()
+            } else {
+                number.as_f64().map_or_else(|| number.to_string(), js_float_string)
+            }
+        }
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| if item.is_null() { String::new() } else { js_search_string(item) })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+/// `T.content.error_code` as the reference's template string reads it: a
+/// non-object content's property access is `undefined`.
+fn search_error_code(content: &Value) -> String {
+    match content {
+        Value::Object(fields) => {
+            fields.get("error_code").map_or_else(|| "undefined".to_owned(), js_search_string)
+        }
+        _ => "undefined".to_owned(),
+    }
+}
+
+/// `Vk`: the results the nested search response contributes. A null or
+/// missing `content` or a null result entry throws on the reference, so the
+/// error carries the JavaScript TypeError sentence.
+fn search_results(content: &[Value], query: &str, seconds: f64) -> Result<Value, String> {
     let mut results: Vec<Value> = Vec::new();
     let mut text = String::new();
     let mut server_uses = 0u64;
     let mut searches = 0u64;
     for block in content {
+        if block.is_null() {
+            return Err("null is not an object (evaluating 'T.type')".to_owned());
+        }
         match block["type"].as_str() {
             Some("server_tool_use") => {
                 server_uses += 1;
@@ -2085,17 +2139,27 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
             }
             Some("web_search_tool_result") => {
                 searches += 1;
-                if let Some(items) = block["content"].as_array() {
-                    let links: Vec<Value> = items
-                        .iter()
-                        .map(|item| json!({"title": item["title"], "url": item["url"]}))
-                        .collect();
-                    results.push(json!({
-                        "tool_use_id": block["tool_use_id"],
-                        "content": links,
-                    }));
+                let Some(block_content) = block.get("content") else {
+                    return Err(
+                        "undefined is not an object (evaluating 'T.content.error_code')".to_owned()
+                    );
+                };
+                if block_content.is_null() {
+                    return Err(
+                        "null is not an object (evaluating 'T.content.error_code')".to_owned()
+                    );
+                }
+                if let Some(items) = block_content.as_array() {
+                    let links =
+                        items.iter().map(search_link).collect::<Result<Vec<Value>, String>>()?;
+                    let mut result = Map::new();
+                    if let Some(tool_use_id) = block.get("tool_use_id") {
+                        result.insert("tool_use_id".to_owned(), tool_use_id.clone());
+                    }
+                    result.insert("content".to_owned(), Value::Array(links));
+                    results.push(Value::Object(result));
                 } else {
-                    let error = block["content"]["error_code"].as_str().unwrap_or_default();
+                    let error = search_error_code(block_content);
                     results.push(json!(format!("Web search error: {error}")));
                 }
             }
@@ -2108,12 +2172,12 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
     if !text.trim().is_empty() {
         results.push(json!(text.trim()));
     }
-    json!({
+    Ok(json!({
         "query": query,
         "results": results,
         "durationSeconds": seconds,
         "searchCount": server_uses.max(searches),
-    })
+    }))
 }
 
 /// The WebSearch tool_result content from its data.
@@ -2195,7 +2259,7 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
     if !output_config.is_null() {
         request["output_config"] = output_config;
     }
-    let content = match web.stream_messages(&request, StreamKind::Agentic).await {
+    let content = match web.stream_messages(&request).await {
         Ok((content, usage)) => {
             // The search request is a session model call: the reference
             // counts it in `modelUsage` and the turn's cost but not in the
@@ -2210,7 +2274,10 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
         }
     };
     let seconds = started.elapsed().as_secs_f64();
-    search_result(web, search_results(&content, &query, seconds))
+    match search_results(&content, &query, seconds) {
+        Ok(data) => search_result(web, data),
+        Err(message) => NativeOutcome::Answered(NativeResult::failed(message)),
+    }
 }
 
 fn search_result(web: &dyn WebHost, data: Value) -> NativeOutcome {

@@ -30,6 +30,124 @@ fn web_input_validation_reports_the_reference_shapes() {
 }
 
 #[test]
+fn web_search_query_length_counts_utf16_code_units() {
+    // Zod's string minLength counts JavaScript UTF-16 code units: one
+    // astral character is two units and passes, the combining pair is two.
+    assert_eq!(validate("WebSearch", &json!({"query": "\u{1F600}"})), None);
+    assert_eq!(validate("WebSearch", &json!({"query": "e\u{0301}"})), None);
+    assert_eq!(validate("WebSearch", &json!({"query": "\u{1F600}a"})), None);
+    let invalid = validate("WebSearch", &json!({"query": "a"})).expect("too short");
+    assert!(invalid.content.contains("\"minimum\": 2"));
+    assert!(invalid.content.contains("\"path\": [\n      \"query\"\n    ]"));
+}
+
+#[test]
+fn web_search_domain_arrays_report_per_element_issues() {
+    let issue = |field: &str, index: usize| {
+        format!(
+            "  {{\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"{field}\",\n      {index}\n    ],\n    \"message\": \"Invalid input\"\n  }}"
+        )
+    };
+    let invalid = validate("WebSearch", &json!({"query": "probe search", "allowed_domains": [5]}))
+        .expect("a number element");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!("InputValidationError: [\n{}\n]", issue("allowed_domains", 0))
+    );
+    // A valid element before the bad one reports only the bad index.
+    let invalid = validate(
+        "WebSearch",
+        &json!({"query": "probe search", "allowed_domains": ["ok.example", 5]}),
+    )
+    .expect("a mixed array");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains[1]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!("InputValidationError: [\n{}\n]", issue("allowed_domains", 1))
+    );
+    // Two bad elements pluralize the sentence and list indexes in order.
+    let invalid =
+        validate("WebSearch", &json!({"query": "probe search", "allowed_domains": [5, true]}))
+            .expect("two bad elements");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issues:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`\nThe parameter `allowed_domains[1]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!(
+            "InputValidationError: [\n{},\n{}\n]",
+            issue("allowed_domains", 0),
+            issue("allowed_domains", 1)
+        )
+    );
+    // Both fields report allowed_domains before blocked_domains.
+    let invalid = validate(
+        "WebSearch",
+        &json!({"query": "probe search", "allowed_domains": [5], "blocked_domains": [true]}),
+    )
+    .expect("both fields bad");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issues:\nThe parameter `allowed_domains[0]` type is expected as `string` but provided as `unknown`\nThe parameter `blocked_domains[0]` type is expected as `string` but provided as `unknown`</tool_use_error>"
+    );
+    assert_eq!(
+        invalid.tool_use_result,
+        format!(
+            "InputValidationError: [\n{},\n{}\n]",
+            issue("allowed_domains", 0),
+            issue("blocked_domains", 0)
+        )
+    );
+    // Null, nested-array and object elements are all non-string elements.
+    for (field, value) in [
+        ("allowed_domains", json!([null])),
+        ("allowed_domains", json!([["x"]])),
+        ("allowed_domains", json!([{}])),
+        ("blocked_domains", json!([null])),
+        ("blocked_domains", json!([true])),
+        ("blocked_domains", json!(["ok.example", 7])),
+    ] {
+        let input = json!({"query": "probe search", field: value});
+        let invalid = validate("WebSearch", &input).expect("a non-string element");
+        let expected = usize::from(
+            field == "blocked_domains" && value.as_array().is_some_and(|items| items.len() == 2),
+        );
+        assert!(
+            invalid.content.contains(&format!(
+                "The parameter `{field}[{expected}]` type is expected as `string`"
+            )),
+            "{}",
+            invalid.content
+        );
+    }
+    // A non-array field keeps the whole-field array issue.
+    let invalid =
+        validate("WebSearch", &json!({"query": "probe search", "allowed_domains": "example.com"}))
+            .expect("a string field");
+    assert_eq!(
+        invalid.content,
+        "<tool_use_error>InputValidationError: WebSearch failed due to the following issue:\nThe parameter `allowed_domains` type is expected as `array` but provided as `unknown`</tool_use_error>"
+    );
+    assert!(invalid.tool_use_result.contains("\"expected\": \"array\""));
+    // Valid string arrays and empty arrays pass.
+    for input in [
+        json!({"query": "probe search", "allowed_domains": ["example.com"]}),
+        json!({"query": "probe search", "blocked_domains": []}),
+        json!({"query": "probe search", "allowed_domains": [], "blocked_domains": []}),
+    ] {
+        assert_eq!(validate("WebSearch", &input), None);
+    }
+}
+
+#[test]
 fn web_search_results_format_like_the_reference() {
     let host = MockWebHost::new();
     let data = json!({
@@ -56,9 +174,166 @@ fn web_search_results_format_like_the_reference() {
     assert!(search_content(&host, &empty).contains("No links found."));
     // `Vk`: a text answer without a search result is the results array.
     let content = vec![json!({"type": "text", "text": "done"})];
-    let built = search_results(&content, "q", 0.0);
+    let built = search_results(&content, "q", 0.0).expect("a text result");
     assert_eq!(built["results"], json!(["done"]));
     assert_eq!(built["searchCount"], 0);
+}
+
+#[test]
+fn web_search_links_omit_absent_fields_and_box_primitive_entries() {
+    let host = MockWebHost::new();
+    let build = |items: Vec<Value>| {
+        let content = vec![json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "t",
+            "content": items,
+        })];
+        search_results(&content, "q", 0.0).expect("valid search result")
+    };
+    // JavaScript property access: an absent key is `undefined` and
+    // JSON.stringify omits it; an explicit null stays.
+    assert_eq!(
+        build(vec![json!({
+            "type": "web_search_result",
+            "url": "https://example.com/a",
+            "encrypted_content": "probe",
+            "page_age": null,
+        })])["results"][0]["content"],
+        json!([{"url": "https://example.com/a"}])
+    );
+    assert_eq!(
+        build(vec![json!({
+            "type": "web_search_result",
+            "title": "t",
+            "encrypted_content": "probe",
+            "page_age": null,
+        })])["results"][0]["content"],
+        json!([{"title": "t"}])
+    );
+    let bare = build(vec![json!({"type": "web_search_result", "encrypted_content": "probe"})]);
+    assert_eq!(bare["results"][0]["content"], json!([{}]));
+    // Non-object entries read both properties as undefined on JS boxing.
+    for entry in [json!({}), json!("str"), json!(42), json!([[]])] {
+        assert_eq!(build(vec![entry])["results"][0]["content"], json!([{}]));
+    }
+    // A mixed array keeps the valid entry and boxes the primitive to `{}`.
+    let mixed = build(vec![
+        json!({"type": "web_search_result", "title": "One", "url": "https://one.example/"}),
+        json!("x"),
+    ]);
+    assert_eq!(
+        mixed["results"][0]["content"],
+        json!([{"title": "One", "url": "https://one.example/"}, {}])
+    );
+    // Explicit nulls and non-string values are kept as they are.
+    assert_eq!(
+        build(vec![json!({"title": null, "url": null})])["results"][0]["content"],
+        json!([{"title": null, "url": null}])
+    );
+    assert_eq!(
+        build(vec![json!({"title": 42, "url": true})])["results"][0]["content"],
+        json!([{"title": 42, "url": true}])
+    );
+    // The rendered Links line carries the omitted keys.
+    let rendered = build(vec![json!({"url": "https://example.com/a"})]);
+    assert!(
+        search_content(&host, &rendered).contains("Links: [{\"url\":\"https://example.com/a\"}]"),
+        "{}",
+        search_content(&host, &rendered)
+    );
+}
+
+#[test]
+fn web_search_error_sentence_stringifies_the_code_like_javascript() {
+    let build = |content: Value| {
+        let blocks = vec![json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "t",
+            "content": content,
+        })];
+        search_results(&blocks, "q", 0.0).expect("valid search result")["results"][0].clone()
+    };
+    for (content, expected) in [
+        (json!({}), "Web search error: undefined"),
+        (json!(true), "Web search error: undefined"),
+        (json!(5), "Web search error: undefined"),
+        (json!("str"), "Web search error: undefined"),
+        (json!({"type": "web_search_tool_result_error"}), "Web search error: undefined"),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": null}),
+            "Web search error: null",
+        ),
+        (json!({"type": "web_search_tool_result_error", "error_code": 7}), "Web search error: 7"),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": 1.5}),
+            "Web search error: 1.5",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": true}),
+            "Web search error: true",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": {"a": 1}}),
+            "Web search error: [object Object]",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": ["a", "b"]}),
+            "Web search error: a,b",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": ["a", null, 2]}),
+            "Web search error: a,,2",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": [1, [2, 3]]}),
+            "Web search error: 1,2,3",
+        ),
+        (json!({"type": "web_search_tool_result_error", "error_code": []}), "Web search error: "),
+        (json!({"type": "web_search_tool_result_error", "error_code": ""}), "Web search error: "),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": "unavailable"}),
+            "Web search error: unavailable",
+        ),
+    ] {
+        assert_eq!(build(content.clone()), json!(expected), "{content}");
+    }
+}
+
+#[tokio::test]
+async fn search_reports_thrown_result_shapes_as_tool_errors() {
+    let cases = [
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t", "content": null}),
+            "null is not an object (evaluating 'T.content.error_code')",
+        ),
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t"}),
+            "undefined is not an object (evaluating 'T.content.error_code')",
+        ),
+        (
+            json!({"type": "web_search_tool_result", "tool_use_id": "t", "content": [null]}),
+            "null is not an object (evaluating 'w.title')",
+        ),
+        (
+            json!({
+                "type": "web_search_tool_result",
+                "tool_use_id": "t",
+                "content": [null, {"title": "Two", "url": "https://two.example/"}],
+            }),
+            "null is not an object (evaluating 'w.title')",
+        ),
+    ];
+    for (block, expected) in cases {
+        let mut host = MockWebHost::new();
+        host.stream_content = vec![block];
+        let outcome = search(&host, &json!({"query": "q"})).await;
+        let NativeOutcome::Answered(result) = outcome else {
+            panic!("a thrown result shape answers a failed result, got {outcome:?}");
+        };
+        assert!(result.is_error, "{expected}");
+        assert_eq!(result.text(), expected);
+        assert_eq!(result.tool_use_result, None);
+    }
 }
 
 #[tokio::test]
@@ -130,6 +405,30 @@ fn the_summarizer_content_caps_match_the_reference() {
     let html = format!("<p>{}</p>", "a".repeat(1_048_576));
     let markdown = html_to_markdown_capped(&html);
     assert!(markdown.ends_with("\n\n[Content truncated due to length...]"));
+}
+
+#[tokio::test]
+async fn the_summarizer_streams_its_request() {
+    let mut host = MockWebHost::new();
+    host.stream_content = vec![json!({"type": "text", "text": "streamed summary"})];
+    host.stream_usage = Some(json!({"input_tokens": 3}));
+    let summary = summarize(&host, "what is it", "page content", false).await.expect("summary");
+    assert_eq!(summary, "streamed summary");
+    {
+        let requests = host.requests.lock().expect("the mock request log");
+        let request = requests.last().expect("the summarizer request");
+        assert_eq!(request["stream"], true);
+        assert_eq!(request["model"], "claude-test-model");
+        assert_eq!(request["system"][0]["text"], "You are Forge, an AI coding agent.");
+    }
+    let usages = host.usages.lock().expect("the mock usage log").clone();
+    assert_eq!(usages, vec![json!({"input_tokens": 3})]);
+    // A stream with no text block answers the same fallback sentence.
+    let empty = MockWebHost::new();
+    assert_eq!(
+        summarize(&empty, "what is it", "page content", false).await.expect("fallback"),
+        "No response from model"
+    );
 }
 
 #[test]
@@ -627,15 +926,9 @@ impl WebHost for MockWebHost {
         None
     }
 
-    async fn message(&self, request: &Value) -> Result<Value, String> {
-        self.requests.lock().expect("the mock request log").push(request.clone());
-        Ok(json!({"content": [{"type": "text", "text": "summary"}]}))
-    }
-
     async fn stream_messages(
         &self,
         request: &Value,
-        _kind: StreamKind,
     ) -> Result<(Vec<Value>, Option<Value>), String> {
         self.requests.lock().expect("the mock request log").push(request.clone());
         Ok((self.stream_content.clone(), self.stream_usage.clone()))
@@ -847,4 +1140,37 @@ async fn web_search_call_counts_are_per_host() {
     host_b.env.insert("CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION".to_owned(), "1".to_owned());
     let fresh = search(&host_b, &input).await;
     assert!(!outcome_text(&fresh).contains("web search budget"), "{}", outcome_text(&fresh));
+}
+
+#[test]
+fn web_search_results_omit_absent_tool_use_ids_and_keep_explicit_nulls() {
+    let content = vec![json!({
+        "type": "web_search_tool_result",
+        "content": [{"title": "T", "url": "https://e.com"}],
+    })];
+    let built = search_results(&content, "q", 0.0).expect("valid search result");
+    let entry = built["results"][0].as_object().expect("a result entry");
+    assert!(!entry.contains_key("tool_use_id"), "{built}");
+    assert_eq!(entry["content"], json!([{"title": "T", "url": "https://e.com"}]));
+    let explicit = vec![json!({
+        "type": "web_search_tool_result",
+        "tool_use_id": null,
+        "content": [],
+    })];
+    let built = search_results(&explicit, "q", 0.0).expect("valid search result");
+    assert_eq!(built["results"][0]["tool_use_id"], Value::Null);
+    assert_eq!(built["results"][0]["content"], json!([]));
+}
+
+#[tokio::test]
+async fn a_null_outer_search_block_throws_the_reference_sentence() {
+    let mut host = MockWebHost::new();
+    host.stream_content = vec![json!({"type": "text", "text": "answer"}), Value::Null];
+    let outcome = search(&host, &json!({"query": "q"})).await;
+    let NativeOutcome::Answered(result) = outcome else {
+        panic!("a thrown result shape answers a failed result, got {outcome:?}");
+    };
+    assert!(result.is_error);
+    assert_eq!(result.text(), "null is not an object (evaluating 'T.type')");
+    assert_eq!(result.tool_use_result, None);
 }
