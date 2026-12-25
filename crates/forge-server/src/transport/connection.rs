@@ -37608,6 +37608,86 @@ mod tests {
         assert_eq!(cursor, None, "the sidecar's whole read is the true end");
     }
 
+    /// **A read for a witness-only dispatch evicted over the seat cap falls
+    /// through to the sidecar**, whose page prepends the call frame from the
+    /// main transcript.
+    #[tokio::test]
+    async fn a_dispatch_page_falls_through_to_the_sidecar_after_witness_only_eviction() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir_with_server(dir.path(), &[("TestOrg", &["proj"])], "")
+                .expect("a fleet");
+        let seat = orchestrator();
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &[r#"{"type":"user","uuid":"main-1","session_id":"s1","message":{"role":"user","content":"main"}}"#],
+            )
+            .expect("the seat's transcript");
+        seed_dispatch_call_row(dir.path(), &fleet, &seat, "toolu_dispatch");
+        seed_dispatch_sidecar(
+            dir.path(),
+            &fleet,
+            &seat,
+            "root",
+            "toolu_dispatch",
+            &[a_sidecar_row("s0", "child 0")],
+        );
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let heavy: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "m-heavy",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu_dispatch",
+                    "name": "Agent",
+                    "input": {"prompt": "x".repeat(600)},
+                }],
+            },
+            "session_id": "s1",
+            "uuid": "call-heavy",
+        }))
+        .expect("the heavy call frame");
+        let light = a_dispatch_start("toolu_other", "call-light");
+        let light_charge = crate::transport::conversation::dispatch_frame_charge(&light);
+        state.conversations.apply(&a_chat_update(&seat, heavy), Some(1));
+        state.conversations.apply(&a_chat_update(&seat, light), Some(2));
+        state.conversations.dispatch_append_with(
+            &seat,
+            "trigger",
+            &a_parented_frame("trigger", "t-1", "trigger"),
+            0,
+            usize::MAX,
+            light_charge,
+        );
+        assert!(
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").is_none(),
+            "precondition: the heavier witness-only entry was evicted whole",
+        );
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["call-own", "s0"],
+            "the sidecar answered the evicted dispatch with its transcript call frame",
+        );
+        assert_eq!(cursor, None, "the whole sidecar fits one page");
+    }
+
     /// **A store entry born without its call frame takes it from the main
     /// transcript and prepends it ahead of the parented frames.**
     #[tokio::test]

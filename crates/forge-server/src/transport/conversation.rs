@@ -1190,7 +1190,11 @@ type ChargedFrame = (Arc<Message>, usize);
 /// How many own frames one dispatch keeps: its call-frame witness plus at
 /// most the newest own task lifecycle frame of each kind, so repeated
 /// `task_progress` updates coalesce to the newest and the store's own charge
-/// stays bounded through the dispatch's life.
+/// stays bounded through the dispatch's life. **The witness keeps its entry
+/// alive through trim, but not the seat's byte cap**: a seat store still
+/// over its byte cap with only witness-only entries left evicts those
+/// entries whole, heaviest first (C23), so the per-seat cap bounds the store
+/// on a long-lived seat too.
 const DISPATCH_OWN_CAP: usize = 4;
 
 /// What an own frame is: the Task/Agent call frame that witnesses the
@@ -1270,7 +1274,8 @@ impl DispatchEntry {
 
     /// Drop the oldest frame this entry may lose - its oldest parented frame
     /// first (marking coverage trimmed), else its oldest non-witness own
-    /// frame (newest-first kept) - answering the bytes it was charged.
+    /// frame (oldest dropped, newest kept) - answering the bytes it was
+    /// charged.
     fn pop_droppable(&mut self) -> Option<usize> {
         if let Some((_, charge)) = self.messages.pop_front() {
             self.trimmed_older = true;
@@ -1278,6 +1283,15 @@ impl DispatchEntry {
         }
         let at = self.own.iter().position(|frame| frame.kind != OwnKind::Witness)?;
         Some(self.own.remove(at).charge)
+    }
+
+    /// Whether the entry's only frames are its call-frame witness (or it
+    /// holds no frames at all): nothing inside it is droppable, so an eviction
+    /// takes the whole entry.
+    fn is_witness_only(&self) -> bool {
+        self.messages.is_empty()
+            && !self.own.is_empty()
+            && self.own.iter().all(|frame| frame.kind == OwnKind::Witness)
     }
 }
 
@@ -1374,7 +1388,8 @@ fn trim_dispatch_store(
     }
     // The per-seat ceiling: drop oldest frames from the dispatch holding the
     // most charged bytes until the seat is under it. An entry whose only
-    // frames are its witness is not a victim: nothing in it may be dropped.
+    // frames are its witness is not a victim here: nothing in it may be
+    // dropped.
     while store.charged > seat_cap_bytes {
         let Some(heaviest) = store
             .by_dispatch
@@ -1397,6 +1412,33 @@ fn trim_dispatch_store(
         entry.charged = entry.charged.saturating_sub(removed);
         store.charged = store.charged.saturating_sub(removed);
         dropped = dropped.saturating_add(removed);
+    }
+    // **Witness-only entries evict whole once nothing is droppable (C23).**
+    // When no entry holds a droppable frame and the seat is still over its
+    // byte cap, every remaining charged entry is call-frame-only; evicting
+    // the heaviest whole subtracts its charge from the store and the total
+    // budget, and a read for it falls through to the sidecar until a later
+    // parented frame recreates the entry unwitnessed.
+    if store.charged > seat_cap_bytes {
+        while store.charged > seat_cap_bytes {
+            let Some(heaviest) = store
+                .by_dispatch
+                .iter()
+                .filter(|(_, entry)| entry.is_witness_only())
+                .max_by(|(id_a, entry_a), (id_b, entry_b)| {
+                    entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
+                })
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            let Some(entry) = store.by_dispatch.remove(&heaviest) else {
+                break;
+            };
+            let removed = entry.charged.min(store.charged);
+            store.charged = store.charged.saturating_sub(removed);
+            dropped = dropped.saturating_add(removed);
+        }
     }
     dropped
 }
@@ -7470,6 +7512,86 @@ mod tests {
         assert!(
             kept_own < 8,
             "the per-seat cap trimmed non-witness own frames from the own-only entries",
+        );
+    }
+
+    /// **Witness-only entries evict whole once nothing is droppable, heaviest
+    /// first**, subtracting their charge from the store and the total budget;
+    /// a later parented frame recreates the evicted entry unwitnessed.
+    #[test]
+    fn witness_only_store_entries_evict_heaviest_whole_and_recreate_unwitnessed() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let heavy: Message = serde_json::from_value(serde_json::json!({
+            "type": "assistant",
+            "message": {
+                "id": "m-heavy",
+                "role": "assistant",
+                "model": "claude-opus-5",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "dispatch-heavy",
+                    "name": "Agent",
+                    "input": {"prompt": "x".repeat(600)},
+                }],
+            },
+            "session_id": "s1",
+            "uuid": "call-heavy",
+        }))
+        .expect("the heavy call frame");
+        let light = a_dispatch_start("dispatch-light", "call-light");
+        let heavy_charge = dispatch_frame_charge(&heavy);
+        let light_charge = dispatch_frame_charge(&light);
+        assert!(heavy_charge > light_charge, "precondition: the heavy witness is heavier");
+        apply_main(&held, &seat, heavy, 2);
+        apply_main(&held, &seat, light, 3);
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(
+            held.total_bytes() - copy_bytes,
+            heavy_charge + light_charge,
+            "precondition: both witness-only entries are charged",
+        );
+
+        // A zero-count trigger entry drops its own frame and then trims the
+        // witness-only entries to the seat cap, keeping the lighter witness.
+        held.dispatch_append_with(
+            &seat,
+            "trigger",
+            &a_parented_frame("trigger", "t-1", "trigger"),
+            0,
+            usize::MAX,
+            light_charge,
+        );
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(
+            held.total_bytes() - copy_bytes,
+            light_charge,
+            "the evicted entry's charge left the store and the total budget",
+        );
+        assert!(
+            held.dispatch_snapshot(&seat, "dispatch-heavy").is_none(),
+            "the heaviest witness-only entry evicted whole",
+        );
+        let kept =
+            held.dispatch_snapshot(&seat, "dispatch-light").expect("the lighter entry stays");
+        assert!(kept.witnessed_start, "the kept entry is still witnessed");
+        assert_eq!(msg_uuid(&kept.own[0]).as_deref(), Some("call-light"));
+
+        // A later parented frame recreates the evicted entry unwitnessed.
+        let later = a_parented_frame("dispatch-heavy", "h-1", "after eviction");
+        held.dispatch_append(&seat, "dispatch-heavy", &later);
+        let rebuilt =
+            held.dispatch_snapshot(&seat, "dispatch-heavy").expect("a later frame re-creates it");
+        assert!(!rebuilt.witnessed_start, "the re-created entry is unwitnessed");
+        assert!(rebuilt.own.is_empty(), "and carries no own frames");
+        assert_eq!(rebuilt.messages.len(), 1);
+        assert_eq!(frame_id(&rebuilt.messages[0]), Some("h-1"));
+        let copy_bytes = held.get(&seat).expect("held").lock().bytes();
+        assert_eq!(
+            held.total_bytes() - copy_bytes,
+            light_charge + dispatch_frame_charge(&later),
+            "the re-created entry is charged beside the kept witness",
         );
     }
 
