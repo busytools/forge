@@ -1237,12 +1237,31 @@
               <span class="hf-sub">/Users/me/Projects/forge/docs/plan.md</span>
             </div>
             <div class="doc-canvas"><article class="doc-body doc-blocks"><div class="doc-block prose"><div class="doc-block-body"><h1>Forge file hand-off &middot; the plan</h1></div></div></article></div>
-            <div class="doc-bottom doc-deep"><div class="line"><textarea class="rv-txarea" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea></div><div class="rv-finishacts"><button class="hf-btn p">done (2)</button><span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span></div></div>
+            <div class="doc-bottom doc-deep"><div class="hf-line bad">the mic is gone &middot; dictation did not start</div><div class="line"><textarea class="rv-txarea" rows="2" placeholder="feedback on the document..." aria-label="feedback on the document">the table stacks too early on a narrow window</textarea></div><div class="rv-finishacts"><button class="hf-btn p">done (2)</button><span class="mic" aria-label="dictate"><svg class="ic" viewBox="0 0 24 24"><use href="#i-mic" /></svg></span></div></div>
           </div>
           <p class="tnote">a deep link has no call to answer and no send feedback: its bottom slot stacks the feedback
             box (with its take card while a take runs) above the one done row naming the drafts it would file (done (2);
             done with none), with its mic at the far end of the done row; the box's words are the round's summary; the done
-            button stands disabled while a take owns the box.</p>
+            button stands disabled while a take owns the box; the box's status line above the row carries opening the
+            microphone... (the opening line wins while that box's own microphone opens, so a repeat take in the same box
+            shows it rather than the standing warning), a failed take's sentence, a refused mic press's sentence (refused
+            while another take already holds the microphone, on this or another seat) or a
+            landed take's truncation warning ("this is what fitted &middot; part of the take is missing"), and a line a
+            take leaves is drawn only in the box that began it: a take's failed or refused line clears when its box
+            closes, when a new take starts, or when the ask or document it belonged to resets (a parked deck's line stays
+            with the deck across a document change), and a landed take's truncation warning draws in the box that
+            received the landing while the seat's record still carries that notice: a later take starting clears the
+            record notice (so a started repeat take that is cancelled leaves the box's words without the warning), a
+            later take's own landing replaces it, that box closing clears it, an ask reset clears a feedback box's
+            warning (the composer and edit boxes belong to the document and keep theirs across an ask change), and a
+            document reset clears a deep-link feedback box's warning and the composer's and edit box's, while a parked
+            deck keeps its warning across a document change; while any box's failed or refused line
+            stands it takes the page's one status slot and hides a record notice (a landed warning or a
+            take's line) in the other boxes until it clears;
+            a refused done filing draws its .doc-said sentence above the box instead. On a refused deep-link read whose
+            route scope holds drafts, the same box, status line and done row still draw and file under that scope; on a
+            refused deep-link read with no drafts, the done row still draws with no count, and done sends no command and
+            returns to the session.</p>
         </div>
       </div>
 

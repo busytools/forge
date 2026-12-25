@@ -98,4 +98,11 @@ export interface Voice {
   defaults: DictateAxes;
   onaxes: (axes: DictateAxes) => void;
   ondevice: (device: string | null) => void;
+  /**
+   * Abandon the running take from a box's take card: drops the page's
+   * landing arm and cancels the take, so the abandoned take's words never
+   * land in the box. Surfaces whose takes keep no landing arm leave it
+   * undefined and cancel through `dictate` alone.
+   */
+  abandon?: () => void;
 }
