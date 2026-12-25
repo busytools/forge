@@ -1566,6 +1566,23 @@ describe('the box', () => {
     resetCase();
   });
 
+  it('routes Space to the box from a summary outside a conversation leaf', () => {
+    leafLoadEarlier();
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'outside the leaf';
+    details.append(summary);
+    document.body.append(details);
+    summary.focus();
+    expect(document.activeElement, 'precondition: the summary holds the keyboard').toBe(summary);
+
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space from outside details.leaf belongs to the box').toBe(true);
+    expect(document.activeElement, 'the box took the keyboard').toBe(field());
+    expect(field().value, 'and the space landed in the box').toBe(' ');
+    resetCase();
+  });
+
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
     const chip = refusedRetryStop(true);
     field().focus();
