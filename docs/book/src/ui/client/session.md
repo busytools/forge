@@ -316,10 +316,13 @@ of its own.
   no loaded row names once every body is read is emitted after the roots.
   Every selected sidecar body is a body whose `.meta.json`
   `toolUseId` names the dispatch, or a descendant of one through
-  `parentAgentId`. **A nested sidecar's rows are placed directly after the
-  row naming its dispatch**; a nested sidecar no loaded row names yet is
-  unplaced until growth reaches its naming row. A body's read window doubles
-  from 1 MiB up to a maximum of 64 MiB. A body's frontier is the composed row
+  `parentAgentId`. **A nested sidecar's rows are placed after the row naming
+  its dispatch** - directly after it when the row names one, otherwise in
+  that row's tool-use order (a second child of the same row follows the first
+  child's block); a nested sidecar no loaded row names yet is unplaced until
+  growth reaches its naming row, and one no row names once every body is read
+  is emitted after the roots. A body's read window doubles from 1 MiB up to a
+  maximum of 64 MiB. A body's frontier is the composed row
   where its loaded rows meet its unread older rows, and a page never spans a
   frontier; a page's top boundary is the row it stops before - its `before`
   row, or the newest end on a first page; and a row is cursor-bearing when
