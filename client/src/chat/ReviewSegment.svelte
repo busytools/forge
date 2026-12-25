@@ -115,7 +115,6 @@
                   class="sg-thread"
                   aria-expanded={opened.has(thread.id)}
                   onclick={() => toggleThread(thread.id)}
-                  onfocusout={panel.release}
                   onkeydown={panel.escape}
                 >
                   <span class="nm">{thread.where}</span>
