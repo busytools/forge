@@ -5440,6 +5440,38 @@ describe("the block's own take", () => {
     }
   });
 
+  /** **The deck's own line outranks a feedback status line.** A failed
+   *  feedback take draws its line in the deck until a refused Not now sets
+   *  the deck's refusal line over it. */
+  it('keeps the deck refusal line over a failed feedback take line', async () => {
+    const page = drawWithDictation('h-1');
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const mic = document.querySelector<HTMLButtonElement>('.hf-ask .mic');
+    if (mic === null) throw new Error('the deck drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.hf-ask .hf-line')?.textContent,
+        'the failed feedback take draws its line in the deck',
+      ).toContain('the mic is gone');
+    });
+
+    page.answerReject = 'the call is gone';
+    buttonByText('Not now').click();
+    await vi.waitFor(
+      () => {
+        const line = document.querySelector('.hf-ask .hf-line')?.textContent ?? '';
+        expect(line, 'the refused Not now draws its own line').toContain('Not sent');
+        expect(line, 'the deck line outranks the failed take line').not.toContain(
+          'the mic is gone',
+        );
+      },
+      { timeout: 2000 },
+    );
+  });
+
   /** **A truncated composer take's warning goes with its composer.** Bound to
    *  the box that received the landing, it never falls into the feedback box
    *  once the composer closes - even over a landed feedback warning. */
@@ -6574,6 +6606,195 @@ describe("the block's own take", () => {
       document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
       'the abandoned take did not append the landed words to the draft',
     ).toBe('a note to fix');
+  });
+
+  /** **A refused write keeps the edit box open.** The resolve guard returns
+   *  on a failed write before clearing the box, so its words and line stand. */
+  it('keeps the edit box open when its write is refused', async () => {
+    const thread = {
+      id: 't-edit-refused',
+      anchor: {
+        path: PATH,
+        side: 'New',
+        line: 2,
+        content_hash: anchorHash('line two').toString(),
+        context: ['line two'],
+        base_ref: `doc:${PATH}`,
+      },
+      comments: [{ author: 'User', text: 'from before', at: 'x', review_id: null }],
+      status: 'Open',
+      created_at: 'x',
+      updated_at: 'x',
+      commit: null,
+      resolution: { state: 'placed', line: 2, moved_from: null },
+    };
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+      threads: [thread],
+    });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: true,
+        handoff: null,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const edit = document.querySelector<HTMLButtonElement>('.doc-note button.rv-edit');
+    if (edit === null) throw new Error('the thread turn drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'precondition: the edit box is open',
+    ).not.toBeNull();
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    const mic = document.querySelector<HTMLButtonElement>('.rv-turnedit .mic');
+    if (mic === null) throw new Error('the thread edit box drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.rv-turnedit .rv-dictateline')?.textContent,
+        'the failed thread edit take draws its line in the box',
+      ).toContain('the mic is gone');
+    });
+
+    const send = page.connection.dispatch.bind(page.connection);
+    page.connection.dispatch = (command, seat) => {
+      if (
+        typeof command === 'object' &&
+        command !== null &&
+        'set_review_thread_status' in command
+      ) {
+        return Promise.reject(new Error('the call is gone'));
+      }
+      return send(command, seat);
+    };
+    const resolve = [...document.querySelectorAll<HTMLButtonElement>('.doc-note .rv-a')].find(
+      (button) => button.textContent?.trim() === 'resolve',
+    );
+    if (resolve === undefined) throw new Error('the thread drew no resolve act');
+    resolve.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-said')?.textContent,
+          'the refused status write draws its sentence',
+        ).toContain('the call is gone');
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+    expect(
+      document.querySelector('.rv-turnedit'),
+      'the edit box stays open after the refusal',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.rv-turnedit .rv-txarea')?.value,
+      'the edit box keeps its words',
+    ).toBe('from before');
+    expect(
+      document.querySelector('.rv-turnedit .rv-dictateline')?.textContent,
+      'the edit box keeps its line',
+    ).toContain('the mic is gone');
+  });
+
+  /** **Closing the edit box while its microphone is still opening cancels
+   *  the pending capture and drops its landing arm.** Reopened on the draft,
+   *  the box takes no late landed words and draws no late failure line. */
+  it('cancels an edit take that is still opening when its box closes', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-opening-cancel',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    const page = drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box is open',
+    ).not.toBeNull();
+
+    let release: (value: OpenedMic) => void = () => {};
+    const opened = new Promise<OpenedMic>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(Microphone, 'open').mockReturnValue(opened);
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    flushSync();
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+
+    release({
+      onFrame: null,
+      resolved: undefined,
+      flush: () => null,
+      flushWorklet: () => undefined,
+      stop: () => undefined,
+    } as unknown as OpenedMic);
+    await vi.waitFor(
+      () => {
+        const stops = (page.sent as Record<string, unknown>[])
+          .map((command) => command['dictate_stop'])
+          .filter((stop) => typeof stop === 'object' && stop !== null);
+        expect(stops, 'the pending open is cancelled at the source').toContainEqual(
+          expect.objectContaining({ submit: false }),
+        );
+      },
+      { timeout: 2000 },
+    );
+    flushSync();
+
+    const reopen = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (reopen === undefined) throw new Error('the draft drew no edit act');
+    reopen.click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-editbox'),
+      'precondition: the edit box reopened on the draft',
+    ).not.toBeNull();
+    expect(
+      document.querySelector<HTMLButtonElement>('.doc-editbox .mic')?.getAttribute('aria-label'),
+      'the cancelled open left no live take',
+    ).toBe('dictate');
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+    expect(
+      document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value,
+      'the landed notice appends nothing to the reopened box',
+    ).toBe('a note to fix');
+    expect(
+      document.querySelector('.doc-editbox .rv-dictateline'),
+      'the landed notice draws no failure line in the reopened box',
+    ).toBeNull();
   });
 
   /** Write one draft through the page's own comment box. */
