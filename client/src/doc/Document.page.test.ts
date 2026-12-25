@@ -13238,6 +13238,12 @@ describe('the HTML and SVG document viewer', () => {
       text: 'a note to file',
       context: ['line two'],
     });
+    addDraft(docScope(HTML_PATH), {
+      id: 'd-deep-failed-other',
+      line: 2,
+      text: 'a note on the other document',
+      context: ['line two'],
+    });
     const page = fakeDoc({ kind: 'silent' });
     const props = boxed<{
       slot: typeof SLOT;
@@ -13301,6 +13307,10 @@ describe('the HTML and SVG document viewer', () => {
       reviews: [],
     });
     flushSync();
+    expect(
+      document.querySelector('.doc-bottom textarea'),
+      'precondition: the new document draws its feedback box',
+    ).not.toBeNull();
     expect(
       document.querySelector('.doc-bottom .hf-line'),
       'the old document failure line is gone',
