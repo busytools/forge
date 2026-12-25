@@ -2344,16 +2344,19 @@ impl SidecarWindowReader {
     }
 
     /// Read the next older window, prepending its rows to `rows` so the
-    /// accumulated rows stay oldest first; once any parse lands they cover a
-    /// contiguous suffix of the body. **A window that parses no whole row
-    /// while the body's start is still unread** (a last line longer than the
-    /// window) leaves `at` at that window's end and doubles the next window
-    /// at the same end, so the line is re-covered whole once the window spans
-    /// it; a granted window at [`SPAN_CAP_BYTES`] or a spent budget flips
-    /// `can_read_more` false instead. A window reaching byte 0 marks the
-    /// start reached whether or not it parsed a row. A read the budget cannot
-    /// pay for leaves the window unread and stops growth; the unread bytes
-    /// stay older rows, never a claimed start.
+    /// accumulated rows stay oldest first. The bytes the reader reads cover a
+    /// contiguous suffix of the body, while the rows it keeps serve each uuid
+    /// once: the copy nearest the file's end is kept, older copies are
+    /// skipped as they arrive, and rows already loaded are never dropped or
+    /// reordered. **A window that parses no whole row while the body's start
+    /// is still unread** (a last line longer than the window) leaves `at` at
+    /// that window's end and doubles the next window at the same end, so the
+    /// line is re-covered whole once the window spans it; a granted window at
+    /// [`SPAN_CAP_BYTES`] or a spent budget flips `can_read_more` false
+    /// instead. A window reaching byte 0 marks the start reached whether or
+    /// not it parsed a row. A read the budget cannot pay for leaves the
+    /// window unread and stops growth; the unread bytes stay older rows,
+    /// never a claimed start.
     fn read_older(&mut self, budget: &mut DispatchSidecarBudget) -> std::io::Result<()> {
         if !self.can_read_more {
             return Ok(());
