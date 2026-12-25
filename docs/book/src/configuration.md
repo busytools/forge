@@ -855,7 +855,7 @@ so its poller serves and keeps the v1.2.40 web archive
 (`forge-web-1.2.40.tar.gz`) instead of flipping the served volume
 (`/srv/forge-web`, whose `current` symlink nginx serves) back to the latest
 release. Where the Android client is used, uninstall the v1.2.41 app and install
-that release's `forge-1.2.40-arm64.apk` APK (Android refuses a lower
+that release's `forge-1.2.40-arm64.apk` (Android refuses a lower
 version over an installed higher one), or install it with
 `adb install -d`.
 
