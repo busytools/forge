@@ -38541,6 +38541,52 @@ mod tests {
         assert!(bytes <= 1024, "the fitted page stays within the configured budget: {bytes}");
     }
 
+    /// **A witness alone over the budget still serves its cut's one-frame
+    /// floor**: the witness and the parented floor are never dropped, so the
+    /// read completes even when their bytes exceed `more_page_cap_kb`.
+    #[tokio::test]
+    async fn a_dispatch_page_keeps_the_witness_and_the_cut_floor_over_the_budget() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet = crate::testing::Fleet::in_dir_with_server(
+            dir.path(),
+            &[("TestOrg", &["proj"])],
+            "[server]\nmore_page_cap_kb = 1\n",
+        )
+        .expect("a fleet");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        state
+            .conversations
+            .apply(&a_chat_update(&seat, a_dispatch_start("toolu_dispatch", "start")), Some(1));
+        state.conversations.apply(
+            &a_chat_update(&seat, a_parented_frame("toolu_dispatch", "d-floor", &"x".repeat(1500))),
+            Some(2),
+        );
+        let snapshot =
+            state.conversations.dispatch_snapshot(&seat, "toolu_dispatch").expect("stored");
+        assert_eq!(snapshot.own.len(), 1, "precondition: the entry holds only its witness");
+
+        let answer =
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
+        let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
+            panic!("a dispatch read answers a dispatch_page: {answer:?}");
+        };
+        assert_eq!(state_word, DispatchPageState::Frames);
+        let uuids: Vec<&str> = messages.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(
+            uuids,
+            vec!["start", "d-floor"],
+            "the witness and the cut's one-frame floor are never dropped",
+        );
+        let bytes: usize =
+            messages.iter().map(|frame| serde_json::to_vec(frame).expect("encodes").len()).sum();
+        assert!(bytes > 1024, "precondition: the served page exceeds the 1 KB budget: {bytes}");
+        assert_eq!(cursor, None, "the read completes with its one-frame floor");
+    }
+
     /// **A nested dispatch's page carries its parented Agent call as its own
     /// first frame**, while that same frame stays a parented row of the
     /// outer dispatch's store.
