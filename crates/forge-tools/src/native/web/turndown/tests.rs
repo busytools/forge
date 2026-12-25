@@ -163,6 +163,18 @@ fn deeply_nested_elements_convert_without_a_stack_overflow() {
     assert_eq!(turndown(&html), "hello");
 }
 
+/// The reference's inlineLink filter tests `getAttribute("href")` for JS
+/// truthiness: an empty href string is falsy, so the anchor falls to the
+/// default rule and renders plain text, while a whitespace href stays truthy.
+#[test]
+fn an_empty_anchor_href_falls_to_plain_text() {
+    assert_eq!(
+        turndown(r#"<p><a href="">empty</a> <a href="/x" title="  ">sp</a></p>"#),
+        r#"empty [sp](/x "  ")"#
+    );
+    assert_eq!(turndown(r#"<p><a href=" ">sp</a></p>"#), "[sp]( )");
+}
+
 /// ECMAScript's whitespace set keeps U+0085 (NEL), which Rust's Unicode
 /// `is_whitespace` includes: a paragraph holding only U+0085 is not blank.
 #[test]
