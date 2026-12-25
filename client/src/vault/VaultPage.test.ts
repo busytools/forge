@@ -724,6 +724,27 @@ describe('enrolling this client', () => {
     expect(text(host)).toContain('unlock to enrol this client');
   });
 
+  it('says the vault locked again when the material vanishes after the unlock', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(LOCKED, []),
+      answers: (command) =>
+        commandName(command) === 'vault_unlock' ? { outcome: 'unlocked' } : null,
+    });
+    await settled();
+
+    button(host, 'enrol this client')?.click();
+    await settled();
+    typeInto(field(host, 'vault-enrol-password'), 'open sesame');
+    button(host, 'Unlock and enrol')?.click();
+    await until(() => text(host).includes('the vault locked again'), 'the relocked refusal');
+
+    expect(dispatched.map(commandName)).toEqual(['vault_unlock', 'vault_enrolment_material']);
+    expect(host.querySelector('form.vform .refusal')?.textContent).toBe(
+      'the vault locked again; unlock it to enrol',
+    );
+    expect(host.querySelector('form.vform')).not.toBeNull();
+  });
+
   it('draws the unavailable outcome with its reason and no form', async () => {
     const { host } = open({ wire: wireWith(UNLOCKED, []) });
     await settled();
@@ -765,6 +786,33 @@ describe('enrolling this client', () => {
     expect(note?.textContent).toContain(
       'the page was not focused when the passkey prompt opened; click again with this page focused',
     );
+    expect(button(host, 'enrol again')).not.toBeNull();
+  });
+
+  it('moves a ready client to the failed state on a focus refusal', async () => {
+    const { host, dispatched } = open({
+      wire: wireWith(UNLOCKED, []),
+      platform: {
+        biometricStore: () =>
+          Promise.reject(
+            errorNamed(
+              'FocusRefused',
+              'the page was not focused when the passkey prompt opened; click again with this page focused',
+            ),
+          ),
+      },
+    });
+    await settled();
+    expect(text(host)).toContain('not enrolled');
+
+    button(host, 'enrol this client')?.click();
+    await until(() => text(host).includes('the enrolment did not land'), 'the failed state');
+
+    expect(dispatched, 'the focus refusal never reached the core').toEqual([]);
+    expect(text(host)).toContain(
+      'the enrolment did not land: the page was not focused when the passkey prompt opened; click again with this page focused',
+    );
+    expect(host.querySelector('.rmeta.bad')).not.toBeNull();
     expect(button(host, 'enrol again')).not.toBeNull();
   });
 });
