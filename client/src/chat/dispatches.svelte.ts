@@ -17,7 +17,7 @@
  * seat) never share an entry.
  */
 
-import { SvelteMap } from 'svelte/reactivity';
+import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 import { subjectKey, type DispatchPageState, type ServerMessage } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -100,16 +100,16 @@ function identityOf(frame: unknown): string {
     const id =
       typeof uuid === 'string' && uuid !== ''
         ? `u:${uuid}`
-        : `j:${JSON.stringify(frame) ?? String(frame)}`;
+        : `j:${JSON.stringify(frame) ?? '[unserialisable]'}`;
     identities.set(frame, id);
     return id;
   }
-  return `p:${typeof frame}:${String(frame)}`;
+  return `p:${typeof frame}:${JSON.stringify(frame) ?? 'undefined'}`;
 }
 
 /** Concatenate two frame runs, keeping the first occurrence of each identity. */
 function joinFrames(older: readonly unknown[], newer: readonly unknown[]): unknown[] {
-  const seen = new Set<string>();
+  const seen = new SvelteSet<string>();
   const out: unknown[] = [];
   const add = (frames: readonly unknown[]): void => {
     for (const frame of frames) {
