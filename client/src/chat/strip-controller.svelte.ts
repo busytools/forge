@@ -97,6 +97,13 @@ export function stripController(options: StripControllerOptions): StripControlle
     };
   });
 
+  // A grace timer armed when the segment unmounts is nobody's to fire: the
+  // component that owned the panel is gone.
+  $effect(() => () => {
+    if (closing !== null) clearTimeout(closing);
+    closing = null;
+  });
+
   /** A pointer that can hover, which a finger cannot. */
   function hovering(event: PointerEvent): boolean {
     return event.pointerType === 'mouse';
