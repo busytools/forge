@@ -55,7 +55,7 @@ and no lock press. A bound reads `locks after 15 minutes without use`
 | Unavailable | `unavailable`, `cannot use this device's gesture: <reason>` | `unlock` only while locked; its unlock form has no gesture button |
 | Enrolling | `enrolling`, `enrolling this client` | the action is disabled in flight |
 | Failed | `not enrolled`, the bad-tone line `the enrolment did not land: <reason>` | `enrol again` |
-| Focus refusal | the state stays `enrolled` (or `enrolled here`) and a `role="status"` note beside the row carries the platform's own sentence, such as `the page was not focused when the passkey prompt opened; click again with this page focused` | retry the press |
+| Focus refusal | an already-enrolled client keeps `enrolled` (or `enrolled here`) and a `role="status"` note beside the row carries the platform's own sentence, such as `the page was not focused when the passkey prompt opened; click again with this page focused`; a first press from `not enrolled` lands in the `failed` state with `the enrolment did not land: <reason>` | retry the press; `enrol again` after a first-press refusal |
 
 An enrolment list that could not be read never claims the server row is
 gone: an enrolled client's row stays the plain `enrolled` state with its
@@ -72,8 +72,10 @@ whose submit unlocks the session through `vault_unlock` and then runs the
 same flow. The outcomes the row draws: a core that answers no material keeps
 the form open with `the vault session has no enrolment material to hand
 over; retry`, or `the vault locked again; unlock it to enrol` when the
-session locked again in the meantime; a focus refusal keeps an enrolled
-state and draws its note; any other failure moves the row to `failed` with
+session locked again in the meantime; a focus refusal keeps an already-enrolled
+client's `enrolled` (or `enrolled here`) state and draws its note, while a
+first press from `not enrolled` moves the row to `failed` with `the enrolment
+did not land: <reason>`; any other failure moves the row to `failed` with
 the reason; a device that cannot hold a key moves it to `unavailable` with
 the reason.
 
@@ -117,7 +119,9 @@ first control - the gesture button on an available unlock form, else the
 master password field; revealing the password fields by the link moves focus
 to the password field. Closing the form, or cancelling it, returns the
 keyboard to the button that opened it. A refusal draws in the bad tone under
-the form; a focus refusal draws as the status note beside the client row.
+the form; a focus refusal draws as the status note beside the client row for
+an already-enrolled client, and as the failed row's bad-tone line on a first
+press.
 
 **The field layout.** `.fields` is a flex row with `align-items: flex-end`,
 so the columns share one baseline and a longer label cannot move its input.
@@ -166,8 +170,9 @@ purpose on this client, leaves the local record alone.
   sentence.
 - **A form open**: the enrol or unlock form inside the this-client row card.
 - **Refusals**: a refused unlock draws in the bad tone under its form; an
-  enrolment failure is the row's bad-tone line; a web focus refusal is a
-  status note beside the row.
+  enrolment failure is the row's bad-tone line; a web focus refusal on an
+  already-enrolled client is a status note beside the row, and on a first
+  press it is the failed row's bad-tone line.
 
 ## The pieces it takes from the pages beside it
 
