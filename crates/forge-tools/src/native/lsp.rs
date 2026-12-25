@@ -835,6 +835,35 @@ fn read_error(path: &Path, error: &std::io::Error) -> String {
     format!("{code}: {message}, open '{}'", path.display())
 }
 
+/// The reference's spawn failure sentences, measured 2026-12-25 (F629):
+/// Bun's `Command failed with <code>: <command> <args>` line (args joined by
+/// single spaces, unquoted) followed by its own posix_spawn sentence; an
+/// ENOTDIR spawn (a workspaceFolder that is a file) surfaces the reference's
+/// detached-handle TypeError instead.
+fn spawn_failure(config: &ServerConfig, error: &std::io::Error) -> String {
+    let command_line = if config.args.is_empty() {
+        config.command.clone()
+    } else {
+        format!("{} {}", config.command, config.args.join(" "))
+    };
+    match error.raw_os_error() {
+        Some(libc::ENOENT) => format!(
+            "Command failed with ENOENT: {command_line}\nENOENT: no such file or directory, posix_spawn '{}'",
+            config.command
+        ),
+        Some(libc::EACCES) => format!(
+            "Command failed with EACCES: {command_line}\nEACCES: permission denied, posix_spawn '{}'",
+            config.command
+        ),
+        Some(libc::ENOTDIR) => "undefined is not an object (evaluating 'this.#handle')".to_owned(),
+        _ if error.kind() == std::io::ErrorKind::NotFound => format!(
+            "Command failed with ENOENT: {command_line}\nENOENT: no such file or directory, posix_spawn '{}'",
+            config.command
+        ),
+        _ => error.to_string(),
+    }
+}
+
 fn extension_of(path: &Path) -> String {
     Path::new(path)
         .extension()
@@ -2151,19 +2180,7 @@ impl Server {
             .rev()
             .find(|(name, _)| name.as_str() == "PATH")
             .map(|(_, value)| std::ffi::OsString::from(value.as_str()));
-        let spawn_error = |error: std::io::Error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                // Measured 2026-11-18 against the reference's Bun spawn:
-                // `Command failed with ENOENT: <command>` followed by
-                // Bun's own posix_spawn sentence.
-                format!(
-                    "Command failed with ENOENT: {}\nENOENT: no such file or directory, posix_spawn '{}'",
-                    config.command, config.command
-                )
-            } else {
-                error.to_string()
-            }
-        };
+        let spawn_error = |error: std::io::Error| spawn_failure(config, &error);
         let program = match configured_path.or(published_path) {
             Some(path) => host
                 .resolve_program(&config.command, Some(path.as_os_str()), Some(&working))
@@ -4952,6 +4969,80 @@ process.stdin.on("data", (chunk) => {
             config.name == "proj" && config.command == "project-server-replacement"
         }));
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Measured 2026-12-25 (F629): spawn failure sentences carry the command
+    /// and unquoted args on Bun's first line and its own posix_spawn sentence;
+    /// a workspaceFolder that is a file answers the reference's detached-handle
+    /// TypeError.
+    #[test]
+    fn spawn_failures_match_the_measured_sentences() {
+        let config = |command: &str, args: &[&str]| ServerConfig {
+            scope: ConfigScope::Project,
+            name: "good".to_owned(),
+            command: command.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: None,
+            shutdown_timeout: None,
+        };
+        let enoent = std::io::Error::from_raw_os_error(libc::ENOENT);
+        let missing = config("/nonexistent/hp-lsp-missing-binary", &["--one", "--two"]);
+        assert_eq!(
+            spawn_failure(&missing, &enoent),
+            "Command failed with ENOENT: /nonexistent/hp-lsp-missing-binary --one --two\nENOENT: no such file or directory, posix_spawn '/nonexistent/hp-lsp-missing-binary'"
+        );
+        let quoted = config("/nonexistent/hp-lsp-missing-binary", &["a b", "c\"d"]);
+        assert_eq!(
+            spawn_failure(&quoted, &enoent),
+            "Command failed with ENOENT: /nonexistent/hp-lsp-missing-binary a b c\"d\nENOENT: no such file or directory, posix_spawn '/nonexistent/hp-lsp-missing-binary'"
+        );
+        assert_eq!(
+            spawn_failure(&config("missing", &[]), &enoent),
+            "Command failed with ENOENT: missing\nENOENT: no such file or directory, posix_spawn 'missing'"
+        );
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        assert_eq!(
+            spawn_failure(&config("noexec", &["--one"]), &eacces),
+            "Command failed with EACCES: noexec --one\nEACCES: permission denied, posix_spawn 'noexec'"
+        );
+        let enotdir = std::io::Error::from_raw_os_error(libc::ENOTDIR);
+        assert_eq!(
+            spawn_failure(&config("node", &[]), &enotdir),
+            "undefined is not an object (evaluating 'this.#handle')"
+        );
+
+        let root = std::env::temp_dir().join(format!("hp-lsp-spawn-fail-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("fixture dir");
+        let noexec = root.join("noexec");
+        std::fs::write(&noexec, "#!/bin/sh\nexit 0\n").expect("noexec script");
+        let mut non_exec = config(&noexec.to_string_lossy(), &["--one"]);
+        non_exec.name = format!("hp-noexec-{}", uuid::Uuid::new_v4());
+        let failure = Server::start(&non_exec, &MockHost::new(&root))
+            .err()
+            .expect("a non-executable command fails to spawn");
+        assert_eq!(
+            failure,
+            format!(
+                "Command failed with EACCES: {} --one\nEACCES: permission denied, posix_spawn '{}'",
+                noexec.to_string_lossy(),
+                noexec.to_string_lossy()
+            )
+        );
+        let source = root.join("src.rs");
+        std::fs::write(&source, "fn main() {}\n").expect("file workspace folder");
+        let mut file_folder = config("/bin/true", &[]);
+        file_folder.name = format!("hp-enotdir-{}", uuid::Uuid::new_v4());
+        file_folder.workspace_folder = Some(source.clone());
+        let failure = Server::start(&file_folder, &MockHost::new(&root))
+            .err()
+            .expect("a file workspaceFolder fails to spawn");
+        assert_eq!(failure, "undefined is not an object (evaluating 'this.#handle')");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// Safe and simple modes skip LSP discovery: no configured server
