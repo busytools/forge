@@ -410,6 +410,24 @@ describe('enrolling this device', () => {
     expect(enrolmentIdIfMinted(), 'the dropped record takes its id with it').toBeNull();
   });
 
+  /// **A refused write is a failed enrolment, and the core's words are the
+  /// reason.** The server answers a dispatch refusal as a string reply; the
+  /// record goes with the failure like any other.
+  it('reports the core refusal sentence when the enrol write answers a string', async () => {
+    const connection = aConnection((command) => {
+      const name = commandName(command);
+      if (name === 'vault_enrolment_material') return MATERIAL;
+      if (name === 'biometric_enrol') return 'the device is revoked';
+      return true;
+    });
+
+    const answer = await enrolVault(connection);
+
+    expect(answer).toEqual({ outcome: 'failed', reason: 'the device is revoked' });
+    expect(gateRemove, 'the record goes with the refused write').toHaveBeenCalledWith('vault');
+    expect(enrolmentIdIfMinted(), 'and so does the id the refused write minted').toBeNull();
+  });
+
   /// **A locked session costs the press its ceremony, not a row.** The page
   /// offers the enrol press while locked too, and the page opens the unlock
   /// dialog in front of it; if the press itself reaches a locked core - a

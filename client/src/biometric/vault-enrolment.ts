@@ -249,7 +249,7 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
     await dropRecord();
     return { outcome: 'failed', reason: 'the material could not be sealed' };
   }
-  let written: boolean;
+  let written: boolean | string;
   try {
     written = await writeEnrolment(connection, sealed);
   } catch (why) {
@@ -258,9 +258,15 @@ export async function enrolVault(connection: VaultConnection): Promise<VaultEnro
     await dropRecord();
     return { outcome: 'failed', reason: reasonOf(why) };
   }
-  if (!written) {
+  if (written !== true) {
     await dropRecord();
-    return { outcome: 'failed', reason: 'the core did not store the enrolment' };
+    return {
+      outcome: 'failed',
+      reason:
+        typeof written === 'string' && written !== ''
+          ? written
+          : 'the core did not store the enrolment',
+    };
   }
   // **Held only once the write landed.** Material kept past a refused write
   // would let a later rotation complete an enrolment the card reported
@@ -471,8 +477,15 @@ async function rewrite(connection: VaultConnection, refreshToken: string): Promi
   await connection.dispatch('vault_lock');
 }
 
-/** Register the sealed bytes on the core; `false` when the write did not land. */
-async function writeEnrolment(connection: VaultConnection, blob: string): Promise<boolean> {
+/**
+ * Register the sealed bytes on the core: `true` when it landed, `false` for
+ * a boolean refusal, or the core's own refusal sentence when it answered a
+ * string.
+ */
+async function writeEnrolment(
+  connection: VaultConnection,
+  blob: string,
+): Promise<boolean | string> {
   const enrolment = enrolmentId();
   if (enrolment === null) return false;
   const answer = await connection.dispatch({
@@ -483,7 +496,8 @@ async function writeEnrolment(connection: VaultConnection, blob: string): Promis
       blob,
     },
   });
-  return answer === true;
+  if (answer === true) return true;
+  return typeof answer === 'string' && answer !== '' ? answer : false;
 }
 
 /**
