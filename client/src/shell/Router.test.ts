@@ -181,6 +181,32 @@ describe('the router at the vault address', () => {
     );
     expect(body).not.toContain('Reading the vault...');
   });
+
+  it('mounts the vault page with the home wire it is handed', () => {
+    const body = drawVault({ wire: homeWire, refused: null, failed: null, report: null });
+    expect(body, 'the vault route drew no page root').toContain('vault-page');
+    expect(body, 'the vault route drew no heading').toMatch(/<h1[^>]*>vault<\/h1>/);
+  });
+
+  it('draws the connect screen when no connection is open', () => {
+    const body = render(Router, {
+      props: {
+        route: { name: 'vault' },
+        settings: DEFAULT_SETTINGS,
+        address: '127.0.0.1:8790',
+        home: { wire: null, refused: null, failed: null, report: null },
+        failure: null,
+        connected: false,
+        connection: null,
+        notice: null,
+        onconnect: () => {},
+      },
+    }).body;
+    expect(body, 'the vault route without a connection drew no connect screen').toContain(
+      'This app connects to a forge that is already running.',
+    );
+    expect(body, 'the vault page rendered without a connection').not.toContain('vault-page');
+  });
 });
 
 describe('the router at a session address', () => {
