@@ -911,6 +911,26 @@ describe('the dispatch row, mounted', () => {
     document.body.innerHTML = '';
   });
 
+  it('draws no loading line or dispatch body when the row has no column binding', () => {
+    const stub = chatStub(ORCHESTRATOR);
+    subagents.sync([card]);
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'dispatch-no-column', call: dispatchLeaf, open: true },
+    });
+    try {
+      flushSync();
+      const text = document.body.textContent ?? '';
+      expect(text, 'no permanent loading line draws').not.toContain('Loading agent transcript');
+      expect(text, 'the normal call body draws instead').toContain('closed');
+      expect(stub.asks.dispatchPage, 'and nothing is asked').toEqual([]);
+    } finally {
+      void unmount(app);
+      subagents.sync(null);
+      document.body.innerHTML = '';
+    }
+  });
+
   it('sends dispatch_page before null and watch_dispatch true on expand, and nothing while shut', () => {
     const m = mounted();
     try {

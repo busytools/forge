@@ -825,7 +825,7 @@
       <div class="sg-pr">Could not load the agent transcript</div>
       {@render dispatchResult()}
     </div>
-  {:else if opened && card !== undefined}
+  {:else if opened && card !== undefined && hasDispatch}
     <!-- The dispatch row is open and its page has not answered yet: the facts
          the row was opened for are still on their way. -->
     <div class="body">
