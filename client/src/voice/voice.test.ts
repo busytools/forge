@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { SLOT } from '../composer/testing';
 import type { SessionUpdate } from '../protocol';
 import { Stores } from '../stores';
-import { FakeSpeaker, settle } from './testing';
+import { FakeSpeaker } from './testing';
 import { Voice, connectionPort, type VoicePort } from './voice.svelte';
 
 class FakePort implements VoicePort {
@@ -52,9 +52,9 @@ describe("one seat's voice", () => {
     expect(at.speaker.closed).toBe(true);
   });
 
-  /** Both gestures that ask for speech wake the device: the switch, whose
-   * replies arrive much later, and the preview press. */
-  it('wakes the audio device on the switch and on a preview press', () => {
+  /** The switch wakes the audio device in its own gesture: its replies arrive
+   * much later. */
+  it('wakes the audio device on the switch and through unlock', () => {
     const at = voice();
     at.voice.turnOn();
     expect(at.speaker.unlocked).toBe(1);
@@ -73,28 +73,6 @@ describe("one seat's voice", () => {
     at.port.queue.push({ voice_audio: { key: {}, seq: 1, sample_rate: 24_000, pcm: [3, 4] } });
     at.voice.pump();
     expect(at.speaker.played).toEqual([{ pcm: [3, 4], rate: 24_000 }]);
-  });
-
-  /** A preview press takes the sounding clip off the speaker first, so the
-   * pressed voice is heard as its first chunk arrives rather than queued
-   * behind a clip already playing. */
-  it('stops the sounding clip when a preview press arrives, and the next plays', async () => {
-    const at = voice();
-    at.voice.turnOn();
-    at.port.queue.push({ voice_audio: { key: {}, seq: 0, sample_rate: 24_000, pcm: [1] } });
-    at.voice.pump();
-    expect(at.speaker.played.map((clip) => clip.pcm)).toEqual([[1]]);
-
-    at.voice.stop();
-    expect(at.speaker.stopped, 'the old preview stopped').toBe(1);
-
-    at.port.queue.push({ voice_audio: { key: {}, seq: 1, sample_rate: 24_000, pcm: [2] } });
-    at.voice.pump();
-    await settle();
-    expect(
-      at.speaker.played.map((clip) => clip.pcm),
-      'the pressed voice starts as soon as its chunk is there',
-    ).toEqual([[1], [2]]);
   });
 
   it("stops the old occupant's speech when the seat is replaced", () => {

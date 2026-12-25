@@ -62,26 +62,22 @@ import {
 } from './comments';
 import type { DocDraft } from './comments';
 import { fileDocumentDrafts, type DocumentFiling } from './filing';
-import { fakeDoc, SLOT } from './testing';
+import {
+  fakeDoc,
+  SLOT,
+  PATH,
+  buttonByText,
+  commentOn,
+  documentAsk,
+  keydown,
+  markdownDoc,
+} from './testing';
 import Document from './Document.svelte';
 import Dock from '../composer/Dock.svelte';
 import type { Ask } from '../composer/wire';
 
-const PATH = '/proj/docs/plan.md';
-const ROUTE_PATH = '/proj/docs/plan.md';
+const ROUTE_PATH = PATH;
 const RELATIVE_PATH = 'docs/plan.md';
-
-function enc(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
-}
-
-function buttonByText(text: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === text,
-  );
-  if (!(found instanceof HTMLButtonElement)) throw new Error(`no button reads "${text}"`);
-  return found;
-}
 
 function pushAsk(id: string, path: string): void {
   const read = {
@@ -94,17 +90,7 @@ function pushAsk(id: string, path: string): void {
         bind: 'right_cmd',
         mode: 'auto',
       },
-      pending_asks: [
-        {
-          kind: 'document_hand_off',
-          request: {
-            id,
-            path,
-            reviewable: true,
-            reason: 'Read the plan and leave comments on the rollout.',
-          },
-        },
-      ],
+      pending_asks: [documentAsk(id, 'Read the plan and leave comments on the rollout.', path)],
     },
     refused: null,
   };
@@ -141,15 +127,7 @@ const connection = {
   onMessage: () => () => {},
 };
 
-let ask: Ask = {
-  kind: 'document_hand_off',
-  request: {
-    id: 'h-0',
-    path: PATH,
-    reviewable: true,
-    reason: 'Read the plan and leave comments on the rollout.',
-  },
-};
+let ask: Ask = documentAsk('h-0', 'Read the plan and leave comments on the rollout.', PATH);
 let dockProps: { answered: boolean } | null = null;
 const props = boxed({
   ask,
@@ -192,20 +170,26 @@ function approveAction(): HTMLButtonElement {
 }
 
 function mountDock(id: string, askPath: string): void {
-  ask = {
-    kind: 'document_hand_off',
-    request: {
-      id,
-      path: askPath,
-      reviewable: true,
-      reason: 'Read the plan and leave comments on the rollout.',
-    },
-  };
+  ask = documentAsk(id, 'Read the plan and leave comments on the rollout.', askPath);
   props.ask = ask;
   props.answered = false;
   dockProps = props;
   dockApp = mount(Dock, { target: document.body, props });
   flushSync();
+}
+
+/** Mount the viewer against a fake read and return the app handle. */
+function mountViewer(
+  page: ReturnType<typeof fakeDoc>,
+  path: string,
+  handoff: string | null,
+): Record<string, unknown> {
+  const app = mount(Document, {
+    target: document.body,
+    props: { slot: SLOT, path, reviewable: true, handoff, connection: page.connection },
+  });
+  flushSync();
+  return app;
 }
 
 /**
@@ -220,53 +204,14 @@ async function openAndDraft(
   askId: string | null = handoff,
 ): Promise<string> {
   if (askId === null) throw new Error('the dock ask needs an id');
-  const page = fakeDoc({
-    kind: 'landed',
-    document_kind: 'markdown',
-    bytes: enc('# hi\nline two\nline three'),
-    reviewable: true,
-    content_hash: '42',
-  });
-  docApp =
-    handoff === null
-      ? mount(Document, {
-          target: document.body,
-          props: {
-            slot: SLOT,
-            path: routePath,
-            reviewable: true,
-            connection: page.connection,
-          },
-        })
-      : mount(Document, {
-          target: document.body,
-          props: {
-            slot: SLOT,
-            path: routePath,
-            reviewable: true,
-            handoff,
-            connection: page.connection,
-          },
-        });
-  flushSync();
+  const page = fakeDoc(markdownDoc());
+  docApp = mountViewer(page, routePath, handoff);
   if (handoff !== null) {
     pushAsk(handoff, routePath);
     flushSync();
   }
 
-  const block = [...document.querySelectorAll<HTMLElement>('.doc-block')].find((candidate) =>
-    (candidate.textContent ?? '').includes('line two'),
-  );
-  if (block === undefined) throw new Error('no comment target for line two');
-  block.click();
-  flushSync();
-  const box = document.querySelector('textarea');
-  if (!(box instanceof HTMLTextAreaElement)) throw new Error('no comment composer');
-  box.value = 'the draft I never sent';
-  box.dispatchEvent(new Event('input', { bubbles: true }));
-  flushSync();
-  buttonByText('comment').click();
-  flushSync();
+  commentOn('line two', 'the draft I never sent');
 
   const scope = docScope(routePath);
   const draftId = draftsFor(scope)[0]?.id;
@@ -520,9 +465,7 @@ describe('the dock approve files the viewer drafts', () => {
     flushSync();
     const dock = document.querySelector('.dock');
     if (!(dock instanceof HTMLElement)) throw new Error('the dock did not draw');
-    dock.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
-    );
+    dock.dispatchEvent(keydown({ key: 'Escape' }));
     flushSync();
     release();
     await vi.waitFor(() => {
@@ -747,15 +690,7 @@ describe('the dock approve files the viewer drafts', () => {
     approveAction().click();
     flushSync();
 
-    ask = {
-      kind: 'document_hand_off',
-      request: {
-        id: 'h-b',
-        path: PATH,
-        reviewable: true,
-        reason: 'Read the next document.',
-      },
-    };
+    ask = documentAsk('h-b', 'Read the next document.', PATH);
     props.ask = ask;
     props.answered = false;
     flushSync();
@@ -833,15 +768,7 @@ describe('the dock approve files the viewer drafts', () => {
     });
     clearDrafts(docScope(PATH), ['late-draft']);
 
-    ask = {
-      kind: 'document_hand_off',
-      request: {
-        id: 'h-r2',
-        path: PATH,
-        reviewable: true,
-        reason: 'Read the next document.',
-      },
-    };
+    ask = documentAsk('h-r2', 'Read the next document.', PATH);
     props.ask = ask;
     props.answered = false;
     flushSync();
@@ -867,40 +794,12 @@ describe('the dock approve files the viewer drafts', () => {
   });
 
   it('names the review a viewer filed after a refused answer when the dock approves with no drafts', async () => {
-    const page = fakeDoc({
-      kind: 'landed',
-      document_kind: 'markdown',
-      bytes: enc('# hi\nline two\nline three'),
-      reviewable: true,
-      content_hash: '42',
-    });
-    docApp = mount(Document, {
-      target: document.body,
-      props: {
-        slot: SLOT,
-        path: ROUTE_PATH,
-        reviewable: true,
-        handoff: 'h-viewer',
-        connection: page.connection,
-      },
-    });
-    flushSync();
+    const page = fakeDoc(markdownDoc());
+    docApp = mountViewer(page, ROUTE_PATH, 'h-viewer');
     pushAsk('h-viewer', ROUTE_PATH);
     flushSync();
 
-    const block = [...document.querySelectorAll<HTMLElement>('.doc-block')].find((candidate) =>
-      (candidate.textContent ?? '').includes('line two'),
-    );
-    if (block === undefined) throw new Error('no comment target for line two');
-    block.click();
-    flushSync();
-    const box = document.querySelector('textarea');
-    if (!(box instanceof HTMLTextAreaElement)) throw new Error('no comment composer');
-    box.value = 'the draft I never sent';
-    box.dispatchEvent(new Event('input', { bubbles: true }));
-    flushSync();
-    buttonByText('comment').click();
-    flushSync();
+    commentOn('line two', 'the draft I never sent');
     expect(draftsFor(docScope(ROUTE_PATH)), 'the draft is held').toHaveLength(1);
 
     page.submitAnswer = { body: { id: 'r9', number: 4 } };

@@ -457,7 +457,6 @@
           wire={rowWire}
           phase={rowPhase ?? 'ready'}
           oncancel={dropTake}
-          spread
         />
         <!-- **The card is not the whole row.** The mic that started the take
              is the one that finishes it, drawn beside the card as the

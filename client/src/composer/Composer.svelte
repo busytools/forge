@@ -2624,7 +2624,6 @@
           {wire}
           phase={rowPhase}
           oncancel={dropTake}
-          spread
           silent={silentLine}
         />
       {:else}

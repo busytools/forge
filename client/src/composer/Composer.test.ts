@@ -6328,7 +6328,7 @@ describe('the frame', () => {
     // two slots, so they leave with the graph and the tally they replace.
     const leaving = [
       '.tc .clock',
-      '.tc .bars, .tc .wave, .tc .ticks, .tc .bar',
+      '.tc .wave, .tc .ticks, .tc .bar',
       '.tc .ready, .tc .count',
       '.tc .fr',
       '.tc .kb',
@@ -6338,6 +6338,10 @@ describe('the frame', () => {
       steps.map((step) => step.hidden),
       'the ladder hides something other than the readings, or reorders them',
     ).toEqual(leaving);
+    expect(
+      steps.map((step) => step.width),
+      'the take reading ladder moved off the widths it was measured at',
+    ).toEqual([505, 456, 330, 266, 195, 124]);
     for (let at = 1; at < steps.length; at += 1) {
       expect(
         steps[at]?.width,
