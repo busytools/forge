@@ -7958,6 +7958,113 @@ mod tests {
         );
     }
 
+    /// **A long line in the middle of a body grows and is served.** One row
+    /// is longer than a read window, so a window that starts inside it parses
+    /// no whole row and the read doubles at the same end until the line is
+    /// whole. The walk then serves every row once, the long row with its
+    /// older rows.
+    #[test]
+    fn a_dispatch_sidecar_mid_body_long_line_is_grown_and_served() {
+        use std::fmt::Write as _;
+        let session_id = "550e8400-e29b-41d4-a716-446655440037";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        let mut body = String::new();
+        for at in 0..5 {
+            let _ = write!(body, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+        }
+        let _ = write!(body, "{}", sidecar_text_row_line("h0", 2_500_000));
+        for at in 6..=15 {
+            let _ = write!(body, "{}", sidecar_text_row_line(&format!("r{at}"), 0));
+        }
+        assert!(
+            u64::try_from(body.len()).unwrap() > SPAN_STEP_BYTES,
+            "precondition: the body spans more than one read window",
+        );
+        fs::write(sidecars.join("agent-abc.jsonl"), body).unwrap();
+
+        let pages = walk_dispatch_sidecar_pages(config_dir.path(), session_id, directory, 5);
+        assert_eq!(
+            pages,
+            vec![
+                (
+                    (11..=15).map(|at| format!("r{at}")).collect::<Vec<_>>(),
+                    Some("u:r11".to_owned()),
+                ),
+                (
+                    (6..=10).map(|at| format!("r{at}")).collect::<Vec<_>>(),
+                    Some("u:r6".to_owned()),
+                ),
+                (
+                    ["r1", "r2", "r3", "r4", "h0"].map(str::to_owned).to_vec(),
+                    Some("u:r1".to_owned()),
+                ),
+                (vec!["r0".to_owned()], None),
+            ],
+            "the walk serves the long row with the older rows below it",
+        );
+        let mut collected: Vec<String> = pages.into_iter().flat_map(|(rows, _cursor)| rows).collect();
+        assert_eq!(collected.len(), 16, "the walk serves every row once");
+        collected.sort();
+        let mut expected: Vec<String> = (0..5).map(|at| format!("r{at}")).collect();
+        expected.push("h0".to_owned());
+        expected.extend((6..=15).map(|at| format!("r{at}")));
+        expected.sort();
+        assert_eq!(collected, expected);
+    }
+
+    /// **The zero-row retry window is charged to the budget.** A single row
+    /// longer than two read windows needs the retry's doubled window to be
+    /// covered; a budget that admits only the first window and one retry of
+    /// the granted size leaves the row unread and refuses, while a budget
+    /// that also funds the retry's full request serves the row.
+    #[test]
+    fn a_dispatch_sidecar_zero_row_retry_is_charged_to_the_budget() {
+        let session_id = "550e8400-e29b-41d4-a716-446655440038";
+        let directory = "/Users/me/Projects/playground";
+        let (config_dir, sidecars) = dispatch_sidecar_fixture(session_id, directory);
+        fs::write(
+            sidecars.join("agent-abc.meta.json"),
+            "{\"agentType\":\"Explore\",\"toolUseId\":\"toolu_dispatch\"}",
+        )
+        .unwrap();
+        fs::write(sidecars.join("agent-abc.jsonl"), sidecar_text_row_line("c0", 1_500_000))
+            .unwrap();
+        assert!(
+            dispatch_sidecar_rows_with_budget(
+                config_dir.path(),
+                session_id,
+                Some(directory),
+                "toolu_dispatch",
+                None,
+                50,
+                2 * SPAN_STEP_BYTES,
+            )
+            .is_none(),
+            "the retry is charged to the budget, so two windows refuse the read",
+        );
+        let control = dispatch_sidecar_rows_with_budget(
+            config_dir.path(),
+            session_id,
+            Some(directory),
+            "toolu_dispatch",
+            None,
+            50,
+            3 * SPAN_STEP_BYTES,
+        )
+        .expect("a budget that funds the retry's full window serves the row");
+        assert_eq!(
+            control.messages.iter().filter_map(served_uuid).collect::<Vec<_>>(),
+            vec!["c0"],
+        );
+        assert_eq!(control.cursor, None, "the whole body fits the page");
+    }
+
     /// **A nested tree walk serves every row exactly once.** The walk follows
     /// returned cursors through the root's rows and the child's unread head:
     /// each page is contiguous in composed order and the pages together cover
