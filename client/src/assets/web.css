@@ -1630,6 +1630,12 @@ details[open] > summary .arw { transform: rotate(90deg); }
 .pal .pin input::placeholder { color: var(--dim); }
 .pal .pin .esc { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
   border: 1px solid var(--line); border-radius: 5px; padding: 0 6px; }
+.pal .pin.on .mic { color: var(--hot); }
+.pal .pal-line { padding: 6px 15px; border-bottom: 1px solid var(--line);
+  font-family: var(--mono); font-size: var(--fs-label); }
+.pal .pal-line.bad { color: var(--bad); }
+.pal .pal-line.warn { color: var(--warn); }
+.pal .pal-line.q { color: var(--dim); }
 .pal .rows { max-height: min(420px, 60vh); overflow-y: auto; padding: 5px 0 7px; }
 .pal .grp { padding: 8px 15px 3px; font-family: var(--mono); font-size: var(--fs-label);
   color: var(--dim); text-transform: uppercase; letter-spacing: .08em; }
@@ -1673,6 +1679,7 @@ details[open] > summary .arw { transform: rotate(90deg); }
      labelled for a pane that is on screen. */
   .session-page.rail-static .rail-btn { display: none; }
   .pal .it { padding: 12px 15px; }
+  .pal .pin input { min-height: 44px; }
 }
 
 .rail { display: flex; flex-direction: column; overflow: hidden; border-radius: 16px;
@@ -3505,7 +3512,7 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
    readings' ladder below measures the room the readings have - the card's, not
    the box's, since the row's controls take their share first (#2842). */
 .tc { align-self: flex-start; display: flex; max-width: 100%;
-  container-type: inline-size;
+  container-type: inline-size; container-name: take;
   align-items: center; gap: 10px; padding: 5px 10px; margin-bottom: 8px;
   border-radius: 999px;
   font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap;
@@ -3533,6 +3540,18 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 .tc .x { color: var(--dim); background: none; border: 0; cursor: pointer;
   font-family: inherit; font-size: inherit; padding: 0 3px; line-height: 1; }
 .tc .x:hover { color: var(--text); }
+/* **The silent sentence takes a line of its own.** It is a whole sentence,
+   not a reading: between the counts and the way out it would run straight
+   over them inside a narrow card (measured 862px of nowrap text in a 232px
+   card), so while it is shown the readings step out and the sentence wraps
+   beneath the state row, growing the card down inside its box instead of
+   painting past its edge. The takeline rules below clear the pill's chrome;
+   this rule sits before them so their padding still wins. */
+.tc.silent { flex-wrap: wrap; white-space: normal; row-gap: 2px;
+  padding: 6px 10px; border-radius: 12px; }
+.tc.silent .x { order: 5; margin-left: auto; }
+.tc.silent .silent { order: 10; flex: 1 1 100%; min-width: 0;
+  white-space: normal; overflow-wrap: anywhere; }
 /* **The take takes the line, and the graph takes the line's room** (the maintainer,
    2026-10-11): the draft's own line in the composer, the question's words row
    in the dock, the takeover bar's feedback line and a held card's send-back
@@ -3635,6 +3654,24 @@ kbd { font-family: inherit; font-size: inherit; color: inherit;
 @container (max-width: 266px) { .tc .fr { display: none; } }
 @container (max-width: 195px) { .tc .kb { display: none; } }
 @container (max-width: 124px) { .tc .pace { display: none; } }
+/* **The readings leave before the state word does.** When the card has a
+   state word to keep, the narrow step takes the frames, bytes and pace out
+   ahead of it, so the word and the ready tally keep their room down to the
+   232px mounts; a card with no state word yet still follows the measured
+   ladder above. Named, so it composes with the ladder without moving its
+   measured steps. */
+@container take (max-width: 330px) {
+  .tc:has(.phase) .fr,
+  .tc:has(.phase) .kb,
+  .tc:has(.phase) .pace { display: none; }
+}
+/* **The state word is not a reading.** When the ladder has taken the clock,
+   graph and counts, the card still names what it is doing - ready, how many
+   sections of M, or transcribing - so a narrow mount and a still spinner
+   under reduced motion do not leave an unlabelled ring. It shrinks with an
+   ellipsis only when the card is narrower than the word and its controls. */
+.tc .phase { display: block; flex: 0 1 auto; min-width: 0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
 /* The way out keeps a finger's target, and the target is drawn rather than laid
    out: a 44px box around the glyph, so the pill's width does not change with
    the pointer and the ladder's steps hold for both. **On a card that sits in a
@@ -4097,6 +4134,13 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 /* A refusal is a row of its own, in the tone of a thing gone wrong. */
 .dock .refusal { border: 1px solid color-mix(in srgb, var(--bad) 45%, transparent);
   border-radius: 10px; padding: 7px 10px; color: var(--bad); font-size: var(--fs-base); }
+/* The dock's take line carries the tones the palette's and the files filter's
+   lines wear: the refusal rule above stays the bad default, warn is a
+   truncated landing and q is the quiet nothing-to-insert outcome. */
+.dock .refusal.warn { color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+.dock .refusal.q { color: var(--dim);
+  border-color: color-mix(in srgb, var(--dim) 45%, transparent); }
 /* A take running behind a held post, whose branch draws no words row. */
 .dock .blip { display: flex; align-items: center; gap: 8px;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
@@ -4712,6 +4756,14 @@ details.leaf > summary .fam-meter .fam-f { display: block; height: 100%;
 .files-filter { background: none; border: 0; border-bottom: 1px solid var(--line);
   color: var(--text); font-family: var(--mono); font-size: var(--fs-label);
   padding: 4px 2px 8px; margin-bottom: 8px; }
+.files-filterrow { position: relative; display: flex; align-items: center; gap: 8px;
+  margin-bottom: 8px; }
+.files-filterrow .files-filter { flex: 1; min-width: 0; margin-bottom: 0; }
+.files-filterrow.on .mic { color: var(--hot); }
+.files-dictateline { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+  padding: 0 2px 8px; }
+.files-dictateline.bad { color: var(--bad); }
+.files-dictateline.warn { color: var(--warn); }
 .files-main { min-height: 0; overflow-y: auto; }
 .files-quiet { font-size: var(--fs-base); color: var(--dim); }
 .files-main > .files-quiet { margin-top: 12vh; text-align: center; }

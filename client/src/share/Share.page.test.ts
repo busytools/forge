@@ -351,7 +351,12 @@ describe('the share take', () => {
     mountSheet(fake.connection, true);
 
     await startTake();
-    // The record draws the take first, so the arm keeps its generation.
+    // The server sends the take's own start before its end.
+    fake.emit({
+      kind: 'update',
+      update: { dictate_started: { key: SLOT, floor_db: -50, generation: 7 } },
+    });
+    // The record draws the take too, so the arm keeps its generation.
     push(record(null, { phase: 'recording', generation: 7 }));
     flushSync();
 

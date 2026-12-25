@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Prose from '../chat/Prose.svelte';
   import { NO_WORD_AFTER_MS } from '../chat/queue';
   import { availability, reasonOf, type Availability } from '../biometric';
@@ -31,7 +31,7 @@
   } from '../doc/comments';
   import { fileDocumentDrafts, type FiledDocumentReview } from '../doc/filing';
   import DictateControl from './DictateControl.svelte';
-  import type { Dictation } from './dictate.svelte';
+  import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Command } from '../protocol';
   import { goTo } from '../routes';
   import { report, type Connection } from '../socket';
@@ -60,6 +60,9 @@
     ownOpen = $bindable(false),
     land = null,
     feedbackLand = null,
+    vaultNote = $bindable(''),
+    vaultNoteOpen = $bindable(false),
+    vaultLand = null,
     onanswer = () => {},
     onanswerfailed = () => {},
     onattempt = () => {},
@@ -68,12 +71,14 @@
     onmic = () => {},
     dictate = null,
     tookFrom = null,
+    sendPhase = null,
     dictation = false,
     silent = null,
     takeline = null,
     answered = false,
     carried = null,
     visible = true,
+    paletteOpen = false,
   }: {
     ask: Ask;
     /**
@@ -114,17 +119,30 @@
      * exist on a phone, so a row that could only SHOW a take would leave a
      * finger no way to dictate an answer at all.
      */
-    onmic?: (from: 'dock' | 'feedback') => void;
+    onmic?: (from: 'dock' | 'feedback' | 'vault') => void;
     /** The send-back box's own words, held by the composer like `notes`. */
     feedback?: string;
     /** Whether the send-back box is open, which makes it a destination. */
     feedbackOpen?: boolean;
     /** A take's words that landed in the send-back box, which come with the keyboard. */
     feedbackLand?: string | null;
+    /** The vault send-back note, held by the composer's box like `feedback`. */
+    vaultNote?: string;
+    /** Whether the vault send-back field is open, which makes it a destination. */
+    vaultNoteOpen?: boolean;
+    /** A take's words that landed in the vault note, which bring the keyboard. */
+    vaultLand?: string | null;
     /** The dictation control both boxes wear, which the composer owns. */
     dictate?: Dictation | null;
     /** Which box the take began in, captured per take. */
-    tookFrom?: 'dock' | 'composer' | 'feedback' | null;
+    tookFrom?: 'dock' | 'composer' | 'feedback' | 'vault' | 'palette' | null;
+    /**
+     * The page's own take phase, which the send-back rows wear while the take
+     * began in them: the card and the live row draw from the press rather
+     * than from a record frame the server has not sent yet, the opening
+     * included once it has run long enough to show.
+     */
+    sendPhase?: RowPhase | null;
     /**
      * Whether this install can dictate at all, which gates the mic.
      *
@@ -156,6 +174,12 @@
     notes?: string;
     /** Whether that box is open, which is what makes this dock a destination. */
     ownOpen?: boolean;
+    /**
+     * Whether the command palette is open over this dock. Its search box owns
+     * the keyboard then, so a landing or an opening behind the scrim must not
+     * pull the caret into a field the dialog covers.
+     */
+    paletteOpen?: boolean;
     /** A take's words that landed in this box, which come with the keyboard. */
     land?: string | null;
     /**
@@ -164,7 +188,7 @@
      * prompt leaves the record, so a later page refuses the record's re-hand
      * of words the reader already sent.
      */
-    onanswer?: (toolId: string | null, carried?: 'dock' | 'feedback' | null) => void;
+    onanswer?: (toolId: string | null, carried?: 'dock' | 'feedback' | 'vault' | null) => void;
     /**
      * The answer was marked and then its crossing failed - a write the
      * connection took and lost. The composer takes the mark off the box that made the
@@ -540,6 +564,8 @@
   // Unfolding is covered by the arrival effect above (the listbox remounts).
   $effect(() => {
     if (!collapsed) return;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
     barEl?.focus();
   });
 
@@ -550,9 +576,30 @@
   $effect(() => {
     const shown = visible;
     if (shown && !wasVisible) {
+      // An open palette keeps the keyboard in its own search box.
+      if (untrack(() => paletteOpen)) return;
       (collapsed ? barEl : (listbox ?? root))?.focus({ preventScroll: true });
     }
     wasVisible = shown;
+  });
+
+  /**
+   * **Closing the palette hands the keyboard to the dock when the opener
+   * could not take it back.** The page restores the control that opened the
+   * palette, but a prompt that arrived while the dialog was up unmounted it;
+   * the caret then sits on the body and the dock's own keys reach nothing.
+   * Tracked on the close; the opener's restore, when it ran, already moved
+   * focus off the body and this leaves it alone.
+   */
+  let paletteWasOpen = false;
+  $effect(() => {
+    const open = paletteOpen;
+    const wasOpen = paletteWasOpen;
+    paletteWasOpen = open;
+    if (open || !wasOpen) return;
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
+    (collapsed ? barEl : (listbox ?? root))?.focus({ preventScroll: true });
   });
   /** The options a multi-select question has toggled, in the order they were. */
   let toggled = $state<string[]>([]);
@@ -598,6 +645,9 @@
     // body, which re-runs this effect with `listbox` null - and without this
     // guard the root takes the focus the bar's own effect just placed.
     if (collapsed) return;
+    // The palette's search box owns the keyboard while the dialog is open;
+    // read untracked so closing it does not re-run this and steal the opener.
+    if (untrack(() => paletteOpen)) return;
     if (inFieldNow()) return;
     // The options where there are any, and the dock itself where there are not
     // (a permission, a held draft) - NOT the words row: the options are what
@@ -618,6 +668,8 @@
    */
   $effect(() => {
     if (!visited) return;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
     const el = field ?? root;
     if (el !== null) el.focus({ preventScroll: true });
   });
@@ -666,8 +718,13 @@
   });
 
   // A take's words come with the keyboard, and this is the box they landed in.
+  // The palette's search box owns the keyboard while it is open, so a landing
+  // behind the scrim leaves the caret there; the read is untracked so closing
+  // the dialog does not re-run this effect and steal the restored opener's
+  // focus.
   $effect(() => {
     if (land === null) return;
+    if (untrack(() => paletteOpen)) return;
     if (field !== null) field.focus();
   });
 
@@ -675,7 +732,16 @@
   // the same way the composer's does.
   $effect(() => {
     if (feedbackLand === null) return;
+    if (untrack(() => paletteOpen)) return;
     if (feedbackEl !== null) feedbackEl.focus();
+  });
+
+  // The vault note's own landing: a take begun there brings its field back with
+  // the caret, the same way the held post's send-back does.
+  $effect(() => {
+    if (vaultLand === null) return;
+    if (untrack(() => paletteOpen)) return;
+    if (vaultNoteEl !== null) vaultNoteEl.focus();
   });
 
   /** The tool the prompt is waiting on, which an answer is addressed by. */
@@ -917,7 +983,9 @@
   // **The field arrives with the keyboard**, the same rule the words row
   // follows: opening it is the reader's press, so writing needs no second one.
   $effect(() => {
-    if (feedbackOpen) feedbackEl?.focus();
+    if (!feedbackOpen) return;
+    if (untrack(() => paletteOpen)) return;
+    feedbackEl?.focus();
   });
 
   function openFeedback(): void {
@@ -1123,25 +1191,32 @@
   // late lands there too.
   $effect(() => {
     if (collapsed || !vaultBiometric) return;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
     // A reader typing in the words row keeps the caret.
     if (inFieldNow()) return;
     vaultBiometricButton?.focus({ preventScroll: true });
   });
   // And "use the password" lands in the field it just uncovered.
   $effect(() => {
-    if (wantPassword) vaultPasswordEl?.focus();
+    if (!wantPassword) return;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
+    vaultPasswordEl?.focus();
   });
 
-  /** Whether the vault's send-back field is open, and the note it holds. */
-  let vaultNoteOpen = $state(false);
-  let vaultNote = $state('');
+  /** The vault's send-back field, bound to the composer's box. */
   let vaultNoteEl = $state<HTMLElement | null>(null);
   let vaultSendBackButton = $state<HTMLButtonElement | null>(null);
 
   // **The field arrives with the keyboard**, the same rule the words row and
   // a held post's feedback field follow.
   $effect(() => {
-    if (vaultNoteOpen) vaultNoteEl?.focus();
+    if (!vaultNoteOpen) return;
+    // An open palette keeps the keyboard in its own search box; read untracked
+    // so closing it does not re-run this and steal the opener's caret.
+    if (untrack(() => paletteOpen)) return;
+    vaultNoteEl?.focus();
   });
 
   function openVaultNote(): void {
@@ -1278,7 +1353,7 @@
       // can answer the same call - and marking a card that is gone would
       // land the mark on whichever prompt replaced it.
       if (vaultAsk === null || vaultAsk.request.id !== id) return;
-      onanswer(id);
+      onanswer(id, decision === 'send_back' ? 'vault' : null);
     })();
   }
 
@@ -1575,6 +1650,8 @@
     if (!filing || acts === null) return;
     if (!(active instanceof HTMLElement) || !acts.contains(active)) return;
     filedFromActs = true;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
     root?.focus({ preventScroll: true });
   });
 
@@ -1584,6 +1661,8 @@
     if (filing || !filedFromActs) return;
     filedFromActs = false;
     if (refusal === null) return;
+    // An open palette keeps the keyboard in its own search box.
+    if (untrack(() => paletteOpen)) return;
     const primary = root?.querySelector<HTMLButtonElement>('.hc-acts [data-act="primary"]');
     primary?.focus({ preventScroll: true });
   });
@@ -1713,6 +1792,15 @@
   /** The keys a scroller answers itself, which are the only ones the dock yields. */
   const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
+  /**
+   * Whether this row is drawing a take's card: the record's take, or this
+   * page's own slow open on a send-back row before the record has drawn one.
+   * The key hint and the Escape guard read this one answer.
+   */
+  const rowTake = $derived(
+    take !== null || (sendPhase !== null && (tookFrom === 'feedback' || tookFrom === 'vault')),
+  );
+
   /** The keys a dock answers to, which are the ones that can do what they say. */
   function onkey(event: KeyboardEvent): void {
     // **A button answers its own keys.** The row model's Enter and Space are
@@ -1729,10 +1817,11 @@
     // preview or list too short to scroll; a conditional one would need a live
     // overflow read, and jsdom cannot measure one to test it.
     if (inScroller(event) && SCROLL_KEYS.has(event.key)) return;
-    if (event.key === 'Escape' && take !== null) {
+    if (event.key === 'Escape' && rowTake) {
       // A live take owns the first Escape: it is abandoned and the dock stands,
       // which is the same rule the view this client replaced applied to the
-      // same slot.
+      // same slot. A take a send-back row itself draws counts too, even before
+      // the record has drawn it: the row's own phase is what the reader sees.
       event.preventDefault();
       onabandon();
       return;
@@ -1877,7 +1966,7 @@
       {#if question}
         <span class="n" aria-hidden="true">{rows.length + 1}</span>
       {/if}
-      {#if take !== null}
+      {#if take !== null && tookFrom !== 'palette'}
         <!-- A take the dock watches is one the record already has: its own
              phase is all there is to say about it here. -->
         <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} spread />
@@ -2483,45 +2572,27 @@
              reader says what is wrong where they read what would go out. -->
         <!-- **The row goes live with its take**, so the mic beside the card
              reads the same orange every other bar's does (issue #2968). -->
-        <div class="sendback" class:on={take !== null && tookFrom === 'feedback'}>
-          {#if take !== null && tookFrom === 'feedback'}
-            <!-- The take's card draws where the words will land, so a reader
-                 who pressed the send-back mic sees their recording where the
-                 words are going. -->
-            <TakeCard {take} phase={take.phase} {wire} oncancel={onabandon} {silent} spread />
-          {:else}
-            <Field
-              editor="feedback"
-              class="notes"
-              bind:value={feedback}
-              rows={2}
-              placeholder="What should change?"
-              aria={{ label: 'feedback for the agent' }}
-              onkeydown={(event: KeyboardEvent) => {
-                onFeedbackKey(event);
-              }}
-              field={(el: HTMLElement | null) => {
-                feedbackEl = el;
-              }}
-            />
-          {/if}
-          <!-- **The mic stays beside the card.** A take started from this box
-               is finished by the control that started it, so the card is not
-               the whole row here either - the same rule the share sheet
-               follows (issue #2968). -->
-          {#if dictation && dictate !== null}
-            <DictateControl
-              {dictate}
-              onpress={() => {
-                onmic('feedback');
-              }}
-            />
-          {/if}
-          <button class="btn" disabled={feedback.trim() === ''} onclick={sendBack}>Send back</button
-          >
-        </div>
+        <SendBack
+          bind:value={feedback}
+          label="feedback for the agent"
+          phase={tookFrom === 'feedback' ? sendPhase : null}
+          {take}
+          {wire}
+          {silent}
+          {dictation}
+          {dictate}
+          onmic={() => onmic('feedback')}
+          {onabandon}
+          onkeydown={(event: KeyboardEvent) => {
+            onFeedbackKey(event);
+          }}
+          field={(el: HTMLElement | null) => {
+            feedbackEl = el;
+          }}
+          onsend={sendBack}
+        />
       {/if}
-      {#if take !== null && !(tookFrom === 'feedback' && feedbackOpen)}
+      {#if take !== null && !(tookFrom === 'feedback' && feedbackOpen) && tookFrom !== 'palette'}
         <!-- A take still running behind a held draft: this branch draws no words
            row, so without this line a prompt would swallow a recording that is
            still going. The send-back box draws its own card while it is open,
@@ -2580,6 +2651,14 @@
           bind:value={vaultNote}
           label="the note for the agent"
           disabled={vaultVerbWaits('send_back')}
+          phase={tookFrom === 'vault' ? sendPhase : null}
+          {take}
+          {wire}
+          {silent}
+          {dictation}
+          {dictate}
+          onmic={() => onmic('vault')}
+          {onabandon}
           onkeydown={(event: KeyboardEvent) => {
             onVaultNoteKey(event);
           }}
@@ -2668,7 +2747,7 @@
           <span><kbd>Tab</kbd> between the actions</span>
           <span><kbd>Enter</kbd> activates</span>
         {/if}
-        {#if take !== null}
+        {#if rowTake}
           <span><kbd>Esc</kbd> cancels the take, then rejects</span>
         {:else if ask.kind === 'vault' || ask.kind === 'vault_batch'}
           <!-- **Escape is offered only while it can act.** After a timeout
@@ -2698,8 +2777,9 @@
     <!-- What became of a take this page started, drawn here rather than in the
          box's own notice row: that row is not on screen while a prompt holds
          the slot, and the line would be invisible exactly when the reader
-         pressed the mic that produced it. -->
-    <div class="refusal">{takeline.text}</div>
+         pressed the mic that produced it. The tone rides the class, as the
+         palette's and the files filter's take lines carry theirs. -->
+    <div class="refusal {takeline.tone}" role="status">{takeline.text}</div>
   {/if}
 
   {#if (answered || vaultSending) && answeredRow === null}

@@ -200,16 +200,25 @@ function keepPending(seat: string, generation: number): void {
 /**
  * What a notice IS, for a memory that has to tell one from another.
  *
- * The take's `generation` where the record carries it: two notices with the
- * same words are the same notice only when their takes are, which is what
- * tells a landing the record re-hands from a take that spoke the same words
- * again. **A record from a server older than the field falls back to kind and
- * text**, which cannot tell those two apart - accepted, and the reason the
- * number is carried wherever it crosses.
+ * A landed notice is the take's `generation` where the record carries it: two
+ * notices with the same words are the same notice only when their takes are,
+ * which is what tells a landing the record re-hands from a take that spoke the
+ * same words again. **A record from a server older than the field falls back to
+ * kind and text**, which cannot tell those two apart - accepted, and the reason
+ * the number is carried wherever it crosses.
+ *
+ * **A line notice carries its tone and text beside its generation.** Every
+ * refused start is stamped generation 0, so the generation alone cannot tell
+ * two refusals apart: a second refused take would share the first's identity
+ * and read as the notice the arm was set under, never reaching the surface.
  */
 export function noticeIdentity(notice: Notice): string {
+  if (notice.kind === 'line') {
+    const generation = notice.generation === undefined ? '' : `:${String(notice.generation)}`;
+    return `line:${notice.tone}:${notice.text}${generation}`;
+  }
   if (notice.generation !== undefined) return `take:${String(notice.generation)}`;
-  return notice.kind === 'line' ? `line:${notice.tone}:${notice.text}` : `landed:${notice.text}`;
+  return `landed:${notice.text}`;
 }
 
 export class Landing {
@@ -254,7 +263,8 @@ export class Landing {
    * `under` is the notice still on the record at the press - the previous
    * landing, re-read by any write before the take's own start clears it. The
    * landing skips it rather than consuming the arm on it: spending the arm
-   * there left the new take's own words nowhere to go.
+   * there left the new take's own words nowhere to go. `under` answers
+   * whether a notice is that one, so a surface does not route it either.
    */
   arm(seat: string, under: Notice | null): void {
     this.#armed = {
@@ -263,6 +273,22 @@ export class Landing {
       generation: null,
       boot: currentBoot(),
     };
+  }
+
+  /**
+   * Whether `notice` is the notice the arm was set UNDER: the previous take's,
+   * re-read by a record write before this take's own start cleared it.
+   *
+   * **`place` skips that notice so the arm survives, and a surface must not
+   * route it as this take's outcome either**: a declined line redrawn from the
+   * old notice would spend the take's destination mark and pull the card off
+   * the box the reader pressed while the capture is still opening. The live
+   * take's own generation, when the record carries one, is part of the
+   * identity - a same-worded line from the new take reads as its own.
+   */
+  under(notice: Notice | null): boolean {
+    if (notice === null || this.#armed === null) return false;
+    return this.#armed.under === noticeIdentity(notice);
   }
 
   /**

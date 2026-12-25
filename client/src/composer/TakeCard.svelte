@@ -181,7 +181,7 @@
   const filled = $derived(total === null || total === 0 ? 0 : Math.round((done / total) * 100));
 </script>
 
-<div class="tc" class:tr={transcribing}>
+<div class="tc" class:tr={transcribing} class:silent={silent !== null}>
   {#if transcribing}
     <span class="spin" aria-hidden="true"></span>
   {:else}
@@ -192,48 +192,56 @@
     {#if total === null}
       <!-- The take has closed but the count is not in yet: motion without a
            claim about how far along it is. -->
-      <span class="bar sweep" aria-hidden="true"><i></i></span>
-      <span class="count">transcribing</span>
+      {#if silent === null}
+        <span class="bar sweep" aria-hidden="true"><i></i></span>
+      {/if}
+      <span class="count phase">transcribing</span>
     {:else if total <= SECTION_TICKS}
-      <span class="ticks" aria-hidden="true">
-        {#each Array.from({ length: total }, (_, at) => at) as at (at)}
-          <i class:on={at < done}></i>
-        {/each}
-      </span>
-      <span class="count">{done} of {total}</span>
+      {#if silent === null}
+        <span class="ticks" aria-hidden="true">
+          {#each Array.from({ length: total }, (_, at) => at) as at (at)}
+            <i class:on={at < done}></i>
+          {/each}
+        </span>
+      {/if}
+      <span class="count phase">{done} of {total}</span>
     {:else}
-      <span class="bar" aria-hidden="true"><i style={`width:${String(filled)}%`}></i></span>
-      <span class="count">{done} of {total}</span>
+      {#if silent === null}
+        <span class="bar" aria-hidden="true"><i style={`width:${String(filled)}%`}></i></span>
+      {/if}
+      <span class="count phase">{done} of {total}</span>
     {/if}
   {:else if phase === 'ready'}
     <!-- The capture is open and nothing has come through it yet: the row
          says so rather than drawing a graph of silence. -->
-    <span class="count">ready</span>
+    <span class="count phase">ready</span>
   {:else}
-    {#if spread}
-      <svg
-        class="wave"
-        viewBox="0 0 100 100"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-        role="presentation"
-      >
-        <path class="area" d={waveArea} />
-        <path class="edge" d={waveLine} />
-      </svg>
-    {:else}
-      <span class="bars" aria-hidden="true">
-        {#each cells as cell, at (at)}
-          <i class={cell.tone} style={`height:${String(cell.height)}%`}></i>
-        {/each}
-      </span>
+    {#if silent === null}
+      {#if spread}
+        <svg
+          class="wave"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+          role="presentation"
+        >
+          <path class="area" d={waveArea} />
+          <path class="edge" d={waveLine} />
+        </svg>
+      {:else}
+        <span class="bars" aria-hidden="true">
+          {#each cells as cell, at (at)}
+            <i class={cell.tone} style={`height:${String(cell.height)}%`}></i>
+          {/each}
+        </span>
+      {/if}
     {/if}
-    {#if done > 0}<span class="ready">{done} ready</span>{/if}
+    {#if done > 0}<span class="ready phase">{done} ready</span>{/if}
   {/if}
   {#if silent !== null}
     <span class="silent">{silent}</span>
   {/if}
-  {#if live !== null}
+  {#if live !== null && silent === null}
     <span class="fr">{live.frames}</span>
     {#if !transcribing}
       <span class="kb">{live.bytes}</span>

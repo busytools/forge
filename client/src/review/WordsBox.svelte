@@ -31,6 +31,7 @@
     voice,
     onsend,
     oncancel,
+    onabandon = null,
     onpress = () => {},
     onhold = () => {},
     field = () => {},
@@ -49,10 +50,17 @@
      *  where the take is - read through the proxy, so a take starting under
      *  the reader redraws the bar. */
     box: Words;
-    /** What dictation means to this page, shared by every box it draws. */
-    voice: Voice;
+    /** What dictation means to this page, shared by every box it draws. A
+     *  page that keeps a landing arm may name its own take-abandon beside the
+     *  shared voice, so a box a child mounts over the voice still drops the
+     *  arm before it cancels. */
+    voice: Voice & { onabandon?: () => void };
     onsend: (text: string) => void;
     oncancel: () => void;
+    /** Abandon the take from the card's own way out, dropping the page's
+     *  landing arm first where it keeps one. Absent, the shared cancel is
+     *  the whole of it. */
+    onabandon?: (() => void) | null;
     /** The reader's last act was on this box's mic, which is what keeps the caret on it. */
     onpress?: () => void;
     /** The settings were opened from this box's mic, which is what anchors the panel here. */
@@ -67,6 +75,16 @@
   function send(): void {
     if (box.busy || box.draft.trim() === '') return;
     onsend(box.draft.trim());
+  }
+
+  /** **The card's way out abandons the take, and a page's landing arm goes
+   *  with it**: a cancelled take never lands, so an arm left standing would
+   *  ride whatever notice arrives next. A page names its own abandon on the
+   *  prop, or on the voice it hands boxes a child mounts. */
+  function abandon(): void {
+    const handed = onabandon ?? voice.onabandon;
+    if (handed !== undefined) handed();
+    else voice.dictate.act('cancel');
   }
 
   /**
@@ -101,7 +119,7 @@
         wire={box.wire}
         phase={box.phase}
         silent={box.silent}
-        oncancel={() => voice.dictate.act('cancel')}
+        oncancel={abandon}
         spread
       />
     {:else}

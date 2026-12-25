@@ -35,6 +35,7 @@ import {
 } from '../home/view';
 import type { AgeReading, Row, RowState } from '../home/view';
 import { FORGE_COMMANDS } from '../composer/forge-commands';
+import type { PaletteVoice } from '../composer/palette-voice';
 import type { ComposerRecord } from '../composer/view';
 import { CLIENT_VERSION, PROTOCOL_VERSION, subjectKey } from '../protocol';
 import {
@@ -541,6 +542,16 @@ export interface ComposerProps {
   /** Whether `[tts] enabled` is set: the voice control draws only when the
    * core offers the role at all. */
   voice: boolean;
+  /**
+   * Whether the command palette is open over this composer: the palette's
+   * search box then owns the page's take and its landing.
+   */
+  paletteOpen?: boolean;
+  /**
+   * The palette's hand-up of this composer's dictation, so the page's one take
+   * serves its search box too.
+   */
+  onpalettevoice?: (voice: PaletteVoice | null) => void;
 }
 
 /**

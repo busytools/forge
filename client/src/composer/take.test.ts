@@ -364,10 +364,162 @@ describe('a take on a socket that is up', () => {
 
     connection.push({
       kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 1 } },
+    });
+    connection.push({
+      kind: 'update',
       update: { dictate_ended: { key: SEAT, outcome: 'cancelled', generation: 1 } },
     });
     expect(mic.stopped, 'the microphone follows the server, not the key alone').toBe(true);
     expect(w.ended()).toBe(1);
+  });
+
+  /**
+   * A previous take's end can arrive after a fresh take has started: the
+   * server sends a take's own start before its end, so an end before this
+   * take's start frame, or naming another generation, must not release the
+   * fresh capture.
+   */
+  it("ignores a previous take's cancelled end after its own start frame", () => {
+    const connection = fakeConnection();
+    let dropped = 0;
+    const { mic, w } = startTake(connection, {
+      onDropped: () => {
+        dropped += 1;
+      },
+    });
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 2 } },
+    });
+    connection.push({
+      kind: 'update',
+      update: { dictate_ended: { key: SEAT, outcome: 'cancelled', generation: 1 } },
+    });
+    expect(mic.stopped, 'the stale end does not stop the fresh capture').toBe(false);
+    expect(w.ended(), 'and the fresh take is not over on this side').toBe(0);
+    expect(dropped, 'and the surface keeps its take').toBe(0);
+    const frame = encodeFrame([0.5]);
+    mic.onFrame?.(frame);
+    expect(connection.frames, 'the fresh capture still streams').toEqual([frame]);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_ended: { key: SEAT, outcome: 'cancelled', generation: 2 } },
+    });
+    expect(mic.stopped, "the take's own end releases it").toBe(true);
+    expect(w.ended()).toBe(1);
+  });
+
+  it('ignores an end before its own start frame, then releases on its own generation', () => {
+    const connection = fakeConnection();
+    const { mic, w } = startTake(connection);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_ended: { key: SEAT, outcome: 'cancelled', generation: 1 } },
+    });
+    expect(mic.stopped, "an end before this take started is a previous take's").toBe(false);
+    expect(w.ended()).toBe(0);
+    const frame = encodeFrame([0.5]);
+    mic.onFrame?.(frame);
+    expect(connection.frames, 'the capture keeps accepting frames').toEqual([frame]);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 2 } },
+    });
+    connection.push({
+      kind: 'update',
+      update: { dictate_ended: { key: SEAT, outcome: 'cancelled', generation: 2 } },
+    });
+    expect(mic.stopped, 'its own end releases the capture').toBe(true);
+    expect(w.ended()).toBe(1);
+  });
+
+  it('ignores a refused frame for another generation after its own start', () => {
+    const connection = fakeConnection();
+    const { mic, w } = startTake(connection);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 2 } },
+    });
+    connection.push({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SEAT,
+          outcome: { refused: { message: 'this client is already dictating' } },
+          generation: 1,
+          surface: 'composer',
+        },
+      },
+    });
+    expect(mic.stopped, 'a stale refusal does not end this started take').toBe(false);
+    expect(w.ended()).toBe(0);
+
+    connection.push({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SEAT,
+          outcome: { refused: { message: 'this client is already dictating' } },
+          generation: 2,
+          surface: 'composer',
+        },
+      },
+    });
+    expect(mic.stopped, "its own generation's refusal ends it").toBe(true);
+    expect(w.ended()).toBe(1);
+  });
+
+  it("lets go when a co-mounted take's own refusal names this surface", () => {
+    const connection = fakeConnection();
+    const { mic, w } = startTake(connection);
+
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 2 } },
+    });
+    // A second Dictation co-mounted on the same surface had its own start
+    // refused: the refusal names this surface, carries generation 0, and
+    // must still release this capture.
+    connection.push({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SEAT,
+          outcome: { refused: { message: 'this client is already dictating' } },
+          generation: 0,
+          surface: 'composer',
+        },
+      },
+    });
+    expect(mic.stopped, 'the refusal names this surface, so the take lets go').toBe(true);
+    expect(w.ended(), 'and the take is over on this side').toBe(1);
+  });
+
+  it('ignores a refused frame naming a non-zero generation before its own start frame', () => {
+    const connection = fakeConnection();
+    const { mic, w } = startTake(connection);
+
+    // This take has not received its own start frame yet; a refusal stamped
+    // with some other take's non-zero generation is not this take's end.
+    connection.push({
+      kind: 'update',
+      update: {
+        dictate_ended: {
+          key: SEAT,
+          outcome: { refused: { message: 'this client is already dictating' } },
+          generation: 5,
+          surface: 'composer',
+        },
+      },
+    });
+    expect(mic.stopped, "another generation's refusal does not end this take").toBe(false);
+    expect(w.ended()).toBe(0);
   });
 
   it("keeps recording when another surface's refused start answers a take that never ran", () => {
@@ -447,6 +599,10 @@ describe('a take on a socket that is up', () => {
 
     // A landed outcome is not a refusal, so the surface it names does not
     // scope it: the seat's take is over and the capture is let go of.
+    connection.push({
+      kind: 'update',
+      update: { dictate_started: { key: SEAT, floor_db: -50, generation: 1 } },
+    });
     connection.push({
       kind: 'update',
       update: {

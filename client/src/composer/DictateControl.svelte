@@ -114,7 +114,9 @@
   type="button"
   bind:this={micEl}
   title={holdable ? 'press to dictate, hold or Shift+Enter for settings' : 'press to dictate'}
-  aria-label={dictate.take === null && !dictate.held ? 'dictate' : 'stop dictating'}
+  aria-label={dictate.take === null && !dictate.held && !dictate.opening
+    ? 'dictate'
+    : 'stop dictating'}
   aria-expanded={dictate.panel}
   onpointerdown={holdStart}
   onpointerup={holdEnd}

@@ -6,7 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { Landing, rememberBoot } from './landing';
+import { Landing, noticeIdentity, rememberBoot } from './landing';
 import type { Notice } from './wire';
 
 // The storage the production code reads to tell its own re-hand from another
@@ -936,5 +936,29 @@ describe('a landing', () => {
     expect(landing.place(SEAT, again), 'so the second take lands its own words').toBe(
       'this read is the whole input',
     );
+  });
+
+  it('tells line notices by tone, text and generation', () => {
+    const refused: Notice = { kind: 'line', tone: 'bad', text: 'x', generation: 0 };
+    expect(noticeIdentity(refused), 'a tone was not part of the line notice identity').not.toBe(
+      noticeIdentity({ kind: 'line', tone: 'q', text: 'x', generation: 0 }),
+    );
+    expect(noticeIdentity(refused), 'a text was not part of the line notice identity').not.toBe(
+      noticeIdentity({ kind: 'line', tone: 'bad', text: 'y', generation: 0 }),
+    );
+    expect(
+      noticeIdentity(refused),
+      'a generation was not part of the line notice identity',
+    ).not.toBe(noticeIdentity({ kind: 'line', tone: 'bad', text: 'x', generation: 1 }));
+    expect(noticeIdentity(refused), 'a line notice shared a take notice identity').not.toBe(
+      noticeIdentity({ kind: 'landed', text: 'x', truncated: false, generation: 0 }),
+    );
+    expect(noticeIdentity(refused), 'the same line notice was not its own identity').toBe(
+      noticeIdentity({ kind: 'line', tone: 'bad', text: 'x', generation: 0 }),
+    );
+    expect(
+      noticeIdentity({ kind: 'line', tone: 'bad', text: 'x' }),
+      'an older server line notice shared the generation-zero line identity',
+    ).not.toBe(noticeIdentity(refused));
   });
 });

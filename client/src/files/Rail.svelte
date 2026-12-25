@@ -33,6 +33,7 @@
     onpress,
     onhold,
     onfield,
+    onabandon = null,
     ondelete = null,
   }: {
     rows: RailRow[];
@@ -51,6 +52,10 @@
     onpress: () => void;
     onhold: () => void;
     onfield: (el: HTMLElement | null) => void;
+    /** Abandon a live take from the round's take card, dropping the page's
+     *  landing arm first where it keeps one. Absent, the shared cancel is
+     *  the whole of it. */
+    onabandon?: (() => void) | null;
     /** Remove a row's thread; absent where the page offers no delete. */
     ondelete?: ((row: RailRow) => void | Promise<void>) | null;
   } = $props();
@@ -59,6 +64,13 @@
   function seal(): void {
     if (finishCount === 0 || busy) return;
     onfinish(summaryBox.draft.trim() === '' ? null : summaryBox.draft.trim());
+  }
+
+  /** The round's take card way out: the page's own abandon when it keeps a
+   *  landing arm, else the shared cancel. */
+  function cancelTake(): void {
+    if (onabandon !== null) onabandon();
+    else voice.dictate.act('cancel');
   }
 </script>
 
@@ -107,7 +119,7 @@
       complete={finishCount > 0}
       {busy}
       onfinish={seal}
-      oncancel={() => voice.dictate.act('cancel')}
+      oncancel={cancelTake}
       {onpress}
       {onhold}
       {onfield}

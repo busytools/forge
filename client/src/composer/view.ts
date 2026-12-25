@@ -12,6 +12,7 @@
 import type { Connection } from '../socket';
 import type { DictateWire, Lifecycle } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
+import type { PaletteVoice } from './palette-voice';
 import {
   NO_COMPOSER,
   askFrom,
@@ -166,6 +167,16 @@ export interface ComposerProps {
    * column, so its words are never lost.
    */
   reading: boolean;
+  /**
+   * Whether the command palette is open over this composer: the palette's
+   * search box then owns the page's take and its landing.
+   */
+  paletteOpen?: boolean;
+  /**
+   * The palette's hand-up of this composer's dictation, so the page's one take
+   * serves its search box too.
+   */
+  onpalettevoice?: (voice: PaletteVoice | null) => void;
 }
 
 /**

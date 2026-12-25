@@ -1,7 +1,10 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   import Icon from '../components/Icon.svelte';
+  import DictateControl from '../composer/DictateControl.svelte';
+  import TakeCard from '../composer/TakeCard.svelte';
+  import { joined } from '../composer/view';
   import { echoes } from '../chat/echoes.svelte';
   import { subjectKey } from '../protocol';
   import { goTo, parseRoute } from '../routes';
@@ -9,6 +12,7 @@
   import type { HomeWire } from '../wire/home';
   import { mintPromptId } from '../wire/ids';
   import type { SessionSlot } from '../wire/types';
+  import type { PaletteVoice } from '../composer/palette-voice';
   import { closeSeat } from './close';
   import { paletteRows, type PaletteRow } from './view';
 
@@ -29,6 +33,7 @@
     sessionId,
     onclose,
     onpeek,
+    voice,
   }: {
     open: boolean;
     wire: HomeWire;
@@ -40,11 +45,15 @@
     /** Open the projects rail, over this page. Null while the rail is the
      *  column already - there would be nothing to peek at. */
     onpeek: (() => void) | null;
+    /** The page's dictation voice, handed down by the composer; null where the
+     *  page draws no composer (a test, or a seat with no box to answer from). */
+    voice: PaletteVoice | null;
   } = $props();
 
   let needle = $state('');
   let cursor = $state(0);
   let field = $state<HTMLInputElement | null>(null);
+  let panelEl = $state<HTMLElement | null>(null);
 
   const shown = $derived.by(() => {
     const q = needle.trim().toLowerCase();
@@ -60,6 +69,31 @@
       .filter((section) => section.rows.length > 0);
   });
   const flat = $derived(shown.flatMap((section) => section.rows));
+
+  /**
+   * The take the palette's row draws: only a take begun in this box, so a take
+   * another box holds never draws its card here.
+   */
+  const takeCard = $derived(
+    voice !== null && voice.active && voice.phase !== null
+      ? {
+          take: voice.take,
+          phase: voice.phase,
+          wire: voice.wire,
+          silent: voice.silent,
+          cancel: voice.cancel,
+        }
+      : null,
+  );
+
+  /**
+   * Whether Escape cancels a live palette take rather than closing the
+   * dialog: the take's card is drawn, or the capture is still opening.
+   * The footer hint and the Escape guard read this one answer.
+   */
+  const takeLive = $derived(
+    voice !== null && voice.active && (voice.dictate.opening || voice.phase !== null),
+  );
 
   // Opening resets the walk and starts it on the orchestrator. The body is
   // untracked whole: it reads `flat` and writes state, and a registered read
@@ -82,6 +116,92 @@
     document.getElementById(`pal-row-${row.id}`)?.scrollIntoView?.({ block: 'nearest' });
   });
 
+  // The palette's landing target, registered while its voice is in hand: the
+  // landing writes into the search query as every box joins its words, and puts
+  // the caret back for the next key.
+  $effect(() => {
+    const held = voice;
+    if (held === null) return;
+    return held.register({
+      set: (words: string) => {
+        needle = joined(needle, words);
+        void tick().then(() => {
+          field?.focus();
+        });
+      },
+      focus: () => field?.focus(),
+    });
+  });
+
+  // The palette closing gives its box back: a live take it began is abandoned,
+  // a submitted one still lands (in the composer's draft, because the palette is
+  // shut), and the line goes with the box.
+  $effect(() => {
+    if (open) return;
+    voice?.closed();
+  });
+
+  // **The search box takes the caret when the card leaves without a landing.**
+  // A cancel from the card or a refused capture puts the input back in the
+  // pin; the reader's next key should filter the list rather than land on the
+  // page behind the scrim. Tab to the mic is unaffected: this runs when the
+  // card's presence changes, not on unrelated focus moves.
+  $effect(() => {
+    if (!open) return;
+    if (takeCard !== null) return;
+    void tick().then(() => {
+      field?.focus();
+    });
+  });
+
+  // The open dialog owns Escape and Tab. Escape cancels an in-flight palette
+  // take (opening, recording or transcribing - the composer's own Escape rule)
+  // before it closes the palette; Tab cycles the dialog's own focusable
+  // controls rather than walking out to the page behind the scrim.
+  $effect(() => {
+    if (!open) return;
+    const onDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        // **The dialog owns Escape, its repeats included**: a held key must
+        // not close the palette once the take it cancelled is already gone.
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat) return;
+        const held = voice;
+        if (held !== null && takeLive) {
+          held.cancel();
+          return;
+        }
+        onclose();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const list = tabbables();
+        if (list.length === 0) return;
+        event.preventDefault();
+        const at = list.indexOf(document.activeElement as HTMLElement);
+        const step = event.shiftKey ? -1 : 1;
+        const next =
+          at === -1
+            ? event.shiftKey
+              ? list.length - 1
+              : 0
+            : (at + step + list.length) % list.length;
+        list[next]?.focus();
+      }
+    };
+    window.addEventListener('keydown', onDown, true);
+    return () => window.removeEventListener('keydown', onDown, true);
+  });
+
+  /** The dialog's own focusable controls: the input, the mic and a take's cancel. */
+  function tabbables(): HTMLElement[] {
+    if (panelEl === null) return [];
+    return [...panelEl.querySelectorAll<HTMLElement>('input, button')].filter(
+      (el) => el.tabIndex >= 0 && !el.hasAttribute('disabled'),
+    );
+  }
+
   function onkey(event: KeyboardEvent): void {
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -98,17 +218,6 @@
       const row = flat[cursor];
       if (row !== undefined) run(row);
       return;
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      onclose();
-      return;
-    }
-    if (event.key === 'Tab') {
-      // The dialog is modal, and the input is its only stop: Tab stays on it
-      // rather than walking out to the page behind the scrim.
-      event.preventDefault();
-      field?.focus();
     }
   }
 
@@ -176,28 +285,46 @@
          input's own keys are the keyboard doors, so presentation is the
          honest role. -->
     <div class="pscrim" role="presentation" onclick={onclose}></div>
-    <div class="panel">
-      <div class="pin">
+    <div class="panel" bind:this={panelEl}>
+      <div class="pin" class:takeline={takeCard !== null} class:on={takeCard !== null}>
         <Icon name="search" class="dim" />
-        <input
-          bind:this={field}
-          bind:value={needle}
-          onkeydown={onkey}
-          type="text"
-          data-editor="palette"
-          placeholder="go to a seat, run a command, or do a thing"
-          role="combobox"
-          aria-expanded="true"
-          aria-controls="pal-rows"
-          aria-activedescendant={flat[cursor] === undefined
-            ? undefined
-            : `pal-row-${flat[cursor]?.id}`}
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="seats and commands"
-        />
+        {#if takeCard !== null}
+          <TakeCard
+            take={takeCard.take}
+            wire={takeCard.wire}
+            phase={takeCard.phase}
+            silent={takeCard.silent}
+            oncancel={takeCard.cancel}
+            spread
+          />
+        {:else}
+          <input
+            bind:this={field}
+            bind:value={needle}
+            onkeydown={onkey}
+            type="text"
+            data-editor="palette"
+            oninput={() => voice?.dismiss()}
+            placeholder="go to a seat, run a command, or do a thing"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="pal-rows"
+            aria-activedescendant={flat[cursor] === undefined
+              ? undefined
+              : `pal-row-${flat[cursor]?.id}`}
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="seats and commands"
+          />
+        {/if}
+        {#if voice !== null && voice.offered}
+          <DictateControl dictate={voice.dictate} onpress={() => voice.press()} holdable={false} />
+        {/if}
         <span class="esc">Esc</span>
       </div>
+      {#if voice !== null && voice.line !== null}
+        <div class="pal-line {voice.line.tone}" role="status">{voice.line.text}</div>
+      {/if}
       <div class="rows" id="pal-rows" role="listbox" aria-label="seats and commands">
         {#if flat.length === 0}
           <div class="none">nothing matches</div>
@@ -235,7 +362,7 @@
       </div>
       <div class="pfoot">
         <span>{'\u{2191}\u{2193}'} move</span><span>{'\u{21a9}'} open</span>
-        <span>Cmd+K or Esc closes</span>
+        <span>{takeLive ? 'Esc cancels the take' : 'Cmd+K or Esc closes'}</span>
       </div>
     </div>
   </div>
