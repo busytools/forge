@@ -40,13 +40,18 @@ pub fn ran_under_a_dispatch(message: &Message) -> bool {
 }
 
 /// The dispatch a frame ran under: the typed `parent_tool_use_id` on every
-/// variant carrying one, else the top-level `parent_tool_use_id` the task
-/// tracker stamps into a system frame's unmodelled fields. A whitespace-empty
+/// variant carrying one, else the top-level `parent_tool_use_id` in the
+/// unmodelled fields a variant keeps (`extras` on the modelled system and
+/// status frames, `data` on a generic system frame, `raw` on an unknown one),
+/// which is where the task tracker stamps a dispatch id and where the wire
+/// carries the field on a frame with no typed home for it. A whitespace-empty
 /// value names no dispatch, the same rule [`names_a_dispatch`] keeps.
 ///
-/// **One predicate for every reader.** Server routing, elision and watcher
-/// matching all ask this, so a frame is classified by the same top-level wire
-/// field the client's `isDispatched` reads.
+/// **One predicate for every reader, exhaustive over the variants.** Server
+/// routing, elision and watcher matching all ask this, so a frame is
+/// classified by the same top-level wire field the client's `isDispatched`
+/// reads - including a variant the client does not know, which keeps its raw
+/// object.
 pub fn dispatch_parent(message: &Message) -> Option<&str> {
     let parent = match message {
         Message::Assistant { parent_tool_use_id, .. }
@@ -56,18 +61,32 @@ pub fn dispatch_parent(message: &Message) -> Option<&str> {
         | Message::StopHookSummary { parent_tool_use_id, .. }
         | Message::StreamEvent { parent_tool_use_id, .. } => parent_tool_use_id.as_deref(),
         // The system frames forge's task tracker stamps its dispatch id into
-        // `extras` because the CLI gives them no typed parent.
+        // `extras` because the CLI gives them no typed parent, and every
+        // other modelled frame whose top-level field rides in its unmodelled
+        // extras.
         Message::PermissionDenied { extras, .. }
         | Message::TaskStarted { extras, .. }
         | Message::TaskProgress { extras, .. }
         | Message::TaskUpdated { extras, .. }
-        | Message::TaskNotification { extras, .. } => {
-            extras.get("parent_tool_use_id").and_then(Value::as_str)
-        }
-        // A generic system frame carries the field in its raw payload; any
-        // other variant carries no parent at all.
+        | Message::TaskNotification { extras, .. }
+        | Message::ThinkingTokens { extras, .. }
+        | Message::BackgroundTasksChanged { extras, .. }
+        | Message::CommandsChanged { extras, .. }
+        | Message::HookStarted { extras, .. }
+        | Message::HookResponse { extras, .. }
+        | Message::HookProgress { extras, .. }
+        | Message::Notification { extras, .. }
+        | Message::CompactBoundary { extras, .. }
+        | Message::VcsStateChanged { extras, .. }
+        | Message::CodeChangePublished { extras, .. }
+        | Message::RateLimitEvent { extras, .. }
+        | Message::CommandLifecycle { extras, .. }
+        | Message::Result { extras, .. }
+        | Message::Error { extras, .. } => extras.get("parent_tool_use_id").and_then(Value::as_str),
+        // A generic system frame carries the field in its raw payload; an
+        // unknown one keeps the whole frame verbatim.
         Message::System { data, .. } => data.get("parent_tool_use_id").and_then(Value::as_str),
-        _ => None,
+        Message::Unknown { raw, .. } => raw.get("parent_tool_use_id").and_then(Value::as_str),
     };
     parent.filter(|id| !id.trim().is_empty())
 }
@@ -4517,5 +4536,41 @@ mod tests_dispatch_parent {
             "session_id": "s",
         }));
         assert_eq!(dispatch_parent(&unparented), None, "an unstamped refusal names none");
+    }
+
+    /// **An unknown variant and a status frame carry the same top-level
+    /// field the client reads**: a raw object keeps its parent, and extras
+    /// preserve one on a variant with no typed parent.
+    #[test]
+    fn an_unknown_or_extras_carried_parent_names_the_dispatch() {
+        let unknown = Message::Unknown {
+            type_str: "future_frame".to_owned(),
+            raw: json!({"type": "future_frame", "parent_tool_use_id": "toolu_parent"}),
+        };
+        assert_eq!(
+            dispatch_parent(&unknown),
+            Some("toolu_parent"),
+            "an unknown frame's raw parent is read",
+        );
+        let result = decoded(json!({
+            "type": "result",
+            "subtype": "success",
+            "session_id": "s",
+            "is_error": false,
+            "num_turns": 1,
+            "duration_ms": 1,
+            "duration_api_ms": 1,
+            "parent_tool_use_id": "toolu_parent",
+        }));
+        assert_eq!(
+            dispatch_parent(&result),
+            Some("toolu_parent"),
+            "a result frame's top-level parent rides its extras",
+        );
+        let unparented = Message::Unknown {
+            type_str: "future_frame".to_owned(),
+            raw: json!({"type": "future_frame"}),
+        };
+        assert_eq!(dispatch_parent(&unparented), None, "an unparented unknown names none");
     }
 }
