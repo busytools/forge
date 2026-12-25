@@ -96,7 +96,9 @@ except a thread's four direct cases as a board row with its waiting
 period. A needed-now ask is put to the reader directly at once by the row's
 owner; the card stays until the answer is recorded. An ask that is not
 immediate waits out its period here. A thread's four direct cases are
-asked directly in the thread's own chat and never appear as a card.
+asked directly in the thread's own chat: a look's row still shows here as a
+card because it waits on the reader's approval, while the other three never
+appear as a card.
 
 **A card is an ask, not a dossier**: it reads as an ask at a glance, and
 the detail sits behind its own small controls. Every card is one quiet meta
@@ -314,9 +316,10 @@ A terminal row carries no chips: what it ended as, and the orchestrator's
 attestation where one was recorded, are read on the archived shelf.
 
 **The look has two doors, and the row page draws both.** The user's own
-`approve` sits on the window's look card and on the strip; an orchestrator who
-watched the user approve in chat completes the row through `tasks__approve`,
-which requires the approval quoted and records it on the row. The row then
+`approve` sits on the window's look card and on the strip; the orchestrator
+completes the row through `tasks__approve` with the approval quoted - from the
+chat when it asked the look itself, or from the holding thread's reported
+outcome - which records the approval on the row. The row then
 ends, so its archived shelf line says `orchestrator attested`, and its row page -
 opened from that line - draws the quote with a `reopen` button: reopening
 strikes the attestation and parks the row on the user again. The page's
