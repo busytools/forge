@@ -591,7 +591,8 @@ the configured recording cap
 the take ran out of decode budget or stopped on a repetition loop, or the
 engine failed after some of the take's words had landed); while any box's
 failed or refused line stands it takes the page's one status slot and hides
-a landed warning in the other boxes until it clears; the block composer
+a record notice (a landed warning or a take's line) in the other boxes until
+it clears; the block composer
 draws its line in its own `.doc-dictateline` and an edit take's in its
 `.rv-dictateline`, both below their acts; the opening line is the feedback
 boxes' only and wins while that box's own microphone opens (a repeat take in
@@ -895,8 +896,8 @@ row with no count, and done sends no command and returns to the session.
   clears a deep-link feedback box's warning and the composer's and edit
   box's, while a parked deck keeps its warning across a document change.
   While any box's failed or refused line stands it takes
-  the page's one status slot and hides a landed warning in the other boxes
-  until it clears.
+  the page's one status slot and hides a record notice (a landed warning or
+  a take's line) in the other boxes until it clears.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
