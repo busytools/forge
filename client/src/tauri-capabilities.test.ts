@@ -186,5 +186,24 @@ describe("the page's Tauri modules", () => {
       registered,
       'the clipboard plugin is registered once on the shared desktop/Android arm, or the page reaches a plugin that is not there',
     ).toBe(1);
+
+    const sharedStart = lib.indexOf('#[cfg(any(desktop, target_os = "android"))]');
+    const sharedEnd = lib.indexOf('#[cfg(not(any(desktop, target_os = "android")))]');
+    expect(
+      sharedStart >= 0 && sharedEnd > sharedStart,
+      'lib.rs must carry the shared desktop/Android arm before the platform-only arms',
+    ).toBe(true);
+    const shared = lib.slice(sharedStart, sharedEnd);
+    for (const plugin of [
+      'tauri_plugin_dialog::init()',
+      'tauri_plugin_fs::init()',
+      'tauri_plugin_notification::init()',
+      'tauri_plugin_clipboard_manager::init()',
+    ]) {
+      expect(
+        shared,
+        `the shared desktop/Android arm registers ${plugin}, so every shared plugin reaches Android`,
+      ).toContain(plugin);
+    }
   });
 });
