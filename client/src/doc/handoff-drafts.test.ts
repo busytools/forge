@@ -1218,14 +1218,20 @@ describe('the document filing path', () => {
       },
     };
     try {
-      const first = fileDocumentDrafts(connection, SLOT, scope, [one], null);
-      const second = fileDocumentDrafts(connection, SLOT, scope, [one], null);
+      const first = fileDocumentDrafts(connection, SLOT, scope, [one], 'first note');
+      const second = fileDocumentDrafts(connection, SLOT, scope, [one], 'second note');
       release();
       expect(await first).toEqual({ ok: true, review: { reviewId: 'r9', number: 4 } });
       expect(await second).toEqual({ ok: true, review: { reviewId: 'r9', number: 4 } });
+      const submits = sent.filter(
+        (c): c is { submit_review: { summary: string | null } } =>
+          typeof c === 'object' && c !== null && 'submit_review' in c,
+      );
+      expect(submits, 'one submit').toHaveLength(1);
       expect(
-        sent.filter((c) => typeof c === 'object' && c !== null && 'submit_review' in c),
-      ).toHaveLength(1);
+        submits[0]?.submit_review.summary,
+        'the joining press inherits the in-flight submission summary',
+      ).toBe('first note');
       expect(
         sent.filter((c) => typeof c === 'object' && c !== null && 'prompt_under' in c),
         'one nudge',
