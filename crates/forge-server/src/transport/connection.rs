@@ -11535,10 +11535,12 @@ fn dispatch_store_page(
     // **A store entry born without its call frame asks the dispatch's own
     // call-frame read**: the main transcript's call row, else the parent
     // chain's sidecar rows for a nested dispatch, the same read the sidecar
-    // path prepends. A cold seed, reseed or ring rebuild leaves the entry
-    // unwitnessed, and serving its parented frames alone would lose the brief
-    // and model until an earlier page. The read falls through to the sidecar
-    // only when that read finds none.
+    // path prepends. A cold seed or reseed leaves the entry unwitnessed, and
+    // so does a ring rebuild whose replay starts past the call frame; a
+    // rebuild that replays the call frame stores the witness afresh. Serving
+    // its parented frames alone would lose the brief and model until an
+    // earlier page. The read falls through to the sidecar only when that
+    // read finds none.
     let has_own_call = own_frames.iter().any(|frame| {
         crate::transport::conversation::dispatch_calls(frame).any(|id| id == dispatch)
     });
