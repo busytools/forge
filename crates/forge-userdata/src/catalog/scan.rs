@@ -1010,8 +1010,12 @@ pub fn get_session_messages(
 
 /// [`get_session_messages`] over the session's own rows only: no sub-agent
 /// sidecars are opened or folded. The handoff brief takes this one, so it
-/// neither pays for the sidecar parse nor carries frames it does not read. A
-/// page read does not: a dispatch row draws its sidecar frames (#1763).
+/// neither pays for the sidecar parse nor carries frames it does not read.
+/// **The cold seed and page read take this one too**, so a cold seat's copy
+/// is main-thread only; a resume reads the folded [`get_session_messages`]
+/// so the agent cards seed and the workspace strips the parented frames from
+/// the chat copy, and the repair read folds the sidecars for its numbered
+/// slots.
 pub fn read_session_messages_main_thread(
     config_dir: &Path,
     session_id: &str,

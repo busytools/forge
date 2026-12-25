@@ -467,10 +467,13 @@ impl ViewSurface {
     }
 
     /// The conversation the session at `slot` holds, read from its own
-    /// transcript on disk: the same read a resume performs, for a view
-    /// that arrived after the session was already running or one opening a
-    /// seat that is asleep (the id is the live occupant's when there is one,
-    /// and the store's own row otherwise - `transcript_place` resolves it).
+    /// transcript on disk: **the cold page read, main-thread only**
+    /// (`session_history_main_thread`), for a view that arrived after the
+    /// session was already running or one opening a seat that is asleep (the
+    /// id is the live occupant's when there is one, and the store's own row
+    /// otherwise - `transcript_place` resolves it). A resume's read folds the
+    /// sidecars so the agent cards seed and the workspace strips the parented
+    /// frames for the chat copy; the repair read folds them too.
     ///
     /// Subscribe first, then call this. The read is the baseline the stream
     /// is applied on top of, so a message may be in both: a view resolves

@@ -3036,11 +3036,14 @@ pub(crate) async fn page_conversation(
 /// The conversation the seat's transcript holds, for a seat this transport
 /// holds nothing for.
 ///
-/// **This is the read a resume performs** (`session_history`), so what it
-/// seeds is what a `Connected` would bring - only sooner, because the file
-/// is already written. `None` when the seat records no session at all, or
-/// its file holds nothing yet: a seat that has never run has no history, and
-/// an empty conversation would claim exactly that.
+/// **This is the cold seed read and it is main-thread only**
+/// (`session_history_main_thread`): the copy it seeds carries no parented
+/// frames, the same rows a cold page read serves. A resume reads the folded
+/// `session_history` so the agent cards seed, and the workspace strips the
+/// parented frames from the history the chat copy takes; the repair read is
+/// folded too. `None` when the seat records no session at all, or its file
+/// holds nothing yet: a seat that has never run has no history, and an empty
+/// conversation would claim exactly that.
 async fn seed_from_transcript(
     state: &TransportState,
     slot: &SessionSlot,
