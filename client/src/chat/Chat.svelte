@@ -2214,10 +2214,13 @@
           entering = false;
           if (deadline !== null) clearTimeout(deadline);
           deadline = null;
-          // **The lift pays both automatic triggers the hold refused.** The
-          // fit, and the pin echo's reach ask - that band is serviced by no
-          // other ask, so the offset is read again here and the page still
-          // owed. Whichever goes first, the other finds the ask in flight.
+          // **The lift pays both automatic triggers the hold refused as the
+          // reader's return.** The fit, and the reach ask - that band is
+          // serviced by no other ask, so the offset is read again here and the
+          // page still owed. The reach ask here stays the reader's own pull
+          // (`loadOlder`), not the fill's guarded ask, so a return into a
+          // fitting column with a standing trim cut pays that cut once.
+          // Whichever goes first, the other finds the ask in flight.
           if (viewport !== null && viewport.scrollTop < REACH) loadOlder(pageTurns());
           fillFittingRoom();
         };
@@ -3918,8 +3921,10 @@
         // in the base app, and a history shorter than the room would otherwise
         // never ask for what is above it. **The entry's own pin echo is the
         // one exception** (`entering`): it is the machine's event, not a
-        // reader's, and the lift runs the ask it refuses.
-        if (offset < REACH && !entering) loadOlder(pageTurns());
+        // reader's, and the lift runs the ask it refuses. **The echo's ask is
+        // automatic**, so it goes through the fill's trim guard: a trim cut
+        // left standing is not re-asked by the machine.
+        if (offset < REACH && !entering) fillOlder(pageTurns());
         return;
       }
     }
@@ -4114,7 +4119,15 @@
       // once the list has re-windowed.
       else retryCapture();
     }
-    if (offset < REACH) loadOlder(pageTurns());
+    // **The reach ask is automatic unless the reader's own hand asked for it.**
+    // A machine move - a clamp, a tail landing, a list correction that leaves
+    // the offset near the top - goes through the fill's trim guard so a trim
+    // cut is not re-asked; a scroll the reader's own input caused keeps the
+    // pull that pays a standing cut once.
+    if (offset < REACH) {
+      if (byReader || aimed) loadOlder(pageTurns());
+      else fillOlder(pageTurns());
+    }
   }
 
   /**

@@ -29,6 +29,7 @@ import { installResizeObserver, resized } from './testing/viewport';
 import {
   clear,
   gate,
+  list,
   measured as listMeasured,
   moved,
   moves,
@@ -423,6 +424,24 @@ const bigZeroRowTurn = (name: string, chars: number): unknown => ({
       type: 'assistant',
       uuid: `a-${name}`,
       parent_tool_use_id: 'call-dispatch',
+      message: {
+        id: `m-${name}`,
+        role: 'assistant',
+        model: 'claude-opus-5',
+        content: [{ type: 'text', text: 'x'.repeat(chars) }],
+      },
+    },
+  ],
+});
+
+/** A drawable turn whose text sizes the held window, stamped so turns order. */
+const bigRowTurn = (name: string, chars: number): unknown => ({
+  key: name,
+  messages: [
+    {
+      type: 'assistant',
+      uuid: `a-${name}`,
+      timestamp: '2026-10-01T06:00:00Z',
       message: {
         id: `m-${name}`,
         role: 'assistant',
@@ -2503,6 +2522,109 @@ describe('the chat column as it draws', () => {
       .filter((value): value is string => value !== null);
     expect(asked, 'the asks it made name distinct cursors').toEqual([...new Set(asked)]);
     expect(more().length, 'and the total asks stay bounded').toBeLessThanOrEqual(2);
+  });
+
+  it('keeps machine reach asks off a standing trim guard while the reader pull pays it', async () => {
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(600, 300);
+    draw({}, server);
+    server.answer([bigRowTurn('n0', 9 << 20), bigRowTurn('n1', 2048)], 'c1');
+    await painted();
+
+    expect(document.querySelector('[data-t="n0"]'), 'precondition: the trim dropped n0').toBeNull();
+    expect(
+      document.querySelector('[data-t="n1"]'),
+      'precondition: the kept row drew',
+    ).not.toBeNull();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+    expect(
+      more().map((ask) => ask.before),
+      'the landing echo did not re-ask the cut page',
+    ).toEqual([null]);
+
+    // A machine move - no hand behind it - leaves the column near the top; the
+    // reach ask is automatic and the trim guard stops it.
+    list()?.scrolledTo(50, 600, 300);
+    flushSync();
+    await painted();
+    expect(more().length, 'the machine reach ask stops on the trim guard').toBe(1);
+
+    // The reader's own up-wheel remains the pull that pays a standing cut.
+    document.querySelector('.conv')?.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 }));
+    list()?.scrolledTo(40, 600, 300);
+    flushSync();
+    await painted();
+    expect(more().length, 'the reader pull asks for the cut page').toBe(2);
+    expect(more().at(-1), 'as the newest page').toMatchObject({ kind: 'more', before: null });
+  });
+
+  it('pays a hidden trim cut once on returning to a fitting column', async () => {
+    const server = stub();
+    server.seed(ORCHESTRATOR, { conversation: { turns: [], cursor: null } });
+    setMeasured(300, 300);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.answer([bigRowTurn('t0', 100)], null);
+    await painted();
+    // Measure the first row, so the return's fill has every kept row's size
+    // and does not stop on an unmeasured turn.
+    resized(120);
+    await painted();
+
+    const more = (): Array<Extract<ClientMessage, { kind: 'more' }>> =>
+      server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> =>
+          ask.kind === 'more' && subjectKey({ session: ask.conversation }) === PIN,
+      );
+    expect(more().length, 'the first page came off the mount ask').toBe(1);
+
+    // The seat is left; its trim runs while hidden against the huge catch-up
+    // page and arms the newest-page cut.
+    column.flip();
+    flushSync();
+    await painted();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      push: 'session',
+      data: {
+        header: {},
+        conversation: {
+          turns: [bigRowTurn('n0', 9 << 20), bigRowTurn('n1', 1024)],
+          cursor: 'c1',
+          compaction_count: 0,
+        },
+      },
+    });
+    flushSync();
+    expect(more().length, 'the hidden trim asked nothing').toBe(1);
+
+    // The return into a fitting column pays the cut once through the reader's
+    // own return reach ask; the fill that runs beside it does not ask again.
+    const beforeReturn = more().length;
+    column.flip();
+    flushSync();
+    await painted();
+    expect(more().length, 'the return pays the cut once').toBe(beforeReturn + 1);
+    expect(more().at(-1), 'by asking the newest page').toMatchObject({
+      kind: 'more',
+      before: null,
+    });
+
+    resized(120);
+    await painted();
+    expect(more().length, 'the fill beside the return does not pay it again').toBe(
+      beforeReturn + 1,
+    );
   });
 
   it('draws no item for a zero-row newest turn, and pins no row for it', async () => {
