@@ -776,6 +776,17 @@ const handoffBrief = (): unknown => ({
   },
 });
 
+/** The successor brief frame the 25 Dec transcript recorded, stamped at the swap. */
+const handoffBriefFrame = (): unknown => ({
+  type: 'user',
+  uuid: 'forge_nudge_handoff_701_90169579',
+  timestamp: '2026-12-25T07:26:19.503Z',
+  message: {
+    role: 'user',
+    content: [{ type: 'text', text: 'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH' }],
+  },
+});
+
 /** The successor brief as the one turn an evicted-return seed carries. */
 const handoffBriefTurn = (): PageTurn => ({ key: null, messages: [handoffBrief()] });
 
@@ -9659,11 +9670,7 @@ describe('the conversation the chat draws', () => {
         content: [{ type: 'text', text }],
       },
     });
-    const briefFrame = promptFrame(
-      'forge_nudge_handoff_701_90169579',
-      '2026-12-25T07:26:19.503Z',
-      'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH',
-    );
+    const briefFrame = handoffBriefFrame();
     const t0955: PageTurn = {
       key: 't0955',
       messages: [
@@ -9738,15 +9745,7 @@ describe('the conversation the chat draws', () => {
   });
 
   it('non-compacted seed still replays the store tail', () => {
-    const briefFrame = {
-      type: 'user',
-      uuid: 'forge_nudge_handoff_701_90169579',
-      timestamp: '2026-12-25T07:26:19.503Z',
-      message: {
-        role: 'user',
-        content: [{ type: 'text', text: 'HANDOFF - eab88816 -> fab4799b\n\nPART 1: GROUND TRUTH' }],
-      },
-    };
+    const briefFrame = handoffBriefFrame();
     const { chat, stop } = evictedReturn([{ key: null, messages: [briefFrame] }], {
       compacted: false,
       tail: [{ chat_appended: { key: ORCHESTRATOR, msg: said('tail words') } }],
