@@ -100,7 +100,7 @@ since the envelope's raw head is plumbing and the sender is the chip's own
 word. Forge's own machinery - a thread kick, an auto-continue - carries
 `forge`, which is neither the reader's nor a connector's.
 
-**A row that was not sent says so, in its own words, with the reason.**
+**A row that was not sent says so, with the reason.**
 The line is `not sent · <reason>: <words>`, one shape for every path - a
 session that ended with the row waiting, a hook that refused it, a CLI that
 discarded it, and a connection that went down under a press. The reason is
@@ -114,8 +114,8 @@ the retry is a new prompt that happens to say the same thing.
 ## The walk
 
 Up, from the box, enters at the newest and walks older until the oldest
-queued prompt; one more down past the newest lands back in the box, focus
-included, so the next Enter is the next send. Escape is the same return.
+queued prompt; down past the newest lands back in the box, focus included,
+so the next Enter is the next send. Escape is the same return.
 `⌫` cancels the walked row, or takes back a press the core has not listed
 yet. The pile hands the keyboard back to the box when its last row leaves,
 so a keystroke is never dropped on the body. **With only endings drawn**, up
@@ -135,9 +135,8 @@ the in-flow pile gives its height back to the conversation viewport - a
 following reader re-lands at the new foot and a parked reader keeps their
 row.
 
-**Reduced motion keeps the position change and drops the animation**, the
-same preference the scroll glide reads: the row appears where it belongs
-rather than travelling there.
+**Reduced motion keeps the position change and drops the animation**: the
+row appears where it belongs rather than travelling there.
 
 ## The wire
 
@@ -158,22 +157,21 @@ captures, and the core folds them into one vocabulary:
 
 **The state crosses as one of three, with where it came from.** `queued`,
 `sent` and `not_sent { reason }`; a state the core drew itself because no
-CLI frame was coming carries the sentence the row's note shows, so a
-fallback never reads as the CLI's own word.
+CLI frame was coming carries the sentence the note shows, so a fallback
+never reads as the CLI's own word.
 
-A cancel dispatches the client's own `cancel_queued_prompt`, which the
-core carries to the CLI's `cancel_async_message` control; the CLI answers
-`{"cancelled":true}`, and a cancel landing after `started` answers false -
-the card has usually drained by then.
+A cancel dispatches `cancel_queued_prompt`, which the core carries to the
+CLI's `cancel_async_message` control; the CLI answers `{"cancelled":true}`,
+and a cancel landing after `started` answers false - the card has usually
+drained by then.
 
 **Every message rides this one queue, whoever sent it.** A person's send, a
 peer message, a cron fire, a Gotify push, a Slack delivery, a review nudge,
 the task board's chase and forge's own continuation are all written to the
 CLI under an id the moment they arrive, and each draws its row where the
 CLI starts it - the board's chase included, which is queue-first like every
-other delivery and enters the chat at `sent` on the normal path (a route
-that never reached the CLI, or a CLI that reports no lifecycle frames,
-draws its row at dispatch). A delivery draws at its own `sent`, so one
+other delivery (a route that never reached the CLI draws its row at
+dispatch). A delivery draws at its own `sent`, so one
 arriving mid-turn is visible in the pile while it waits,
 and its row lands where the CLI took it: inside the running turn when the
 CLI absorbs it there, or as the next turn's first row when it queues it to
@@ -186,21 +184,24 @@ on the live frame and the reloaded row alike. A typed update is never a row
 of its own - except the delivery-failure notice's `peer` update, which is
 exactly the row the server forges for it.
 
-**A delivery parked for a sleeping seat keeps its id.** The uuid is minted
-when the delivery is accepted and parked, and the drain dispatches under
-that same id, so the queue card, the chat row and the transcript row are
-one identity from acceptance to landing rather than two that are later
-re-keyed.
+**The handoff's procedure prompts ride it too.** The judgment prompt - the
+prompt that runs the handoff in the outgoing session - and the successor's
+brief queue as `forge` and drain as the handoff procedure row
+([session.md](./session.md)): the judgment prompt folded, the brief open.
+
+**A peer or cron delivery parked for a sleeping seat keeps its id.** The
+uuid is minted when it is accepted and parked, and the drain dispatches
+under it, so the queue card, the chat row and the transcript row carry
+that one id, not two later re-keyed. Parked
+Gotify notifications and Slack batches mint their uuid at the drain.
 
 **A parked question is the pile's other shape.** Every prompt arriving
 while a question is up is `queued` and stays; the answer lands and all of
-them go `started` in the same instant, delivered in the request that
-carries the answer.
+them go `started` at once, delivered with the answer.
 
 **All of this carries only under forge's uuid stamp** - the CLI emits no
 lifecycle frames for an unstamped prompt (measured: 0 frames without a
-uuid, 6-9 with), which is why every send stamps one. The live side of this
-is the `queued_prompt_lifecycle` scenario in the wire harness.
+uuid, 6-9 with), which is why every send stamps one.
 
 ## The two widths
 

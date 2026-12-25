@@ -1,5 +1,5 @@
 /**
- * The desktop's microphone: the shell's own capture, framed in Rust.
+ * The shell's microphone: its own capture, framed in Rust.
  *
  * The page does not open a device here. The shell does, natively through
  * `forge-capture`, and hands the frames back as `client://mic` events - the

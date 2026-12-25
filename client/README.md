@@ -20,9 +20,13 @@ npm run typecheck
 `1420` is fixed rather than defaulted, because the Tauri shell points its
 `devUrl` at it.
 
-A `node_modules` from before the client's own update existed fails seven test
-files at import until `npm install` refreshes it: the update calls are what
-brought `@tauri-apps/api` in.
+A `node_modules` from before the client's own update existed fails the tests
+that touch `@tauri-apps/api` at import until `npm install` refreshes it: 14
+test files reference or mock it - 13 mock it, 1 of those and 3 production
+files import it, and one more test only scans for the name. The update work
+and the browser-host work added `@tauri-apps/api` independently; the merged
+range is the browser-host's (`^2.12.0`), and the update calls now go through
+`platform/tauri.ts`'s `invoke`.
 
 `just client-dev` runs the app itself in development: the window over that
 dev server, reloading on a frontend edit, with nothing installed and no
@@ -53,10 +57,12 @@ updates and the perf sink, and on macOS the local key monitor for the browser
 takeover's chords; it holds none of the socket, the records or the browser
 viewer and canvas. The crate is its own cargo workspace
 root, so the repo's cargo gates and CI's other cargo jobs do not reach it:
-CI's `client-tauri` job runs its clippy and tests, and the `cargo fmt
---check` job runs the rustfmt check against its manifest. Both run when the
-shell, `crates/forge-capture`, `clippy.toml`, the root `Cargo.toml` or the
-toolchain changes. The ruleset requires two
+CI's `client-tauri` (Linux) and `client-tauri-macos` (macOS) jobs run its
+clippy and tests, and the `cargo fmt --check` job runs the rustfmt check
+against its manifest. They run when the shell, `crates/forge-capture`,
+`clippy.toml`, the root `Cargo.toml` or the toolchain changes, and on the
+gate's files (`justfile`, `ci.yml`, `.github/actions`); the macOS job also
+runs on browser-graph paths and `scripts/` changes. The ruleset requires two
 checks: `ci-required`, which
 fails if a job whose paths changed was skipped, and the docs workflow's
 `build site`. `just check`
@@ -80,9 +86,10 @@ server instead and needs none.
 The recipes differ by what they cover. `just client-tauri-clippy` and
 `just client-tauri-test` are the crate's lints and its tests alone.
 `just client-tauri-check` is the routine gate before handing a change here
-over: it runs those tests, then compiles the shipping configuration, which
-resolves `dist/` and validates the identifier, without producing a bundle,
-so it is quiet. `just client-tauri-bundle` adds `forge.app` and the dmg,
+over: it compiles the shipping configuration first, with `--locked` (which
+catches a manifest edit rewriting the tracked `Cargo.lock`), then runs those
+tests; the build resolves `dist/` and validates the identifier, without
+producing a bundle, so it is quiet. `just client-tauri-bundle` adds `forge.app` and the dmg,
 and is the only one that produces the dmg. It is also the only one that
 opens a Finder window, because the dmg step mounts the image and lays the
 mounted volume out with AppleScript. `just client-release` builds the app bundle alone
@@ -276,9 +283,10 @@ same shape, written by the server to its own `forge-perf-web.log`.
 ## Notifications
 
 An ask raised on a seat the person is not looking at becomes one OS
-notification: a question, a permission, a browser hand-off or a document
-hand-off, read from the home roster's per-seat pending state and fired on the
-transition into it, once per ask. The seat on screen is not announced while
+notification: a question, a permission, a Slack draft, a browser, terminal or
+document hand-off, a settings write or a vault call, read from the home
+roster's per-seat pending state and fired on the transition into it, once per
+ask. The seat on screen is not announced while
 the page has focus, and answering an ask clears its mark so the next one on
 that seat is news again. A decision wait on the board notifies once per raise,
 with no focus exemption. The page runs the rule on every client
@@ -621,13 +629,17 @@ carries a name for each, not a value.
 
 ## Every cell the server's home draws
 
-The four reads this file used to list as missing now cross on a project
-row, and the home draws all four: `work` fills `.row .where`, `tasks`
-fills `.row .what` with its status chip and its artifact link, `would_bind`
-decides the refusal's second arm, and `forge_version_short` carries the
-header's version. The fixture's `projects[]` entries are
-`{project, work, tasks, crons, would_bind, chip}`; the retired web-view
-crate's `home.rs` was the port's source for the markup.
+Three of the four reads this file used to list as missing now cross on the
+home's snapshot and the home draws them: `work` fills the fleet row's tree
+cell, `would_bind` decides the second of the two start refusals (no model
+declared comes first, then no usable accounts), and
+`forge_version_short` carries the header's version. `tasks` moved to the
+`board` subject, where the board draws them, and the home's fleet read
+carries each project's task count. The fixture's `projects[]` entries are
+`{project, work, would_bind, chip}` - four fields; the board's fixture
+carries the rows and crons. `chip` still rides `ProjectWire` though the
+home does not draw it; `crons` does not ride the home at all. The retired
+web-view crate's `home.rs` was the port's source for the markup.
 
 **The unseen marks cross too**, as `unseen` - a list of slots. The server's
 `Live` owns that fact and a client cannot reconstruct it from the records,
@@ -645,11 +657,12 @@ failed at startup
 draws nothing anywhere - no client ever reached its socket, and the
 connect screen is all there is.
 
-Two more ride the home row and this page does not draw them: `crons` and
-`chip`. Each is drawn elsewhere: the schedules row on the session page's
-strip keeps the seat's own set (a cron names the seat that created it),
-and the account a row chips shows on the session page's rail footer,
-beside what it is costing. Neither is a gap in this page.
+Two things the home does not draw are the schedules a project holds and
+the account that a project row's chip names. Each is drawn elsewhere: the
+schedules row on the session page's strip keeps the seat's own set, read
+from the `board` subject since #2517; the account sits on the session
+page's rail footer, beside what it is costing. Neither is a gap in this
+page.
 
 ## Where a cold load lands
 

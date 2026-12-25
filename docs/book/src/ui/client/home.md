@@ -22,7 +22,7 @@ nothing to draw, and the client never falls back to bundled data.
 |---|---|---|
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
 | Header | the brand mark, `forge`, and the two builds as labelled pairs - `server` (the forge serving the socket) and `client` (this app) - with `socket` and its protocol beside them; the update notice sits on the `client` build (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
-| Band | five cards: the gateway listener, the client's own address, dictation, the account pool, and the vault | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, `vault`, `biometric` |
+| Band | five cards: the gateway listener, the server card, dictation, the account pool, and the vault | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, `vault`, `biometric` |
 | Fleet sections | up to three sections, the rail's own: `needs you`, `working` and `asleep`, each appearing when it holds a project and carrying its count; the asleep section starts expanded here but folds behind its count when closed, so the page can put the quiet half away | the same rank the rail groups by, read from each project's strongest seat - an ask first, then a run, then a sleep; an ask on the user is a mark on the row and never a rank |
 | Fleet row | one per project: the strongest seat mark, the project, its branch and changed-file count, when it last moved (the newest `last_activity` among its seats and the sessions its catalog of on-disk transcripts remembers, `now`/`3h`/`2d`, or `never` for a project with neither a seat nor a session behind it), its seats, `live of cap slots · queue`, the named misses, and the ways in - the row itself, each seat, and the board | `fleet` for the counts and the misses; `projects` for the tree; `agents` and `projects[].project.last_activity` for the seats and the age |
 | Ask mark | a glyph and a count on a project row and on each seat row that holds an ask on the user, never colour alone. Opening it lists the wait's seat, its row's subject, the ask's own words - a look's `Approve <artifact> or say what to change` sentence (the first PR or path link whose target is an http(s) URL, by its label or the target's last path segment, else the row's subject, else `this row`), else an ask's question, else the wait's detail, the row's detail, the subject when the ask carries none, or the board's sentence when even the subject is blank - and its age, and each item opens the project's board, where the row waits and can be answered. Opening a seat does not clear a wait: it ends when the row leaves waiting, and the mark goes with the read that drops it | `fleet[].attention` |
@@ -116,8 +116,8 @@ as well as a colour, so the row reads without colour:
 
 A project that cannot start does not draw a state of its own: the refusal is
 one of the named misses instead, which is the same fact placed where a miss
-already lives. A row that failed carries its reason as a line under it, and
-so does a row a session ENDED on - the lifecycle beside the mark is the
+already lives. On the rail, a failed row draws its reason under it, and a
+session-ended row too - the lifecycle beside the mark is the
 truth about now, so a seat that came back is counted live by the fleet and
 the header and is somewhere the close walk can land while the mark and the
 line say what happened; the mark goes the moment the seat is opened. A
@@ -125,9 +125,9 @@ failed TURN has no reason text of its own (the failure's words are in the
 seat's conversation), so its line is the words `a turn failed`. A seat
 between heal attempts reads `restarting (N of M)` - the attempt forge is
 on and the cap from `[sessions] heal_attempts`, or `restarting (attempt N)`
-when the server names no cap - under the project's name, and beside the
-seat on the rail: the mark says the seat is working, the line says what is
-happening to it, and nothing about it is the reader's to act on.
+when the server names no cap - under the project's name on the fleet row,
+and beside the seat on the rail: the mark says the seat is working, the line
+says what is happening to it, and nothing about it is the reader's to act on.
 
 ## The states the page can be in
 

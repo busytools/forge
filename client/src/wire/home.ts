@@ -413,7 +413,7 @@ export interface AttentionRow {
   raised_at?: WireTime | null;
 }
 
-/** One wait narrowed where it enters; an unreadable item refuses the read. */
+/** One wait narrowed where it enters; a caller that cannot read one drops that wait, not the read. */
 export function attentionFrom(value: unknown): AttentionRow {
   const held = (typeof value === 'object' && value !== null ? value : {}) as Record<
     string,
