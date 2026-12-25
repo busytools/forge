@@ -275,12 +275,22 @@ thread_local! {
 }
 
 /// Runs one tool dispatch under `scope`: an LSP wait it blocks in watches this
-/// turn's epoch rather than a process-global one.
+/// turn's epoch rather than a process-global one. The previous scope returns
+/// however `run` ends - a normal return, a nested [`with_scope`], or a panic
+/// unwinding through it. The scope is thread-local, so `run` must do the
+/// tool's blocking work on this thread: [`execute`] blocks for up to the
+/// request guard, and a wait offloaded to another thread would see no scope.
 pub fn with_scope<T>(scope: &std::sync::Arc<InterruptScope>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<InterruptScope>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            let _ = CURRENT_SCOPE.try_with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
     let previous = CURRENT_SCOPE.with(|slot| slot.borrow_mut().replace(scope.clone()));
-    let value = run();
-    CURRENT_SCOPE.with(|slot| *slot.borrow_mut() = previous);
-    value
+    let _restore = Restore(previous);
+    run()
 }
 
 /// The epochs a wait samples before it blocks: its own turn's and the
@@ -2682,6 +2692,12 @@ pub fn validate(input: &Value, host: &dyn LspHost) -> Result<Validated, NativeIn
 
 /// Runs one validated LSP call, after the connector's read permission gate
 /// allowed it.
+///
+/// `execute` blocks for up to the request guard while it waits on the
+/// server's replies, so the connector must call it on the thread that
+/// installed the turn's interrupt scope through [`with_scope`], never
+/// offloaded to another thread: the scope is a thread-local. A panic in
+/// `run` restores the previous scope.
 pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> NativeOutcome {
     let cwd = host.cwd();
     let operation = input["operation"].as_str().unwrap_or_default().to_owned();
@@ -4887,6 +4903,40 @@ process.stdin.on("data", (chunk) => {
         assert_eq!(issues[0]["note"], json!("Integers must be within the safe integer range."));
         assert_eq!(issues[1]["minimum"], json!(0));
         assert_eq!(issues[1]["inclusive"], json!(false));
+    }
+
+    /// `with_scope` restores the previous scope on a normal return, on a
+    /// nested call and when the closure panics: a panicking turn cannot
+    /// leave a stale scope installed for the next dispatch on its thread.
+    #[test]
+    fn with_scope_restores_the_previous_scope_on_return_nesting_and_panic() {
+        let outer = InterruptScope::new();
+        outer.fire(Denial::DEFAULT);
+        outer.fire(Denial::DEFAULT);
+        let inner = InterruptScope::new();
+        inner.fire(Denial::DEFAULT);
+        assert_eq!(interrupt_epoch().turn, 0, "no scope outside with_scope");
+        with_scope(&outer, || {
+            assert_eq!(interrupt_epoch().turn, outer.epoch());
+            with_scope(&inner, || {
+                assert_eq!(interrupt_epoch().turn, inner.epoch());
+            });
+            assert_eq!(
+                interrupt_epoch().turn,
+                outer.epoch(),
+                "leaving a nested scope restores the outer one"
+            );
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                with_scope(&inner, || panic!("scope panic"));
+            }));
+            assert!(panicked.is_err(), "the closure panicked");
+            assert_eq!(
+                interrupt_epoch().turn,
+                outer.epoch(),
+                "a panic in the closure restores the previous scope"
+            );
+        });
+        assert_eq!(interrupt_epoch().turn, 0, "leaving the outer scope restores none");
     }
 
     #[test]
