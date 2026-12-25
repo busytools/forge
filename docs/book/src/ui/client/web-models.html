@@ -400,7 +400,7 @@
         <p class="note">dictation files live in <code>~/Library/Caches/forge-dictate</code> &middot; a download is checked by its declared byte length and, where the resolved spec carries one, its declared sha256 - a compiled default's own digest, or the sha256 a cleanup feed's blobs publish when the boot resolves a config-named model from the feed - and by the engine's own load; a dictation role resolved from its installed record (the store's row recording the download) has no digest to check, and the transcribe feed's files publish none</p>
       </section>
     </div>
-    <div class="tnote">A source line reads <code>compiled default</code>, <code>pinned by [dictate] &lt;key&gt;</code>, <code>pinned by [tts] speaking_model</code>, or <code>set by a newer forge</code> for a source this client is older than. The model a role runs is the config key else the compiled pin; nothing on this machine sits between them. With <code>[dictate] normalizer = false</code> dictation draws the transcribing row alone: the cleanup role is not loaded and <code>[dictate] cleanup_model</code> is inert.</div>
+    <div class="tnote">A source line reads <code>compiled default</code>, <code>pinned by [dictate] &lt;key&gt;</code>, <code>pinned by [tts] speaking_model</code>, or <code>set by another forge build</code> for a source outside config and pin (a newer server's unknown <code>from</code> tag, or a v1.2.40 server's retired <code>installed</code> runtime pick). On a v1.2.41 server the model a role runs is the config key else the compiled pin; nothing on this machine sits between them (a v1.2.40 server can still resolve an unpinned role to its retired runtime pick, drawn <code>set by another forge build</code>). With <code>[dictate] normalizer = false</code> dictation draws the transcribing row alone: the cleanup role is not loaded and <code>[dictate] cleanup_model</code> is inert.</div>
   </div>
 
   <div class="tile">
@@ -455,20 +455,20 @@
   </div>
 
   <div class="tile">
-    <div class="tcap">a source this client is older than, and a role or state it is older than: <b>set by a newer forge</b>, the role word <b>model</b>, and an unknown state narrowed to <b>pending</b> and drawn as <b>waiting</b></div>
+    <div class="tcap">a source outside config and pin (a newer server's unknown <code>from</code> tag, or a v1.2.40 server's retired <code>installed</code> runtime pick), and a role or state this client is older than: <b>set by another forge build</b>, the role word <b>model</b>, and an unknown state narrowed to <b>pending</b> and drawn as <b>waiting</b></div>
     <div class="models-page">
       <div class="model">
         <span class="role">model</span>
         <div class="facts">
-          <div class="nm">a-model-from-a-newer-forge.gguf</div>
+          <div class="nm">a-model-from-another-forge.gguf</div>
           <div class="meta"><b>1.56 GB</b> &middot; Q4_K_M &middot; 2.05B params &middot; Apache-2.0</div>
           <div class="meta">metal &middot; <b>72.9&times; realtime on m4-max</b> &middot; 14 languages</div>
-          <div class="meta src">set by a newer forge</div>
+          <div class="meta src">set by another forge build</div>
         </div>
         <div class="side"><span class="chip"><span class="dot off"></span>waiting</span></div>
       </div>
     </div>
-    <div class="tnote">Every union is narrowed once where the snapshot enters: <span class="mono">stateFrom</span> in <span class="mono">wire/models.ts</span> narrows an object state (<span class="mono">downloading</span>, <span class="mono">failed</span>) and falls back to <span class="mono">pending</span>; <span class="mono">modelStateFrom</span> in <span class="mono">wire/types.ts</span> narrows a bare-string state outside the five (<span class="mono">pending</span>, <span class="mono">verifying</span>, <span class="mono">fetched</span>, <span class="mono">loading</span>, <span class="mono">ready</span>) to <span class="mono">pending</span>, which the chip draws as <span class="mono">waiting</span> - the least-alarming answer, so a newer state never draws as a load the machine may not be doing; a role outside the three reads <span class="mono">model</span>, and a source outside config and pin reads <span class="mono">set by a newer forge</span>. The page never hides a row it cannot name.</div>
+    <div class="tnote">Every union is narrowed once where the snapshot enters: <span class="mono">stateFrom</span> in <span class="mono">wire/models.ts</span> narrows an object state (<span class="mono">downloading</span>, <span class="mono">failed</span>) and falls back to <span class="mono">pending</span>; <span class="mono">modelStateFrom</span> in <span class="mono">wire/types.ts</span> narrows a bare-string state outside the five (<span class="mono">pending</span>, <span class="mono">verifying</span>, <span class="mono">fetched</span>, <span class="mono">loading</span>, <span class="mono">ready</span>) to <span class="mono">pending</span>, which the chip draws as <span class="mono">waiting</span> - the least-alarming answer, so a newer state never draws as a load the machine may not be doing; a role outside the three reads <span class="mono">model</span>, and a source outside config and pin (a newer server's unknown <code>from</code> tag, or a v1.2.40 server's retired <code>installed</code> runtime pick) reads <span class="mono">set by another forge build</span>. The page never hides a row it cannot name.</div>
   </div>
 
 </div>
