@@ -193,6 +193,11 @@ function focusRefusal(): Error {
   return refused;
 }
 
+/** Whether a refusal is the focus gate's untouched no-op. */
+function isFocusRefusal(why: unknown): boolean {
+  return why instanceof Error && why.name === 'FocusRefused';
+}
+
 /**
  * Seal `key` under a passkey's PRF output, reusing this purpose's passkey when
  * this browser still holds one or can find it again.
@@ -210,6 +215,7 @@ function focusRefusal(): Error {
  */
 export async function store(purpose: string, key: string): Promise<void> {
   const existing = readRecord(purpose);
+  let corrupt = false;
   if (existing !== null) {
     const credential = fromBase64(existing.credential);
     if (credential !== null) {
@@ -240,34 +246,42 @@ export async function store(purpose: string, key: string): Promise<void> {
       keepRecord(purpose, { credential: existing.credential, wrapped });
       return;
     }
-    remove(purpose);
+    // **A corrupt record is dead, but its removal waits for the ceremony.** A
+    // focus refusal must leave the record and the marker untouched so the
+    // lifecycle's `unchanged` stays true; a success overwrites the record.
+    corrupt = true;
   }
-  if (mintedHere(purpose)) {
-    const discovered = await discoverPasskey(purpose);
-    if (discovered !== null) {
-      const prf = prfOutput(discovered);
-      if (prf === null) {
-        // **A discoverable passkey that cannot unlock is not replaced** by a
-        // second one, for the same reason as the held case above.
-        throw new Error(NO_UNLOCK_HELD);
+  try {
+    if (mintedHere(purpose)) {
+      const discovered = await discoverPasskey(purpose);
+      if (discovered !== null) {
+        const prf = prfOutput(discovered);
+        if (prf === null) {
+          // **A discoverable passkey that cannot unlock is not replaced** by a
+          // second one, for the same reason as the held case above.
+          throw new Error(NO_UNLOCK_HELD);
+        }
+        const wrapped = await sealText(key, prf);
+        if (wrapped === null) {
+          throw new Error('the passkey released no usable key, so nothing was stored');
+        }
+        keepRecord(purpose, {
+          credential: toBase64(new Uint8Array(discovered.rawId)),
+          wrapped,
+        });
+        return;
       }
-      const wrapped = await sealText(key, prf);
-      if (wrapped === null) {
-        throw new Error('the passkey released no usable key, so nothing was stored');
-      }
-      keepRecord(purpose, {
-        credential: toBase64(new Uint8Array(discovered.rawId)),
-        wrapped,
-      });
-      return;
     }
+    const created = await createPasskey(purpose);
+    const wrapped = await sealText(key, created.prf);
+    if (wrapped === null) {
+      throw new Error('the passkey released no usable key, so nothing was stored');
+    }
+    keepRecord(purpose, { credential: created.credential, wrapped });
+  } catch (why) {
+    if (corrupt && !isFocusRefusal(why)) remove(purpose);
+    throw why;
   }
-  const created = await createPasskey(purpose);
-  const wrapped = await sealText(key, created.prf);
-  if (wrapped === null) {
-    throw new Error('the passkey released no usable key, so nothing was stored');
-  }
-  keepRecord(purpose, { credential: created.credential, wrapped });
 }
 
 /** Ask the passkey for the gesture and unwrap the purpose key. */

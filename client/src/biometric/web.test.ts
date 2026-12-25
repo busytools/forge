@@ -715,6 +715,36 @@ describe('the web gate', () => {
     expect(minted('vault'), 'the passkey may still be there to find').toBe(true);
   });
 
+  /// **A corrupt record is not dropped on an untouched refusal.** The gate
+  /// answers FocusRefused, which the lifecycle reports as `unchanged`
+  /// ("touched neither the record nor the marker"), so the dead record waits
+  /// for the discover/create outcome rather than being deleted up front.
+  it('keeps a corrupt record when the discoverable scan is refused on focus', async () => {
+    globalThis.localStorage.setItem(
+      'forge.biometric.web.vault',
+      JSON.stringify({ credential: 'not!base64!', wrapped: 'c2VhbGVk' }),
+    );
+    globalThis.localStorage.setItem('forge.biometric.web.minted.vault', '1');
+    Object.defineProperty(globalThis.navigator, 'credentials', {
+      configurable: true,
+      value: {
+        create: (options: Record<string, unknown>) => {
+          created.push(options);
+          return Promise.resolve(aCredential(PRF));
+        },
+        get: () => Promise.reject(aFocusRefusal()),
+      },
+    });
+
+    const attempt = gate.store('vault', 'the-purpose-key');
+
+    await expect(attempt).rejects.toThrow('click again with this page focused');
+    await expect(attempt).rejects.toMatchObject({ name: 'FocusRefused' });
+    expect(created, 'no create while the page is unfocused').toHaveLength(0);
+    expect(holds('vault'), 'the corrupt record is not dropped on an untouched refusal').toBe(true);
+    expect(minted('vault')).toBe(true);
+  });
+
   /// **The unlock gesture hits the same focus gate**, and a focus refusal is
   /// not a dead record: the words name the action and the record stays.
   it('draws a page-focus refusal on release in the card own words', async () => {
