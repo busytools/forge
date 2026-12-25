@@ -1387,53 +1387,56 @@ fn trim_dispatch_store(
         }
     }
     // The per-seat ceiling: drop oldest frames from the dispatch holding the
-    // most charged bytes until the seat is under it. An entry whose only
-    // frames are its witness is not a victim here: nothing in it may be
-    // dropped.
+    // most charged bytes until the seat is under it. **A max-heap of the
+    // droppable entries keeps the heaviest at hand**, updated as charges move,
+    // so each pop mutates by borrowed key without rescanning the map or
+    // cloning an id per frame. An entry whose only frames are its witness is
+    // not a victim here: nothing in it may be dropped.
+    let mut droppable: std::collections::BinaryHeap<(usize, String)> = store
+        .by_dispatch
+        .iter()
+        .filter(|(_, entry)| entry.has_droppable())
+        .map(|(id, entry)| (entry.charged, id.clone()))
+        .collect();
     while store.charged > seat_cap_bytes {
-        let Some(heaviest) = store
-            .by_dispatch
-            .iter()
-            .filter(|(_, entry)| entry.has_droppable())
-            .max_by(|(id_a, entry_a), (id_b, entry_b)| {
-                entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
-            })
-            .map(|(id, _)| id.clone())
-        else {
+        let Some((_, id)) = droppable.pop() else {
             break;
         };
-        let Some(entry) = store.by_dispatch.get_mut(&heaviest) else {
-            break;
+        let Some(entry) = store.by_dispatch.get_mut(&id) else {
+            continue;
         };
         let Some(charge) = entry.pop_droppable() else {
-            break;
+            continue;
         };
         let removed = charge.min(entry.charged);
         entry.charged = entry.charged.saturating_sub(removed);
         store.charged = store.charged.saturating_sub(removed);
         dropped = dropped.saturating_add(removed);
+        let still_droppable = entry.has_droppable();
+        let charged = entry.charged;
+        if still_droppable {
+            droppable.push((charged, id));
+        }
     }
     // **Witness-only entries evict whole once nothing is droppable (C23).**
-    // When no entry holds a droppable frame and the seat is still over its
-    // byte cap, every remaining charged entry is call-frame-only; evicting
-    // the heaviest whole subtracts its charge from the store and the total
+    // When the droppable heap is empty and the seat is still over its byte
+    // cap, every remaining charged entry is call-frame-only; evicting the
+    // heaviest whole subtracts its charge from the store and the total
     // budget, and a read for it falls through to the sidecar until a later
     // parented frame recreates the entry unwitnessed.
     if store.charged > seat_cap_bytes {
+        let mut witness_only: std::collections::BinaryHeap<(usize, String)> = store
+            .by_dispatch
+            .iter()
+            .filter(|(_, entry)| entry.is_witness_only())
+            .map(|(id, entry)| (entry.charged, id.clone()))
+            .collect();
         while store.charged > seat_cap_bytes {
-            let Some(heaviest) = store
-                .by_dispatch
-                .iter()
-                .filter(|(_, entry)| entry.is_witness_only())
-                .max_by(|(id_a, entry_a), (id_b, entry_b)| {
-                    entry_a.charged.cmp(&entry_b.charged).then_with(|| id_a.cmp(id_b))
-                })
-                .map(|(id, _)| id.clone())
-            else {
+            let Some((_, id)) = witness_only.pop() else {
                 break;
             };
-            let Some(entry) = store.by_dispatch.remove(&heaviest) else {
-                break;
+            let Some(entry) = store.by_dispatch.remove(&id) else {
+                continue;
             };
             let removed = entry.charged.min(store.charged);
             store.charged = store.charged.saturating_sub(removed);
