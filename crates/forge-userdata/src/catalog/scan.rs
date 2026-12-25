@@ -3032,7 +3032,7 @@ fn dispatch_sidecar_rows_with_budget(
             if !older_remain || rows.cursor.is_some() {
                 // **Own frames are prepended to every page that carries any**;
                 // an earlier-page ask that reached the sidecar's start stays
-                // empty (C5), so it carries none.
+                // empty, so it carries none.
                 if (before.is_none() || !rows.messages.is_empty())
                     && let Some(frame) = &own_frame
                 {
@@ -6606,7 +6606,7 @@ mod tests {
     /// **The read prepends the dispatch's own Task/Agent call frame from the
     /// main transcript**, once per page that carries rows, and keeps it out
     /// of the cursor arithmetic. An earlier-page ask at the sidecar's start
-    /// carries no frames at all (C5).
+    /// carries no frames at all.
     #[test]
     fn a_dispatch_sidecar_read_prepends_the_call_frame_from_the_transcript() {
         let session_id = "550e8400-e29b-41d4-a716-446655440015";

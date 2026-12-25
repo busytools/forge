@@ -1193,7 +1193,7 @@ type ChargedFrame = (Arc<Message>, usize);
 /// stays bounded through the dispatch's life. **The witness keeps its entry
 /// alive through trim, but not the seat's byte cap**: a seat store still
 /// over its byte cap with only witness-only entries left evicts those
-/// entries whole, heaviest first (C23), so the per-seat cap bounds the store
+/// entries whole, heaviest first, so the per-seat cap bounds the store
 /// on a long-lived seat too.
 const DISPATCH_OWN_CAP: usize = 4;
 
@@ -1362,7 +1362,7 @@ pub(crate) fn own_task_call(message: &Message) -> Option<&str> {
 /// holds the most charged bytes until the seat fits; the per-seat loop skips
 /// an entry whose only frame is the witness. Once no entry holds a droppable
 /// frame and the store is still over its byte cap, witness-only entries evict
-/// whole, heaviest first (C23). Answers the charged bytes dropped.
+/// whole, heaviest first. Answers the charged bytes dropped.
 fn trim_dispatch_store(
     store: &mut DispatchStore,
     dispatch: &str,
@@ -1420,7 +1420,7 @@ fn trim_dispatch_store(
             }
         }
     }
-    // **Witness-only entries evict whole once nothing is droppable (C23).**
+    // **Witness-only entries evict whole once nothing is droppable.**
     // When the droppable heap is empty and the seat is still over its byte
     // cap, every remaining charged entry is call-frame-only; evicting the
     // heaviest whole subtracts its charge from the store and the total

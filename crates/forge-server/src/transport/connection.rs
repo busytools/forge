@@ -11459,7 +11459,7 @@ enum DispatchStoreRead {
 /// cannot claim no frames exist above its oldest, so any read that reaches
 /// that oldest frame falls through to the sidecar instead of ending the walk.
 ///
-/// **The boundary is enforced at snapshot time (C24)**: the store answers
+/// **The boundary is enforced at snapshot time**: the store answers
 /// only while the seat holds a copy whose fold has consumed up to `boundary`
 /// and the store is not rebuilding. A store with no copy, a rebuilding
 /// store, or a fold lagging below the boundary falls through to the sidecar
@@ -11522,7 +11522,7 @@ fn dispatch_store_page(
     };
     if max_index == 0 {
         // A first page with no parented frame still carries the dispatch's
-        // kept own frames; an earlier-page ask at the start carries none (C5).
+        // kept own frames; an earlier-page ask at the start carries none.
         if covered && before_uuid.is_none() && !own_frames.is_empty() {
             let (own, _) = dispatch_own_values(own_frames, cap, seat);
             return DispatchStoreRead::Frames {
