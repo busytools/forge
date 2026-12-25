@@ -117,13 +117,9 @@ fn web_search_domain_arrays_report_per_element_issues() {
     ] {
         let input = json!({"query": "probe search", field: value});
         let invalid = validate("WebSearch", &input).expect("a non-string element");
-        let expected = if field == "blocked_domains"
-            && value.as_array().is_some_and(|items| items.len() == 2)
-        {
-            1
-        } else {
-            0
-        };
+        let expected = usize::from(
+            field == "blocked_domains" && value.as_array().is_some_and(|items| items.len() == 2),
+        );
         assert!(
             invalid.content.contains(&format!(
                 "The parameter `{field}[{expected}]` type is expected as `string`"

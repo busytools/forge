@@ -680,33 +680,30 @@ pub fn validate(name: &str, input: &Value) -> Option<NativeInvalid> {
                 let Some(value) = fields.get(field) else {
                     continue;
                 };
-                match value.as_array() {
-                    Some(items) => {
-                        for (index, item) in items.iter().enumerate() {
-                            if !item.is_string() {
-                                lines.push(format!(
-                                    "The parameter `{field}[{index}]` type is expected as `string` but provided as `unknown`"
-                                ));
-                                issues.push(json!({
-                                    "expected": "string",
-                                    "code": "invalid_type",
-                                    "path": [field, index],
-                                    "message": "Invalid input",
-                                }));
-                            }
+                if let Some(items) = value.as_array() {
+                    for (index, item) in items.iter().enumerate() {
+                        if !item.is_string() {
+                            lines.push(format!(
+                                "The parameter `{field}[{index}]` type is expected as `string` but provided as `unknown`"
+                            ));
+                            issues.push(json!({
+                                "expected": "string",
+                                "code": "invalid_type",
+                                "path": [field, index],
+                                "message": "Invalid input",
+                            }));
                         }
                     }
-                    None => {
-                        lines.push(format!(
-                            "The parameter `{field}` type is expected as `array` but provided as `unknown`"
-                        ));
-                        issues.push(json!({
-                            "expected": "array",
-                            "code": "invalid_type",
-                            "path": [field],
-                            "message": "Invalid input",
-                        }));
-                    }
+                } else {
+                    lines.push(format!(
+                        "The parameter `{field}` type is expected as `array` but provided as `unknown`"
+                    ));
+                    issues.push(json!({
+                        "expected": "array",
+                        "code": "invalid_type",
+                        "path": [field],
+                        "message": "Invalid input",
+                    }));
                 }
             }
             unexpected(
