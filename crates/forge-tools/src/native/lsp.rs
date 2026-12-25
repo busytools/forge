@@ -1033,8 +1033,25 @@ fn relative_path(cwd: &Path, path: &Path) -> PathBuf {
     out
 }
 
+/// JavaScript truthiness for the values JSON carries.
+fn js_truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// The truthy `uri` of a Location-like object; empty or missing URIs are
+/// falsy in the reference's filters.
+fn truthy_uri(value: &Value) -> Option<&str> {
+    value.get("uri").and_then(Value::as_str).filter(|uri| !uri.is_empty())
+}
+
 /// The reference's `ti`: a URI as a display path, relative to `cwd` when
-/// that is shorter and stays inside it.
+/// that is shorter and stays inside it; a falsy URI is `<unknown location>`.
 fn display_uri(uri: &str, cwd: Option<&Path>) -> String {
     let mut path = uri_path(uri);
     if let Some(cwd) = cwd
@@ -1049,26 +1066,72 @@ fn display_uri(uri: &str, cwd: Option<&Path>) -> String {
     path
 }
 
-/// The reference's `sa`: `file:line:character`, 1-based.
-fn location_label(location: &Value, cwd: Option<&Path>) -> String {
-    let uri = location["uri"].as_str().unwrap_or_default();
-    let line = location["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
-    let character = location["range"]["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
-    format!("{}:{line}:{character}", display_uri(uri, cwd))
+fn display_optional_uri(uri: Option<&str>, cwd: Option<&Path>) -> String {
+    match uri.filter(|uri| !uri.is_empty()) {
+        Some(uri) => display_uri(uri, cwd),
+        None => "<unknown location>".to_owned(),
+    }
 }
 
-/// A Location or a LocationLink as a Location.
-fn as_location(value: &Value) -> Value {
-    if value.get("targetUri").is_some() {
-        let range = value
-            .get("targetSelectionRange")
-            .or_else(|| value.get("targetRange"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        json!({"uri": value.get("targetUri").cloned().unwrap_or(Value::Null), "range": range})
-    } else {
-        value.clone()
+/// JavaScript template interpolation of a property: a missing key renders
+/// `undefined`, a null `null`.
+fn js_interpolate(value: &Value, key: &str) -> String {
+    match value.get(key) {
+        None => "undefined".to_owned(),
+        Some(Value::Null) => "null".to_owned(),
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Bool(flag)) => flag.to_string(),
+        Some(Value::Number(number)) => number.to_string(),
+        Some(Value::Array(_)) => "[object Array]".to_owned(),
+        Some(Value::Object(_)) => "[object Object]".to_owned(),
     }
+}
+
+/// The 1-based position the reference reads through `<prefix>.range.start`;
+/// a missing range throws the JSC dereference TypeError the tool surfaces.
+fn range_start_values(holder: &Value, prefix: &str) -> Result<(i64, i64), String> {
+    let Some(range) = holder.get("range") else {
+        return Err(format!("undefined is not an object (evaluating '{prefix}.range.start')"));
+    };
+    if range.is_null() {
+        return Err(format!("null is not an object (evaluating '{prefix}.range.start')"));
+    }
+    let Some(start) = range.get("start") else {
+        return Err(format!("undefined is not an object (evaluating '{prefix}.range.start.line')"));
+    };
+    if start.is_null() {
+        return Err(format!("null is not an object (evaluating '{prefix}.range.start.line')"));
+    }
+    let line = start.get("line").and_then(Value::as_i64).unwrap_or(0).saturating_add(1);
+    let character = start.get("character").and_then(Value::as_i64).unwrap_or(0).saturating_add(1);
+    Ok((line, character))
+}
+
+/// The reference's `sa`: `<file>:line:character`, 1-based; a missing URI
+/// renders `<unknown location>` and a missing range throws.
+fn location_label(location: &Value, cwd: Option<&Path>) -> Result<String, String> {
+    let uri = location.get("uri").and_then(Value::as_str);
+    let label = display_optional_uri(uri, cwd);
+    let (line, character) = range_start_values(location, "e")?;
+    Ok(format!("{label}:{line}:{character}"))
+}
+
+/// A Location or a LocationLink as a Location. A LocationLink's range is
+/// `targetSelectionRange || targetRange` (the reference's `wp`).
+fn as_location(value: &Value) -> Value {
+    let Some(object) = value.as_object() else {
+        return value.clone();
+    };
+    if object.contains_key("targetUri") {
+        let mut location = Map::new();
+        location.insert("uri".to_owned(), object.get("targetUri").cloned().unwrap_or(Value::Null));
+        let selection = object.get("targetSelectionRange").filter(|range| js_truthy(Some(range)));
+        if let Some(range) = selection.or_else(|| object.get("targetRange")) {
+            location.insert("range".to_owned(), range.clone());
+        }
+        return Value::Object(location);
+    }
+    value.clone()
 }
 
 fn locations(value: Option<&Value>) -> Vec<Value> {
@@ -1118,12 +1181,11 @@ fn kind_name(kind: i64) -> &'static str {
 /// Group locations or symbols by their display file, in first-seen order.
 fn grouped<'a, T: 'a>(
     items: impl Iterator<Item = &'a T>,
-    uri: impl Fn(&'a T) -> &'a str,
-    cwd: Option<&Path>,
+    file: impl Fn(&'a T) -> String,
 ) -> Vec<(String, Vec<&'a T>)> {
     let mut groups: Vec<(String, Vec<&'a T>)> = Vec::new();
     for item in items {
-        let file = display_uri(uri(item), cwd);
+        let file = file(item);
         match groups.iter_mut().find(|(existing, _)| *existing == file) {
             Some((_, entries)) => entries.push(item),
             None => groups.push((file, vec![item])),
@@ -1132,226 +1194,275 @@ fn grouped<'a, T: 'a>(
     groups
 }
 
-fn unique_files(locations: &[Value], cwd: Option<&Path>) -> usize {
-    let mut files: Vec<String> = Vec::new();
-    for location in locations {
-        let file = display_uri(location["uri"].as_str().unwrap_or_default(), cwd);
-        if !files.contains(&file) {
-            files.push(file);
+fn distinct_uri_count<'a>(items: impl IntoIterator<Item = &'a Value>) -> usize {
+    let mut uris: Vec<&str> = Vec::new();
+    for item in items {
+        if let Some(uri) = truthy_uri(item)
+            && !uris.contains(&uri)
+        {
+            uris.push(uri);
         }
     }
-    files.len()
+    uris.len()
 }
 
 /// `formatGoToDefinitionResult` (`Zl`), shared with goToImplementation.
-fn format_definition(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_definition(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No definition found. This may occur if the cursor is not on a symbol, or if the definition is in an external library not indexed by the LSP server.";
-    let Some(value) = value.filter(|value| !value.is_null()) else {
-        return NONE.to_owned();
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
+        return Ok(NONE.to_owned());
     };
-    if let Value::Array(_) = value {
-        let found = locations(Some(value));
-        if found.is_empty() {
-            return NONE.to_owned();
+    if let Value::Array(items) = value {
+        let mapped: Vec<Value> = items.iter().map(as_location).collect();
+        let valid: Vec<&Value> = mapped.iter().filter(|item| truthy_uri(item).is_some()).collect();
+        if valid.is_empty() {
+            return Ok(NONE.to_owned());
         }
-        if found.len() == 1 {
-            return format!("Defined in {}", location_label(&found[0], cwd));
+        if valid.len() == 1 {
+            return Ok(format!("Defined in {}", location_label(valid[0], cwd)?));
         }
-        let lines: Vec<String> =
-            found.iter().map(|location| format!("  {}", location_label(location, cwd))).collect();
-        return format!("Found {} definitions:\n{}", found.len(), lines.join("\n"));
+        let mut lines = Vec::with_capacity(valid.len());
+        for location in &valid {
+            lines.push(format!("  {}", location_label(location, cwd)?));
+        }
+        return Ok(format!("Found {} definitions:\n{}", valid.len(), lines.join("\n")));
     }
-    format!("Defined in {}", location_label(&as_location(value), cwd))
+    let location = as_location(value);
+    Ok(format!("Defined in {}", location_label(&location, cwd)?))
 }
 
-/// `formatFindReferencesResult` (`Pp`).
-fn format_references(value: Option<&Value>, cwd: Option<&Path>) -> String {
+/// `formatFindReferencesResult` (`Pp`). A non-array result fails the
+/// reference's first `s.filter` call with that JSC TypeError.
+fn format_references(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace.";
-    let found: Vec<Value> = value
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter(|item| item.get("uri").is_some()).cloned().collect())
-        .unwrap_or_default();
-    if found.is_empty() {
-        return NONE.to_owned();
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
+        return Ok(NONE.to_owned());
+    };
+    let Value::Array(items) = value else {
+        return Err(
+            "s.filter is not a function. (In 's.filter((h)=>!h||!h.uri)', 's.filter' is undefined)"
+                .to_owned(),
+        );
+    };
+    if items.is_empty() {
+        return Ok(NONE.to_owned());
     }
-    if found.len() == 1 {
-        return format!("Found 1 reference:\n  {}", location_label(&found[0], cwd));
+    let valid: Vec<&Value> = items.iter().filter(|item| truthy_uri(item).is_some()).collect();
+    if valid.is_empty() {
+        return Ok(NONE.to_owned());
+    }
+    if valid.len() == 1 {
+        return Ok(format!("Found 1 reference:\n  {}", location_label(valid[0], cwd)?));
     }
     let groups =
-        grouped(found.iter(), |location| location["uri"].as_str().unwrap_or_default(), cwd);
+        grouped(valid.iter().copied(), |location| display_optional_uri(truthy_uri(location), cwd));
     let mut lines =
-        vec![format!("Found {} references across {} files:", found.len(), groups.len())];
+        vec![format!("Found {} references across {} files:", valid.len(), groups.len())];
     for (file, entries) in groups {
         lines.push(format!("\n{file}:"));
         for location in entries {
-            let line = location["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
-            let character =
-                location["range"]["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
+            let (line, character) = range_start_values(location, "v")?;
             lines.push(format!("  Line {line}:{character}"));
         }
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
-/// The contents of a hover, rendered as text.
-fn hover_text(contents: &Value) -> String {
-    match contents {
+/// JavaScript's `String(value)` for the non-string hover value cases.
+fn js_value_text(value: &Value) -> String {
+    match value {
         Value::String(text) => text.clone(),
-        Value::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Value::String(text) => text.clone(),
-                other => other["value"].as_str().unwrap_or_default().to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-        Value::Object(_) => contents["value"].as_str().unwrap_or_default().to_owned(),
-        _ => String::new(),
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => number.to_string(),
+        Value::Array(_) | Value::Object(_) => "[object Object]".to_owned(),
     }
 }
 
-/// `formatHoverResult` (`Dp`).
-fn format_hover(value: Option<&Value>, _cwd: Option<&Path>) -> String {
-    const NONE: &str = "No hover information available. This may occur if the cursor is not on a symbol, or if the LSP server has not fully indexed the file.";
-    let Some(value) = value.filter(|value| !value.is_null()) else {
-        return NONE.to_owned();
-    };
-    let text = hover_text(&value["contents"]);
-    if let Some(range) = value.get("range").filter(|range| !range.is_null()) {
-        let line = range["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
-        let character = range["start"]["character"].as_i64().unwrap_or(0).saturating_add(1);
-        return format!("Hover info at {line}:{character}:\n\n{text}");
+/// The contents of a hover, rendered as text. The reference's `SS` returns
+/// the object's `value` verbatim (undefined when the key is absent), throws
+/// `"kind" in e` when contents are undefined, and joins arrays with a blank
+/// line (measured 2026-12-25, F636/F638).
+fn hover_text(contents: Option<&Value>) -> Result<Option<String>, String> {
+    match contents {
+        None => Err("undefined is not an Object. (evaluating '\"kind\"in e')".to_owned()),
+        Some(Value::Null) => Err("null is not an Object. (evaluating '\"kind\"in e')".to_owned()),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Array(items)) => {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                match item {
+                    Value::String(text) => parts.push(text.clone()),
+                    Value::Object(_) => {
+                        parts.push(item.get("value").map_or_else(String::new, |value| {
+                            if value.is_null() { String::new() } else { js_value_text(value) }
+                        }));
+                    }
+                    Value::Null => {
+                        return Err("null is not an object (evaluating 'n.value')".to_owned());
+                    }
+                    _ => parts.push(String::new()),
+                }
+            }
+            Ok(Some(parts.join("\n\n")))
+        }
+        Some(Value::Object(object)) => match object.get("value") {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some("null".to_owned())),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(other) => Ok(Some(js_value_text(other))),
+        },
+        Some(_) => Ok(None),
     }
-    text
+}
+
+/// `formatHoverResult` (`Dp`); the hover formatter returns `undefined` when
+/// an object contents has no `value`, which the tool renders as absent
+/// result (measured 2026-12-25, F638).
+fn format_hover(value: Option<&Value>, _cwd: Option<&Path>) -> Result<Option<String>, String> {
+    const NONE: &str = "No hover information available. This may occur if the cursor is not on a symbol, or if the LSP server has not fully indexed the file.";
+    let Some(value) = value.filter(|value| js_truthy(Some(value))) else {
+        return Ok(Some(NONE.to_owned()));
+    };
+    let text = hover_text(value.get("contents"))?;
+    if value.get("range").is_some_and(|range| js_truthy(Some(range))) {
+        let (line, character) = range_start_values(value, "e")?;
+        let text = text.unwrap_or_else(|| "undefined".to_owned());
+        return Ok(Some(format!("Hover info at {line}:{character}:\n\n{text}")));
+    }
+    Ok(text)
 }
 
 /// The number of symbols a DocumentSymbol tree holds, children included.
 fn symbol_count(symbols: &[Value]) -> usize {
     let mut count = symbols.len();
     for symbol in symbols {
-        if let Some(children) = symbol["children"].as_array() {
+        if let Some(children) = symbol.get("children").and_then(Value::as_array) {
             count += symbol_count(children);
         }
     }
     count
 }
 
-fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) {
+fn symbol_lines(symbol: &Value, depth: usize, out: &mut Vec<String>) -> Result<(), String> {
     let indent = "  ".repeat(depth);
     let mut line = format!(
         "{indent}{} ({})",
-        symbol["name"].as_str().unwrap_or_default(),
-        kind_name(symbol["kind"].as_i64().unwrap_or(0))
+        js_interpolate(symbol, "name"),
+        kind_name(symbol.get("kind").and_then(Value::as_i64).unwrap_or(0))
     );
-    if let Some(detail) = symbol["detail"].as_str().filter(|detail| !detail.is_empty()) {
+    if let Some(detail) =
+        symbol.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty())
+    {
         line.push(' ');
         line.push_str(detail);
     }
-    let start = symbol["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1);
+    let (start, _) = range_start_values(symbol, "e")?;
     let _ = write!(line, " - Line {start}");
     out.push(line);
-    if let Some(children) = symbol["children"].as_array() {
+    if let Some(children) = symbol.get("children").and_then(Value::as_array) {
         for child in children {
-            symbol_lines(child, depth + 1, out);
+            symbol_lines(child, depth + 1, out)?;
         }
     }
+    Ok(())
 }
 
 /// `formatDocumentSymbolResult` (`Fp`); a SymbolInformation list renders as
 /// the workspace-symbol form.
-fn format_document_symbols(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_document_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file.";
     let Some(items) = value.and_then(Value::as_array) else {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     };
     if items.is_empty() {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     }
-    if items[0].get("location").is_some() {
+    if items[0].as_object().is_some_and(|first| first.contains_key("location")) {
         return format_workspace_symbols(value, cwd);
     }
     let mut lines = vec!["Document symbols:".to_owned()];
     for symbol in items {
-        symbol_lines(symbol, 0, &mut lines);
+        symbol_lines(symbol, 0, &mut lines)?;
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// `formatWorkspaceSymbolResult` (`eu`).
-fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_workspace_symbols(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No symbols found in workspace. This may occur if the workspace is empty, or if the LSP server has not finished indexing the project.";
-    let found: Vec<Value> = value
-        .and_then(Value::as_array)
-        .map(|items| {
-            items.iter().filter(|item| item["location"].get("uri").is_some()).cloned().collect()
-        })
-        .unwrap_or_default();
+    let items: &[Value] = match value {
+        Some(Value::Array(items)) => items.as_slice(),
+        _ => &[],
+    };
+    let found: Vec<&Value> =
+        items.iter().filter(|item| item.get("location").and_then(truthy_uri).is_some()).collect();
     if found.is_empty() {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     }
     let mut lines =
         vec![format!("Found {} {} in workspace:", found.len(), plural(found.len(), "symbol"))];
-    let groups =
-        grouped(found.iter(), |symbol| symbol["location"]["uri"].as_str().unwrap_or_default(), cwd);
+    let groups = grouped(found.iter().copied(), |symbol| {
+        display_optional_uri(symbol.get("location").and_then(truthy_uri), cwd)
+    });
     for (file, entries) in groups {
         lines.push(format!("\n{file}:"));
         for symbol in entries {
+            let Some(location) = symbol.get("location") else {
+                continue;
+            };
+            let (line_no, _) = range_start_values(location, "v.location")?;
             let mut line = format!(
-                "  {} ({}) - Line {}",
-                symbol["name"].as_str().unwrap_or_default(),
-                kind_name(symbol["kind"].as_i64().unwrap_or(0)),
-                symbol["location"]["range"]["start"]["line"]
-                    .as_i64()
-                    .unwrap_or(0)
-                    .saturating_add(1)
+                "  {} ({}) - Line {line_no}",
+                js_interpolate(symbol, "name"),
+                kind_name(symbol.get("kind").and_then(Value::as_i64).unwrap_or(0))
             );
-            if let Some(container) = symbol["containerName"].as_str() {
+            if let Some(container) = symbol
+                .get("containerName")
+                .and_then(Value::as_str)
+                .filter(|container| !container.is_empty())
+            {
                 let _ = write!(line, " in {container}");
             }
             lines.push(line);
         }
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
-fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> String {
-    let Some(uri) = item["uri"].as_str() else {
-        return format!(
-            "{} ({}) - <unknown location>",
-            item["name"].as_str().unwrap_or_default(),
-            kind_name(item["kind"].as_i64().unwrap_or(0))
-        );
+fn call_hierarchy_label(item: &Value, cwd: Option<&Path>) -> Result<String, String> {
+    let name = js_interpolate(item, "name");
+    let kind = kind_name(item.get("kind").and_then(Value::as_i64).unwrap_or(0));
+    let Some(uri) = item.get("uri").and_then(Value::as_str).filter(|uri| !uri.is_empty()) else {
+        return Ok(format!("{name} ({kind}) - <unknown location>"));
     };
-    let mut label = format!(
-        "{} ({}) - {}:{}",
-        item["name"].as_str().unwrap_or_default(),
-        kind_name(item["kind"].as_i64().unwrap_or(0)),
-        display_uri(uri, cwd),
-        item["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
-    );
-    if let Some(detail) = item["detail"].as_str().filter(|detail| !detail.is_empty()) {
+    let (line, _) = range_start_values(item, "e")?;
+    let mut label = format!("{name} ({kind}) - {}:{line}", display_uri(uri, cwd));
+    if let Some(detail) =
+        item.get("detail").and_then(Value::as_str).filter(|detail| !detail.is_empty())
+    {
         let _ = write!(label, " [{detail}]");
     }
-    label
+    Ok(label)
 }
 
 /// `formatCallHierarchyItemResult` (`Up`).
-fn format_call_hierarchy(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_call_hierarchy(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No call hierarchy item found at this position";
     let Some(items) = value.and_then(Value::as_array) else {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     };
     if items.is_empty() {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     }
     if items.len() == 1 {
-        return format!("Call hierarchy item: {}", call_hierarchy_label(&items[0], cwd));
+        return Ok(format!("Call hierarchy item: {}", call_hierarchy_label(&items[0], cwd)?));
     }
     let mut lines = vec![format!("Found {} call hierarchy items:", items.len())];
     for item in items {
-        lines.push(format!("  {}", call_hierarchy_label(item, cwd)));
+        lines.push(format!("  {}", call_hierarchy_label(item, cwd)?));
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 fn from_ranges(item: &Value) -> String {
@@ -1374,29 +1485,37 @@ fn from_ranges(item: &Value) -> String {
 }
 
 /// `formatIncomingCallsResult` (`Bp`).
-fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No incoming calls found (nothing calls this function)";
     let Some(items) = value.and_then(Value::as_array) else {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     };
     if items.is_empty() {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     }
     let mut lines =
         vec![format!("Found {} incoming {}:", items.len(), plural(items.len(), "call"))];
-    let groups =
-        grouped(items.iter(), |call| call["from"]["uri"].as_str().unwrap_or_default(), cwd);
+    let calls: Vec<&Value> = items.iter().filter(|call| js_truthy(call.get("from"))).collect();
+    let groups = grouped(calls.iter().copied(), |call| {
+        display_optional_uri(
+            call.get("from").and_then(|from| from.get("uri")).and_then(Value::as_str),
+            cwd,
+        )
+    });
     for (file, entries) in groups {
         lines.push(format!("\n{file}:"));
         for call in entries {
-            let from = &call["from"];
+            let Some(from) = call.get("from") else {
+                continue;
+            };
+            let (line_no, _) = range_start_values(from, "h.from")?;
             let mut line = format!(
-                "  {} ({}) - Line {}",
-                from["name"].as_str().unwrap_or_default(),
-                kind_name(from["kind"].as_i64().unwrap_or(0)),
-                from["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
+                "  {} ({}) - Line {line_no}",
+                js_interpolate(from, "name"),
+                kind_name(from.get("kind").and_then(Value::as_i64).unwrap_or(0))
             );
-            if let Some(ranges) = call["fromRanges"].as_array().filter(|ranges| !ranges.is_empty())
+            if let Some(ranges) =
+                call.get("fromRanges").and_then(Value::as_array).filter(|ranges| !ranges.is_empty())
             {
                 let places: Vec<String> = ranges
                     .iter()
@@ -1413,30 +1532,38 @@ fn format_incoming_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
             lines.push(line);
         }
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
 /// `formatOutgoingCallsResult` (`Np`).
-fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
+fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> Result<String, String> {
     const NONE: &str = "No outgoing calls found (this function calls nothing)";
     let Some(items) = value.and_then(Value::as_array) else {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     };
     if items.is_empty() {
-        return NONE.to_owned();
+        return Ok(NONE.to_owned());
     }
     let mut lines =
         vec![format!("Found {} outgoing {}:", items.len(), plural(items.len(), "call"))];
-    let groups = grouped(items.iter(), |call| call["to"]["uri"].as_str().unwrap_or_default(), cwd);
+    let calls: Vec<&Value> = items.iter().filter(|call| js_truthy(call.get("to"))).collect();
+    let groups = grouped(calls.iter().copied(), |call| {
+        display_optional_uri(
+            call.get("to").and_then(|to| to.get("uri")).and_then(Value::as_str),
+            cwd,
+        )
+    });
     for (file, entries) in groups {
         lines.push(format!("\n{file}:"));
         for call in entries {
-            let to = &call["to"];
+            let Some(to) = call.get("to") else {
+                continue;
+            };
+            let (line_no, _) = range_start_values(to, "h.to")?;
             let mut line = format!(
-                "  {} ({}) - Line {}",
-                to["name"].as_str().unwrap_or_default(),
-                kind_name(to["kind"].as_i64().unwrap_or(0)),
-                to["range"]["start"]["line"].as_i64().unwrap_or(0).saturating_add(1)
+                "  {} ({}) - Line {line_no}",
+                js_interpolate(to, "name"),
+                kind_name(to.get("kind").and_then(Value::as_i64).unwrap_or(0))
             );
             let places = from_ranges(call);
             if !places.is_empty() {
@@ -1445,136 +1572,177 @@ fn format_outgoing_calls(value: Option<&Value>, cwd: Option<&Path>) -> String {
             lines.push(line);
         }
     }
-    lines.join("\n")
+    Ok(lines.join("\n"))
 }
 
-/// The formatting and counts `xS` returns.
+/// The formatting and counts `xS` returns: `text: None` is the reference
+/// formatter's `undefined` result (hover contents without a value).
 struct Formatted {
-    text: String,
+    text: Option<String>,
     result_count: Option<usize>,
     file_count: Option<usize>,
 }
 
-fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Formatted {
+fn format_result(operation: &str, value: Option<&Value>, cwd: &Path) -> Result<Formatted, String> {
     let cwd = Some(cwd);
     match operation {
         "goToDefinition" | "goToImplementation" => {
-            let found = locations(value);
-            Formatted {
-                text: format_definition(value, cwd),
-                result_count: Some(found.len()),
-                file_count: Some(unique_files(&found, cwd)),
-            }
+            let text = format_definition(value, cwd)?;
+            let mapped: Vec<Value> = match value {
+                Some(Value::Array(items)) => items.iter().map(as_location).collect(),
+                Some(single) if js_truthy(Some(single)) => vec![as_location(single)],
+                _ => Vec::new(),
+            };
+            let valid: Vec<&Value> =
+                mapped.iter().filter(|location| truthy_uri(location).is_some()).collect();
+            Ok(Formatted {
+                text: Some(text),
+                result_count: Some(valid.len()),
+                file_count: Some(distinct_uri_count(valid.iter().copied())),
+            })
         }
         "findReferences" => {
-            let found: Vec<Value> = value
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items.iter().filter(|item| item.get("uri").is_some()).cloned().collect()
-                })
-                .unwrap_or_default();
-            Formatted {
-                text: format_references(value, cwd),
-                result_count: Some(found.len()),
-                file_count: Some(unique_files(&found, cwd)),
-            }
+            let text = format_references(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let valid: Vec<&Value> =
+                items.iter().filter(|location| truthy_uri(location).is_some()).collect();
+            Ok(Formatted {
+                text: Some(text),
+                result_count: Some(valid.len()),
+                file_count: Some(distinct_uri_count(valid.iter().copied())),
+            })
         }
-        "hover" => Formatted {
-            text: format_hover(value, cwd),
-            result_count: Some(usize::from(value.is_some_and(|value| !value.is_null()))),
-            file_count: Some(usize::from(value.is_some_and(|value| !value.is_null()))),
-        },
+        "hover" => {
+            let text = format_hover(value, cwd)?;
+            let truthy = usize::from(js_truthy(value));
+            Ok(Formatted { text, result_count: Some(truthy), file_count: Some(truthy) })
+        }
         "documentSymbol" => {
-            let items = value.and_then(Value::as_array);
-            let count = items.map_or(0, |items| {
-                if items.first().is_some_and(|first| first.get("range").is_some()) {
-                    symbol_count(items)
-                } else {
-                    items.len()
-                }
-            });
-            Formatted {
-                text: format_document_symbols(value, cwd),
+            let text = format_document_symbols(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let count = if items
+                .first()
+                .and_then(Value::as_object)
+                .is_some_and(|first| first.contains_key("range"))
+            {
+                symbol_count(items)
+            } else {
+                items.len()
+            };
+            Ok(Formatted {
+                text: Some(text),
                 result_count: Some(count),
-                file_count: Some(usize::from(items.is_some_and(|items| !items.is_empty()))),
-            }
+                file_count: Some(usize::from(!items.is_empty())),
+            })
         }
         "workspaceSymbol" => {
-            let found: Vec<Value> = value
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|item| item["location"].get("uri").is_some())
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let places: Vec<Value> =
-                found.iter().map(|symbol| symbol["location"].clone()).collect();
-            Formatted {
-                text: format_workspace_symbols(value, cwd),
+            let text = format_workspace_symbols(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let found: Vec<&Value> = items
+                .iter()
+                .filter(|item| item.get("location").and_then(truthy_uri).is_some())
+                .collect();
+            let locations: Vec<&Value> =
+                found.iter().filter_map(|symbol| symbol.get("location")).collect();
+            Ok(Formatted {
+                text: Some(text),
                 result_count: Some(found.len()),
-                file_count: Some(unique_files(&places, cwd)),
-            }
+                file_count: Some(distinct_uri_count(locations)),
+            })
         }
         "prepareCallHierarchy" => {
-            let items = value.and_then(Value::as_array);
-            let count = items.map_or(0, Vec::len);
-            Formatted {
-                text: format_call_hierarchy(value, cwd),
-                result_count: Some(count),
-                file_count: Some(items.map_or(0, |items| {
-                    let mut files: Vec<&str> = Vec::new();
-                    for item in items {
-                        if let Some(uri) = item["uri"].as_str()
-                            && !files.contains(&uri)
-                        {
-                            files.push(uri);
-                        }
-                    }
-                    files.len()
-                })),
+            let text = format_call_hierarchy(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let uris = items
+                .iter()
+                .filter_map(|item| item.get("uri").and_then(Value::as_str))
+                .filter(|uri| !uri.is_empty());
+            let mut files: Vec<&str> = Vec::new();
+            for uri in uris {
+                if !files.contains(&uri) {
+                    files.push(uri);
+                }
             }
+            Ok(Formatted {
+                text: Some(text),
+                result_count: Some(items.len()),
+                file_count: Some(files.len()),
+            })
         }
         "incomingCalls" => {
-            let items = value.and_then(Value::as_array);
-            let count = items.map_or(0, Vec::len);
-            Formatted {
-                text: format_incoming_calls(value, cwd),
-                result_count: Some(count),
-                file_count: Some(items.map_or(0, |items| {
-                    let mut files: Vec<&str> = Vec::new();
-                    for item in items {
-                        if let Some(uri) = item["from"]["uri"].as_str()
-                            && !files.contains(&uri)
-                        {
-                            files.push(uri);
-                        }
-                    }
-                    files.len()
-                })),
+            let text = format_incoming_calls(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let uris = items.iter().filter_map(|call| {
+                call.get("from").and_then(|from| from.get("uri")).and_then(Value::as_str)
+            });
+            let mut files: Vec<&str> = Vec::new();
+            for uri in uris {
+                if !uri.is_empty() && !files.contains(&uri) {
+                    files.push(uri);
+                }
             }
+            Ok(Formatted {
+                text: Some(text),
+                result_count: Some(items.len()),
+                file_count: Some(files.len()),
+            })
         }
         "outgoingCalls" => {
-            let items = value.and_then(Value::as_array);
-            let count = items.map_or(0, Vec::len);
-            Formatted {
-                text: format_outgoing_calls(value, cwd),
-                result_count: Some(count),
-                file_count: Some(items.map_or(0, |items| {
-                    let mut files: std::collections::HashSet<&str> =
-                        std::collections::HashSet::new();
-                    for item in items {
-                        if let Some(uri) = item["to"]["uri"].as_str() {
-                            files.insert(uri);
-                        }
-                    }
-                    files.len()
-                })),
+            let text = format_outgoing_calls(value, cwd)?;
+            let items: &[Value] = match value {
+                Some(Value::Array(items)) => items.as_slice(),
+                _ => &[],
+            };
+            let uris = items.iter().filter_map(|call| {
+                call.get("to").and_then(|to| to.get("uri")).and_then(Value::as_str)
+            });
+            let mut files: Vec<&str> = Vec::new();
+            for uri in uris {
+                if !uri.is_empty() && !files.contains(&uri) {
+                    files.push(uri);
+                }
+            }
+            Ok(Formatted {
+                text: Some(text),
+                result_count: Some(items.len()),
+                file_count: Some(files.len()),
+            })
+        }
+        _ => Ok(Formatted { text: Some(String::new()), result_count: None, file_count: None }),
+    }
+}
+
+/// The reference's `xS` outcome wrapped as the tool result: a formatter
+/// throw answers `Error performing <operation>: <JS message>` with no
+/// resultCount/fileCount; an undefined hover result answers the no-output
+/// placeholder with the `result` key omitted.
+fn formatted_outcome(operation: &str, value: &Value, cwd: &Path, file: &str) -> NativeOutcome {
+    match format_result(operation, Some(value), cwd) {
+        Ok(formatted) => {
+            let counts = formatted.result_count.zip(formatted.file_count);
+            match formatted.text {
+                Some(text) => result(operation, text, file, counts),
+                None => result_absent(operation, file, counts),
             }
         }
-        _ => Formatted { text: String::new(), result_count: None, file_count: None },
+        Err(message) => {
+            result(operation, format!("Error performing {operation}: {message}"), file, None)
+        }
     }
 }
 
@@ -1589,7 +1757,7 @@ fn result_paths(operation: &str, value: &Value) -> Vec<Value> {
             .map(|items| {
                 items
                     .iter()
-                    .filter(|item| item["location"].get("uri").is_some())
+                    .filter(|item| item.get("location").and_then(truthy_uri).is_some())
                     .map(|item| item["location"].clone())
                     .collect()
             })
@@ -2582,6 +2750,20 @@ fn result(
     NativeOutcome::Answered(NativeResult::ok(text, Value::Object(data)))
 }
 
+/// A successful result whose `result` value is JavaScript `undefined`: the
+/// reference's `JSON.stringify` omits the key and the tool_result content is
+/// the no-output placeholder (measured 2026-12-25, F638).
+fn result_absent(operation: &str, file: &str, counts: Option<(usize, usize)>) -> NativeOutcome {
+    let mut data = Map::new();
+    data.insert("operation".to_owned(), json!(operation));
+    data.insert("filePath".to_owned(), json!(file));
+    if let Some((count, files)) = counts {
+        data.insert("resultCount".to_owned(), json!(count));
+        data.insert("fileCount".to_owned(), json!(files));
+    }
+    NativeOutcome::Answered(NativeResult::ok("(LSP completed with no output)", Value::Object(data)))
+}
+
 /// A call that passed `validateInput`: the file's resolved paths, with the
 /// spellings the connector's read gate checks.
 pub struct Validated {
@@ -3018,10 +3200,12 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         // The git-ignore filter can take seconds; the reply queue is free
         // while it runs.
         drop(requests);
-        if matches!(
-            operation.as_str(),
-            "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
-        ) {
+        if value.is_array()
+            && matches!(
+                operation.as_str(),
+                "findReferences" | "goToDefinition" | "goToImplementation" | "workspaceSymbol"
+            )
+        {
             let mut paths = result_paths(&operation, &value);
             if !paths.is_empty() {
                 drop_git_ignored(&mut paths, cwd);
@@ -3033,10 +3217,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                     "workspaceSymbol" => {
                         if let Some(items) = value.as_array_mut() {
                             items.retain(|item| {
-                                item["location"].get("uri").is_none()
-                                    || kept.contains(&uri_path(
-                                        item["location"]["uri"].as_str().unwrap_or_default(),
-                                    ))
+                                let Some(location) = item.get("location") else {
+                                    return true;
+                                };
+                                truthy_uri(location).is_none_or(|uri| kept.contains(&uri_path(uri)))
                             });
                         }
                     }
@@ -3044,18 +3228,9 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                         if let Some(items) = value.as_array_mut() {
                             items.retain(|item| {
                                 let location = as_location(item);
-                                location["uri"]
-                                    .as_str()
+                                truthy_uri(&location)
                                     .is_none_or(|uri| kept.contains(&uri_path(uri)))
                             });
-                        } else if value.get("uri").is_some() {
-                            let location = as_location(&value);
-                            if location["uri"]
-                                .as_str()
-                                .is_some_and(|uri| !kept.contains(&uri_path(uri)))
-                            {
-                                value = Value::Null;
-                            }
                         }
                     }
                 }
@@ -3088,8 +3263,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         });
         return result(&operation, short.to_owned(), raw_path, counts);
     }
-    let formatted = format_result(&operation, Some(&value), cwd);
-    result(&operation, formatted.text, raw_path, formatted.result_count.zip(formatted.file_count))
+    formatted_outcome(&operation, &value, cwd, raw_path)
 }
 
 /// The registry lock, tolerating a poisoned mutex (a panicked holder leaves
@@ -3656,13 +3830,16 @@ mod tests {
     #[test]
     fn definition_results_follow_the_reference_formatters() {
         let cwd = Path::new("/work");
-        let none = format_definition(None, Some(cwd));
+        let none = format_definition(None, Some(cwd)).expect("valid formatting");
         assert!(none.starts_with("No definition found. This may occur"));
         let single = json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 9, "character": 4}}});
-        assert_eq!(format_definition(Some(&single), Some(cwd)), "Defined in src/lib.rs:10:5");
+        assert_eq!(
+            format_definition(Some(&single), Some(cwd)).expect("valid formatting"),
+            "Defined in src/lib.rs:10:5"
+        );
         let many = json!([single, {"uri": "file:///work/b.rs", "range": {"start": {"line": 0, "character": 0}}}]);
         assert_eq!(
-            format_definition(Some(&many), Some(cwd)),
+            format_definition(Some(&many), Some(cwd)).expect("valid formatting"),
             "Found 2 definitions:\n  src/lib.rs:10:5\n  b.rs:1:1"
         );
         // A LocationLink reports its target selection range.
@@ -3671,7 +3848,10 @@ mod tests {
             "targetRange": {"start": {"line": 1, "character": 1}},
             "targetSelectionRange": {"start": {"line": 3, "character": 7}},
         });
-        assert_eq!(format_definition(Some(&link), Some(cwd)), "Defined in src/lib.rs:4:8");
+        assert_eq!(
+            format_definition(Some(&link), Some(cwd)).expect("valid formatting"),
+            "Defined in src/lib.rs:4:8"
+        );
     }
 
     /// A guard expiry is a typed failure and evicts the server; a protocol
@@ -3763,7 +3943,7 @@ mod tests {
             "uri": "file:///x",
             "range": {"start": {"line": i64::MAX, "character": i64::MAX}},
         });
-        let label = location_label(&location, None);
+        let label = location_label(&location, None).expect("valid location");
         assert!(label.ends_with(":9223372036854775807:9223372036854775807"), "{label}");
     }
 
@@ -3778,7 +3958,7 @@ mod tests {
             {"uri": "file:///work/a.rs", "range": {"start": {"line": i64::MIN, "character": i64::MIN}}},
         ]);
         assert_eq!(
-            format_references(Some(&references), Some(cwd)),
+            format_references(Some(&references), Some(cwd)).expect("valid formatting"),
             "Found 2 references across 1 files:\n\na.rs:\n  Line 9223372036854775807:9223372036854775807\n  Line -9223372036854775807:-9223372036854775807"
         );
     }
@@ -3788,11 +3968,15 @@ mod tests {
         let cwd = Path::new("/work");
         let at = |line: i64, character: i64| json!({"contents": "x", "range": {"start": {"line": line, "character": character}}});
         assert_eq!(
-            format_hover(Some(&at(i64::MAX, i64::MAX)), Some(cwd)),
+            format_hover(Some(&at(i64::MAX, i64::MAX)), Some(cwd))
+                .expect("valid formatting")
+                .expect("hover text"),
             "Hover info at 9223372036854775807:9223372036854775807:\n\nx"
         );
         assert_eq!(
-            format_hover(Some(&at(i64::MIN, i64::MIN)), Some(cwd)),
+            format_hover(Some(&at(i64::MIN, i64::MIN)), Some(cwd))
+                .expect("valid formatting")
+                .expect("hover text"),
             "Hover info at -9223372036854775807:-9223372036854775807:\n\nx"
         );
     }
@@ -3806,7 +3990,7 @@ mod tests {
                 {"name": "run", "kind": 12, "range": {"start": {"line": line}}}
             ]);
             assert_eq!(
-                format_document_symbols(Some(&tree), Some(cwd)),
+                format_document_symbols(Some(&tree), Some(cwd)).expect("valid formatting"),
                 format!("Document symbols:\nrun (Function) - Line {shown}")
             );
         }
@@ -3821,7 +4005,7 @@ mod tests {
                 {"name": "run", "kind": 12, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": line}}}}
             ]);
             assert_eq!(
-                format_workspace_symbols(Some(&symbols), Some(cwd)),
+                format_workspace_symbols(Some(&symbols), Some(cwd)).expect("valid formatting"),
                 format!("Found 1 symbol in workspace:\n\na.rs:\n  run (Function) - Line {shown}")
             );
         }
@@ -3839,7 +4023,7 @@ mod tests {
                 "range": {"start": {"line": line}},
             });
             assert_eq!(
-                call_hierarchy_label(&item, Some(cwd)),
+                call_hierarchy_label(&item, Some(cwd)).expect("valid formatting"),
                 format!("run (Function) - a.rs:{shown}")
             );
         }
@@ -3880,7 +4064,7 @@ mod tests {
                 "fromRanges": [{"start": {"line": line, "character": character}}],
             }]);
             assert_eq!(
-                format_incoming_calls(Some(&calls), Some(cwd)),
+                format_incoming_calls(Some(&calls), Some(cwd)).expect("valid formatting"),
                 format!(
                     "Found 1 incoming call:\n\nmain.rs:\n  main (Function) - Line {line_at} [calls at: {places}]"
                 )
@@ -3910,7 +4094,7 @@ mod tests {
                 "fromRanges": [{"start": {"line": line, "character": character}}],
             }]);
             assert_eq!(
-                format_outgoing_calls(Some(&calls), Some(cwd)),
+                format_outgoing_calls(Some(&calls), Some(cwd)).expect("valid formatting"),
                 format!(
                     "Found 1 outgoing call:\n\nout.rs:\n  helper (Function) - Line {line_at} [called from: {places}]"
                 )
@@ -5395,11 +5579,11 @@ process.stdin.on("data", (chunk) => {
         // The reference's group header carries its own leading newline, so a
         // blank line separates the count from the first file.
         assert_eq!(
-            format_references(Some(&references), Some(cwd)),
+            format_references(Some(&references), Some(cwd)).expect("valid formatting"),
             "Found 3 references across 2 files:\n\na.rs:\n  Line 1:3\n  Line 8:2\n\nb.rs:\n  Line 5:1"
         );
         assert_eq!(
-            format_references(Some(&json!([])), Some(cwd)),
+            format_references(Some(&json!([])), Some(cwd)).expect("valid formatting"),
             "No references found. This may occur if the symbol has no usages, or if the LSP server has not fully indexed the workspace."
         );
     }
@@ -5413,7 +5597,7 @@ process.stdin.on("data", (chunk) => {
             ]}
         ]);
         assert_eq!(
-            format_document_symbols(Some(&tree), Some(cwd)),
+            format_document_symbols(Some(&tree), Some(cwd)).expect("valid formatting"),
             "Document symbols:\nmod (Module) - Line 1\n  run (Function) () -> bool - Line 3"
         );
         assert_eq!(symbol_count(tree.as_array().unwrap()), 2);
@@ -5422,11 +5606,11 @@ process.stdin.on("data", (chunk) => {
             {"name": "mod", "kind": 2, "location": {"uri": "file:///work/a.rs", "range": {"start": {"line": 0}}}}
         ]);
         assert_eq!(
-            format_workspace_symbols(Some(&workspace), Some(cwd)),
+            format_workspace_symbols(Some(&workspace), Some(cwd)).expect("valid formatting"),
             "Found 2 symbols in workspace:\n\na.rs:\n  run (Function) - Line 3 in crate\n  mod (Module) - Line 1"
         );
         assert_eq!(
-            format_document_symbols(Some(&json!([])), Some(cwd)),
+            format_document_symbols(Some(&json!([])), Some(cwd)).expect("valid formatting"),
             "No symbols found in document. This may occur if the file is empty, not supported by the LSP server, or if the server has not fully indexed the file."
         );
     }
@@ -5435,22 +5619,145 @@ process.stdin.on("data", (chunk) => {
     fn hover_and_call_hierarchy_results_match() {
         let cwd = Path::new("/work");
         let hover = json!({"contents": {"kind": "markdown", "value": "`fn run()`"}, "range": {"start": {"line": 4, "character": 0}}});
-        assert_eq!(format_hover(Some(&hover), Some(cwd)), "Hover info at 5:1:\n\n`fn run()`");
-        let empty = format_call_hierarchy(Some(&json!([])), Some(cwd));
+        assert_eq!(
+            format_hover(Some(&hover), Some(cwd)).expect("valid formatting").expect("hover text"),
+            "Hover info at 5:1:\n\n`fn run()`"
+        );
+        let empty = format_call_hierarchy(Some(&json!([])), Some(cwd)).expect("valid formatting");
         assert_eq!(empty, "No call hierarchy item found at this position");
         let incoming = json!([
             {"from": {"name": "main", "kind": 12, "uri": "file:///work/main.rs", "range": {"start": {"line": 9}}}, "fromRanges": [{"start": {"line": 10, "character": 4}}]}
         ]);
         assert_eq!(
-            format_incoming_calls(Some(&incoming), Some(cwd)),
+            format_incoming_calls(Some(&incoming), Some(cwd)).expect("valid formatting"),
             "Found 1 incoming call:\n\nmain.rs:\n  main (Function) - Line 10 [calls at: 11:5]"
         );
         let outgoing = json!([
             {"to": {"name": "helper", "kind": 12, "uri": "file:///work/out.rs", "range": {"start": {"line": 1}}}, "fromRanges": []}
         ]);
         assert_eq!(
-            format_outgoing_calls(Some(&outgoing), Some(cwd)),
+            format_outgoing_calls(Some(&outgoing), Some(cwd)).expect("valid formatting"),
             "Found 1 outgoing call:\n\nout.rs:\n  helper (Function) - Line 2"
+        );
+    }
+
+    fn answered_result(outcome: NativeOutcome) -> NativeResult {
+        match outcome {
+            NativeOutcome::Answered(result) => result,
+            other => panic!("the LSP answer is a successful result, got {other:?}"),
+        }
+    }
+
+    /// Measured 2026-12-25 (F636): malformed server result objects crash the
+    /// reference formatter; the tool answers `Error performing <operation>:
+    /// <JS TypeError>` and drops resultCount/fileCount.
+    #[test]
+    fn malformed_lsp_results_surface_the_reference_type_errors() {
+        let cwd = Path::new("/work");
+        let cases = [
+            (
+                "goToDefinition",
+                json!({"uri": "file:///work/src/lib.rs"}),
+                "Error performing goToDefinition: undefined is not an object (evaluating 'e.range.start')",
+            ),
+            (
+                "findReferences",
+                json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}),
+                "Error performing findReferences: s.filter is not a function. (In 's.filter((h)=>!h||!h.uri)', 's.filter' is undefined)",
+            ),
+            (
+                "findReferences",
+                json!([{"uri": "file:///work/src/lib.rs"}]),
+                "Error performing findReferences: undefined is not an object (evaluating 'e.range.start')",
+            ),
+            (
+                "hover",
+                json!({}),
+                "Error performing hover: undefined is not an Object. (evaluating '\"kind\"in e')",
+            ),
+            (
+                "incomingCalls",
+                json!([{"from": {"name": "x", "kind": 12, "uri": "file:///work/src/lib.rs"}}]),
+                "Error performing incomingCalls: undefined is not an object (evaluating 'h.from.range.start')",
+            ),
+            (
+                "outgoingCalls",
+                json!([{"to": {"name": "x", "kind": 12, "uri": "file:///work/src/lib.rs"}}]),
+                "Error performing outgoingCalls: undefined is not an object (evaluating 'h.to.range.start')",
+            ),
+            (
+                "documentSymbol",
+                json!([{"name": "s", "kind": 12}]),
+                "Error performing documentSymbol: undefined is not an object (evaluating 'e.range.start')",
+            ),
+            (
+                "workspaceSymbol",
+                json!([{"name": "s", "kind": 12, "location": {"uri": "file:///work/src/lib.rs"}}]),
+                "Error performing workspaceSymbol: undefined is not an object (evaluating 'v.location.range.start')",
+            ),
+        ];
+        for (operation, value, expected) in cases {
+            let result = answered_result(formatted_outcome(operation, &value, cwd, "src/lib.rs"));
+            assert_eq!(result.text(), expected, "{operation}: {value}");
+            let data = result.tool_use_result.expect("a structured result");
+            assert!(data.get("resultCount").is_none(), "{data}");
+            assert!(data.get("fileCount").is_none(), "{data}");
+        }
+    }
+
+    /// Measured 2026-12-25 (F637): a missing URI renders `<unknown location>`
+    /// and is excluded from the counts; a missing symbol name renders
+    /// `undefined`.
+    #[test]
+    fn missing_names_and_uris_render_as_undefined_and_unknown_location() {
+        let cwd = Path::new("/work");
+        let definition = answered_result(formatted_outcome(
+            "goToDefinition",
+            &json!({"range": {"start": {"line": 0, "character": 0}}}),
+            cwd,
+            "src/lib.rs",
+        ));
+        assert_eq!(definition.text(), "Defined in <unknown location>:1:1");
+        let data = definition.tool_use_result.expect("a structured result");
+        assert_eq!(data["resultCount"], json!(0), "{data}");
+        assert_eq!(data["fileCount"], json!(0), "{data}");
+        let symbol = answered_result(formatted_outcome(
+            "workspaceSymbol",
+            &json!([{
+                "kind": 12,
+                "location": {"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}
+            }]),
+            cwd,
+            "src/lib.rs",
+        ));
+        assert_eq!(
+            symbol.text(),
+            "Found 1 symbol in workspace:\n\nsrc/lib.rs:\n  undefined (Function) - Line 1"
+        );
+        let data = symbol.tool_use_result.expect("a structured result");
+        assert_eq!(data["resultCount"], json!(1), "{data}");
+        assert_eq!(data["fileCount"], json!(1), "{data}");
+    }
+
+    /// Measured 2026-12-25 (F638): hover contents `{kind:"markdown"}` has an
+    /// undefined `value`; the tool_result is the no-output placeholder and
+    /// tool_use_result omits `result` while keeping the counts.
+    #[test]
+    fn hover_contents_without_value_omits_result() {
+        let result = answered_result(formatted_outcome(
+            "hover",
+            &json!({"contents": {"kind": "markdown"}}),
+            Path::new("/work"),
+            "src/lib.rs",
+        ));
+        assert_eq!(result.text(), "(LSP completed with no output)");
+        let data = result.tool_use_result.expect("a structured result");
+        assert!(data.get("result").is_none(), "{data}");
+        assert_eq!(data["resultCount"], json!(1), "{data}");
+        assert_eq!(data["fileCount"], json!(1), "{data}");
+        assert_eq!(
+            serde_json::to_string(&data).expect("serializes"),
+            "{\"operation\":\"hover\",\"filePath\":\"src/lib.rs\",\"resultCount\":1,\"fileCount\":1}"
         );
     }
 
@@ -5653,7 +5960,8 @@ process.stdin.on("data", (chunk) => {
             location_label(
                 &json!({"uri": "file:///work/src/lib.rs", "range": {"start": {"line": 0, "character": 0}}}),
                 Some(Path::new("/work"))
-            ),
+            )
+            .expect("valid location"),
             "src/lib.rs:1:1"
         );
     }
