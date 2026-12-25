@@ -1929,23 +1929,24 @@ describe('the chat column as it draws', () => {
     row.dispatchEvent(new Event('toggle'));
     flushSync();
 
-    expect(server.dispatchAsks, 'the expand asks for the newest page and starts its watch').toEqual(
-      [
-        {
-          kind: 'dispatch',
-          conversation: ORCHESTRATOR,
-          dispatch: 'toolu_task',
-          before: null,
-          turns: MORE_TURNS,
-        },
-        {
-          kind: 'watch_dispatch',
-          conversation: ORCHESTRATOR,
-          dispatch: 'toolu_task',
-          watch: true,
-        },
-      ],
-    );
+    expect(
+      server.dispatchAsks,
+      'the expand registers the watch first and then asks for the newest page',
+    ).toEqual([
+      {
+        kind: 'watch_dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        watch: true,
+      },
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+        turns: MORE_TURNS,
+      },
+    ]);
     expect(row.textContent ?? '', 'the row loads until the page answers').toContain(
       'Loading agent transcript...',
     );
