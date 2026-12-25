@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-
 import { JSDOM } from 'jsdom';
 import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -7,8 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { surface } from '../browser/surface.svelte';
 import { homeWire } from '../dev/fixture.data';
 import { PROTOCOL_VERSION } from '../protocol';
-import { repoPath } from '../repo';
 import type { Connection } from '../socket';
+import { drawingSheet, RAW_SHEET, sheetRuleBodies } from '../testing/sheet';
 import type { AgentRow, HomeWire } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
 import Session from './Session.svelte';
@@ -312,16 +310,11 @@ describe('the session shell as it draws', () => {
   });
 });
 
-const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
+const sheet = RAW_SHEET;
 
 /** One selector's declarations, comments and whitespace stripped, or '' where it has none. */
 function ruleText(source: string, selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...source.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  return (found.at(-1)?.[1] ?? '')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (sheetRuleBodies(selector, source).at(-1) ?? '').replace(/\s+/g, ' ').trim();
 }
 
 describe('the page rules as both sheets draw them', () => {
@@ -334,8 +327,7 @@ describe('the page rules as both sheets draw them', () => {
    * rules are.
    */
   it('mirrors the chip, rail, composer and chat rules in both sheets', () => {
-    const page = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
-    const book = /<style>([\s\S]*?)<\/style>/.exec(page)?.[1] ?? '';
+    const book = drawingSheet('web-session.html');
     for (const selector of [
       '.needchip',
       '.needchip.calm',
@@ -370,9 +362,7 @@ describe('the page rules as both sheets draw them', () => {
 
 /** The last rule body the sheet writes for this exact selector. */
 function body(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const found = [...sheet.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  return found.at(-1)?.[1] ?? '';
+  return sheetRuleBodies(selector, sheet).at(-1) ?? '';
 }
 
 /**

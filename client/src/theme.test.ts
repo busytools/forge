@@ -1,12 +1,9 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
 
 import { applySettings, fontStack, rootTokens, type StyleTarget } from './theme';
 import { DEFAULT_AXES } from './session/wire';
 import type { ClientSettings } from './wire/types';
-
-const sheet = readFileSync(new URL('./assets/web.css', import.meta.url), 'utf8');
+import { RAW_SHEET as sheet, sheetRuleBodies } from './testing/sheet';
 
 /** Mirrors forge_primitives::client::THEME_NAMES and FONT_NAMES; test-only parity values. */
 const THEME_NAMES = ['dark'] as const;
@@ -33,11 +30,7 @@ function captures(text: string, pattern: RegExp): string[] {
  * and the band checks below are `toContain`s a comment would satisfy.
  */
 function rulesFor(selector: string): string[] {
-  const uncommented = sheet.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return [...uncommented.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))].map(
-    (match) => (match[1] ?? '').replace(/\s+/g, ' ').trim(),
-  );
+  return sheetRuleBodies(selector).map((body) => body.replace(/\s+/g, ' ').trim());
 }
 
 /** A root that records what was hung on it, so no DOM is needed. */

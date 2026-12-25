@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +10,8 @@ import { chooseFilesPrompt } from '../platform/picker';
 import { fakePlatform } from '../platform/testing';
 import type { BrowserTabList } from '../protocol';
 import type { Connection } from '../socket';
+import { cssRules } from '../testing/css';
+import { SHEET } from '../testing/sheet';
 import type { Dictation, RowPhase } from './dictate.svelte';
 import TakeoverBar from './TakeoverBar.svelte';
 import type { Take } from './wire';
@@ -36,8 +36,6 @@ const barTake: Take = {
   elapsedMs: 2400,
   floorDb: -55,
 };
-
-const SHEET = readFileSync('src/assets/web.css', 'utf8');
 
 /** The pane focus asks are mocked so the bar can be driven between its two
  *  panes; a page with no shell has neither by default. */
@@ -416,39 +414,11 @@ interface SheetRule {
   media: string | null;
 }
 
-/** Every rule in the sheet, with its enclosing at-rule, comments stripped. */
-function sheetRules(): SheetRule[] {
-  const code = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
-  const found: SheetRule[] = [];
-  const stack: string[] = [];
-  let start = 0;
-  for (let at = 0; at < code.length; at += 1) {
-    const ch = code[at];
-    if (ch === '{') {
-      const head = code.slice(start, at).trim().replace(/\s+/g, ' ');
-      if (head.startsWith('@')) {
-        stack.push(head);
-        start = at + 1;
-        continue;
-      }
-      const close = code.indexOf('}', at);
-      if (close === -1) break;
-      found.push({
-        selectors: head.split(',').map((one) => one.trim()),
-        body: code.slice(at + 1, close),
-        media: stack.at(-1) ?? null,
-      });
-      at = close;
-      start = close + 1;
-    } else if (ch === '}') {
-      stack.pop();
-      start = at + 1;
-    }
-  }
-  return found;
-}
-
-const SHEET_RULES = sheetRules();
+const SHEET_RULES: SheetRule[] = cssRules(SHEET).map((rule) => ({
+  selectors: rule.selectors,
+  body: rule.body,
+  media: rule.preludes.at(-1) ?? null,
+}));
 
 /**
  * The first rule in the sheet whose selector list names `selector`, as its

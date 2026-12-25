@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
-
 import { describe, expect, it } from 'vitest';
+
+import { RAW_SHEET as SHEET, sheetRuleSlice as rule } from '../testing/sheet';
 
 /**
  * The band's motion at the open, pinned to the sheet.
@@ -22,15 +22,6 @@ import { describe, expect, it } from 'vitest';
  * rule took the hidden status line for a lane, so the gate that inserts it
  * grew the band a pixel and drew a hairline at the same instant.
  */
-const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-
-/** One rule's declarations, from its selector to the brace that closes it. */
-function rule(selector: string): string {
-  const at = SHEET.indexOf(`${selector} {`);
-  expect(at, `the sheet has no rule for ${selector}`).toBeGreaterThan(-1);
-  return SHEET.slice(at, SHEET.indexOf('}', at));
-}
-
 describe("the band's open", () => {
   it('lands the accent before the cycle starts breathing', () => {
     const load = rule('.surf.load');
