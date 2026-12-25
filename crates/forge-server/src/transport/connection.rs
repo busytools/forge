@@ -270,10 +270,17 @@ struct Watching {
     /// Whole-record pushes owed per watched seat.
     pushes: HashMap<SessionSlot, PendingPush>,
     /// The `(seat, dispatch id)` pairs this connection watches live while
-    /// their agent rows are open. Set semantics, capped at
-    /// `MAX_DISPATCH_WATCHES`; cleared for a seat on its last subscription
-    /// release and with the connection on close.
-    dispatch_watches: HashSet<(SessionSlot, String)>,
+    /// their agent rows are open, each carrying the seat's stream boundary
+    /// (`seat_next_seq - 1`) captured when the watch was registered. Set
+    /// semantics, capped at `MAX_DISPATCH_WATCHES`; cleared for a seat on its
+    /// last subscription release and with the connection on close.
+    ///
+    /// **The boundary is what a page read waits on.** Frames numbered below
+    /// it were minted before the watch existed and may already have passed
+    /// this connection's stream branch, so they must be folded into the
+    /// dispatch store before a page can claim them; frames above it arrive
+    /// on this connection as `dispatch_frame`.
+    dispatch_watches: HashMap<SessionSlot, HashMap<String, u64>>,
     /// The highest numbered-seal stream epoch this connection has handled per
     /// seat. **A seal minted in an older epoch is superseded**: the newer seal
     /// already reset the seat's numbering and its push was written or is owed
@@ -387,6 +394,22 @@ const PATCH_COALESCE: Duration = Duration::from_millis(150);
 const MAX_PATCH_RETRIES: u32 = 1;
 
 impl Watching {
+    /// The stream boundary captured when this connection's watch for
+    /// `(slot, dispatch)` was registered, if it holds one.
+    fn dispatch_watch_boundary(&self, slot: &SessionSlot, dispatch: &str) -> Option<u64> {
+        self.dispatch_watches.get(slot).and_then(|watches| watches.get(dispatch)).copied()
+    }
+
+    /// Whether this connection watches `dispatch` on `slot`.
+    fn watches_dispatch(&self, slot: &SessionSlot, dispatch: &str) -> bool {
+        self.dispatch_watches.get(slot).is_some_and(|watches| watches.contains_key(dispatch))
+    }
+
+    /// How many `(seat, dispatch)` watches this connection holds.
+    fn dispatch_watch_count(&self) -> usize {
+        self.dispatch_watches.values().map(HashMap::len).sum()
+    }
+
     /// Mint the next internal id for an admitted pending subscribe.
     fn mint_pending_id(&mut self) -> u64 {
         self.next_pending = self.next_pending.saturating_add(1);
@@ -568,7 +591,7 @@ fn release_seat_watches(
             || watching.pending.iter().any(|pending| pending.slot == *slot);
     if !still_held {
         watches.drop_seat(slot);
-        watching.dispatch_watches.retain(|(seat, _)| seat != slot);
+        watching.dispatch_watches.remove(slot);
     }
 }
 
@@ -3854,9 +3877,10 @@ where
                 // any client forwarding: the seat stream carries the numbered
                 // `dispatch_elided` placeholder, while the watcher gets the
                 // real frame as a `dispatch_frame` for its open agent row.
-                if let SessionUpdate::ChatAppended { key, msg, .. } = &*update
+                if !watching.dispatch_watches.is_empty()
+                    && let SessionUpdate::ChatAppended { key, msg, .. } = &*update
                     && let Some(dispatch) = forge_primitives::messages::dispatch_parent(msg)
-                    && watching.dispatch_watches.contains(&(key.clone(), dispatch.to_owned()))
+                    && watching.watches_dispatch(key, dispatch)
                 {
                     let mut framed = msg.clone();
                     cap_message_record(&mut framed, state.surface.tool_record_cap_bytes(), key);
@@ -6582,12 +6606,19 @@ where
             let seat = conversation.clone();
             let refused_seat = conversation.clone();
             let refused_dispatch = dispatch.clone();
+            // **The boundary the page waits on**: the watch's own registration
+            // point when one is held, else the seat's stream as of this ask.
+            let boundary = watching
+                .dispatch_watch_boundary(&conversation, &dispatch)
+                .unwrap_or_else(|| state.surface.seat_next_seq(&conversation).saturating_sub(1));
             reads.serve(
                 seq,
                 Some(seat),
                 "dispatch",
                 move |why| dispatch_unanswered(why, &refused_seat, &refused_dispatch),
-                async move { dispatch_page(&state, conversation, dispatch, before, turns).await },
+                async move {
+                    dispatch_page(&state, conversation, dispatch, before, turns, boundary).await
+                },
             );
             Ok(())
         }
@@ -7400,7 +7431,12 @@ where
         // the set stays as it was and no frame is sent.
         ClientMessage::WatchDispatch { conversation, dispatch, watch } => {
             if !watch {
-                watching.dispatch_watches.remove(&(conversation, dispatch));
+                if let Some(watches) = watching.dispatch_watches.get_mut(&conversation) {
+                    watches.remove(&dispatch);
+                    if watches.is_empty() {
+                        watching.dispatch_watches.remove(&conversation);
+                    }
+                }
                 return Ok(());
             }
             if !valid_dispatch_id(&dispatch)
@@ -7414,21 +7450,25 @@ where
                 );
                 return Ok(());
             }
-            let key = (conversation, dispatch);
-            if watching.dispatch_watches.contains(&key) {
+            if watching.watches_dispatch(&conversation, &dispatch) {
                 return Ok(());
             }
-            if watching.dispatch_watches.len() >= MAX_DISPATCH_WATCHES {
+            if watching.dispatch_watch_count() >= MAX_DISPATCH_WATCHES {
                 tracing::debug!(
                     event_name = "dispatch_watch_capped",
-                    slot = %key.0.display(),
-                    dispatch = %key.1,
+                    slot = %conversation.display(),
+                    dispatch = %dispatch,
                     cap = MAX_DISPATCH_WATCHES,
                     "a dispatch watch arrived at the connection's watch cap and was ignored",
                 );
                 return Ok(());
             }
-            watching.dispatch_watches.insert(key);
+            // **The boundary is taken with the registration.** Frames the
+            // seat minted below it may already have crossed this loop before
+            // the watch existed, so a page read waits for the fold to cover
+            // them; frames above it arrive here as `dispatch_frame`.
+            let boundary = state.surface.seat_next_seq(&conversation).saturating_sub(1);
+            watching.dispatch_watches.entry(conversation).or_default().insert(dispatch, boundary);
             Ok(())
         }
         // **The peer's own liveness probe, answered here rather than by the
@@ -11317,6 +11357,37 @@ fn dispatch_unanswered(_why: ReadUnanswered, seat: &SessionSlot, dispatch: &str)
     }
 }
 
+/// Wait, bounded, for the fold to consume `boundary` frames of `seat` before
+/// a dispatch page snapshots the store, so a frame minted before the watch
+/// was registered is either in the page or already carried live.
+///
+/// **A seat with no held copy is not a fold lag.** The store lives beside the
+/// copy and a cold seat answers from its sidecar, so the wait is skipped
+/// there; a fold that never catches up answers the page with the store as it
+/// stands rather than stalling the read.
+async fn await_dispatch_boundary(state: &TransportState, seat: &SessionSlot, boundary: u64) {
+    if boundary == 0
+        || state.conversations.consumed_for(seat) >= boundary
+        || state.conversations.get(seat).is_none()
+    {
+        return;
+    }
+    let waited = state
+        .conversations
+        .await_consumed(seat, boundary, crate::transport::wire::CATCH_UP_WAIT)
+        .await;
+    if !waited {
+        tracing::debug!(
+            event_name = "dispatch_page_boundary_wait_expired",
+            slot = %seat.display(),
+            boundary,
+            consumed = state.conversations.consumed_for(seat),
+            "the fold did not reach the watch boundary within the wait; the page reads the store \
+             as it stands",
+        );
+    }
+}
+
 /// One dispatch's own transcript, read off the connection loop: the retained
 /// store first, then the sidecar on demand for a cold seat or a page past
 /// what the store kept.
@@ -11326,6 +11397,7 @@ async fn dispatch_page(
     dispatch: String,
     before: Option<String>,
     turns: u32,
+    boundary: u64,
 ) -> ServerMessage {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
@@ -11362,6 +11434,11 @@ async fn dispatch_page(
             None => return unavailable(conversation, dispatch),
         },
     };
+    // **The page waits for the fold to reach the watch boundary before it
+    // snapshots the store**, so a frame minted before the watch registered is
+    // either in the page or already delivered live. Bounded: a stuck fold or
+    // a cold seat falls through to the sidecar rather than stalling the read.
+    await_dispatch_boundary(state, &conversation, boundary).await;
     let cap = state.surface.tool_record_cap_bytes();
     let budget = state.surface.more_page_cap_bytes();
     // **The retained store answers first.** A live seat holds the dispatch's
@@ -35443,9 +35520,15 @@ mod tests {
         let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
         let mut before: Option<String> = None;
         for _ in 0..16 {
-            let answer =
-                dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), before.take(), 1)
-                    .await;
+            let answer = dispatch_page(
+                &state,
+                seat.clone(),
+                "toolu_dispatch".to_owned(),
+                before.take(),
+                1,
+                0,
+            )
+            .await;
             let ServerMessage::DispatchPage {
                 messages,
                 cursor,
@@ -35512,7 +35595,7 @@ mod tests {
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &result);
 
         let answer =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer else {
             panic!("a dispatch read answers a dispatch_page: {answer:?}");
         };
@@ -35542,9 +35625,15 @@ mod tests {
         let mut pages: Vec<(Vec<String>, Option<String>)> = Vec::new();
         let mut before: Option<String> = None;
         for _ in 0..8 {
-            let answer =
-                dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), before.take(), 1)
-                    .await;
+            let answer = dispatch_page(
+                &state,
+                seat.clone(),
+                "toolu_dispatch".to_owned(),
+                before.take(),
+                1,
+                0,
+            )
+            .await;
             let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = answer
             else {
                 panic!("a cold dispatch read answers a dispatch_page: {answer:?}");
@@ -35605,7 +35694,7 @@ mod tests {
         );
 
         let newest =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
             panic!("a dispatch read answers a dispatch_page: {newest:?}");
         };
@@ -35620,6 +35709,7 @@ mod tests {
             "toolu_dispatch".to_owned(),
             Some("u:r1".to_owned()),
             1,
+            0,
         )
         .await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
@@ -35656,7 +35746,7 @@ mod tests {
         }
 
         let newest =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
             panic!("a dispatch read answers a dispatch_page: {newest:?}");
         };
@@ -35670,7 +35760,7 @@ mod tests {
         );
 
         let older =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
             panic!("a dispatch read answers a dispatch_page: {older:?}");
         };
@@ -35698,7 +35788,7 @@ mod tests {
             ("toolu_dispatch".to_owned(), Some(format!("u:{}", "a".repeat(65)))),
         ];
         for (dispatch, before) in cases {
-            let answer = dispatch_page(&state, seat.clone(), dispatch.clone(), before, 1).await;
+            let answer = dispatch_page(&state, seat.clone(), dispatch.clone(), before, 1, 0).await;
             match answer {
                 ServerMessage::DispatchPage {
                     conversation,
@@ -35729,7 +35819,7 @@ mod tests {
         let state = Arc::new(a_transport(&fleet.workspace()));
         let seat = SessionSlot::orchestrator("TestOrg", "not-a-project");
         let answer =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         match answer {
             ServerMessage::Error { what, why, seat: named, dispatch_id, ask, epoch } => {
                 assert_eq!(what, "dispatch");
@@ -35751,7 +35841,8 @@ mod tests {
         let sidecar = vec![a_sidecar_row("s0", "child 0")];
         let (_fleet, state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_dispatch", &sidecar);
         let seat = orchestrator();
-        let unknown = dispatch_page(&state, seat.clone(), "toolu_other".to_owned(), None, 1).await;
+        let unknown =
+            dispatch_page(&state, seat.clone(), "toolu_other".to_owned(), None, 1, 0).await;
         match unknown {
             ServerMessage::DispatchPage {
                 dispatch, messages, cursor, state: state_word, ..
@@ -35771,7 +35862,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("a config dir of its own");
         let (_fleet, empty_state) = a_cold_dispatch_fleet(dir.path(), "", "toolu_empty", &[]);
         let empty =
-            dispatch_page(&empty_state, seat.clone(), "toolu_empty".to_owned(), None, 1).await;
+            dispatch_page(&empty_state, seat.clone(), "toolu_empty".to_owned(), None, 1, 0).await;
         match empty {
             ServerMessage::DispatchPage {
                 dispatch, messages, cursor, state: state_word, ..
@@ -36397,7 +36488,7 @@ mod tests {
         state.conversations.dispatch_append(&seat, "toolu_dispatch", &second);
 
         let newest =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
             panic!("a dispatch read answers a dispatch_page: {newest:?}");
         };
@@ -36411,7 +36502,7 @@ mod tests {
         );
 
         let older =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), cursor, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
             panic!("a dispatch read answers a dispatch_page: {older:?}");
         };
@@ -36443,7 +36534,7 @@ mod tests {
         );
 
         let newest =
-            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1).await;
+            dispatch_page(&state, seat.clone(), "toolu_dispatch".to_owned(), None, 1, 0).await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = newest else {
             panic!("a dispatch read answers a dispatch_page: {newest:?}");
         };
@@ -36458,6 +36549,7 @@ mod tests {
             "toolu_dispatch".to_owned(),
             Some("u:d1".to_owned()),
             1,
+            0,
         )
         .await;
         let ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } = older else {
@@ -36466,5 +36558,115 @@ mod tests {
         assert_eq!(state_word, DispatchPageState::Empty, "the witnessed store reached its start");
         assert!(messages.is_empty());
         assert_eq!(cursor, None);
+    }
+
+    /// **A dispatch read waits for the fold to reach the boundary the watch
+    /// was registered at**, so a frame emitted just before the watch is in
+    /// the page even when the fold has not consumed it yet. The watch was
+    /// registered after the connection already forwarded the frame's numbered
+    /// placeholder, so the live watch cannot deliver it - only the page can.
+    #[tokio::test(start_paused = true)]
+    async fn a_dispatch_read_waits_for_the_fold_to_reach_the_watch_boundary() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+
+        state.conversations.hold_the_fold(true);
+        fleet.emit(a_chat_update(
+            &seat,
+            a_parented_frame("toolu_dispatch", "d-1", "before the watch"),
+        ));
+        advance_until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::DispatchElided { .. })
+                    )
+                })
+            },
+            "the connection forwarded the placeholder before the watch existed",
+        )
+        .await;
+        assert_eq!(
+            state.conversations.consumed_for(&seat),
+            0,
+            "precondition: the fold has not consumed the frame",
+        );
+
+        send_client(
+            &to_server,
+            &ClientMessage::WatchDispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                watch: true,
+            },
+        );
+        send_client(
+            &to_server,
+            &ClientMessage::Dispatch {
+                conversation: seat.clone(),
+                dispatch: "toolu_dispatch".to_owned(),
+                before: None,
+                turns: 1,
+            },
+        );
+        advance_and_settle(Duration::from_millis(50)).await;
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::DispatchPage { .. })),
+            "the read waits on the watch boundary rather than answering from a lagging store",
+        );
+
+        state.conversations.hold_the_fold(false);
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::DispatchPage { .. }))
+            },
+            "the read answered once the fold caught up",
+        )
+        .await;
+        let frames = written.lock().expect("the frame log");
+        let page = frames
+            .iter()
+            .find_map(|frame| match frame {
+                ServerMessage::DispatchPage { messages, cursor, state: state_word, .. } => {
+                    Some((messages.clone(), cursor.clone(), *state_word))
+                }
+                _ => None,
+            })
+            .expect("the dispatch page crossed");
+        assert_eq!(page.2, DispatchPageState::Frames, "the page carries the frame");
+        let uuids: Vec<&str> = page.0.iter().filter_map(|frame| frame["uuid"].as_str()).collect();
+        assert_eq!(uuids, vec!["d-1"], "the frame emitted before the watch is in the page");
+        drop(frames);
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::DispatchFrame { .. })),
+            "no live dispatch frame duplicated it: the watch missed the frame",
+        );
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
     }
 }
