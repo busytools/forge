@@ -272,8 +272,11 @@ of its own.
   collapsed or open; a collapsed row asks for nothing. Opening the row sends
   a `dispatch` read for the newest page of that dispatch's frames and a
   `watch_dispatch` for it over the connection. The page is cut under the same
-  `[server] more_page_cap_kb` budget as any `more` page, serves at least one
-  frame, and keeps a call and its result on the same page. The open row
+  `[server] more_page_cap_kb` budget as any `more` page and serves at least one
+  frame; a call and its result stay on the same page by stepping back up to 8
+  frames past the budget to reach the call - a step-back that may exceed the
+  budget - and a call further than 8 frames back leaves the result served
+  alone. The open row
   watches the dispatch, so its new frames arrive live as `dispatch_frame`
   pushes; a frame the fetched page also carried is joined by its top-level
   `uuid` (or its serialised shape where it has none), so one line draws once.
@@ -284,16 +287,17 @@ of its own.
   request.** While the first page is out the row draws `Loading agent
   transcript...`; when it lands, the expansion draws the brief, the
   instance's own calls as the session's own tool rows, its thoughts, prose,
-  hook batches and notices, the task facts and the result. An empty dispatch
-  draws `No agent transcript yet`, a dispatch the server cannot answer draws
-  `Agent transcript not available` (a cold seat with no sidecar meta naming
-  it, an unreadable sidecar, a malformed dispatch or cursor, or a read that
-  did not finish), and a refused read or one the connection could not send
-  draws `Could not load the agent transcript`. While older frames remain, a
-  `Load earlier` button above the timeline asks for the page above by the
-  server's `u:<uuid>` cursor; it is disabled with a `role="status"` line
-  reading `Loading earlier...` while that ask is out, and an empty answer
-  leaves the timeline drawn and the control gone. The button is a native
+  hook batches and notices, the task facts and the result. A dispatch with no
+  frames at all draws `No agent transcript yet`, a dispatch the server cannot
+  answer draws `Agent transcript not available` (a cold seat with no sidecar
+  meta naming it, an unreadable sidecar, a malformed dispatch or cursor, or a
+  read that did not finish), and a refused read or one the connection could
+  not send draws `Could not load the agent transcript`. While older frames
+  remain, a `Load earlier` button above the timeline asks for the page above
+  by the server's `u:<uuid>` cursor; it is disabled with a `role="status"` line
+  reading `Loading earlier...` while that ask is out, and an empty answer to
+  an earlier-page ask leaves the timeline drawn and the control gone. The
+  button is a native
   control, reachable by keyboard, and takes a 44px target under a coarse
   pointer. A dispatch whose frames are not retained (a cold seat after a
   restart or eviction, or older frames past the store's cap) answers from

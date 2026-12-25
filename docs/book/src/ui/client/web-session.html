@@ -4125,7 +4125,9 @@ branch main, nothing to commit</div>
   fetches that dispatch's own transcript.</b> The collapsed row carries the card's
   liveness, call count and figures; the expansion asks for the dispatch's newest
   page - bounded by the same <span class="mono">more_page_cap_kb</span> budget as any
-  page, a call and its result kept together - and watches the dispatch while the row
+  page, a call and its result kept together (the cut steps back up to 8 frames past
+  the budget for the call, which may exceed the budget, and a call further than 8
+  frames back leaves the result served alone) - and watches the dispatch while the row
   stays open. A frame the fetched page and the watch both carry joins by identity,
   so one line draws once. Collapsing sends the watch false and drops the fetched
   frames; reopening asks for the newest page again, and a reconnect refetches every

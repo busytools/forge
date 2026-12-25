@@ -239,8 +239,11 @@ dispatch's sidecar on a cold seat, and watches a dispatch with
 `watch_dispatch {conversation, dispatch, watch}` (at most 32 per connection,
 set semantics), receiving its new frames as
 `dispatch_frame {conversation, dispatch, msg}`. A `chat_appended` in a page
-or update no longer carries a dispatched frame, and the resume history a
-`connected` carries stops folding sidecars in as well.
+or update no longer carries a dispatched frame. The resume read still folds
+the dispatch sidecars so the resumed seat's agent cards restore, while the
+history a `connected` update - the seat update that announces an occupant
+with its session id and history - carries is main-only: its parented frames
+are stripped, as they are from the chat copy seeded from it.
 The shape changes move the number. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
@@ -1667,13 +1670,17 @@ on an already-settled call. Nothing is parsed out of prose on either side.
 transcript, read on demand for an open agent row. `dispatch` is the agent
 `Task`/`Agent` call's tool-use id; `before` is the `u:<uuid>` cursor a
 `dispatch_page` answered with, or null for the newest page; `turns` is the
-row-count multiplier the main walk uses (the page is sized to that many
-turns' worth of rows under `[server] more_page_cap_kb`). The answer is a
-`dispatch_page`: the retained store first, then the dispatch's sidecar off
-disk on a cold seat or past the store's oldest frame; a call and its tool
-result stay on the same page. A malformed dispatch id or cursor answers the
-unavailable state; a seat forge holds no session for answers an `error`
-naming `dispatch`. **`watch_dispatch {conversation, dispatch, watch}`** starts
+row-count multiplier the main walk uses, clamped to 1..=20 like `more`'s: it
+sizes the sidecar row read to `turns * SPAN_ROWS_PER_TURN` rows (150 rows per
+turn), and both the store page and the sidecar page are cut under
+`[server] more_page_cap_kb`. The answer is a `dispatch_page`: the retained
+store first, then the dispatch's sidecar off disk on a cold seat or past the
+store's oldest frame; a call and its tool result stay on the same page - when
+the oldest served frame is a result whose call is not on the page, the cut
+steps back up to 8 frames past the budget to reach the call, which may exceed
+the budget, and a call further than 8 frames back leaves the result served
+alone. A malformed dispatch id or cursor answers the unavailable state; a seat
+forge holds no session for answers an `error` naming `dispatch`. **`watch_dispatch {conversation, dispatch, watch}`** starts
 or stops tailing that dispatch's new frames on this connection, with no
 reply: set semantics per `(connection, seat, dispatch)`, at most 32 watches,
 an invalid or over-cap watch ignored, and a seat's last subscription release
@@ -1848,8 +1855,8 @@ arrive as `dispatch_frame`.
   copy, pages, snapshot and settled deltas hold main-thread frames only; a
   parented frame crosses a seat subscriber as the numbered
   `dispatch_elided {key}` placeholder (the same `seq` and `span`, no content,
-  no chat row), and a connection watching that dispatch receives the real
-  frame as a `dispatch_frame` instead. It draws no home or board row either.
+  no chat row), while a connection watching that dispatch also receives the
+  real frame as a `dispatch_frame`. It draws no home or board row either.
 - **`page {conversation, turns, cursor}`** - in answer to `more`. A fired
   prompt's row in `turns` carries its own `cron` block, as the session
   snapshot's rows do.
@@ -1857,8 +1864,10 @@ arrive as `dispatch_frame`.
   answer to a `dispatch`: the dispatch's frames oldest first within the page,
   the `u:<uuid>` cursor for the page above when older frames exist, and the
   state the read found - `frames` when messages are carried, `empty` when the
-  dispatch has none at all, and `unavailable` when it could not be read (a
-  malformed id or cursor, no sidecar, or a read that did not finish).
+  answer carries no frames (a dispatch with none at all, or an older-page ask
+  that reached the start of the retained store or sidecar), and `unavailable`
+  when it could not be read (a malformed id or cursor, no sidecar, or a read
+  that did not finish).
 - **`dispatch_frame {conversation, dispatch, msg}`** - one new frame of an
   open, watched dispatch, pushed to the connection that watches it and no
   other; `msg` is one of the CLI's frames, capped like any live frame's
