@@ -738,6 +738,146 @@ describe('enrolling this client', () => {
   });
 });
 
+describe('the form while a request runs', () => {
+  it('disables cancel while the unlock request is pending', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    const cancel = button(host, 'cancel');
+    expect(cancel, 'the open unlock form draws its cancel').not.toBeNull();
+    expect(cancel?.disabled, 'cancel is disabled while the request runs').toBe(true);
+
+    pending.resolve({ outcome: 'refused', reason: 'The username or password is incorrect.' });
+    await settled();
+    expect(button(host, 'cancel')?.disabled, 'cancel returns when the request ends').toBe(false);
+  });
+
+  it('disables the row action and the revoke buttons while busy', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host } = open({
+      wire: wireWith(LOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+      dispatch: (command) =>
+        commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+    });
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    expect(button(host, 'unlock')?.disabled, 'the row action waits while busy').toBe(true);
+    const revoke = host.querySelector<HTMLButtonElement>('.clients-card button.rev');
+    expect(revoke, 'the clients card drew its revoke').not.toBeNull();
+    expect(revoke?.disabled, 'the revoke press waits while busy').toBe(true);
+
+    pending.resolve({ outcome: 'refused', reason: 'nope' });
+    await settled();
+    expect(button(host, 'unlock')?.disabled).toBe(false);
+    expect(host.querySelector<HTMLButtonElement>('.clients-card button.rev')?.disabled).toBe(false);
+  });
+
+  /**
+   * Open the locked vault's enrol form, start its unlock, and cancel and
+   * reopen the form before the disabled state paints - the way clicks queued
+   * in one task land. The first request is abandoned; the second is current.
+   */
+  async function racedEnrolForm(): Promise<{
+    host: HTMLElement;
+    dispatched: unknown[];
+    first: ReturnType<typeof deferred<unknown>>;
+    second: ReturnType<typeof deferred<unknown>>;
+  }> {
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const queue = [first, second];
+    let next = 0;
+    const opened = open({
+      wire: wireWith(LOCKED, []),
+      dispatch: (command) => {
+        if (commandName(command) !== 'vault_unlock') return Promise.resolve(null);
+        const answer = queue[next];
+        next += 1;
+        return answer === undefined ? Promise.resolve(null) : answer.promise;
+      },
+    });
+    await settled();
+
+    button(opened.host, 'enrol this client')?.click();
+    await settled();
+    typeInto(field(opened.host, 'vault-enrol-password'), 'first');
+    button(opened.host, 'Unlock and enrol')?.click();
+    button(opened.host, 'cancel')?.click();
+    button(opened.host, 'enrol this client')?.click();
+    await settled();
+    return { host: opened.host, dispatched: opened.dispatched, first, second };
+  }
+
+  it('ignores a stale completion after cancel and reopen, keeping the newer busy', async () => {
+    const { host, first, second } = await racedEnrolForm();
+    typeInto(field(host, 'vault-enrol-password'), 'second');
+    button(host, 'Unlock and enrol')?.click();
+    await settled();
+    expect(button(host, 'unlocking...')?.disabled, 'the newer request is busy').toBe(true);
+
+    first.resolve({ outcome: 'refused', reason: 'the stale refusal' });
+    await settled();
+
+    expect(text(host)).not.toContain('the stale refusal');
+    expect(host.querySelector('form.vform'), 'the newer form stays open').not.toBeNull();
+    expect(button(host, 'unlocking...')?.disabled, 'the newer busy is not cleared').toBe(true);
+    expect(button(host, 'cancel')?.disabled, 'the newer busy still locks cancel').toBe(true);
+
+    second.resolve({ outcome: 'refused', reason: 'the real refusal' });
+    await settled();
+    expect(host.querySelector('form.vform .refusal')?.textContent).toBe('the real refusal');
+    expect(button(host, 'Unlock and enrol')?.disabled).toBe(false);
+  });
+
+  it('does not enrol or close the reopened form on a stale unlock success', async () => {
+    const { host, dispatched, first, second } = await racedEnrolForm();
+    typeInto(field(host, 'vault-enrol-password'), 'second');
+    button(host, 'Unlock and enrol')?.click();
+    await settled();
+
+    first.resolve({ outcome: 'unlocked' });
+    await settled();
+
+    expect(host.querySelector('form.vform'), 'the newer form stays open').not.toBeNull();
+    expect(dispatched.map(commandName), 'no enrol runs on the stale unlock').toEqual([
+      'vault_unlock',
+      'vault_unlock',
+    ]);
+    expect(button(host, 'unlocking...')?.disabled, 'the newer busy is not cleared').toBe(true);
+
+    second.resolve({ outcome: 'refused', reason: 'the real refusal' });
+    await settled();
+    expect(host.querySelector('form.vform .refusal')?.textContent).toBe('the real refusal');
+  });
+});
+
 describe('the unlock form', () => {
   it('leads with the gesture, releases the material and sends it to vault_unlock', async () => {
     const key = cryptoKey();

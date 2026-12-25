@@ -54,8 +54,20 @@
   let myId = $state<string | null>(enrolmentIdIfMinted());
   /** The inline form open in the this-client row card. */
   let form = $state<null | 'enrol' | 'unlock'>(null);
-  /** Which action is in flight, if any, so a second press cannot interleave. */
-  let busy = $state<null | 'enrol' | 'gesture' | 'unlock'>(null);
+  /**
+   * The request currently in flight, if any. Each request owns its busy token
+   * from the press to its own end, so a stale completion cannot clear a newer
+   * request's busy and the form lifecycle never clears one still running.
+   */
+  let busy = $state<InFlight | null>(null);
+  /**
+   * The form's run: every open and close advances it, so a request started
+   * under an older run is abandoned and its completion writes nothing.
+   */
+  let formRun = $state(0);
+  let nextToken = 0;
+  /** The in-flight action for the current form run, or null once abandoned. */
+  const working = $derived(busy !== null && busy.run === formRun ? busy.kind : null);
   /** The refusal under the active form, in the bad tone. */
   let refusal = $state<string | null>(null);
   /** Whether the unlock form's password fields were revealed by the link. */
@@ -66,6 +78,14 @@
   let trigger: HTMLElement | null = null;
   let passwordEl: HTMLInputElement | undefined = $state();
   let gestureEl: HTMLButtonElement | undefined = $state();
+
+  interface InFlight {
+    kind: 'enrol' | 'gesture' | 'unlock';
+    /** The form run the request started under. */
+    run: number;
+    /** Unique per request, so only its own end clears the busy it took. */
+    token: number;
+  }
 
   const vault = $derived(wire?.vault ?? null);
   const list = $derived(wire?.biometric ?? null);
@@ -136,9 +156,28 @@
     passwordEl?.focus();
   }
 
+  /** Take busy for a request, or null when one already runs for this form. */
+  function begin(kind: InFlight['kind']): InFlight | null {
+    if (working !== null) return null;
+    nextToken += 1;
+    const request: InFlight = { kind, run: formRun, token: nextToken };
+    busy = request;
+    return request;
+  }
+
+  /** Whether a request still belongs to the form run it started under. */
+  function current(request: InFlight): boolean {
+    return request.run === formRun;
+  }
+
+  /** Release the busy this request owns, leaving a newer request's busy alone. */
+  function end(request: InFlight): void {
+    if (busy?.token === request.token) busy = null;
+  }
+
   function openForm(kind: 'enrol' | 'unlock', from: HTMLElement | null): void {
+    formRun += 1;
     refusal = null;
-    busy = null;
     password = '';
     code = '';
     passwordRevealed = false;
@@ -149,9 +188,9 @@
 
   function closeForm(): void {
     const wasOpen = form !== null;
+    formRun += 1;
     form = null;
     refusal = null;
-    busy = null;
     password = '';
     code = '';
     passwordRevealed = false;
@@ -186,51 +225,62 @@
   }
 
   /** Enrol this client against the material the open session hands out. */
-  async function enrolDevice(from: HTMLElement | null): Promise<void> {
+  async function enrolDevice(from: HTMLElement | null, held?: InFlight): Promise<void> {
     if (device.outcome === 'enrolling') return;
+    const request = held ?? begin('enrol');
+    if (request === null) return;
+    const run = request.run;
     const previous = device;
     device = { outcome: 'enrolling' };
-    const result = await enrolVault(connection);
-    if (result.outcome === 'enrolled') {
-      myId = enrolmentIdIfMinted();
-      device = { outcome: 'enrolled', biometric: biometricOf(previous) };
-      closeForm();
-      void refreshDevice();
-      return;
-    }
-    if (result.outcome === 'no_material') {
-      device = previous;
-      if (form !== 'enrol') openForm('enrol', from);
-      refusal =
-        wire?.vault?.locked === false
-          ? 'the vault session has no enrolment material to hand over; retry'
-          : 'the vault locked again; unlock it to enrol';
-      return;
-    }
-    if (result.outcome === 'unchanged') {
+    try {
+      const result = await enrolVault(connection);
+      if (result.outcome === 'enrolled') {
+        myId = enrolmentIdIfMinted();
+        device = { outcome: 'enrolled', biometric: biometricOf(previous) };
+        if (run === formRun) closeForm();
+        void refreshDevice();
+        return;
+      }
+      if (result.outcome === 'no_material') {
+        device = previous;
+        if (run === formRun) {
+          if (form !== 'enrol') openForm('enrol', from);
+          refusal =
+            wire?.vault?.locked === false
+              ? 'the vault session has no enrolment material to hand over; retry'
+              : 'the vault locked again; unlock it to enrol';
+        }
+        return;
+      }
+      if (result.outcome === 'unchanged') {
+        device =
+          previous.outcome === 'enrolled'
+            ? { ...previous, note: result.reason }
+            : { outcome: 'failed', reason: result.reason };
+        if (run === formRun) closeForm();
+        return;
+      }
       device =
-        previous.outcome === 'enrolled'
-          ? { ...previous, note: result.reason }
+        result.outcome === 'unavailable'
+          ? { outcome: 'unavailable', reason: result.reason }
           : { outcome: 'failed', reason: result.reason };
-      closeForm();
-      return;
+      if (run === formRun) closeForm();
+    } finally {
+      end(request);
     }
-    device =
-      result.outcome === 'unavailable'
-        ? { outcome: 'unavailable', reason: result.reason }
-        : { outcome: 'failed', reason: result.reason };
-    closeForm();
   }
 
   /** The unlock form's gesture press: release the material, then unlock. */
   async function unlockWithGesture(): Promise<void> {
-    if (busy !== null) return;
-    busy = 'gesture';
+    const request = begin('gesture');
+    if (request === null) return;
     refusal = null;
     try {
       const released = await releaseVaultMaterial(connection);
+      if (!current(request)) return;
       if (released.outcome === 'released') {
         const answer = await unlockVault(connection, { released: released.material });
+        if (!current(request)) return;
         if (answer.outcome === 'unlocked') {
           closeForm();
           return;
@@ -243,47 +293,49 @@
           ? 'this device has nothing enrolled; use the password'
           : released.reason;
     } catch (why) {
-      refusal = reasonOf(why);
+      if (current(request)) refusal = reasonOf(why);
     } finally {
-      busy = null;
+      end(request);
     }
   }
 
   /** The enrol form: unlock the vault with the password, then enrol. */
   async function submitEnrol(): Promise<void> {
-    if (busy !== null) return;
-    busy = 'enrol';
+    const request = begin('enrol');
+    if (request === null) return;
     refusal = null;
     try {
       const answer = await unlockVault(connection, { password, two_factor: code });
+      if (!current(request)) return;
       if (answer.outcome === 'refused') {
         refusal = answer.reason;
         return;
       }
-      await enrolDevice(trigger);
+      await enrolDevice(trigger, request);
     } catch (why) {
-      refusal = reasonOf(why);
+      if (current(request)) refusal = reasonOf(why);
     } finally {
-      busy = null;
+      end(request);
     }
   }
 
   /** The unlock form's password path. */
   async function submitUnlock(): Promise<void> {
-    if (busy !== null) return;
-    busy = 'unlock';
+    const request = begin('unlock');
+    if (request === null) return;
     refusal = null;
     try {
       const answer = await unlockVault(connection, { password, two_factor: code });
+      if (!current(request)) return;
       if (answer.outcome === 'refused') {
         refusal = answer.reason;
         return;
       }
       closeForm();
     } catch (why) {
-      refusal = reasonOf(why);
+      if (current(request)) refusal = reasonOf(why);
     } finally {
-      busy = null;
+      end(request);
     }
   }
 
@@ -369,7 +421,7 @@
               <button
                 type="button"
                 class="btn go"
-                disabled={clientState.action.disabled}
+                disabled={clientState.action.disabled || working !== null}
                 onclick={(event) => deviceAction(clientState.action, event)}
               >
                 {clientState.action.label}
@@ -413,10 +465,15 @@
                 </div>
               </div>
               <div class="acts">
-                <button type="submit" class="btn go" disabled={busy !== null}>
-                  {busy === 'enrol' ? 'unlocking...' : 'Unlock and enrol'}
+                <button type="submit" class="btn go" disabled={working !== null}>
+                  {working === 'enrol' ? 'unlocking...' : 'Unlock and enrol'}
                 </button>
-                <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+                <button
+                  type="button"
+                  class="btn link"
+                  disabled={working !== null}
+                  onclick={cancelForm}>cancel</button
+                >
               </div>
               {#if refusal !== null}
                 <p class="refusal" role="alert">{refusal}</p>
@@ -432,10 +489,10 @@
                   type="button"
                   class="gesture"
                   bind:this={gestureEl}
-                  disabled={busy !== null}
+                  disabled={working !== null}
                   onclick={() => void unlockWithGesture()}
                 >
-                  {busy === 'gesture'
+                  {working === 'gesture'
                     ? `waiting for ${biometricGesture ? 'this device' : 'the device password'}...`
                     : gestureWord}
                 </button>
@@ -470,17 +527,27 @@
                   </div>
                 </div>
                 <div class="acts">
-                  <button type="submit" class="btn go" disabled={busy !== null}>
-                    {busy === 'unlock' ? 'unlocking...' : 'Unlock'}
+                  <button type="submit" class="btn go" disabled={working !== null}>
+                    {working === 'unlock' ? 'unlocking...' : 'Unlock'}
                   </button>
-                  <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+                  <button
+                    type="button"
+                    class="btn link"
+                    disabled={working !== null}
+                    onclick={cancelForm}>cancel</button
+                  >
                 </div>
               {:else}
                 <div class="acts">
                   <button type="button" class="btn link" onclick={revealPasswordFields}>
                     use the Vaultwarden password
                   </button>
-                  <button type="button" class="btn link" onclick={cancelForm}>cancel</button>
+                  <button
+                    type="button"
+                    class="btn link"
+                    disabled={working !== null}
+                    onclick={cancelForm}>cancel</button
+                  >
                 </div>
               {/if}
               {#if refusal !== null}
@@ -540,6 +607,7 @@
                       <button
                         type="button"
                         class="rev"
+                        disabled={working !== null}
                         aria-label={purpose.ariaLabel}
                         onclick={() => revoke(entry.id, purpose.purpose)}>revoke</button
                       >
