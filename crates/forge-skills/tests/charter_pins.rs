@@ -495,8 +495,8 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
             "the board section's kind list names the hand-over wait's custody",
         ),
         (
-            "The four direct cases are non-convergence, a look door (a preview the user \
-             looks at directly, not the board's `verify: user` look), a fact only the user \
+            "The four direct cases are non-convergence, a look (a preview the user \
+             looks at directly, or the board's `verify: user` look), a fact only the user \
              has, and the brainstorm the thread owns",
             "the four direct cases are defined where the exception names them",
         ),
@@ -714,15 +714,22 @@ fn the_charter_keeps_the_user_decision_mint_with_the_orchestrator() {
     for clause in [
         "Only you mint a `verify: user` gate or a `kind: user` wait",
         "a thread hands every user ask other than its four direct cases to you instead, and \
-         asks those four directly in its own chat with `AskUserQuestion`, not as board rows",
+         asks those four directly in its own chat with `AskUserQuestion`, not minted as board asks - for a look, showing the proof in the chat as screenshots or measured evidence (not a hand-off) first",
         "You mint a user wait on any owned row, a thread's own row included. The holder is \
          the session that owns the row: the orchestrator when it owns the row, otherwise the \
-         row's thread. The definition covers asks, not looks: a look stays yours to attest, \
-         and a thread holding a look messages its orchestrator. For an ask, the holder records \
+         row's thread. A look's attestation stays yours. For an ask, the holder records \
          any answer whenever the user gives it; once the waiting period passes unanswered \
          with a default that initiates the direct ask (`escalate` or `reask`) - or when the \
          drive names the acknowledgement as forgotten - the holder puts the question to the \
          user directly; an `expire` default ends the row canceled",
+        "A look stays yours to attest: the seat holding a look shows the proof in the \
+         chat as screenshots or measured evidence - never a `documents__hand_off` \
+         reviewable card or a `browser_hand_off` - and puts it to the user directly \
+         with `AskUserQuestion` (approve or send back). A thread holding a look does so \
+         itself in its own chat, then messages the outcome to you; you record the \
+         user's approve with `tasks__approve` (a send-back updates the row as before); \
+         the orchestrator holding a look shows the proof and asks the user directly \
+         itself. Never re-ask a question a thread is putting or has put to the user.",
         "and once a user ask's waiting period passes unanswered (its `due` has run, parked or \
          not, snoozed or not) with a default that initiates the direct ask (`escalate` or \
          `reask`), or the drive names its acknowledgement as forgotten, its holding seat asks \
@@ -1349,8 +1356,9 @@ fn orchestrator_charter_keeps_a_threads_own_question_in_its_own_chat() {
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
             "your lane is intake, dispatch, answering your threads, read-only triage, and the \
              merge or finalization gate; a thread's work - its cut's design asks, its reviews, \
-             its approval asks, its outward writes - stays with the thread, and it asks its own \
-             questions in its own chat, so never re-ask or relay one in yours"
+             its approval asks, a look included, its outward writes - stays with the thread, \
+             and it asks its own questions in its own chat, so never re-ask or relay one in \
+             yours"
         ),
         "the lanes and the thread's own chat are pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
@@ -1908,12 +1916,17 @@ fn the_charter_carries_the_zero_waits_goal() {
              (the row's question and its options); the holding seat records an ask's answer with \
              `tasks__answer` - you on a row you hold; a thread holding the row asks directly, \
              records the answer on the row itself with `tasks__answer`, and messages you the \
-             outcome with `agents__send_message`, and you record nothing for a row a thread \
-             holds; the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; an approve is recorded with \
-             `tasks__approve`, and a send-back: \
+             outcome with `agents__send_message`, and you record nothing for an ask on a row \
+             a thread holds. A look stays yours to attest: the seat holding a look shows \
+             the proof in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` - and puts it \
+             to the user directly with `AskUserQuestion` (approve or send back). A thread \
+             holding a look does so itself in its own chat, then messages the outcome to \
+             you; you record the user's approve with `tasks__approve` (a send-back updates \
+             the row as before); the orchestrator holding a look shows the proof and asks \
+             the user directly itself. Never re-ask a question a thread is putting or has \
+             put to the user. An approve \
+             is recorded with `tasks__approve`, and a send-back: \
              the user's words appended to the row's detail and the row moved back to \
              in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -1930,11 +1943,18 @@ fn the_charter_carries_the_zero_waits_goal() {
              `AskUserQuestion` and records the answer on the row, and `expire` ends the row \
              canceled - you on a row \
              you hold, the holding thread on its own row with `tasks__answer` and the outcome \
-             messaged to you with `agents__send_message`, while you record nothing for a row \
-             a thread holds; the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt past its due and never \
+             messaged to you with `agents__send_message`, while you record nothing for an ask \
+             on a row a thread holds. A look stays yours to attest: the seat holding a \
+             look shows the proof in the chat as screenshots or measured evidence - never \
+             a `documents__hand_off` reviewable card or a `browser_hand_off` - and puts it \
+             to the user directly with `AskUserQuestion` (approve or send back). A thread \
+             holding a look does so itself in its own chat, then messages the outcome to \
+             you; you record the user's approve with `tasks__approve` (a send-back updates \
+             the row as before); the orchestrator holding a look shows the proof and asks \
+             the user directly itself. Never re-ask a question a thread is putting or has \
+             put to the user. A parked look \
+             stays exempt \
+             past its due and never \
              runs a default; an unparked look's due default still runs (`escalate`/`reask` \
              send the orchestrator a message and spend or re-arm the deadline; `expire` \
              cancels the row) but the look never becomes a due-initiated direct ask and keeps \
@@ -1982,7 +2002,7 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "When the user ask is not one of the thread's four direct cases - which it asks \
-             directly in its own chat, not on the board - the thread hands it to you, and you \
+             directly in its own chat, not minted as board asks - the thread hands it to you, and you \
              mint it on the board row with its waiting period first - the thread's own row \
              included",
             "the thread hands a user ask over and the orchestrator mints every ask other than \

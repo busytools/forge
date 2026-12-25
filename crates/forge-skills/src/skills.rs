@@ -1431,8 +1431,8 @@ mod tests {
             );
             for (clause, why) in [
                 (
-                    "The four direct cases are non-convergence, a look door (a preview the user \
-                     looks at directly, not the board's `verify: user` look), a fact only the \
+                    "The four direct cases are non-convergence, a look (a preview the user \
+                     looks at directly, or the board's `verify: user` look), a fact only the \
                      user has, and the brainstorm the thread owns",
                     "the four direct cases definition",
                 ),
