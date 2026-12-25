@@ -38132,6 +38132,61 @@ mod tests {
         );
     }
 
+    /// **A dispatch read past its bound answers the dispatch page unavailable**
+    /// rather than an error or silence, so only the loading entry for that
+    /// dispatch is left unanswered for now.
+    #[tokio::test(start_paused = true)]
+    async fn a_dispatch_read_past_its_bound_answers_unavailable() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("a fleet");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Dispatch {
+                    conversation: seat.clone(),
+                    dispatch: "toolu_dispatch".to_owned(),
+                    before: None,
+                    turns: 1,
+                })
+                .expect("the dispatch ask encodes")
+                .into(),
+            ))
+            .expect("the dispatch ask goes");
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the dispatch read reached its hold");
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        until(
+            || {
+                fed.lock().is_ok_and(|frames| {
+                    written_frame(&frames, |message| {
+                        matches!(
+                            message,
+                            ServerMessage::DispatchPage {
+                                conversation,
+                                dispatch,
+                                messages,
+                                cursor,
+                                state: DispatchPageState::Unavailable,
+                            } if conversation == &seat
+                                && dispatch == "toolu_dispatch"
+                                && messages.is_empty()
+                                && cursor.is_none()
+                        )
+                    })
+                    .is_some()
+                })
+            },
+            "the bound answers the dispatch ask unavailable",
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// The main-thread `task_started` frame naming `dispatch` as its call.
     fn a_task_started(dispatch: &str, task_id: &str, uuid: &str) -> forge_primitives::Message {
         serde_json::from_value(serde_json::json!({
