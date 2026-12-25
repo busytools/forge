@@ -108,8 +108,10 @@ config and pin reads `set by another forge build` rather than claiming the
 compiled default: the client and the server can be different forge builds,
 and a `from` value this client does not know - a newer server's new tag, or
 a v1.2.40 server's retired `installed` runtime pick - is named without
-claiming a direction. The choice is the config key else the compiled pin;
-nothing on this machine sits between them.
+claiming a direction. On a v1.2.41 server the choice is the config key else
+the compiled pin; nothing on this machine sits between them (a v1.2.40
+server can still resolve an unpinned role to its retired runtime pick,
+drawn `set by another forge build`).
 
 **The chip is the live state, in the home's words.** A chip is a span, never
 a control - the state marks carry the meaning as well as the colour: `waiting`
