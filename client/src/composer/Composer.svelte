@@ -2043,16 +2043,21 @@
         return;
       }
       // **A keyboard-reached control keeps its own Space.** Space activates a
-      // focused button natively, so the printable-key landing leaves that one
-      // key to the pile's ending stop, the refused conversation's Retry chip,
-      // and a button inside a conversation leaf (the load-earlier control);
+      // focused button or a focused summary natively, so the printable-key
+      // landing leaves that one key to the pile's ending stop, the refused
+      // conversation's Retry chip, a button inside a conversation leaf (the
+      // load-earlier control), and the leaf summary the Tab exemption admits;
       // every other printable key still lands in the box.
-      if (
-        active instanceof HTMLButtonElement &&
-        active.closest('.pile, .conv .hold, details.leaf') !== null &&
-        event.key === ' '
-      )
-        return;
+      if (event.key === ' ') {
+        const nativeButton =
+          active instanceof HTMLButtonElement &&
+          active.closest('.pile, .conv .hold, details.leaf') !== null;
+        const leafSummary =
+          active instanceof HTMLElement &&
+          active.tagName === 'SUMMARY' &&
+          active.closest('details.leaf') !== null;
+        if (nativeButton || leafSummary) return;
+      }
       if (typing || event.key.length !== 1) return;
       const element = field;
       if (element === null) return;

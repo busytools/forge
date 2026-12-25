@@ -1547,6 +1547,25 @@ describe('the box', () => {
     resetCase();
   });
 
+  it('leaves Space to a focused summary inside a conversation leaf', () => {
+    const { summary } = leafLoadEarlier();
+    summary.focus();
+    let reached = 0;
+    summary.addEventListener('keydown', () => {
+      reached += 1;
+    });
+    const space = pressWith(' ', { code: 'Space' });
+    expect(space.defaultPrevented, 'Space is left to the focused leaf summary').toBe(false);
+    expect(reached, 'the keydown reached the summary').toBe(1);
+    expect(document.activeElement, 'focus stayed on the summary').toBe(summary);
+    expect(field().value, 'no space was typed into the box').toBe('');
+
+    const letter = pressWith('a', {});
+    expect(letter.defaultPrevented, 'a printable key is still taken for the box').toBe(true);
+    expect(field().value, 'the letter landed in the box').toBe('a');
+    resetCase();
+  });
+
   it('leaves ArrowUp to the box when the refused retry chip is disabled and no pile is drawn', () => {
     const chip = refusedRetryStop(true);
     field().focus();
