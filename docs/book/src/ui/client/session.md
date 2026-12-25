@@ -310,9 +310,11 @@ of its own.
   a loaded row, a tree whose first windows fit but whose bodies exceed the
   budget serves pages cut under the page budget, each carrying a cursor,
   until the pagination reaches an unread window that cannot be loaded, where
-  the page answers `unavailable`; a tree that cannot place a nested block or
-  grow a body with no loaded row within the budget answers `unavailable`
-  before any page. Every selected sidecar body is a body whose `.meta.json`
+  the page answers `unavailable`; a tree that cannot place a nested block
+  while another source still holds unread bytes, or grow a body with no loaded
+  row, within the budget answers `unavailable` before any page; a nested block
+  no loaded row names once every body is read is emitted after the roots.
+  Every selected sidecar body is a body whose `.meta.json`
   `toolUseId` names the dispatch, or a descendant of one through
   `parentAgentId`. **A nested sidecar's rows are placed directly after the
   row naming its dispatch**; a nested sidecar no loaded row names yet is
