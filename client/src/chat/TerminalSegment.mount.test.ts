@@ -20,6 +20,7 @@ vi.mock('../terminal/link', () => ({
 }));
 
 import TerminalSegment from './TerminalSegment.svelte';
+import { terminalRecord } from '../terminal/record.svelte';
 import { surface } from '../terminal/surface.svelte';
 import type { TerminalSummary } from '../wire/terminal';
 
@@ -50,6 +51,8 @@ afterEach(() => {
   surface.id = null;
   surface.viewer = null;
   surface.controller = null;
+  terminalRecord.terminal = null;
+  terminalRecord.seat = null;
 });
 
 function draw(terminal: TerminalSummary | null, sessionless = false): string {
@@ -59,9 +62,10 @@ function draw(terminal: TerminalSummary | null, sessionless = false): string {
   const target = document.createElement('div');
   host = target;
   document.body.appendChild(target);
+  terminalRecord.terminal = terminal;
   instance = mount(TerminalSegment, {
     target,
-    props: { slot: seat, terminal, sessionless },
+    props: { slot: seat, sessionless },
   });
   flushSync();
   return target.textContent ?? '';
@@ -98,7 +102,8 @@ describe('the terminal strip row', () => {
     const target = document.createElement('div');
     document.body.appendChild(target);
     host = target;
-    instance = mount(TerminalSegment, { target, props: { slot: seat, terminal: summary() } });
+    terminalRecord.terminal = summary();
+    instance = mount(TerminalSegment, { target, props: { slot: seat } });
     flushSync();
     const pill = target.querySelector('button.tm-tog');
     expect(pill, 'the row is one button').not.toBeNull();

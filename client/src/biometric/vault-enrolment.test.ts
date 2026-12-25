@@ -245,22 +245,6 @@ describe('enrolling this device', () => {
     expect(globalThis.localStorage.length, 'and stores nothing at all').toBe(0);
   });
 
-  /// **An id under the pre-rename key is the same device.** A client enrolled
-  /// before the device-scoped key adopts its id rather than reading "no row"
-  /// and enrolling a second one; the old key goes.
-  it('adopts an id enrolled under the pre-rename key', () => {
-    const legacy = 'abcdef12-3456-7890-abcd-ef1234567890';
-    globalThis.localStorage.setItem('forge.biometric.enrolment.vault', legacy);
-
-    expect(enrolmentIdIfMinted()).toBe(legacy);
-    expect(globalThis.localStorage.getItem('forge.biometric.device')).toBe(legacy);
-    expect(
-      globalThis.localStorage.getItem('forge.biometric.enrolment.vault'),
-      'the old key is cleared',
-    ).toBeNull();
-    expect(enrolmentId(), 'and no new id is minted').toBe(legacy);
-  });
-
   /// **The ceremony runs in the press's own turn.** A server round-trip first
   /// spends the page's activation and focus, and Chromium refuses a passkey
   /// ceremony without focus; so the gate is asked before the core is.

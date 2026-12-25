@@ -30,13 +30,10 @@ vi.mock('./link', () => ({
   navigateBrowser: vi.fn(() => Promise.resolve()),
   onConnection: vi.fn(() => Promise.resolve(() => {})),
   onFailed: vi.fn(() => Promise.resolve(() => {})),
-  onLower: vi.fn(() => null),
   onNav: vi.fn(() => Promise.resolve(() => {})),
-  onRemeasure: vi.fn(() => null),
   onTabs: vi.fn(() => Promise.resolve(() => {})),
   onView: vi.fn(() => Promise.resolve(() => {})),
   reattachesOnReconnect: vi.fn(() => false),
-  reportSurfaceRect: vi.fn(() => Promise.resolve()),
   resizeBrowser: vi.fn(() => Promise.resolve()),
   sizesAsWatcher: vi.fn(() => false),
   takeControl: vi.fn(() => Promise.resolve()),
@@ -448,7 +445,7 @@ describe('the canvas viewer', () => {
     flushSync();
     // After the role settles: taking it re-measures, and jsdom's own page
     // area is zero.
-    setRegion({ x: 0, y: 0, width: 290, height: 146 }, { width: 390, height: 844 }, 1);
+    setRegion({ width: 290, height: 146 }, 1);
 
     canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX: 10, clientY: 5, bubbles: true }));
     expect(events).toHaveLength(1);
@@ -490,7 +487,7 @@ describe('the canvas viewer', () => {
     surface.controller = 7;
     flushSync();
     // A page area of a different size again: the mapping must not read it.
-    setRegion({ x: 0, y: 0, width: 290, height: 146 }, { width: 390, height: 844 }, 1);
+    setRegion({ width: 290, height: 146 }, 1);
 
     canvas.dispatchEvent(
       new MouseEvent('pointerdown', { clientX: 72.5, clientY: 36.5, bubbles: true }),

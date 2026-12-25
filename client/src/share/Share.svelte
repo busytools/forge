@@ -22,11 +22,11 @@
     Dictation,
     abandonOnDestroy,
     openCapture,
+    seatDictation,
     takeCounts,
     takePhase,
     takeSilenceLine,
   } from '../composer/dictate.svelte';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from '../composer/dictation';
   import DictateControl from '../composer/DictateControl.svelte';
   import DictationPanel from '../composer/DictationPanel.svelte';
   import Field from '../composer/Field.svelte';
@@ -37,7 +37,6 @@
   import { slotOf } from '../protocol';
   import { variantOf } from '../session/apply';
   import { watchSession, type SessionRead } from '../session/live';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
   import type { Connection } from '../socket';
   import { mintPromptId } from '../wire/ids';
   import type { SessionSlot } from '../wire/types';
@@ -169,22 +168,11 @@
   });
   const composer = $derived(composerFrom(read.wire?.composer));
 
-  /** What `forge.toml` set, which a take with no pick of its own records under. */
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  let axesEdit = $state<DictateAxes | null>(null);
-  let deviceEdit = $state<string | null>(null);
-  const axes = $derived(axesEdit ?? axesFor(seatId, defaults));
-  const device = $derived(deviceEdit ?? deviceFor(seatId));
-
-  function setAxes(next: DictateAxes): void {
-    axesEdit = next;
-    if (picked !== null) rememberAxes(seatId, next);
-  }
-
-  function setDevice(next: string | null): void {
-    deviceEdit = next;
-    if (picked !== null) rememberDevice(seatId, next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => seatId,
+    configured: () => connection.settings()?.dictate,
+    remember: () => picked !== null,
+  });
 
   /** The seat a take is addressed to; no take can start while none is picked. */
   const NO_SEAT: SessionSlot = { org: '', project: '', label: '' };
@@ -196,8 +184,8 @@
     seat: () => picked ?? NO_SEAT,
     surface: 'share',
     shown: () => composer.take !== null,
-    options: () => axes,
-    device: () => device,
+    options: () => dictationSettings.axes,
+    device: () => dictationSettings.device,
     capture: openCapture,
     onStart: () => {
       dictateLine = null;
@@ -457,7 +445,6 @@
           wire={rowWire}
           phase={rowPhase ?? 'ready'}
           oncancel={dropTake}
-          spread
         />
         <!-- **The card is not the whole row.** The mic that started the take
              is the one that finishes it, drawn beside the card as the
@@ -483,13 +470,13 @@
       {#if dictate.panel && picked !== null}
         <DictationPanel
           {connection}
-          {axes}
-          {defaults}
+          axes={dictationSettings.axes}
+          defaults={dictationSettings.defaults}
           bind={composer.bind}
           mode={composer.mode}
-          {device}
-          onaxes={setAxes}
-          ondevice={setDevice}
+          device={dictationSettings.device}
+          onaxes={dictationSettings.setAxes}
+          ondevice={dictationSettings.setDevice}
           onclose={() => {
             dictate.panel = false;
             field?.focus();

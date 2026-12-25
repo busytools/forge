@@ -961,6 +961,9 @@
   .m .src.forge {
     color: var(--violet);
   }
+  .m .src.board {
+    color: var(--muted);
+  }
   .m .nx {
     color: var(--accent);
   }

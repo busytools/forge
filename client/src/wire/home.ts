@@ -7,7 +7,7 @@
  * read is its own subject. The row narrowing here is shared with that file.
  */
 
-import { slotOf, type SessionUpdate } from '../protocol';
+import { sameSlot, slotOf, type SessionUpdate } from '../protocol';
 import { reportFrom, type ServiceReport } from './fleet';
 import {
   lifecycleOriginFrom,
@@ -1577,11 +1577,6 @@ export function applyBiometric(
 ): HomeWire | null {
   if (wire === null) return null;
   return { ...wire, biometric: biometricFrom({ outcome: 'read', value: enrolments }) };
-}
-
-/** Two slots are the same seat; the session id is the occupant, not the address. */
-function sameSlot(a: SessionSlot, b: SessionSlot): boolean {
-  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /**

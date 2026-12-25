@@ -1,5 +1,6 @@
 <script lang="ts">
   import Call from './Call.svelte';
+  import type { DispatchAccess } from './dispatches.svelte';
   import Hook from './Hook.svelte';
   import HookFoot from './HookFoot.svelte';
   import Hooks from './Hooks.svelte';
@@ -30,14 +31,14 @@
    */
   let {
     rows,
-    turns = null,
+    dispatch = null,
     vaultAskPending = true,
     onreadoutput = null,
     onwatchoutput = null,
   }: {
     rows: WorkRow[];
-    /** The page's turns, handed down for a dispatch row's own timeline. */
-    turns?: readonly { messages: readonly unknown[] }[] | null;
+    /** Passed straight through: a dispatch row's on-demand transcript. */
+    dispatch?: DispatchAccess | null;
     /** Whether the seat holds a vault ask, passed through to every call row. */
     vaultAskPending?: boolean;
     /** Passed straight through: a call row's ask for its own output. */
@@ -65,7 +66,7 @@
         call={row.leaf}
         k={row.key}
         open={opens(row.leaf)}
-        {turns}
+        {dispatch}
         {vaultAskPending}
         {onreadoutput}
         {onwatchoutput}

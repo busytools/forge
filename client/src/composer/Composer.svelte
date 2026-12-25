@@ -33,13 +33,14 @@
   import LiveRow from './LiveRow.svelte';
   import TakeoverBar from './TakeoverBar.svelte';
   import { LIST_ID, offer, rowId, type Sources } from './autocomplete';
-  import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
+  import { deviceFor } from './dictation';
   import { activeEditor, focusOf, type Where } from './editors';
   import {
     bindPushToTalk,
     Dictation,
-    OPEN_DRAWN_MS,
     openCapture,
+    openingTimer,
+    seatDictation,
     takeCounts,
     takePhase,
     takeSilenceLine,
@@ -65,7 +66,6 @@
     machineInForce,
     resumeSessionsFrom,
   } from './wire';
-  import { DEFAULT_AXES, type DictateAxes } from '../session/wire';
 
   /** How long a landed take's border holds its green beat, which the book states. */
   const BEAT_MS = 450;
@@ -235,25 +235,14 @@
   );
 
   /**
-   * The axes and input this seat dictates with, which this client holds.
-   *
-   * The greeting carries what `forge.toml` set; a seat's own edits live on its
-   * box, remembered on this machine, so a reload or a reconnect returns what
-   * the reader chose rather than the config's value.
+   * The axes and input this seat dictates with: the box's own edits, over what
+   * this machine stored. The greeting's values stand while the seat has none.
    */
-  const defaults = $derived(connection.settings()?.dictate ?? DEFAULT_AXES);
-  const seatAxes = $derived(box.axes ?? axesFor(boxKey(slot), defaults));
-  const seatDevice = $derived(box.device ?? deviceFor(boxKey(slot)));
-
-  function setAxes(next: DictateAxes): void {
-    box.axes = next;
-    rememberAxes(boxKey(slot), next);
-  }
-
-  function setDevice(next: string | null): void {
-    box.device = next;
-    rememberDevice(boxKey(slot), next);
-  }
+  const dictationSettings = seatDictation({
+    seat: () => boxKey(slot),
+    configured: () => connection.settings()?.dictate,
+    held: () => box,
+  });
 
   /**
    * The box the last take was attempted on, which is where a line about one
@@ -275,7 +264,7 @@
     seat: () => untrack(() => slot),
     surface: COMPOSER_SURFACE,
     shown: () => composer.take !== null,
-    options: () => untrack(() => seatAxes),
+    options: () => untrack(() => dictationSettings.axes),
     device: () => deviceFor(boxKey(untrack(() => slot))),
     capture: openCapture,
     onStart: () => {
@@ -384,27 +373,14 @@
     // says "working" without claiming to hear anything, and without writing a
     // line into the composer - a line that came with the press moved the
     // composer under the reader's hands (the maintainer, in the #2159 look).
-    if (openingShown) return 'load';
+    if (opening.shown) return 'load';
     if (dictate.take !== null) return 'rec';
     if (composer.take !== null) return composer.take.phase === 'recording' ? 'rec' : 'tr';
     return beat ? 'done' : null;
   });
 
-  /** Whether the open has lasted long enough to draw on the band; the wait
-   *  itself is {@link OPEN_DRAWN_MS}, shared with the takeover bar's line. */
-  let openingShown = $state(false);
-  $effect(() => {
-    if (!dictate.opening) {
-      openingShown = false;
-      return;
-    }
-    const at = setTimeout(() => {
-      openingShown = true;
-    }, OPEN_DRAWN_MS);
-    return () => {
-      clearTimeout(at);
-    };
-  });
+  /** Whether the open has lasted long enough to draw on the band. */
+  const opening = openingTimer(() => dictate.opening);
 
   // The row's phase, read the way every box that draws a take row reads it.
   const rowPhase = $derived(takePhase(dictate, composer.take, slot));
@@ -1484,6 +1460,11 @@
         return;
       }
       if (message.what !== 'dispatch') return;
+      // **A seat-named dispatch error is a transcript read's refusal, not a
+      // command's.** Only the dispatch store answers it; a command refusal
+      // names no seat, so the composer must not take the read error for a
+      // refused answer, a take or an outstanding send.
+      if (message.seat !== null && message.seat !== undefined) return;
       // **A numbered refusal belongs to the press it names, matched or not.**
       // The send minted a dispatch id and the core echoes it, so two seats
       // waiting on a send are not both marked, and a refusal that lands after
@@ -2011,12 +1992,14 @@
       if (event.key === 'Tab') {
         // A field outside this box keeps its own Tab; inside it - and from
         // anywhere else on the page - the keyboard cycles the box. The pile's
-        // ending stop and the hold box's Retry chip keep their own Tab so the
-        // ending retry controls are reachable.
+        // ending stop, the hold box's Retry chip and a conversation leaf's
+        // disclosures and controls keep their own Tab so those are reachable.
         if (typing && (at === null || !at.contains(active))) return;
         if (
           active instanceof Element &&
-          (active.closest('.pile') !== null || active.closest('.conv .hold') !== null)
+          (active.closest('.pile') !== null ||
+            active.closest('.conv .hold') !== null ||
+            active.closest('details.leaf') !== null)
         )
           return;
         const list = tabbables();
@@ -2040,17 +2023,22 @@
         field?.focus({ preventScroll: true });
         return;
       }
-      // **A keyboard-reached retry control keeps its own Space.** Space
-      // activates a focused button natively, so the printable-key landing
-      // leaves that one key to the pile's ending stop and the refused
-      // conversation's Retry chip; every other printable key still lands in
-      // the box.
-      if (
-        active instanceof HTMLButtonElement &&
-        active.closest('.pile, .conv .hold') !== null &&
-        event.key === ' '
-      )
-        return;
+      // **A keyboard-reached control keeps its own Space.** Space activates a
+      // focused button or a focused summary natively, so the printable-key
+      // landing leaves that one key to the pile's ending stop, the refused
+      // conversation's Retry chip, a button inside a conversation leaf (the
+      // load-earlier control), and the leaf summary the Tab exemption admits;
+      // every other printable key still lands in the box.
+      if (event.key === ' ') {
+        const nativeButton =
+          active instanceof HTMLButtonElement &&
+          active.closest('.pile, .conv .hold, details.leaf') !== null;
+        const leafSummary =
+          active instanceof HTMLElement &&
+          active.tagName === 'SUMMARY' &&
+          active.closest('details.leaf') !== null;
+        if (nativeButton || leafSummary) return;
+      }
       if (typing || event.key.length !== 1) return;
       const element = field;
       if (element === null) return;
@@ -2514,7 +2502,7 @@
       {dictation}
       takeline={barRefused !== null ? { tone: 'bad', text: barRefused } : takeoverLine}
       sending={takeoverSending}
-      opening={openingShown}
+      opening={opening.shown}
       field={keepBarField}
       ondismiss={() => {
         // **Only a line that is there is dismissed.** Typing with no take
@@ -2624,7 +2612,6 @@
           {wire}
           phase={rowPhase}
           oncancel={dropTake}
-          spread
           silent={silentLine}
         />
       {:else}
@@ -2782,14 +2769,14 @@
   {#if dictate.panel}
     <DictationPanel
       {connection}
-      axes={seatAxes}
-      {defaults}
+      axes={dictationSettings.axes}
+      defaults={dictationSettings.defaults}
       bind={composer.bind}
       mode={composer.mode}
-      device={seatDevice}
+      device={dictationSettings.device}
       anchor={inputBox}
-      onaxes={setAxes}
-      ondevice={setDevice}
+      onaxes={dictationSettings.setAxes}
+      ondevice={dictationSettings.setDevice}
       onclose={() => {
         dictate.panel = false;
         // The keyboard goes back where Escape puts it, so closing by the

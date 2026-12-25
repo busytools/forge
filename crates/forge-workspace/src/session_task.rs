@@ -419,7 +419,18 @@ impl SessionTask {
                 history_updates,
                 compaction_count,
             } => {
-                let read = history_updates.unwrap_or_default();
+                // `hold_view_facts` above already folded the full read into
+                // the card tracker; the chat copy and the
+                // Connected/SessionReplaced history carry main frames only,
+                // so no dispatched frame reaches a page or the live stream
+                // (a cold row reads its sidecar on demand).
+                let read: Vec<forge_primitives::Message> = history_updates
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|message| {
+                        forge_primitives::messages::dispatch_parent(message).is_none()
+                    })
+                    .collect();
                 // **The read becomes a window HERE, and the update carries
                 // it.** A resume hands over the whole transcript, and every
                 // consumer of it - the transport's copy seeded from the

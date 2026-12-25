@@ -7,6 +7,8 @@
     "BrowserTabs": "browser_tabs",
     "BrowserView": "browser_view",
     "CommitDiff": "commit_diff",
+    "DispatchFrame": "dispatch_frame",
+    "DispatchPage": "dispatch_page",
     "DocumentRead": "document_read",
     "Error": "error",
     "FileContent": "file_content",
@@ -45,6 +47,7 @@
     "DictateProgress": "dictate_progress",
     "DictateStarted": "dictate_started",
     "DictateTranscribing": "dictate_transcribing",
+    "DispatchElided": "dispatch_elided",
     "DocumentHandOffPending": "document_hand_off_pending",
     "DocumentHandOffResolved": "document_hand_off_resolved",
     "FileIndexChanged": "file_index_changed",
@@ -183,6 +186,7 @@
     "ClientPerf": "client_perf",
     "Command": "command",
     "CommitDiff": "commit_diff",
+    "Dispatch": "dispatch",
     "DocumentRead": "document_read",
     "FileContent": "file_content",
     "More": "more",
@@ -197,7 +201,8 @@
     "TerminalResize": "terminal_resize",
     "TerminalView": "terminal_view",
     "Unsubscribe": "unsubscribe",
-    "VaultEnrolmentClaim": "vault_enrolment_claim"
+    "VaultEnrolmentClaim": "vault_enrolment_claim",
+    "WatchDispatch": "watch_dispatch"
   },
   "payload_sampled": {
     "BiometricEnrolmentsChanged": {
@@ -467,6 +472,79 @@
         "models_dir",
         "voice",
         "voices"
+      ]
+    },
+    "DispatchElided": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "dispatch_elided"
+      ],
+      "/update/dispatch_elided": [
+        "key"
+      ],
+      "/update/dispatch_elided/key": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
+    "DispatchFrame": {
+      "": [
+        "conversation",
+        "dispatch",
+        "kind",
+        "msg"
+      ],
+      "/conversation": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/msg": [
+        "hook_event",
+        "hook_id",
+        "hook_name",
+        "session_id",
+        "subtype",
+        "type",
+        "uuid"
+      ]
+    },
+    "DispatchPage": {
+      "": [
+        "conversation",
+        "cursor",
+        "dispatch",
+        "kind",
+        "messages",
+        "state"
+      ],
+      "/conversation": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/messages[]": [
+        "message",
+        "parent_tool_use_id",
+        "session_id",
+        "type",
+        "uuid"
+      ],
+      "/messages[]/message": [
+        "content",
+        "id",
+        "model",
+        "role"
+      ],
+      "/messages[]/message/content[]": [
+        "text",
+        "type"
       ]
     },
     "DocumentHandOffPending": {
@@ -1663,6 +1741,20 @@
         "ts_ms"
       ]
     },
+    "Dispatch": {
+      "": [
+        "before",
+        "conversation",
+        "dispatch",
+        "kind",
+        "turns"
+      ],
+      "/conversation": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
     "DocumentRead": {
       "": [
         "kind",
@@ -1718,6 +1810,19 @@
         "enrolment",
         "kind",
         "purpose"
+      ]
+    },
+    "WatchDispatch": {
+      "": [
+        "conversation",
+        "dispatch",
+        "kind",
+        "watch"
+      ],
+      "/conversation": [
+        "label",
+        "org",
+        "project"
       ]
     }
   },

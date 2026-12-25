@@ -468,10 +468,13 @@ impl ViewSurface {
     }
 
     /// The conversation the session at `slot` holds, read from its own
-    /// transcript on disk: the same read a resume performs, for a view
-    /// that arrived after the session was already running or one opening a
-    /// seat that is asleep (the id is the live occupant's when there is one,
-    /// and the store's own row otherwise - `transcript_place` resolves it).
+    /// transcript on disk: **the cold page read, main-thread only**
+    /// (`session_history_main_thread`), for a view that arrived after the
+    /// session was already running or one opening a seat that is asleep (the
+    /// id is the live occupant's when there is one, and the store's own row
+    /// otherwise - `transcript_place` resolves it). A resume's read folds the
+    /// sidecars so the agent cards seed and the workspace strips the parented
+    /// frames for the chat copy; the repair read folds them too.
     ///
     /// Subscribe first, then call this. The read is the baseline the stream
     /// is applied on top of, so a message may be in both: a view resolves
@@ -545,6 +548,69 @@ impl ViewSurface {
         )?;
         self.workspace.attach_cron_blocks(slot, &mut span.messages);
         Some(span)
+    }
+
+    /// One dispatch's own Task/Agent call frame: the main transcript's call
+    /// row, else the parent chain's sidecar rows for a nested dispatch, the
+    /// same read the sidecar path prepends, for a store page born without
+    /// its own call frame.
+    ///
+    /// `None` when the seat cannot be placed, the dispatch id is blank, the
+    /// session id is malformed, the transcript is missing, or neither the
+    /// main transcript nor the parent chain names the dispatch.
+    pub fn dispatch_call_frame(
+        &self,
+        slot: &SessionSlot,
+        cwd_raw: &Path,
+        dispatch: &str,
+    ) -> Option<forge_primitives::Message> {
+        let (session_id, cwd) =
+            crate::transport::conversation::transcript_place(&self.workspace, slot, cwd_raw)?;
+        let directory = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+        forge_workspace::userdata::catalog::scan::dispatch_call_frame(
+            self.workspace.config_dir(),
+            &session_id,
+            directory,
+            dispatch,
+        )
+    }
+
+    /// One dispatch's own frames, read from its sidecar on demand for an
+    /// expanded agent row: the read a cold seat answers with, and the one a
+    /// page past the retained dispatch store falls back to.
+    ///
+    /// `before` is the bare uuid the cursor named (the `u:` prefix already
+    /// stripped), and `rows` is a soft row budget the cursor extension may
+    /// widen. `None` when the seat cannot be placed, the session id is not a
+    /// valid uuid, `before` is empty, the transcript is missing, no meta
+    /// names the dispatch, a selected meta or body is unreadable, the
+    /// aggregate byte budget cannot give every selected body its first read
+    /// window, a nested block stays unplaced while another source holds unread
+    /// bytes, or a body with unread bytes holds no loaded row, and the
+    /// aggregate budget cannot grow the tree, a page's top boundary lands on an
+    /// unread frontier that cannot grow, or older rows remain with no
+    /// cursor-bearing row reachable without stepping past a frontier into its
+    /// unread older rows within the loaded windows and the aggregate byte
+    /// budget.
+    pub fn dispatch_rows(
+        &self,
+        slot: &SessionSlot,
+        cwd_raw: &Path,
+        dispatch: &str,
+        before: Option<&str>,
+        rows: usize,
+    ) -> Option<forge_workspace::DispatchSidecarRows> {
+        let (session_id, cwd) =
+            crate::transport::conversation::transcript_place(&self.workspace, slot, cwd_raw)?;
+        let directory = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+        forge_workspace::dispatch_sidecar_rows(
+            self.workspace.config_dir(),
+            &session_id,
+            directory,
+            dispatch,
+            before,
+            rows,
+        )
     }
 }
 
@@ -703,12 +769,12 @@ mod tests {
         );
     }
 
-    /// **A dispatch row's expansion is drawn from these frames.** The read
-    /// folds a sidecar in under its dispatch, and the page must carry the
-    /// sub-agent's own rows so the chat can render the call's timeline; the
-    /// client's row list is what skips them, not this read (#1763).
+    /// **The chat page carries main frames only.** A dispatch row's expanded
+    /// timeline reads its own sidecar on demand, so the whole-transcript read
+    /// no longer folds sidecars in: a parented frame in the page would spend
+    /// the chat window's budget on a row no page draws.
     #[test]
-    fn conversation_carries_subagent_frames() {
+    fn conversation_carries_main_frames_only() {
         let (workspace, _dir) = crate::surface::testing::workspace();
         let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
         workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
@@ -738,85 +804,12 @@ mod tests {
         let read =
             ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
 
-        assert_eq!(
-            read.messages.len(),
-            3,
-            "the transcript's two rows plus the sidecar frame the row expansion draws",
-        );
+        assert_eq!(read.messages.len(), 2, "the transcript's own two rows and no sidecar frame");
         assert!(
-            read.messages.iter().any(|message| matches!(
-                message,
-                forge_primitives::Message::Assistant {
-                    parent_tool_use_id: Some(parent),
-                    ..
-                } if parent == "toolu_a"
-            )),
-            "the sub-agent frame is carried and names the dispatch it ran under",
-        );
-    }
-
-    /// **A sub-agent's refused result survives the read with its error mark.**
-    /// The sidecar fold itself is #1763's; this pins the half a resumed page
-    /// needs: the denial comes through as an errored `tool_result` whose
-    /// content still carries the refusal's words, under the expansion that
-    /// owns it. No measured capture keeps a `permission_denied` row for a
-    /// sub-agent's call, so the sidecar row is the only thing a reload can
-    /// draw it from.
-    #[test]
-    fn conversation_carries_a_subagents_denied_result() {
-        let (workspace, _dir) = crate::surface::testing::workspace();
-        let orchestrator = SessionSlot::orchestrator("TestOrg", "forge");
-        workspace.seed_test_running_session_id(&orchestrator, SESSION_A);
-        let projects = workspace.config_dir().join("projects").join(
-            forge_workspace::userdata::catalog::scan::project_key_for_directory(Some("/tmp")),
-        );
-        std::fs::create_dir_all(&projects).expect("projects dir");
-        std::fs::write(
-            projects.join(format!("{SESSION_A}.jsonl")),
-            "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"name\":\"Agent\",\"input\":{\"prompt\":\"x\"}}]},\"uuid\":\"a1\"}\n\
-             {\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_a\",\"content\":\"done\"}]},\"uuid\":\"u1\"}\n",
-        )
-        .expect("write");
-        let sidecars = projects.join(SESSION_A).join("subagents");
-        std::fs::create_dir_all(&sidecars).expect("subagents dir");
-        std::fs::write(
-            sidecars.join("agent-abc.meta.json"),
-            "{\"agentType\":\"general-purpose\",\"toolUseId\":\"toolu_a\"}",
-        )
-        .expect("meta");
-        std::fs::write(
-            sidecars.join("agent-abc.jsonl"),
-            "{\"type\":\"assistant\",\"agentId\":\"agent-abc\",\"message\":{\"id\":\"msg_2\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_refused\",\"name\":\"Bash\",\"input\":{\"command\":\"rm -rf /tmp/x\"}}]},\"uuid\":\"c1\"}\n\
-             {\"type\":\"user\",\"agentId\":\"agent-abc\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"Permission to use Bash with command rm -rf /tmp/x has been denied.\",\"is_error\":true,\"tool_use_id\":\"call_refused\"}]},\"uuid\":\"c2\"}\n",
-        )
-        .expect("sidecar");
-
-        let read =
-            ViewSurface::new(Arc::clone(&workspace)).conversation(&orchestrator, Path::new(""));
-
-        let denied = read
-            .messages
-            .iter()
-            .find_map(|message| match message {
-                forge_primitives::Message::User { parent_tool_use_id, message, .. }
-                    if parent_tool_use_id.as_deref() == Some("toolu_a") =>
-                {
-                    message.content.iter().find_map(|block| match block {
-                        forge_primitives::ContentBlock::ToolResult {
-                            tool_use_id,
-                            is_error,
-                            content,
-                            ..
-                        } if tool_use_id == "call_refused" && *is_error => Some(content.clone()),
-                        _ => None,
-                    })
-                }
-                _ => None,
-            })
-            .expect("the sidecar's refused result, under the dispatch it ran under");
-        assert!(
-            format!("{denied:?}").contains("has been denied"),
-            "and it carries the refusal's own words: {denied:?}",
+            read.messages
+                .iter()
+                .all(|message| forge_primitives::messages::dispatch_parent(message).is_none()),
+            "and no frame names a dispatch, so the chat copy stays main-thread only",
         );
     }
 

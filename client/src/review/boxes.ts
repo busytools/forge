@@ -8,7 +8,7 @@
  * moves one - a draft a box held itself would go with the row.
  */
 
-import type { Dictation, RowPhase, TakeLine } from '../composer/dictate.svelte';
+import type { Dictation, RowPhase, SeatDictation, TakeLine } from '../composer/dictate.svelte';
 import type { Bind, Mode } from '../composer/dictate-key';
 import type { ComposerConnection } from '../composer/view';
 import type { Take } from '../composer/wire';
@@ -98,4 +98,64 @@ export interface Voice {
   defaults: DictateAxes;
   onaxes: (axes: DictateAxes) => void;
   ondevice: (device: string | null) => void;
+  /**
+   * Abandon the running take from a box's take card: drops the page's
+   * landing arm and cancels the take, so the abandoned take's words never
+   * land in the box. Surfaces whose takes keep no landing arm leave it
+   * undefined and cancel through `dictate` alone.
+   */
+  abandon?: () => void;
+}
+
+/** What a page's stable Voice reads through getters: the page's fields, and the
+ *  seat settings the panel edits. */
+export interface VoiceReads {
+  dictate: Dictation;
+  /** Whether this install offers dictation at all. */
+  offered: () => boolean;
+  connection: () => ComposerConnection | null;
+  bind: () => Bind;
+  mode: () => Mode;
+  /** The seat's axes, input, defaults and setters. */
+  settings: SeatDictation;
+  /** Abandon the running take from a box's take card; surfaces without a
+   *  landing arm leave it out. */
+  abandon?: () => void;
+}
+
+/**
+ * One stable Voice whose fields are getters: the boxes mount by hand and a
+ * mount reads its props once, so a `$derived` object would freeze the axes and
+ * the device at the box's mount and a panel opened off that box would show
+ * stale chips and merge each click onto the snapshot.
+ */
+export function dictationVoice(reads: VoiceReads): Voice {
+  const voice: Voice = {
+    dictate: reads.dictate,
+    get offered() {
+      return reads.offered();
+    },
+    get connection() {
+      return reads.connection();
+    },
+    get bind() {
+      return reads.bind();
+    },
+    get mode() {
+      return reads.mode();
+    },
+    get axes() {
+      return reads.settings.axes;
+    },
+    get device() {
+      return reads.settings.device;
+    },
+    get defaults() {
+      return reads.settings.defaults;
+    },
+    onaxes: reads.settings.setAxes,
+    ondevice: reads.settings.setDevice,
+  };
+  if (reads.abandon !== undefined) voice.abandon = reads.abandon;
+  return voice;
 }

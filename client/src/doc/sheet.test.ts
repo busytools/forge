@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { cssRules, withoutCssComments } from '../testing/css';
+import { SHEET } from '../testing/sheet';
+
 /**
  * The document route's layout, read off the sheet.
  *
@@ -10,16 +13,11 @@ import { describe, expect, it } from 'vitest';
  * assertion cannot see any of them, and jsdom applies no layout. The drawing
  * beside `docs/book/src/ui/client/document.md` carries the look at 1600 and 430.
  *
- * Comments are stripped first: the patterns below read everything between
- * `}` and `{` as a selector, and the document block's own comments name
- * selectors.
+ * The shared parser (`cssRules`, `withoutCssComments`) strips comments before
+ * reading rules; `blocks` brace-matches at-rule blocks.
  */
-function readable(raw: string): string {
-  return raw.replace(/\/\*[\s\S]*?\*\//g, '');
-}
 
 const RAW = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
-const SHEET = readable(RAW);
 
 /** The document viewer's section alone, from its header to the share sheet. */
 function docSection(raw: string): string {
@@ -29,16 +27,13 @@ function docSection(raw: string): string {
   return raw.slice(start, end);
 }
 
-const DOC = readable(docSection(RAW));
+const DOC = withoutCssComments(docSection(RAW));
 
 /** Every rule whose selector mentions `fragment`, with its declarations. */
 function rulesFor(fragment: string, source = DOC): { selector: string; body: string }[] {
-  const escaped = fragment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const rules = new RegExp(`([^{}]*${escaped}[^{}]*)\\{([^{}]*)\\}`, 'g');
-  return [...source.matchAll(rules)].map((hit) => ({
-    selector: hit[1] ?? '',
-    body: hit[2] ?? '',
-  }));
+  return cssRules(source)
+    .filter((rule) => rule.selector.includes(fragment))
+    .map((rule) => ({ selector: rule.selector, body: rule.body }));
 }
 
 /** Every at-rule block with this header, its body read by brace matching. */

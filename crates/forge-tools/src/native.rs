@@ -1,0 +1,175 @@
+//! The native-tool seam: the tools forge's engine runs in-process, as
+//! opposed to the MCP families [`crate::settings`] and [`crate::documents`]
+//! answer through [`forge_mcp::ToolProvider`].
+//!
+//! A native tool family owns its description, input validation, execution
+//! and result formatting, and reads everything session-shaped through a host
+//! port that the connector implements ([`lsp::LspHost`], [`web::WebHost`]).
+//! The family module supplies each tool's name, description and input schema
+//! ([`lsp::tool`], [`web::tools`]); the connector keeps which tools are
+//! advertised and their order, the schema coercions, the permission gate and
+//! its ask frames, the hooks, the `ToolContext` and the engine dispatch; a
+//! permission decision is therefore the host's, and nothing here builds a
+//! second permission engine.
+//!
+//! The seam's shapes come from what the moved families actually return:
+//! [`NativeTool`] is a tool's name, description and input schema,
+//! [`NativeResult`] is its content blocks, error flag, structured
+//! `tool_use_result` and line counts, and [`NativeOutcome`] adds the
+//! validation refusal and the interrupt outcome the engine renders
+//! separately.
+
+use serde_json::Value;
+
+pub mod lsp;
+pub mod web;
+
+mod js;
+mod paths;
+
+/// One native tool as its owning module describes it for advertisement: the
+/// name the model calls, the description it reads, and the JSON Schema of the
+/// arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeTool {
+    /// The tool name the model calls.
+    pub name: String,
+    /// The description the model reads.
+    pub description: String,
+    /// The JSON Schema of the tool's arguments.
+    pub input_schema: Value,
+}
+
+/// One content block of a native tool's result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeBlock {
+    /// A text block.
+    Text(String),
+}
+
+/// A native tool call's answer: the content blocks in order, whether the
+/// result is an error, the tool-specific `tool_use_result` value the event
+/// and transcript record, and the line counts the connector's turn
+/// accounting consumes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeResult {
+    /// The result content blocks.
+    pub blocks: Vec<NativeBlock>,
+    /// Whether the result is a tool failure (`is_error`).
+    pub is_error: bool,
+    /// The structured tool-specific result, when the tool has one.
+    pub tool_use_result: Option<Value>,
+    /// Lines a file tool added, counted for the connector's turn accounting;
+    /// zero for tools that report no line counts.
+    pub lines_added: u64,
+    /// Lines a file tool removed, counted for the connector's turn
+    /// accounting; zero for tools that report no line counts.
+    pub lines_removed: u64,
+}
+
+impl NativeResult {
+    /// A successful single-text-block result with its structured
+    /// `tool_use_result` and zero line counts.
+    pub fn ok(content: impl Into<String>, tool_use_result: Value) -> Self {
+        Self {
+            blocks: vec![NativeBlock::Text(content.into())],
+            is_error: false,
+            tool_use_result: Some(tool_use_result),
+            lines_added: 0,
+            lines_removed: 0,
+        }
+    }
+
+    /// A failed single-text-block result: the message the reference renders,
+    /// with no structured `tool_use_result` and zero line counts.
+    ///
+    /// A result with `is_error: true` maps to the connector's failed-tool
+    /// event, whose `tool_use_result` is the `Error: <message>` string
+    /// derived from the result's text; [`NativeResult::tool_use_result`]
+    /// carries the structured success value only.
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            blocks: vec![NativeBlock::Text(message.into())],
+            is_error: true,
+            tool_use_result: None,
+            lines_added: 0,
+            lines_removed: 0,
+        }
+    }
+
+    /// Sets the line counts a file tool's edit reports to the connector's
+    /// turn accounting.
+    pub fn with_lines(mut self, lines_added: u64, lines_removed: u64) -> Self {
+        self.lines_added = lines_added;
+        self.lines_removed = lines_removed;
+        self
+    }
+
+    /// The concatenated text of the result's blocks.
+    pub fn text(&self) -> String {
+        self.blocks
+            .iter()
+            .map(|block| match block {
+                NativeBlock::Text(text) => text.as_str(),
+            })
+            .collect()
+    }
+}
+
+/// A validation refusal: the wrapped `<tool_use_error>` result content and
+/// the `tool_use_result` string the invalid call records. That string has
+/// two shapes, chosen by the producer: a schema refusal from
+/// [`lsp::validate_input`] or [`web::validate`] is
+/// `InputValidationError: <pretty JSON issue array>`, while a refusal of the
+/// input's resolved value - the path check in [`lsp::validate`], and
+/// [`web::validate`]'s `WebSearch` domain conflict, whose message already
+/// begins with `Error: ` so the prefix appears twice - is `Error: <message>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeInvalid {
+    /// The `<tool_use_error>`-wrapped content block the result carries.
+    pub content: String,
+    /// The `tool_use_result` string: `InputValidationError: <pretty JSON
+    /// issue array>` for a schema refusal ([`lsp::validate_input`],
+    /// [`web::validate`]) and `Error: <message>` for a value refusal
+    /// ([`lsp::validate`]'s path check, [`web::validate`]'s `WebSearch`
+    /// domain conflict).
+    pub tool_use_result: String,
+}
+
+/// What one native tool call returns.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NativeOutcome {
+    /// The tool answered; [`NativeResult::is_error`] says whether the result
+    /// is a failure. A result with `is_error: true` maps to the connector's
+    /// failed-tool event, whose `tool_use_result` is the `Error: <message>`
+    /// string derived from the result's text; [`NativeResult::tool_use_result`]
+    /// is the structured success value only.
+    Answered(NativeResult),
+    /// The input failed the tool's own validation before execution.
+    Invalid(NativeInvalid),
+    /// An interrupt abandoned the call: the reference's synthetic message
+    /// and its denial kind.
+    Interrupted {
+        /// The synthetic result content.
+        message: String,
+        /// The denial kind the result records.
+        kind: &'static str,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_results_default_to_zero_lines_and_take_the_builder() {
+        let ok = NativeResult::ok("done", json!({"ok": true}));
+        assert_eq!((ok.lines_added, ok.lines_removed), (0, 0));
+        let failed = NativeResult::failed("bad");
+        assert_eq!((failed.lines_added, failed.lines_removed), (0, 0));
+        let edited = NativeResult::ok("edited", json!({})).with_lines(3, 1);
+        assert_eq!((edited.lines_added, edited.lines_removed), (3, 1));
+        assert!(!edited.is_error);
+    }
+}

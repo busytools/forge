@@ -23,6 +23,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { rootTokens } from './theme';
+import { contrast } from './testing/css';
 
 /** WCAG 2.1 AA floors: 4.5:1 for text, 3:1 for a mark that is not text. */
 const TEXT = 4.5;
@@ -52,23 +53,6 @@ const PROSE_CEILING = 14;
  * the token the page draws its prose in - the ceiling it stays under.
  */
 type Pair = readonly [foreground: string, ground: string, floor: number, ceiling?: number];
-
-/** WCAG 2.1 relative luminance of a `#rrggbb` value. */
-function luminance(hex: string): number {
-  const channel = (at: number): number => {
-    const c = Number.parseInt(hex.slice(at, at + 2), 16) / 255;
-    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  };
-  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-}
-
-/** WCAG 2.1 contrast between two `#rrggbb` values: 1 at parity, 21 at worst. */
-function contrast(a: string, b: string): number {
-  const x = luminance(a);
-  const y = luminance(b);
-  const [hi, lo] = x > y ? [x, y] : [y, x];
-  return (hi + 0.05) / (lo + 0.05);
-}
 
 /** The only value shape `luminance` reads. */
 const OPAQUE = /^#[0-9a-f]{6}$/i;

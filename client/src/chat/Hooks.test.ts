@@ -1,6 +1,7 @@
 import { render } from 'svelte/server';
 import { describe, expect, it } from 'vitest';
 
+import { cssRules } from '../testing/css';
 import Hooks from './Hooks.svelte';
 import { PAGE, SHEETS } from './testing/book';
 import { closedSummary } from './testing/closed-summary';
@@ -36,10 +37,7 @@ const ROW_DISPLAYS = ['flex', 'inline-flex', 'grid', 'inline-grid'];
 
 /** Every `selector { declarations }` rule in a sheet, its selector list kept whole. */
 const rulesIn = (sheet: string): { selectors: string[]; body: string }[] =>
-  [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selectors = '', body = '']) => ({
-    selectors: selectors.split(','),
-    body,
-  }));
+  cssRules(sheet).map((rule) => ({ selectors: rule.selectors, body: rule.body }));
 
 /** The classes a tool row's own box can wear. */
 const ROW_BOX_CLASSES = ['leaf', 'hookgroup', 'hookbatch', 'hookfoot'];

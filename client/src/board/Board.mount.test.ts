@@ -43,7 +43,22 @@ afterEach(async () => {
 
 beforeEach(() => {
   acts = [];
+  // jsdom keeps one history across a file, and a case that leaves a sheet
+  // open pops its entry asynchronously on unmount; this reset clears any
+  // state a case leaves behind.
+  history.replaceState(null, '', location.href);
 });
+
+/** A bounded wait: a history pop is an asynchronous browser event. */
+async function until(ok: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    flushSync();
+    if (ok()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`timed out waiting for ${what}`);
+}
 
 function marks(over: Partial<Marks> = {}): Marks {
   return {
@@ -297,7 +312,7 @@ describe("the board's controls", () => {
     });
   });
 
-  it('hands rank moves and assignments out with the row they move', () => {
+  it('hands rank moves and assignments out with the row they move', async () => {
     summon(
       wireWith([
         row(task('t1', 'a row', 'pending')),
@@ -316,24 +331,26 @@ describe("the board's controls", () => {
     flushSync();
     expect(acts[0]).toEqual({ task_rank: { project: 'proj', id: 't2', to: 'down' } });
 
-    // The owner picker is the board's own: the button opens the list, and
-    // the list's item is what assigns.
+    // The owner picker is the shared Picker's inline trigger: it opens the
+    // shared bottom sheet headed `the owner`, and the sheet's row assigns.
     const pick = document.querySelector<HTMLElement>(
       'button[aria-label="the seat holding another"]',
     );
     if (pick === null) throw new Error('the owner picker is not on the page');
     pick.click();
     flushSync();
-    const item = [...document.querySelectorAll<HTMLElement>('.b-menu .b-item')].find(
+    expect(document.querySelector('.sheet h2')?.textContent).toBe('the owner');
+    const item = [...document.querySelectorAll<HTMLElement>('.pickopt')].find(
       (entry) => entry.textContent?.trim() === 'orchestrator',
     );
-    if (item === undefined) throw new Error('the seat is not in the open list');
+    if (item === undefined) throw new Error('the seat is not in the open sheet');
     item.click();
     flushSync();
     expect(acts[1]).toEqual({ task_assign: { project: 'proj', id: 't2', owner: 'orchestrator' } });
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
   });
 
-  it('cuts a new row with its subject and epic', () => {
+  it('cuts a new row with its subject and epic', async () => {
     summon(wireWith([row(task('epic', 'the epic', 'pending'))]));
 
     const subject = document.querySelector<HTMLInputElement>('input[placeholder="a new row"]');
@@ -345,14 +362,25 @@ describe("the board's controls", () => {
       'button[aria-label="the epic it belongs under"]',
     );
     if (parent === null) throw new Error('the epic picker is not on the page');
+    expect(parent.querySelector('.who')?.textContent, 'the epic trigger starts with no epic').toBe(
+      'no epic',
+    );
     parent.click();
     flushSync();
-    const item = [...document.querySelectorAll<HTMLElement>('.b-menu .b-item')].find(
+    expect(document.querySelector('.sheet h2')?.textContent).toBe('the epic');
+    const item = [...document.querySelectorAll<HTMLElement>('.pickopt')].find(
       (entry) => entry.textContent?.trim() === 'the epic',
     );
-    if (item === undefined) throw new Error('the epic is not in the open list');
+    if (item === undefined) throw new Error('the epic is not in the open sheet');
     item.click();
     flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    expect(
+      document
+        .querySelector<HTMLElement>('button[aria-label="the epic it belongs under"]')
+        ?.querySelector('.who')?.textContent,
+      'the chosen epic names the trigger',
+    ).toBe('the epic');
     byText('+ add')?.click();
     flushSync();
     expect(acts[0]).toEqual({
@@ -543,19 +571,137 @@ describe("the board's controls", () => {
 
   /**
    * A key that arrives from a control inside the card belongs to that control:
-   * the owner picker's own arrows walk its menu, and must not also re-order
-   * the row underneath them.
+   * the shared picker's sheet renders under document.body, outside the card,
+   * so its keys never reach the card's handler and must not re-order the row
+   * underneath them.
    */
-  it('leaves the keys inside a card to the control that holds them', () => {
+  it('keeps the picker sheet outside the card so its keys never reach the card', () => {
     summon(wireWith([row(task('t1', 'a row', 'pending', { rank: 1 }))]));
     const pick = document.querySelector<HTMLElement>('button[aria-label="the seat holding a row"]');
     if (pick === null) throw new Error('the owner picker is not on the page');
+    const keys = (target: Element): void => {
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      flushSync();
+    };
+
+    // The trigger button is a control of its own: its keys must not reach the
+    // card as a re-order or as the drawer.
+    pick.focus();
+    keys(pick);
+    expect(acts, 'the trigger key reached the board').toEqual([]);
+
     pick.click();
     flushSync();
+    const sheet = document.querySelector<HTMLElement>('.sheet');
+    if (sheet === null) throw new Error('the owner sheet did not open');
+    expect(sheet.closest('.b-card'), 'the sheet renders outside the card').toBeNull();
+    const overlay = sheet.parentElement;
+    expect(overlay?.classList.contains('overlay'), 'the sheet sits in the overlay wrapper').toBe(
+      true,
+    );
+    expect(overlay?.parentElement, 'the overlay renders under document.body').toBe(document.body);
+    expect(document.querySelector('.b-card .overlay'), 'no overlay sits inside a card').toBeNull();
+    expect(document.querySelector('.b-card .sheet'), 'no sheet sits inside a card').toBeNull();
+    expect(document.querySelector('.b-card .veil'), 'no veil sits inside a card').toBeNull();
 
-    pick.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    sheet.focus();
+    keys(sheet);
+    const optionRow = sheet.querySelector<HTMLElement>('.pickopt');
+    if (optionRow === null) throw new Error('the owner sheet drew no row');
+    optionRow.focus();
+    keys(optionRow);
+    const cancel = sheet.querySelector<HTMLElement>('.cancel');
+    if (cancel === null) throw new Error('the owner sheet drew no cancel');
+    cancel.focus();
+    keys(cancel);
+
+    expect(
+      acts,
+      'a picker key reached the board (the arrow re-orders, Enter opens the drawer)',
+    ).toEqual([]);
+    expect(document.querySelector('.sheet'), 'a key closed the sheet').not.toBeNull();
+  });
+
+  /**
+   * The shared picker's sheet and veil render under document.body, outside
+   * the card, so a press on either belongs to the overlay, not to a card drag.
+   * The portal keeps the press out of the card's handler; the guard covers
+   * presses on controls inside the card (the trigger, a button or a field).
+   */
+  it('keeps presses on the shared sheet and veil out of the card drag', () => {
+    summon(wireWith([row(task('t1', 'a row', 'pending', { rank: 1 }))]));
+    const pick = document.querySelector<HTMLElement>('button[aria-label="the seat holding a row"]');
+    if (pick === null) throw new Error('the owner picker is not on the page');
+    // jsdom performs no layout and carries no elementFromPoint, so the drag's
+    // hit test is stubbed: a guard-less press crosses the drag threshold and
+    // lands on no lane or seat rather than throwing.
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    document.elementFromPoint = () => null;
+    try {
+      // A press on the card's own trigger is the control's, not a drag's:
+      // moving past the threshold lifts no ghost and marks no card dragging.
+      pick.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 5, clientY: 5 }),
+      );
+      window.dispatchEvent(
+        new MouseEvent('pointermove', { bubbles: true, clientX: 15, clientY: 5 }),
+      );
+      flushSync();
+      expect(
+        document.querySelector('.b-card.dragging'),
+        'the press started a card drag',
+      ).toBeNull();
+      expect(document.querySelector('.b-ghost'), 'the press lifted a drag ghost').toBeNull();
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 15, clientY: 5 }));
+      flushSync();
+      // A press with no move leaves the row page unopened and the board untouched.
+      pick.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 5, clientY: 5 }),
+      );
+      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 5, clientY: 5 }));
+      flushSync();
+      expect(acts, 'a press on the in-card trigger reached the board').toEqual([]);
+      expect(document.querySelector('.dr'), 'the in-card press opened the row page').toBeNull();
+    } finally {
+      if (original !== undefined) {
+        Object.defineProperty(document, 'elementFromPoint', original);
+      } else {
+        Reflect.deleteProperty(document, 'elementFromPoint');
+      }
+    }
+
+    pick.click();
     flushSync();
-    expect(acts, 'the picker key reached the board as a re-order').toEqual([]);
+    const sheet = document.querySelector<HTMLElement>('.sheet');
+    const veil = document.querySelector<HTMLElement>('.veil');
+    if (sheet === null || veil === null) throw new Error('the owner sheet did not open');
+    expect(sheet.closest('.b-card'), 'the sheet renders outside the card').toBeNull();
+    const overlay = sheet.parentElement;
+    expect(overlay?.classList.contains('overlay'), 'the sheet sits in the overlay wrapper').toBe(
+      true,
+    );
+    expect(overlay?.parentElement, 'the overlay renders under document.body').toBe(document.body);
+    expect(veil.closest('.b-card'), 'the veil renders outside the card').toBeNull();
+    expect(veil.parentElement, 'the veil sits in the overlay wrapper').toBe(overlay);
+    expect(document.querySelector('.b-card .overlay'), 'no overlay sits inside a card').toBeNull();
+    expect(document.querySelector('.b-card .sheet'), 'no sheet sits inside a card').toBeNull();
+    expect(document.querySelector('.b-card .veil'), 'no veil sits inside a card').toBeNull();
+    const grab = sheet.querySelector<HTMLElement>('.grab');
+    const heading = sheet.querySelector<HTMLElement>('h2');
+    if (grab === null || heading === null) {
+      throw new Error('the owner sheet drew no grab or heading');
+    }
+
+    for (const target of [sheet, veil, grab, heading]) {
+      target.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 5, clientY: 5 }),
+      );
+      window.dispatchEvent(new MouseEvent('pointerup', { clientX: 5, clientY: 5 }));
+      flushSync();
+    }
+    expect(acts, 'a press on the sheet, its grab, heading or veil reached the board').toEqual([]);
+    expect(document.querySelector('.sheet'), 'the press closed the sheet').not.toBeNull();
   });
 
   /**
@@ -737,10 +883,10 @@ describe("the board's controls", () => {
   });
 
   /**
-   * The picker's OPEN menu, which no server render reaches: the board draws
-   * it closed, so its listbox, its options and the button's expanded state
-   * would go unguarded by the page's own axe pass - and a menu is exactly
-   * where a role or a name goes missing unnoticed.
+   * The picker's OPEN sheet, which no server render reaches: the board draws
+   * it closed, so its dialog, its rows and the trigger's expanded state would
+   * go unguarded by the page's own axe pass - and a dialog is exactly where a
+   * role or a name goes missing unnoticed.
    */
   it('draws the open owner picker with no violations', async () => {
     summon(wireWith([row(task('t1', 'a row', 'pending'))]));
@@ -748,7 +894,8 @@ describe("the board's controls", () => {
     if (pick === null) throw new Error('the owner picker is not on the page');
     pick.click();
     flushSync();
-    expect(document.querySelector('.b-menu'), 'the menu did not open').not.toBeNull();
+    expect(document.querySelector('.sheet'), 'the sheet did not open').not.toBeNull();
+    expect(document.querySelector('.sheet h2')?.textContent).toBe('the owner');
 
     expect(await violationsOf(document.body.innerHTML)).toEqual([]);
   });
@@ -975,6 +1122,22 @@ describe("the board's controls", () => {
     }
     const unowned = [...cards].find((card) => card.querySelector('.b-un') !== null);
     expect(unowned, 'the unclaimed card names its owner-less state').not.toBeUndefined();
+
+    const ownerTrigger = (subject: string): HTMLElement => {
+      const found = document.querySelector<HTMLElement>(
+        `button[aria-label="the seat holding ${subject}"]`,
+      );
+      if (found === null) throw new Error(`the owner trigger for ${subject} is not on the page`);
+      return found;
+    };
+    expect(
+      ownerTrigger('owned').querySelector('.who')?.textContent,
+      'an owned row shows its seat on the trigger',
+    ).toBe('orchestrator');
+    expect(
+      ownerTrigger('unclaimed').querySelector('.who')?.textContent,
+      'an unowned row shows unclaimed on the trigger',
+    ).toBe('unclaimed');
   });
 
   it('draws the blocks chip with its count and the title that explains it', () => {
@@ -3616,12 +3779,41 @@ describe("the window's ask kinds and its attention", () => {
     );
   }
 
+  function snoozedRow(over: Partial<Task> = {}): BoardRow {
+    return requestRow('a1', 'decision', {
+      updated_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: [],
+        verification: false,
+        since,
+        snoozed: { until: 'activity', since },
+      },
+      ...over,
+    });
+  }
+
+  function optionOf(label: string): HTMLElement {
+    const found = [...document.querySelectorAll<HTMLElement>('.sheet .pickopt')].find(
+      (entry) => entry.textContent?.trim() === label,
+    );
+    if (found === undefined) throw new Error(`the ${label} option is not in the open sheet`);
+    return found;
+  }
+
   function type(selector: string, text: string): void {
     const input = document.querySelector<HTMLInputElement>(selector);
     if (input === null) throw new Error(`${selector} is not drawn`);
     input.value = text;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     flushSync();
+  }
+
+  function snoozeTrigger(): HTMLElement {
+    const found = document.querySelector<HTMLElement>('[aria-label="snooze this ask"]');
+    if (found === null) throw new Error('the snooze trigger is not on the page');
+    return found;
   }
 
   it('answers a clarification in the reader own words', () => {
@@ -3670,25 +3862,269 @@ describe("the window's ask kinds and its attention", () => {
     });
   });
 
-  it("marks an ask seen and snoozes it, as the reader's own acts", () => {
+  it("marks an ask seen and snoozes it, as the reader's own acts", async () => {
     windowOver([requestRow('a1', 'decision')]);
     byText('mark seen')?.click();
     flushSync();
     expect(acts.at(-1)).toEqual({ task_ack: { project: 'proj', id: 'a1' } });
-    // Snooze is ONE control with a small menu: the trigger, then the
-    // deferral it opens onto.
+    // Snooze is ONE control whose picker opens the shared bottom sheet headed
+    // `snooze`, with the two deferrals as its rows.
     document.querySelector<HTMLButtonElement>('[aria-label="snooze this ask"]')?.click();
     flushSync();
-    byText('1h')?.click();
+    expect(document.querySelector('.sheet h2')?.textContent).toBe('snooze');
+    optionOf('1h').click();
     flushSync();
     expect(acts.at(-1)).toEqual({ task_snooze: { project: 'proj', id: 'a1', until: '1h' } });
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
     document.querySelector<HTMLButtonElement>('[aria-label="snooze this ask"]')?.click();
     flushSync();
-    byText('until it moves')?.click();
+    optionOf('until it moves').click();
     flushSync();
     expect(acts.at(-1)).toEqual({
       task_snooze: { project: 'proj', id: 'a1', until: 'activity' },
     });
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+  });
+
+  /**
+   * **A card already carrying a deferral reads its state word, not the raw
+   * value**: NeedCard keeps only the boolean, so the trigger says `snoozed`
+   * and the pressed pill draws; a choice made here then reads its option
+   * label (`until it moves`), never the wire's `activity`.
+   */
+  it('maps a snoozed card to its state word and a chosen deferral to its label', async () => {
+    windowOver([snoozedRow()]);
+    expect(snoozeTrigger().textContent).toContain('snoozed');
+    expect(snoozeTrigger().classList.contains('on'), 'a snoozed card draws pressed').toBe(true);
+
+    snoozeTrigger().click();
+    flushSync();
+    expect(document.querySelector('.sheet h2')?.textContent).toBe('snooze');
+    expect(
+      document.querySelector('.sheet .pickopt[aria-current="true"]'),
+      'the state word matches no option, so no row is current',
+    ).toBeNull();
+    const first = document.querySelector<HTMLElement>('.sheet .pickopt');
+    expect(document.activeElement, 'the first option row takes the keyboard').toBe(first);
+    optionOf('until it moves').click();
+    flushSync();
+    expect(acts.at(-1)).toEqual({
+      task_snooze: { project: 'proj', id: 'a1', until: 'activity' },
+    });
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    expect(snoozeTrigger().textContent).toContain('until it moves');
+    expect(snoozeTrigger().textContent, 'the raw option value leaked').not.toContain('activity');
+
+    // Reopening marks the chosen deferral current and focuses it. **The
+    // reloaded `snoozed` state word and no value at all read the same in the
+    // DOM**; first-row focus is the observable claim when no row matches.
+    snoozeTrigger().click();
+    flushSync();
+    const current = document.querySelector<HTMLElement>('.sheet .pickopt[aria-current="true"]');
+    expect(current?.textContent, 'the chosen deferral is the current row').toContain(
+      'until it moves',
+    );
+    expect(document.activeElement, 'the keyboard starts on the chosen row').toBe(current);
+    const cancel = document.querySelector<HTMLElement>('.sheet .cancel');
+    if (cancel === null) throw new Error('the sheet has no cancel control');
+    cancel.click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+  });
+
+  /**
+   * **A choice made here is not a snooze until the card is.** While the wire
+   * still draws the card unsnoozed, the trigger reads `snooze` unpressed and
+   * reopening the sheet holds no value: the first row takes the keyboard,
+   * not the stale choice.
+   */
+  it('opens an unsnoozed card on its first row after a deferral was chosen', async () => {
+    windowOver([requestRow('a1', 'decision')]);
+    expect(snoozeTrigger().textContent?.trim(), 'the unsnoozed trigger does not read snooze').toBe(
+      'snooze',
+    );
+    expect(snoozeTrigger().classList.contains('on'), 'an unsnoozed trigger draws pressed').toBe(
+      false,
+    );
+    snoozeTrigger().click();
+    flushSync();
+    optionOf('1h').click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+
+    expect(snoozeTrigger().textContent, 'the unsnoozed trigger does not read snooze').toContain(
+      'snooze',
+    );
+    expect(snoozeTrigger().classList.contains('on'), 'an unsnoozed trigger draws pressed').toBe(
+      false,
+    );
+
+    snoozeTrigger().click();
+    flushSync();
+    expect(
+      document.querySelector('.sheet .pickopt[aria-current="true"]'),
+      'the stale choice marked a row current on an unsnoozed card',
+    ).toBeNull();
+    const first = document.querySelector<HTMLElement>('.sheet .pickopt');
+    expect(document.activeElement, 'the first option row takes the keyboard').toBe(first);
+
+    const cancel = document.querySelector<HTMLElement>('.sheet .cancel');
+    if (cancel === null) throw new Error('the sheet has no cancel control');
+    cancel.click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+  });
+
+  /**
+   * **The chosen deferral survives the view toggle.** The choice map lives on
+   * the page, not on the window component that unmounts when the reader
+   * switches to the full board and back.
+   */
+  it('keeps the chosen snooze label across a view toggle', async () => {
+    windowOver([snoozedRow()]);
+    snoozeTrigger().click();
+    flushSync();
+    optionOf('until it moves').click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    expect(snoozeTrigger().textContent).toContain('until it moves');
+
+    byText('full board')?.click();
+    flushSync();
+    byText('window')?.click();
+    flushSync();
+    expect(snoozeTrigger().textContent, 'the chosen label was lost on the view toggle').toContain(
+      'until it moves',
+    );
+    expect(snoozeTrigger().textContent, 'the trigger fell back to the state word').not.toContain(
+      'snoozed',
+    );
+  });
+
+  /**
+   * **A refused dispatch records nothing.** The socket is closed, so the
+   * press is refused: the trigger keeps the card's state word rather than
+   * naming a deferral the core never took.
+   */
+  it('records no snooze choice when the dispatch is refused', async () => {
+    const wires = wireWith([snoozedRow()]);
+    app = mount(Board, {
+      target: document.body,
+      props: {
+        wire: wires.home,
+        board: { wire: wires.board, refused: null },
+        org: 'TestOrg',
+        project: 'proj',
+        initialMode: 'window' as const,
+        onact: () => {
+          throw new Error('closed');
+        },
+      },
+    });
+    flushSync();
+    const trigger = document.querySelector<HTMLElement>('[aria-label="snooze this ask"]');
+    if (trigger === null) throw new Error('the snooze trigger is not on the page');
+    trigger.click();
+    flushSync();
+    optionOf('1h').click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    const text = document.querySelector<HTMLElement>('[aria-label="snooze this ask"]')?.textContent;
+    expect(text, 'a refused dispatch changed the trigger label').toContain('snoozed');
+    expect(text, 'a refused dispatch recorded the choice').not.toContain('1h');
+  });
+
+  /**
+   * **A chosen deferral is confirmed only once the wire draws the card
+   * snoozed.** While the wire still draws the card unsnoozed, the trigger
+   * keeps its plain state word and no press; a confirmed choice then ends
+   * and is pruned, so a later external snooze reads `snoozed`, not `1h`.
+   */
+  it('confirms a chosen deferral once the wire draws the card snoozed, and prunes it when that snooze ends', async () => {
+    const frame = windowOver([requestRow('a1', 'decision')]);
+    expect(snoozeTrigger().textContent?.trim(), 'the unsnoozed trigger does not read snooze').toBe(
+      'snooze',
+    );
+    expect(snoozeTrigger().classList.contains('on'), 'an unsnoozed trigger draws pressed').toBe(
+      false,
+    );
+    snoozeTrigger().click();
+    flushSync();
+    optionOf('1h').click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    expect(
+      snoozeTrigger().textContent?.trim(),
+      'an unconfirmed choice changed the trigger label',
+    ).toBe('snooze');
+    expect(snoozeTrigger().classList.contains('on'), 'an unconfirmed choice drew pressed').toBe(
+      false,
+    );
+
+    // The wire answers the snooze: the confirmed choice reads its option
+    // label, pressed, and reopening marks the row current.
+    frame.set(wireWith([snoozedRow()]));
+    flushSync();
+    expect(snoozeTrigger().textContent, 'the confirmed choice lost its label').toContain('1h');
+    expect(snoozeTrigger().classList.contains('on'), 'a snoozed trigger draws pressed').toBe(true);
+    snoozeTrigger().click();
+    flushSync();
+    const current = document.querySelector<HTMLElement>('.sheet .pickopt[aria-current="true"]');
+    expect(current?.textContent, 'the chosen deferral is the current row').toContain('1h');
+    const cancel = document.querySelector<HTMLElement>('.sheet .cancel');
+    if (cancel === null) throw new Error('the sheet has no cancel control');
+    cancel.click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+
+    // The confirmed snooze ends: the choice is pruned and the trigger reads
+    // the plain state word.
+    frame.set(wireWith([requestRow('a1', 'decision')]));
+    flushSync();
+    expect(snoozeTrigger().textContent?.trim(), 'the ended snooze kept its label').toBe('snooze');
+
+    // Then an external snooze of the same card arrives: with the pruned entry
+    // it reads the state word, not the choice this page once made.
+    frame.set(wireWith([snoozedRow()]));
+    flushSync();
+    expect(
+      snoozeTrigger().textContent,
+      'a stale choice resurfaced on an external snooze',
+    ).toContain('snoozed');
+    expect(
+      snoozeTrigger().textContent,
+      'a stale choice resurfaced on an external snooze',
+    ).not.toContain('1h');
+  });
+
+  /**
+   * **A choice is dropped when its card leaves the window's needs list**, so
+   * the card returning snoozed reads the state word rather than a stale
+   * local label.
+   */
+  it('prunes the choice when the card leaves the window, so the returning card reads snoozed', async () => {
+    const frame = windowOver([snoozedRow()]);
+    snoozeTrigger().click();
+    flushSync();
+    optionOf('until it moves').click();
+    flushSync();
+    await until(() => document.querySelector('.sheet') === null, 'the sheet to close');
+    expect(snoozeTrigger().textContent).toContain('until it moves');
+
+    // The card leaves the window's needs list and comes back snoozed: its
+    // choice was pruned when it left.
+    frame.set(wireWith([]));
+    flushSync();
+    frame.set(wireWith([snoozedRow()]));
+    flushSync();
+    expect(
+      snoozeTrigger().textContent,
+      'a stale choice resurfaced after the card left the window',
+    ).toContain('snoozed');
+    expect(
+      snoozeTrigger().textContent,
+      'a stale choice resurfaced after the card left the window',
+    ).not.toContain('until it moves');
   });
 
   it('draws every kind of ask accessibly, the footer controls included', async () => {

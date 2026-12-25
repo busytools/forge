@@ -3,9 +3,9 @@
  *
  * **The card says how the instance is doing; the frames say what it did.**
  * The record's card carries the liveness, the usage and the last four calls;
- * the turn's own messages carry every call in order, each with its input, its
- * result and its clock. They are already in hand: a dispatched agent's frames
- * ride the turn they ran in, under the parent id that names the dispatch.
+ * the dispatch's own frames - fetched for that dispatch when its row expands
+ * and watched while the row is open (`dispatches.svelte.ts`) - carry every
+ * call in order, each with its input, its result and its clock.
  *
  * **Each call is built as the session's own tool leaf.** The row draws them
  * through the same component the session draws its calls with - same glyph,
@@ -26,7 +26,6 @@ import {
   type ToolLeaf,
 } from './leaves';
 import {
-  carriedValue,
   hookBatchOf,
   providerStateMarker,
   providerStateOf,
@@ -37,18 +36,18 @@ import {
 
 /** One line of the instance's own work. */
 type SubLine =
-  | { kind: 'call'; leaf: ToolLeaf }
-  | { kind: 'prose'; text: string }
-  | { kind: 'thought'; text: string }
+  | { kind: 'call'; key: string; leaf: ToolLeaf }
+  | { kind: 'prose'; key: string; text: string }
+  | { kind: 'thought'; key: string; text: string }
   /** One of the instance's own stop-hook batches, drawn with the batch's
    * hooks behind it: its steps and its hooks in the same expansion. */
-  | { kind: 'hook'; batch: HookBatchLeaf }
+  | { kind: 'hook'; key: string; batch: HookBatchLeaf }
   /** A notice with no call on the page to attach it to: it draws with the
    * session notice's level glyph and the wire's own subtype as its chip. */
-  | { kind: 'notice'; text: string; mark: string }
+  | { kind: 'notice'; key: string; text: string; mark: string }
   /** A provider continuation block with no call to anchor to: the session's
    * own marker row (payload behind the open), never the refusal line. */
-  | { kind: 'marker'; notice: Notice };
+  | { kind: 'marker'; key: string; notice: Notice };
 
 /** Everything the row's expansion reads off a dispatch's frames. */
 interface DispatchFrames {
@@ -102,6 +101,32 @@ function obj(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
 }
 
+/** Frame identities already serialised, so a held frame is hashed once. */
+const identities = new WeakMap<object, string>();
+
+/**
+ * A frame's identity for the page/watch join and for a timeline line's key.
+ *
+ * The CLI stamps its top-level frames with a `uuid`; a frame without one is
+ * joined on its own serialised shape, which is the most two copies can share.
+ * The answer is cached per frame object so a page join over held frames and a
+ * timeline re-read do not re-serialise each one.
+ */
+export function identityOf(frame: unknown): string {
+  if (typeof frame === 'object' && frame !== null) {
+    const cached = identities.get(frame);
+    if (cached !== undefined) return cached;
+    const uuid = (frame as { uuid?: unknown }).uuid;
+    const id =
+      typeof uuid === 'string' && uuid !== ''
+        ? `u:${uuid}`
+        : `j:${JSON.stringify(frame) ?? '[unserialisable]'}`;
+    identities.set(frame, id);
+    return id;
+  }
+  return `p:${typeof frame}:${JSON.stringify(frame) ?? 'undefined'}`;
+}
+
 function str(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
 }
@@ -109,6 +134,9 @@ function str(value: unknown): string | null {
 /** One call the instance made, before its result has been folded in. */
 interface CallDraft {
   kind: 'call';
+  /** The line's key: its frame's identity plus its place in that frame, so a
+   * repeated `tool_use` id still keys uniquely and a prepend moves none. */
+  key: string;
   id: string;
   name: string;
   input: unknown;
@@ -120,90 +148,11 @@ interface CallDraft {
 }
 
 /**
- * Whether the timeline reads a frame at all, for `dispatchId`.
- *
- * **The carry may not keep the whole page.** A page is thousands of frames and
- * a dispatch's own are tens, so a per-turn carry of everything would only move
- * the walk. This is the reader's interest test and the arms below are where
- * each shape is read, so a frame this drops is one no arm reaches: the
- * instance's own frames under its dispatch id, a heartbeat's beat, the
- * dispatch's own tool_use and roster rows, and the task frames that open or
- * end a call the instance made (which name a tool_use id or a task id, never
- * the dispatch).
- *
- * **A heartbeat is kept for any call**, because the filter reads one frame and
- * cannot know whose call it beats; the reader drops a beat no line carries, so
- * the cost is the frame, not a wrong pulse.
- */
-function touches(frame: Frame, dispatchId: string): boolean {
-  const parent = str(frame.parent_tool_use_id);
-  if (frame.type === 'tool_progress') return parent !== null;
-  if (parent !== null) return parent === dispatchId;
-  if (frame.type === 'assistant') {
-    return blocksOf(frame.message?.content).some(
-      (block) => block.type === 'tool_use' && str(block.id) === dispatchId,
-    );
-  }
-  if (frame.type === 'system') {
-    return (
-      str(frame.tool_use_id) === dispatchId ||
-      frame.subtype === 'task_started' ||
-      frame.subtype === 'task_updated' ||
-      frame.subtype === 'task_notification'
-    );
-  }
-  return false;
-}
-
-/**
- * The page's frames the timeline reads, carried across its turns.
- *
- * **A turn's frames are folded once and extended as the turn grows**, the same
- * carry the conversation's own fold keeps (`units.ts`'s `carriedValue`) and
- * for the same reason: the page is walked on every arriving frame while the
- * row is open, and a turn that has not changed costs a lookup rather than its
- * frames. A miss is always correct - the turn is read afresh.
- */
-function* dispatchHistory(
-  turns: readonly { messages: readonly unknown[] }[],
-  dispatchId: string,
-): Generator<unknown> {
-  const kind = `dispatch:${dispatchId}`;
-  for (const turn of turns) {
-    yield* carriedValue<unknown[]>(
-      turn,
-      kind,
-      () => [],
-      (held, frame) => {
-        if (touches(frame as Frame, dispatchId)) held.push(frame);
-      },
-    );
-  }
-}
-
-/**
- * A dispatch's own frames off the page's turns, read where they lie.
- *
- * The row's timeline is read on every frame while it is open, so this carries
- * each turn's share rather than walking the page again; the timeline itself is
- * then built from those frames alone, which keeps a result paired with a call
- * an EARLIER turn made.
- */
-export function dispatchTimeline(
-  turns: readonly { messages: readonly unknown[] }[],
-  dispatchId: string,
-  live = false,
-  vaultAskPending = true,
-): DispatchFrames {
-  return dispatchFrames(dispatchHistory(turns, dispatchId), dispatchId, live, vaultAskPending);
-}
-
-/**
  * The dispatch's own frames, read into what the row draws.
  *
- * `messages` is the frames as the wire carried them - the fold hands the row's
- * timeline these rather than the units, because the units are the
- * conversation's and a dispatched agent's frames are not in them.
+ * `messages` is the dispatch's own frames as the server answered and watched
+ * them - the row's dispatch store hands them over, not the page's turns,
+ * because a dispatched agent's frames never ride the chat stream.
  */
 export function dispatchFrames(
   messages: Iterable<unknown>,
@@ -213,10 +162,10 @@ export function dispatchFrames(
 ): DispatchFrames {
   const lines: (
     | CallDraft
-    | { kind: 'prose' | 'thought'; text: string }
-    | { kind: 'hook'; batch: HookBatchLeaf }
-    | { kind: 'notice'; text: string; mark: string }
-    | { kind: 'marker'; notice: Notice }
+    | { kind: 'prose' | 'thought'; key: string; text: string }
+    | { kind: 'hook'; key: string; batch: HookBatchLeaf }
+    | { kind: 'notice'; key: string; text: string; mark: string }
+    | { kind: 'marker'; key: string; notice: Notice }
   )[] = [];
   const at = new Map<string, CallDraft>();
   const beats = new Set<string>();
@@ -237,6 +186,8 @@ export function dispatchFrames(
    * belongs to, so it anchors to the next call the instance makes.
    */
   let providerState: ProviderState | null = null;
+  /** The stable key of the frame block that carried `providerState`. */
+  let providerStateKey: string | null = null;
   /** What the roster said about each child call, by call id. */
   const tasks = new Map<string, TaskFact>();
   let brief: string | null = null;
@@ -310,6 +261,13 @@ export function dispatchFrames(
   for (const raw of messages) {
     const frame = obj(raw) as Frame;
     const parent = str(frame.parent_tool_use_id);
+    const frameKey = identityOf(raw);
+    let blockAt = 0;
+    // **A line's key is its frame's identity plus its place in that frame.**
+    // Load earlier prepends whole frames at the front, so a frame's own key
+    // and its blocks' order inside it never change and a keyed row keeps its
+    // mounted state - unlike a position in the whole line list, which shifts.
+    const nextKey = (): string => `${frameKey}#${blockAt++}`;
 
     // The heartbeat names the call it beats for, so it lands on that line.
     if (frame.type === 'tool_progress') {
@@ -324,7 +282,8 @@ export function dispatchFrames(
     // builds, read by the same parser.
     if (frame.type === 'system' && parent === dispatchId) {
       if (frame.subtype === 'stop_hook_summary') {
-        lines.push({ kind: 'hook', batch: hookBatchOf(frame, `hooks-${lines.length}`) });
+        const key = nextKey();
+        lines.push({ kind: 'hook', key, batch: hookBatchOf(frame, key) });
       }
       // **A refusal draws through the call it names.** The call's own row
       // carries the refusal's words, so a line here would say them twice; a
@@ -341,6 +300,7 @@ export function dispatchFrames(
           const tool = str(frame.tool_name) ?? 'a tool';
           lines.push({
             kind: 'notice',
+            key: nextKey(),
             text: `${tool} refused${words === '' ? '' : `: ${words}`}`,
             mark: 'permission_denied',
           });
@@ -366,6 +326,7 @@ export function dispatchFrames(
           if (id === null || name === null) continue;
           const draft: CallDraft = {
             kind: 'call',
+            key: nextKey(),
             id,
             name,
             input: block.input,
@@ -380,12 +341,12 @@ export function dispatchFrames(
           at.set(id, draft);
         } else if (frame.type === 'assistant' && block.type === 'text') {
           const text = typeof block.text === 'string' ? block.text.trim() : '';
-          if (text !== '') lines.push({ kind: 'prose', text });
+          if (text !== '') lines.push({ kind: 'prose', key: nextKey(), text });
         } else if (frame.type === 'assistant' && block.type === 'thinking') {
           // The instance's reasoning, which the session draws as its own row -
           // dropped here it would be the one frame type with no row at all.
           const text = typeof block.thinking === 'string' ? block.thinking.trim() : '';
-          if (text !== '') lines.push({ kind: 'thought', text });
+          if (text !== '') lines.push({ kind: 'thought', key: nextKey(), text });
         } else if (frame.type === 'assistant' && block.type === 'redacted_thinking') {
           // The provider state the next call continues: anchored to that
           // call's row like the session's fold anchors it. One that never
@@ -393,10 +354,12 @@ export function dispatchFrames(
           if (providerState !== null) {
             lines.push({
               kind: 'marker',
+              key: providerStateKey ?? nextKey(),
               notice: providerStateMarker(providerState.text, providerState.raw),
             });
           }
           providerState = providerStateOf(block);
+          providerStateKey = nextKey();
         } else if (frame.type === 'user' && block.type === 'tool_result') {
           const owner = at.get(str(block.tool_use_id) ?? '');
           if (owner === undefined) continue;
@@ -452,6 +415,7 @@ export function dispatchFrames(
   if (!live && providerState !== null) {
     lines.push({
       kind: 'marker',
+      key: providerStateKey ?? `marker-${lines.length}`,
       notice: providerStateMarker(providerState.text, providerState.raw),
     });
   }
@@ -486,7 +450,7 @@ export function dispatchFrames(
       // The provider state the assistant message before this call carried,
       // anchored to the row the instance made.
       if (line.providerState !== undefined) leaf.providerState = line.providerState;
-      return { kind: 'call', leaf };
+      return { kind: 'call', key: line.key, leaf };
     }),
     beats,
   };

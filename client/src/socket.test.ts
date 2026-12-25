@@ -33,6 +33,7 @@ import {
 import { onRefusal, NOT_SENT, type Refusal } from './refusals';
 import { openJournal, takeJournal } from './eviction-journal';
 import {
+  MORE_TURNS,
   PROTOCOL_VERSION,
   RELEASED_BEFORE_ANSWER,
   slotOf,
@@ -384,9 +385,7 @@ describe('the connection', () => {
         'a push is not an ask this client cannot account for',
       ).not.toContain('cannot account');
       const mark = mockSnapshot.mock.calls.find(([subject]) => subject === HOME);
-      expect(mark?.[3], 'a pushed snapshot crossed the wire').toBe('wire');
-      expect(mark?.[4], 'and says it is a snapshot').toBe('snapshot');
-      expect(mark?.[5], 'with the push label').toBe(true);
+      expect(mark?.[3], 'the pushed snapshot is marked as a push').toBe(true);
 
       // The ask the push did not answer is still outstanding: its own
       // refusal still lands on this store.
@@ -789,18 +788,15 @@ describe('the connection', () => {
 
     conn.subscribe(subject);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
-    expect(mockSubscribe).toHaveBeenCalledWith(subject, false);
+    expect(mockSubscribe).toHaveBeenCalledWith(subject);
 
     server.send({ kind: 'snapshot', subject, ask: 2, data: { conversation: null } });
     await until(() => mockSnapshot.mock.calls.length === 1, 'the snapshot mark');
-    const [parsed, chars, parseMs, via, frameKind] = mockSnapshot.mock.calls[0] ?? [];
+    const [parsed, chars, parseMs, pushed] = mockSnapshot.mock.calls[0] ?? [];
     expect(parsed).toEqual(subject);
     expect(chars).toBeGreaterThan(0);
     expect(parseMs).toBeGreaterThanOrEqual(0);
-    // **The web transport's frame is a wire snapshot, and says so** (row
-    // 193d9eac): this branch runs only for a kind-'snapshot' message.
-    expect(via, 'a parsed frame crossed the wire').toBe('wire');
-    expect(frameKind, 'and every frame this branch logs is a snapshot').toBe('snapshot');
+    expect(pushed, 'a parsed frame is not a server push').toBe(false);
   });
 
   /**
@@ -1340,7 +1336,7 @@ describe('the connection', () => {
   it('waits past a short bound on a vault unlock dispatch', async () => {
     const server = await stubServer();
     servers.push(server);
-    const conn = connect(server.url, undefined, SHORT_REPLY_BOUND_MS);
+    const conn = connect(server.url, SHORT_REPLY_BOUND_MS);
     opened.push(conn);
     await untilStatus(conn, 'open', 'the socket to open');
 
@@ -1542,6 +1538,53 @@ describe('the connection', () => {
   });
 
   /**
+   * **A dispatch read and watch cross as their own frames.** The dispatch id
+   * and cursor cross untouched, the page ask carries the same turn count
+   * (MORE_TURNS), clamped like a `more` ask, and a closed socket sends neither.
+   */
+  it('asks for a dispatch page and watches one dispatch', async () => {
+    const { server, conn } = await connected();
+
+    expect(conn.dispatchPage(ORCHESTRATOR, 'toolu_task', 'u:abc'), 'the cursor ask went').toBe(
+      true,
+    );
+    expect(conn.dispatchPage(ORCHESTRATOR, 'toolu_task', null), 'the newest-page ask went').toBe(
+      true,
+    );
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', true), 'the watch went').toBe(true);
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', false), 'the unwatch went').toBe(true);
+    await until(() => server.received.length === 4, 'the dispatch frames');
+    expect(server.received).toEqual([
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: 'u:abc',
+        turns: MORE_TURNS,
+      },
+      {
+        kind: 'dispatch',
+        conversation: ORCHESTRATOR,
+        dispatch: 'toolu_task',
+        before: null,
+        turns: MORE_TURNS,
+      },
+      { kind: 'watch_dispatch', conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: true },
+      { kind: 'watch_dispatch', conversation: ORCHESTRATOR, dispatch: 'toolu_task', watch: false },
+    ]);
+
+    conn.close();
+    const before = server.received.length;
+    expect(
+      conn.dispatchPage(ORCHESTRATOR, 'toolu_task', null),
+      'a closed socket refuses the read',
+    ).toBe(false);
+    expect(conn.watchDispatch(ORCHESTRATOR, 'toolu_task', true), 'and the watch').toBe(false);
+    await quiet(50);
+    expect(server.received.length, 'a closed socket sent a dispatch frame').toBe(before);
+  });
+
+  /**
    * One document read crosses with the seat whose tree its path resolves
    * against, the path and the reviewable flag. The answer arrives as a
    * `document_read` frame or an error carrying the seat back, so a page
@@ -1647,7 +1690,7 @@ describe('the connection', () => {
     const server = await stubServer();
     servers.push(server);
     // The shipping bound is ten seconds; the rule is the bound, not the number.
-    const conn = connect(server.url, undefined, SHORT_REPLY_BOUND_MS);
+    const conn = connect(server.url, SHORT_REPLY_BOUND_MS);
     opened.push(conn);
     await untilStatus(conn, 'open', 'the socket to open');
 
@@ -1683,7 +1726,7 @@ describe('the connection', () => {
     const server = await stubServer();
     servers.push(server);
     // The shipping bound is ten seconds; the rule is the bound, not the number.
-    const conn = connect(server.url, undefined, SHORT_REPLY_BOUND_MS);
+    const conn = connect(server.url, SHORT_REPLY_BOUND_MS);
     opened.push(conn);
     await untilStatus(conn, 'open', 'the socket to open');
 

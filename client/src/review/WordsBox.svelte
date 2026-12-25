@@ -101,8 +101,7 @@
         wire={box.wire}
         phase={box.phase}
         silent={box.silent}
-        oncancel={() => voice.dictate.act('cancel')}
-        spread
+        oncancel={() => (voice.abandon ? voice.abandon() : voice.dictate.act('cancel'))}
       />
     {:else}
       <Field

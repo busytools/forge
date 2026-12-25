@@ -8,6 +8,7 @@ import { subagents } from './subagents.svelte';
 import { SHEET, SHEETS } from './testing/book';
 import type { Notice as NoticeRow } from './units';
 import { violationsOf } from '../testing/axe';
+import { SHEET_RULES } from '../testing/sheet';
 
 /**
  * The provisional notice, as MOUNTED DOM.
@@ -105,12 +106,7 @@ function titleStyle(sheet: string, notice: NoticeRow): Record<string, string> {
  * a list, because the notice row shares the leaf row's rule. Matching a whole
  * member matters: `details.leaf > summary` is a prefix of the glyph rule. */
 function ruleBody(selector: string): string {
-  const code = SHEET.replace(/\/\*[\s\S]*?\*\//g, '');
-  for (const rule of code.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    const members = (rule[1] ?? '').split(',').map((member) => member.trim().replace(/\s+/g, ' '));
-    if (members.includes(selector)) return rule[2] ?? '';
-  }
-  return '';
+  return SHEET_RULES.find((rule) => rule.selectors.includes(selector))?.body ?? '';
 }
 
 describe('the provisional notice, mounted', () => {

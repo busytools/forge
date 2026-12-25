@@ -593,6 +593,33 @@ pub enum ClientMessage {
         call_id: String,
         watch: bool,
     },
+    /// One dispatch's own transcript, read on demand for an open agent row.
+    ///
+    /// `dispatch` is the dispatch id (the `Task`/`Agent` call's tool-use id),
+    /// `before` is the `u:<uuid>` cursor a page answered with or `None` for
+    /// the newest page, and `turns` is the turn count `more` asks with,
+    /// clamped to 1..=SUBSCRIBE_TURNS like a `more` ask: it sizes the sidecar
+    /// row read (`turns * 150` rows), and both the store and the sidecar
+    /// pages are cut under `[server] more_page_cap_kb`. Answered by a
+    /// `dispatch_page`.
+    Dispatch {
+        conversation: SessionSlot,
+        dispatch: String,
+        before: Option<String>,
+        turns: u32,
+    },
+    /// Start or stop tailing one dispatch's new frames on this connection.
+    ///
+    /// **A state assertion, not a request**: set semantics per
+    /// `(connection, seat, dispatch)`, at most 32 watches; a duplicate `true`,
+    /// an invalid seat or dispatch id, or an insert past the cap is ignored.
+    /// Nothing answers it; new frames arrive as `dispatch_frame` - the
+    /// dispatch's parented frames and its own task lifecycle frames too.
+    WatchDispatch {
+        conversation: SessionSlot,
+        dispatch: String,
+        watch: bool,
+    },
 }
 
 /// One chosen file on the wire: its name and its bytes, base64.
@@ -960,6 +987,62 @@ pub enum ServerMessage {
         threads: Vec<ReviewedThreadWire>,
         reviews: Vec<forge_primitives::ReviewSet>,
     },
+    /// A page of one dispatch's transcript, in answer to a `dispatch`.
+    ///
+    /// `messages` carry the dispatch's own frames first (the Task/Agent
+    /// assistant `tool_use` call frame and the own task lifecycle frames the
+    /// store kept - `task_started`, `task_progress` coalesced to the newest
+    /// or dropped, `task_notification`; a sidecar page prepends the call
+    /// frame alone), then the page slice of its parented frames, oldest
+    /// first within the page. Own frames count against
+    /// `[server] more_page_cap_kb` and stay outside the cursor and cut
+    /// arithmetic.
+    /// `cursor` is the `u:<uuid>` ask for the page above when the server
+    /// holds older frames, else `None`; `state` says what the read found:
+    /// `frames` when messages are carried, `empty` when the answer carries
+    /// no frames (a dispatch the server knows with none yet (a sidecar meta
+    /// exists for it with no frames; a store entry with no frames is treated
+    /// as absent and falls through), or an older-page ask that reached the
+    /// start of what the store or sidecar kept), `unavailable` when the
+    /// dispatch could not be read.
+    DispatchPage {
+        conversation: SessionSlot,
+        dispatch: String,
+        messages: Vec<serde_json::Value>,
+        cursor: Option<String>,
+        state: DispatchPageState,
+    },
+    /// One new frame of an open, watched dispatch, pushed while its row is
+    /// open. `msg` is one of the CLI's frames, the same shape a turn's
+    /// `messages` hold. A watched dispatch's parented frames and its own task
+    /// lifecycle frames (never the call frame) cross here.
+    DispatchFrame {
+        conversation: SessionSlot,
+        dispatch: String,
+        msg: Box<forge_primitives::Message>,
+    },
+}
+
+/// What a `dispatch_page` read found: the frames it carries, no frames at
+/// all, or a dispatch that could not be read.
+///
+/// `empty` means the answer carries no frames: a dispatch the server knows
+/// with none yet (a sidecar meta exists for it with no frames; a store entry
+/// with no frames is treated as absent and falls through), or an older-page
+/// ask that reached the start of what the store or sidecar kept.
+/// `unavailable` means the dispatch could not be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchPageState {
+    /// The answer carries `messages`.
+    Frames,
+    /// The answer carries no frames: a dispatch the server knows with none
+    /// yet (a sidecar meta exists for it with no frames; a store entry with
+    /// no frames is treated as absent and falls through), or an older-page
+    /// ask that reached the start of what the store or sidecar kept.
+    Empty,
+    /// The dispatch could not be read.
+    Unavailable,
 }
 
 /// One repaired frame: the number the seat minted for it, and the update
