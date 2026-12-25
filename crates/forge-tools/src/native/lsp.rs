@@ -2248,7 +2248,7 @@ impl Requests {
         dead: &std::sync::atomic::AtomicBool,
         writer: &std::sync::mpsc::Sender<Value>,
         method: &str,
-        params: &Value,
+        params: Option<&Value>,
         timeout: Duration,
         interrupted: InterruptBaseline,
     ) -> Result<Value, RequestFailure> {
@@ -2257,9 +2257,13 @@ impl Requests {
         }
         self.next_id += 1;
         let id = self.next_id;
-        writer
-            .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
-            .map_err(|_| format!("LSP server '{name}' stdin closed"))?;
+        // The stop sequence's `shutdown` omits `params` entirely, like the
+        // reference's frame (measured 2026-12-26, F645).
+        let mut frame = json!({"jsonrpc": "2.0", "id": id, "method": method});
+        if let Some(params) = params {
+            frame["params"] = params.clone();
+        }
+        writer.send(frame).map_err(|_| format!("LSP server '{name}' stdin closed"))?;
         let deadline = Instant::now() + timeout;
         loop {
             // A signal or a control interrupt cannot reach the turn select
@@ -3339,15 +3343,25 @@ impl Server {
             &self.dead,
             &self.writer,
             method,
-            params,
+            Some(params),
             timeout,
             interrupted,
         )
     }
 
     fn notify(&mut self, method: &str, params: &Value) -> Result<(), String> {
+        self.send_notification(method, Some(params))
+    }
+
+    /// Sends one notification; `params` is omitted when `None`, so the
+    /// stop sequence's `exit` carries no member (measured 2026-12-26, F645).
+    fn send_notification(&mut self, method: &str, params: Option<&Value>) -> Result<(), String> {
+        let mut frame = json!({"jsonrpc": "2.0", "method": method});
+        if let Some(params) = params {
+            frame["params"] = params.clone();
+        }
         self.writer
-            .send(json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            .send(frame)
             .map_err(|_| format!("LSP server '{}' stdin closed", self.config.name))
     }
 
@@ -3493,13 +3507,13 @@ impl Server {
                 &self.dead,
                 &self.writer,
                 "shutdown",
-                &Value::Null,
+                None,
                 timeout,
                 interrupted,
             );
         }
         drop(requests);
-        let _ = self.notify("exit", &Value::Null);
+        let _ = self.send_notification("exit", None);
         // The group is signalled only while the leader is still unreaped: the
         // watcher may already have reaped a crashed server, leaving `pid` to
         // name a stranger's group. The lock covers the try_wait and the
@@ -4024,7 +4038,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
             &dead,
             &writer,
             method,
-            &params,
+            Some(&params),
             request_guard(),
             interrupted,
         )?;
@@ -4046,7 +4060,7 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 &dead,
                 &writer,
                 method,
-                &json!({"item": items[0]}),
+                Some(&json!({"item": items[0]})),
                 request_guard(),
                 interrupted,
             )?;
@@ -5150,6 +5164,27 @@ setTimeout(() => {}, 10000);
         assert_eq!(server.pid, 0);
     }
 
+    /// The reference's stop sequence omits the `params` member on both the
+    /// `shutdown` request and the `exit` notification (measured 2026-12-26,
+    /// F645); an explicit `"params": null` diverges.
+    #[test]
+    fn the_lsp_shutdown_and_exit_frames_omit_params() {
+        let _manager = manager_test_lock();
+        let name = format!("hp-lsp-stop-frames-{}", uuid::Uuid::new_v4());
+        let (server, _replies, frames) = fake_server(&name);
+        lock_server(&server).shutdown();
+        let mut written = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            written.push(frame);
+        }
+        let methods: Vec<&str> =
+            written.iter().filter_map(|frame| frame["method"].as_str()).collect();
+        assert_eq!(methods, vec!["shutdown", "exit"], "the stop frames: {written:?}");
+        for frame in &written {
+            assert!(frame.get("params").is_none(), "a stop frame carries params: {frame}");
+        }
+    }
+
     /// A server whose I/O is a pair of channels and whose child is `true`;
     /// the writer's receiver is returned so the caller can keep the writer
     /// alive (a dropped receiver fails the send before any timeout).
@@ -6001,7 +6036,7 @@ process.stdin.on("data", (chunk) => {
                         &dead,
                         &writer,
                         "textDocument/hover",
-                        &json!({}),
+                        Some(&json!({})),
                         Duration::from_secs(2),
                         interrupted,
                     )
@@ -6086,7 +6121,7 @@ process.stdin.on("data", (chunk) => {
                     &dead,
                     &writer,
                     "textDocument/hover",
-                    &json!({}),
+                    Some(&json!({})),
                     Duration::from_secs(5),
                     interrupted,
                 )
@@ -6217,7 +6252,7 @@ process.stdin.on("data", (chunk) => {
                         &dead,
                         &writer,
                         "textDocument/hover",
-                        &json!({}),
+                        Some(&json!({})),
                         Duration::from_secs(5),
                         interrupted,
                     )
