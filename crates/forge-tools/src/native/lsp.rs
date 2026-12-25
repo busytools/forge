@@ -2535,7 +2535,8 @@ pub struct Validated {
     pub lexical: PathBuf,
     /// The canonical path when it resolves, else `lexical`.
     pub check_path: PathBuf,
-    /// The displayed path the read gate's refusal sentences name.
+    /// The displayed path the read gate's refusal sentences name: the lexical
+    /// resolved path, while the rule and symlink checks use `check_path`.
     pub shown_path: String,
     /// The file's size in bytes, from the validation stat.
     pub len: u64,
@@ -2780,7 +2781,10 @@ pub fn validate(input: &Value, host: &dyn LspHost) -> Result<Validated, NativeIn
     }
     let canonical = lexical.canonicalize().ok();
     let check_path = canonical.unwrap_or_else(|| lexical.clone());
-    let shown_path = check_path.to_string_lossy().into_owned();
+    // The reference's refusal first clause names the lexical resolved path
+    // while the rule and symlink checks stay on the canonical identity
+    // (measured 2026-12-25, F627).
+    let shown_path = lexical.to_string_lossy().into_owned();
     Ok(Validated { lexical, check_path, shown_path, len: metadata.len() })
 }
 
@@ -5042,6 +5046,41 @@ process.stdin.on("data", (chunk) => {
             .err()
             .expect("a file workspaceFolder fails to spawn");
         assert_eq!(failure, "undefined is not an object (evaluating 'this.#handle')");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Measured 2026-12-25 (F627): the read gate's refusal names the lexical
+    /// resolved path in its first clause while the rule/symlink identity stays
+    /// canonical.
+    #[test]
+    fn validate_shown_path_is_the_lexical_path_through_a_symlink() {
+        let root = std::env::temp_dir().join(format!("hp-lsp-shown-{}", uuid::Uuid::new_v4()));
+        let cwd = root.join("cwd");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(cwd.join("src")).expect("source dir");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        std::fs::write(outside.join("x.rs"), "fn outside() {}\n").expect("outside source");
+        std::os::unix::fs::symlink(outside.join("x.rs"), cwd.join("src/extlink.rs"))
+            .expect("outside symlink");
+        let host = MockHost::new(&cwd);
+        let input = json!({
+            "operation": "goToDefinition",
+            "filePath": "src/extlink.rs",
+            "line": 1,
+            "character": 1,
+        });
+        let validated = validate(&input, &host).expect("the symlink target validates");
+        assert_eq!(
+            validated.shown_path,
+            validated.lexical.to_string_lossy(),
+            "the refusal first clause names the lexical resolved path"
+        );
+        assert!(validated.shown_path.ends_with("src/extlink.rs"), "{}", validated.shown_path);
+        assert!(
+            validated.check_path.ends_with("outside/x.rs"),
+            "the rule/symlink check stays canonical: {}",
+            validated.check_path.display()
+        );
         std::fs::remove_dir_all(&root).ok();
     }
 
