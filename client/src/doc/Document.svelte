@@ -1710,9 +1710,13 @@
     if (takeIn === 'edit') {
       edit.draft = joined(edit.draft, words);
       editField?.focus();
-      // The edit take ends with its landing: its binding goes so no stale
-      // edit box owns the page's notices, and a submitted take that landed
-      // after its box closed still put its words in `edit.draft`.
+      // **An open edit box keeps the binding through its landing**, so the
+      // record's notice (a landed take's truncated warning) draws in the box
+      // that received the words rather than falling to the feedback box; a
+      // submitted take that landed after its box closed still put its words
+      // in `edit.draft` and drops its binding so no stale edit box owns the
+      // page's notices.
+      if (editBoxOpen) return;
       forgetTake();
       if (lineIn === 'edit') {
         dictateLine = null;

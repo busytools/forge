@@ -5184,6 +5184,84 @@ describe("the block's own take", () => {
     ).toContain('the feedback notice draws');
   });
 
+  /** **An edit take's landed warning stays in the edit box.** The binding
+   *  outlives the landing while the box is open, so a truncated take's landed
+   *  notice draws in the box that received its words and not in the feedback
+   *  box beside it. */
+  it('keeps an edit take landed warning in its edit box', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-truncated',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-editbox .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-editbox .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the edit words',
+          truncated: true,
+          generation: 2,
+        },
+      }),
+    );
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value ?? '',
+          'the truncated edit take lands in the edit draft',
+        ).toBe('a note to fix the edit words');
+      },
+      { timeout: 2000 },
+    );
+
+    expect(
+      document.querySelector('.doc-editbox .rv-dictateline')?.textContent,
+      'the truncated warning draws in the edit box',
+    ).toContain(TRUNCATED);
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent ?? '',
+      'the feedback box does not draw the edit take warning',
+    ).not.toContain(TRUNCATED);
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line')?.textContent ?? '',
+      'the closed edit box takes its landed warning with it',
+    ).not.toContain(TRUNCATED);
+  });
+
   /** Write one draft through the page's own comment box. */
   function draftOneComment(): void {
     blockTarget('line two').click();
