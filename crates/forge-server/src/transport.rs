@@ -664,7 +664,8 @@ pub mod wire;
 /// older frames through a `u:<uuid>` cursor, falling back to the dispatch's
 /// sidecar on a cold seat. `watch_dispatch {conversation, dispatch, watch}`
 /// starts or stops a connection's live watch (set semantics, at most 32),
-/// and a watched dispatch's new frames arrive as
+/// and a watched dispatch's new frames - its parented frames and its own
+/// task lifecycle frames - arrive as
 /// `dispatch_frame {conversation, dispatch, msg}`. A cold chat read (the
 /// cold-seat seed) carries the session's own rows only. A resume folds the
 /// sidecars so the agent cards seed, and the workspace strips the parented
