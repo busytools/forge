@@ -6,14 +6,16 @@
 //! proxy/TLS trust, the Messages API calls (the non-streaming summarizer and
 //! the streaming search, with its event assembly), the session's model and
 //! token limits, the turn's usage ledger, the settings and env reads, the
-//! identity string and the session's tool-results directory for persisted
-//! bodies. The module supplies each tool's name, description and input schema
-//! ([`tools`], [`web_fetch_tool`], [`web_search_tool`], month and cache-TTL
-//! line included); the connector keeps which tools are advertised and their
-//! order, the schema coercions, the permission gate (`validate` and the rule
-//! predicates are here; the decision flow and its ask frame are the
-//! connector's), the hooks, the `ToolContext` and the engine dispatch, and it
-//! runs the gate before calling [`fetch`] or [`search`].
+//! identity string, the JS-compatible compact JSON serializer for the
+//! WebSearch links payload and the session's tool-results directory for
+//! persisted bodies. The module supplies each tool's name, description and
+//! input schema ([`tools`], [`web_fetch_tool`], [`web_search_tool`], month
+//! and cache-TTL line included); the connector keeps which tools are
+//! advertised and their order, the schema coercions, the permission gate
+//! (`validate` and the rule predicates are here; the decision flow and its
+//! ask frame are the connector's), the hooks, the `ToolContext` and the
+//! engine dispatch, and it runs the gate before calling [`fetch`] or
+//! [`search`].
 
 mod fence;
 mod turndown;
@@ -110,6 +112,11 @@ pub trait WebHost: Send + Sync {
 
     /// The prompts' current local month for the WebSearch description.
     fn current_month(&self) -> String;
+
+    /// Compact JSON as `JSON.stringify` writes it (the connector's
+    /// JS-compatible string serializer), used for the WebSearch `Links:`
+    /// payload.
+    fn json_string(&self, value: &Value) -> String;
 
     /// The session's WebSearch call counter: returns the count before this
     /// call and advances it (`fetch_add(1)` semantics, so the first call
@@ -2110,7 +2117,7 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
 }
 
 /// The WebSearch tool_result content from its data.
-fn search_content(data: &Value) -> String {
+fn search_content(web: &dyn WebHost, data: &Value) -> String {
     let query = data["query"].as_str().unwrap_or_default();
     let mut out = format!("Web search results for query: \"{query}\"\n\n");
     // Every entry, links or text, closes with a blank line; the reminder
@@ -2123,7 +2130,10 @@ fn search_content(data: &Value) -> String {
             out.push_str(text);
             out.push_str("\n\n");
         } else if result["content"].as_array().is_some_and(|items| !items.is_empty()) {
-            let links = serde_json::to_string(&result["content"]).unwrap_or_default();
+            // The reference serializes the links with `JSON.stringify`, whose
+            // JS-compatible escapes (unpaired surrogates, non-finite numbers)
+            // the host owns, not serde_json.
+            let links = web.json_string(&result["content"]);
             let _ = write!(out, "Links: {links}\n\n");
         } else {
             out.push_str("No links found.\n\n");
@@ -2149,7 +2159,7 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
             "durationSeconds": 0,
             "searchCount": 0,
         });
-        return search_result(data);
+        return search_result(web, data);
     }
     let mut tool = json!({
         "type": "web_search_20250305",
@@ -2200,11 +2210,11 @@ pub async fn search(web: &dyn WebHost, input: &Value) -> NativeOutcome {
         }
     };
     let seconds = started.elapsed().as_secs_f64();
-    search_result(search_results(&content, &query, seconds))
+    search_result(web, search_results(&content, &query, seconds))
 }
 
-fn search_result(data: Value) -> NativeOutcome {
-    let content = search_content(&data);
+fn search_result(web: &dyn WebHost, data: Value) -> NativeOutcome {
+    let content = search_content(web, &data);
     NativeOutcome::Answered(NativeResult::ok(content, data))
 }
 

@@ -31,6 +31,7 @@ fn web_input_validation_reports_the_reference_shapes() {
 
 #[test]
 fn web_search_results_format_like_the_reference() {
+    let host = MockWebHost::new();
     let data = json!({
         "query": "claude code",
         "results": ["done"],
@@ -38,7 +39,7 @@ fn web_search_results_format_like_the_reference() {
         "searchCount": 0,
     });
     assert_eq!(
-        search_content(&data),
+        search_content(&host, &data),
         "Web search results for query: \"claude code\"\n\ndone\n\n\nREMINDER: You MUST include the sources above in your response to the user using markdown hyperlinks."
     );
     let links = json!({
@@ -48,15 +49,35 @@ fn web_search_results_format_like_the_reference() {
         "searchCount": 1,
     });
     assert!(
-        search_content(&links).contains("Links: [{\"title\":\"T\",\"url\":\"https://e.com\"}]")
+        search_content(&host, &links)
+            .contains("Links: [{\"title\":\"T\",\"url\":\"https://e.com\"}]")
     );
     let empty = json!({"query": "x", "results": [{"tool_use_id": "t", "content": []}], "durationSeconds": 0.0, "searchCount": 1});
-    assert!(search_content(&empty).contains("No links found."));
+    assert!(search_content(&host, &empty).contains("No links found."));
     // `Vk`: a text answer without a search result is the results array.
     let content = vec![json!({"type": "text", "text": "done"})];
     let built = search_results(&content, "q", 0.0);
     assert_eq!(built["results"], json!(["done"]));
     assert_eq!(built["searchCount"], 0);
+}
+
+#[tokio::test]
+async fn the_search_links_line_comes_from_the_host_json_string() {
+    let mut host = MockWebHost::new();
+    // The host's JS-compatible serializer writes what serde_json would not;
+    // the Links line carries the host's string verbatim.
+    host.json_string_override = Some(|value: &Value| {
+        format!("HOST-JSON({})", value[0]["url"].as_str().unwrap_or_default())
+    });
+    host.stream_content = vec![json!({
+        "type": "web_search_tool_result",
+        "tool_use_id": "t",
+        "content": [{"title": "T", "url": "https://e.com"}],
+    })];
+    let outcome = search(&host, &json!({"query": "rust"})).await;
+    let text = outcome_text(&outcome);
+    assert!(text.contains("Links: HOST-JSON(https://e.com)\n\n"), "{text}");
+    assert!(!text.contains("[{\"title\":\"T\""), "{text}");
 }
 
 #[test]
@@ -570,6 +591,7 @@ struct MockWebHost {
     skip_preflight: bool,
     output_config: Value,
     search_calls: std::sync::atomic::AtomicU64,
+    json_string_override: Option<fn(&Value) -> String>,
 }
 
 impl MockWebHost {
@@ -586,6 +608,7 @@ impl MockWebHost {
             skip_preflight: true,
             output_config: Value::Null,
             search_calls: std::sync::atomic::AtomicU64::new(0),
+            json_string_override: None,
         }
     }
 }
@@ -660,6 +683,13 @@ impl WebHost for MockWebHost {
 
     fn current_month(&self) -> String {
         self.month.clone()
+    }
+
+    fn json_string(&self, value: &Value) -> String {
+        match self.json_string_override {
+            Some(formatter) => formatter(value),
+            None => serde_json::to_string(value).unwrap_or_default(),
+        }
     }
 
     fn next_web_search_call(&self) -> u64 {
