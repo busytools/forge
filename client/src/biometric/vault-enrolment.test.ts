@@ -459,8 +459,10 @@ describe('enrolling this device', () => {
 
   /// **A thrown write may still have stored the row.** The reply can be lost
   /// after the core committed, so the attempt's id is revoked before the
-  /// record and id are forgotten; a definitive refusal never stored anything
-  /// and leaves the core alone.
+  /// record and id are forgotten. A closed socket throws for that follow-up
+  /// revoke too, and the failure must not sink the write's answer or skip the
+  /// record drop. A definitive refusal never stored anything and leaves the
+  /// core alone.
   it('revokes the row a lost enrol write may have stored, and not a refused one', async () => {
     let idDuringWrite: string | null = null;
     const thrown = aConnection((command) => {
@@ -470,11 +472,16 @@ describe('enrolling this device', () => {
         idDuringWrite = enrolmentIdIfMinted();
         throw new Error('the socket closed');
       }
+      if (name === 'biometric_revoke') throw new Error('the socket closed');
       return true;
     });
 
-    await enrolVault(thrown);
+    const answer = await enrolVault(thrown);
 
+    expect(answer, 'the write failure decides the answer').toEqual({
+      outcome: 'failed',
+      reason: 'the socket closed',
+    });
     if (idDuringWrite === null) throw new Error('the write named no id');
     expect(thrown.calls.map(commandName)).toEqual([
       'vault_enrolment_material',
