@@ -1697,11 +1697,11 @@ store is still over its byte cap with only call-frame-only entries left, the
 store evicts those entries whole (heaviest first), subtracting their charge
 from the store and the total budget, and a later read falls through to the
 sidecar; the call frame of a kept entry is never dropped. A store entry that
-never recorded the call frame resolves it through the same read the sidecar
-path prepends - the main transcript's call row, else the parent chain's
-sidecar rows for a nested dispatch - and falls through to the sidecar only
-when that read finds none; one that trimmed its oldest frames is not complete
-either. A read that reaches the oldest frame of an incomplete entry
+never recorded the call frame resolves it through the same call-frame read
+the sidecar path prepends - the main transcript's call row, else the parent
+chain's sidecar rows for a nested dispatch - and falls through to the sidecar
+only when that read finds none; one that trimmed its oldest frames is not
+complete either. A read that reaches the oldest frame of an incomplete entry
 (unwitnessed or trimmed) falls through to the sidecar rather than ending the
 older-page walk, while a complete store answers `empty` at its start. The
 sidecar is the sub-agent's own transcript beside the session transcript,
@@ -1710,10 +1710,13 @@ each body named by a meta (`.meta.json`) whose
 agent. A sidecar read prepends the dispatch's own call frame alone, when the
 main transcript carries it - a nested dispatch whose call frame is not in the
 main transcript resolves it from the parent chain's sidecar rows - and a
-cursor it cannot resolve serves its newest rows instead, which the page's
-identity join - matching a frame by its top-level `uuid`, or by its
-serialised shape where it has none - carries once. The page carries the
-dispatch's own frames first - the `Task`/`Agent` call frame and the own task
+cursor it cannot resolve serves its newest rows instead, the page's identity
+join - matching a frame by its top-level `uuid`, or by its serialised shape
+where it has none - carrying the overlap once. The sidecar read spends one
+aggregate 8 MiB byte budget across every selected sidecar body of the
+dispatch's tree; when the budget cannot admit them all, the read refuses and
+the page answers `unavailable` rather than a partial tree. The page carries
+the dispatch's own frames first - the `Task`/`Agent` call frame and the own task
 lifecycle frames the store kept - then the page slice of its parented frames;
 the own frames count against the page budget and sit outside the cursor and
 cut arithmetic. A call and its tool result stay on the same page - when the
@@ -1721,15 +1724,19 @@ oldest served frame is a result whose call is not on the page, the cut steps
 back up to 8 frames past the budget to reach the call, which may exceed the
 budget, and a call further than 8 frames back leaves the result served alone.
 A `frames` page carries at least one frame; `empty` means the answer carries
-no frames at all - a dispatch the server knows with none yet (a store entry
-or a sidecar meta exists for it, with no frames), or an older-page ask that
-reached the start of what the store or sidecar kept - and `unavailable`
-answers a dispatch that could not be read: a malformed id or cursor, an
-unreadable sidecar, a read that did not finish, or a dispatch neither a store
-entry nor a sidecar meta knows. A seat forge holds no session for
-answers an `error` naming `dispatch`. **A page read and a watch see one
-boundary.** The client registers the watch (`watch_dispatch {watch: true}`)
-before it asks for the page, on opening the row and on reconnect. The page's
+no frames at all - a dispatch the server knows with none yet (a sidecar meta
+exists for it with no frames; a store entry with no frames is treated as
+absent and falls through) or an older-page ask that reached the start of what
+the store or sidecar kept - and `unavailable` answers a dispatch that could
+not be read: an unknown dispatch (neither a store entry nor a sidecar meta
+knows it), a store entry the page cannot serve (unwitnessed with no call row,
+trimmed, or behind the boundary) whose sidecar meta is absent, a sidecar tree
+the sidecar read's aggregate byte budget cannot admit, an unreadable sidecar,
+a malformed id or cursor, or a read that did not finish. A seat forge holds
+no session for answers an `error` naming `dispatch`. **A page read and a
+watch see one boundary.** The client registers the watch
+(`watch_dispatch {watch: true}`) before it asks for the page, on opening the
+row and on reconnect. The page's
 boundary is the seat stream position - the newest numbered seat frame -
 recorded when the server registers the watch when a watch for that dispatch
 is held, else where the stream stood when the ask arrived; the read waits,
@@ -1737,10 +1744,11 @@ bounded (250 ms), for the server's frame fold (its in-order handling of the
 seat's frames) to consume the seat's frames up to that boundary, so a frame
 minted before it is either in the page or has already arrived as a
 `dispatch_frame`. The store page is served only when the fold has consumed to
-the boundary at snapshot time; with no copy held yet, a store rebuilding, or
-the fold behind the boundary - the bounded wait expired before it reached -
-the read falls through to the sidecar rather than serving the store as a
-complete page.
+the boundary at snapshot time; with no copy held yet, a store rebuilding
+(after a restart, an eviction, a reseed, or a copy that fell behind its
+window), or the fold behind the boundary - the bounded wait expired before it
+reached - the read falls through to the sidecar rather than serving the store
+as a complete page.
 
 **`watch_dispatch {conversation, dispatch, watch}`** starts or stops tailing
 that dispatch's new frames on this connection, with no reply: set semantics
@@ -1933,12 +1941,16 @@ placeholders.
   against the page budget), then the page slice of its parented frames,
   oldest first within the page, the `u:<uuid>` cursor for the page above
   when older frames exist, and the state the read found - `frames` when
-  messages are carried, `empty` when the answer carries no frames (a
-  dispatch the server knows with none yet - a store entry or a sidecar meta
-  exists for it, with no frames - or an older-page ask that reached the start
-  of what the store or sidecar kept), and `unavailable` when it could not be
-  read: a malformed id or cursor, an unreadable sidecar, a read that did not
-  finish, or a dispatch neither a store entry nor a sidecar meta knows.
+  messages are carried, `empty` when the answer carries no frames - a
+  dispatch the server knows with none yet (a sidecar meta exists for it with
+  no frames; a store entry with no frames is treated as absent and falls
+  through) or an older-page ask that reached the start of what the store or
+  sidecar kept - and `unavailable` when it could not be read: an unknown
+  dispatch (neither a store entry nor a sidecar meta knows it), a store entry
+  the page cannot serve (unwitnessed with no call row, trimmed, or behind the
+  boundary) whose sidecar meta is absent, a sidecar tree the sidecar read's
+  aggregate byte budget cannot admit, an unreadable sidecar, a malformed id
+  or cursor, or a read that did not finish.
 - **`dispatch_frame {conversation, dispatch, msg}`** - one new frame of an
   open, watched dispatch, pushed to the connection that watches it and no
   other; the frame is the dispatch's own task lifecycle frame minted live or
