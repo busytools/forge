@@ -1170,7 +1170,9 @@ struct BlockRef<'a> {
 /// naming its dispatch; a block no other names - its parent body was past the
 /// budget - follows the roots. **One ordering for every reader**: the resume
 /// fold and the dispatch sidecar read both walk this, so they cannot disagree
-/// about where a nested block sits.
+/// about where a nested block sits. The per-block `inline` flags say which
+/// blocks a loaded naming row places; a non-root block without one is emitted
+/// after the roots.
 fn emit_sidecar_order(blocks: &[BlockRef<'_>]) -> (Vec<(usize, usize)>, Vec<bool>) {
     let by_dispatch: HashMap<&str, usize> =
         blocks.iter().enumerate().map(|(at, block)| (block.dispatch, at)).collect();
@@ -2248,10 +2250,18 @@ fn dispatch_sidecar_files(
 /// The aggregate byte budget one dispatch sidecar read spends across every
 /// selected body. **Reuses the resume read's [`SIDECAR_BUDGET_BYTES`]**: a
 /// dispatch tree holds as many sidecars as it likes, and N bodies reading
-/// their own `SPAN_CAP_BYTES` would multiply that bound by N. Every selected
-/// body's first window is admitted up front or the read refuses rather than
-/// serving a partial tree; growth of the selected bodies stops when the
-/// budget is spent, and the spent budget becomes the read's cut floor.
+/// their own `SPAN_CAP_BYTES` would multiply that bound by N.
+///
+/// **Every selected body is admitted with its full first window**
+/// (`min(SPAN_STEP_BYTES, len)` bytes, the newest 1 MiB or the whole body
+/// when smaller), or the read refuses - logged at debug as
+/// `dispatch_sidecar_read_refused` with the session, dispatch and sidecar
+/// path - rather than serving a partial tree. Growth of the loaded windows
+/// doubles from [`SPAN_STEP_BYTES`] up to [`SPAN_CAP_BYTES`] per body, is
+/// charged here, and stops at a body's start, its window cap or a zero
+/// grant. A spent budget is the read's cut floor: loaded rows still page with
+/// cursors, and the read refuses at the first unread frontier it cannot grow
+/// across rather than claiming the start.
 struct DispatchSidecarBudget {
     remaining: u64,
 }
@@ -2290,9 +2300,12 @@ struct SidecarWindowReader {
 }
 
 impl SidecarWindowReader {
-    /// Open a selected body, reserving its first window from `budget`.
-    /// Answers `None` when the budget cannot admit a byte of it, which refuses
-    /// the read rather than serving a partial tree.
+    /// Open a selected body with its full first window reserved from
+    /// `budget`: [`SPAN_STEP_BYTES`] bytes at most, or the whole body when it
+    /// is smaller. A body is admitted whole or not at all: answers `None`
+    /// when the remaining budget cannot fund that window in full, which
+    /// refuses the read rather than serving a partial tree. An empty body is
+    /// admitted with nothing to read and counts as having reached its start.
     fn open(file: fs::File, len: u64, budget: &mut DispatchSidecarBudget) -> Option<Self> {
         let started = len == 0;
         if started {
@@ -2323,9 +2336,16 @@ impl SidecarWindowReader {
     }
 
     /// Read the next older window, prepending its rows to `rows` so the
-    /// accumulated rows stay oldest first. A read the budget cannot pay for
-    /// leaves the window unread and stops growth; the unread bytes stay older
-    /// rows, never a claimed start.
+    /// accumulated rows stay oldest first; once any parse lands they cover a
+    /// contiguous suffix of the body. **A window that parses no whole row
+    /// while the body's start is still unread** (a last line longer than the
+    /// window) leaves `at` at that window's end and doubles the next window
+    /// at the same end, so the line is re-covered whole once the window spans
+    /// it; a granted window at [`SPAN_CAP_BYTES`] or a spent budget flips
+    /// `can_read_more` false instead. A window reaching byte 0 marks the
+    /// start reached whether or not it parsed a row. A read the budget cannot
+    /// pay for leaves the window unread and stops growth; the unread bytes
+    /// stay older rows, never a claimed start.
     fn read_older(&mut self, budget: &mut DispatchSidecarBudget) -> std::io::Result<()> {
         if !self.can_read_more {
             return Ok(());
@@ -2398,8 +2418,13 @@ struct DispatchComposition<'a> {
 }
 
 /// Compose the selected sidecars' rows into one dispatch timeline, in
-/// [`emit_sidecar_tree`] order: each nested sidecar block lands at the row
-/// carrying its dispatch.
+/// [`emit_sidecar_tree`] order: each nested sidecar block lands directly
+/// after the row carrying its dispatch, and roots emit oldest first. The
+/// composition reports where each unread source's frontier sits - the
+/// composed index of its first loaded row, before which its unread older
+/// rows belong - and which non-root blocks the loaded rows do not place
+/// inline, so the reader grows the tree before serving a page whose span
+/// would straddle a gap.
 fn compose_dispatch_blocks<'a>(
     sources: &'a [DispatchSidecarSource],
     block_order: &[usize],
@@ -2442,8 +2467,9 @@ fn compose_dispatch_blocks<'a>(
 
 /// Read one older window for every selected sidecar that still has bytes
 /// before its window, charging every window to the read's aggregate budget.
-/// An unreadable window makes the selected file unreadable, which the caller
-/// answers as `None`.
+/// A window that parses no whole row doubles at the same end and is re-read
+/// on the next growth. An unreadable window makes the selected file
+/// unreadable, which the caller answers as `None`.
 fn grow_dispatch_sources(
     sources: &mut [DispatchSidecarSource],
     session_id: &str,
@@ -2920,28 +2946,52 @@ fn scan_dispatch_call_row(
 /// from their ends under [`SPAN_STEP_BYTES`] and [`SPAN_CAP_BYTES`]. `before`
 /// is a bare uuid - the `u:` form's value, never the prefixed cursor - and
 /// the read serves `rows_wanted` rows strictly older than it, oldest first.
-/// **`rows_wanted` is a soft budget**: the cursor extension may widen the
-/// page past it to reach a cursor-bearing row. A nested sidecar's frames are
-/// emitted at the row that carried its dispatch. `cursor` names the oldest
-/// emitted row whose uuid fits the `u:<uuid>` grammar, in `u:<uuid>` form,
-/// when older rows remain in the files.
+/// A nested sidecar's frames are emitted at the row that carried its
+/// dispatch; roots emit oldest first. `cursor` names the oldest emitted row
+/// whose uuid fits the `u:<uuid>` grammar, in `u:<uuid>` form, when older
+/// rows remain in the files.
 ///
 /// **The selected bodies share one aggregate byte budget**
-/// ([`SIDECAR_BUDGET_BYTES`]): every selected body's first window must be
-/// admitted or the read refuses rather than serving a partial tree, and
-/// window growth stops when the budget is spent. A spent budget is a cut
+/// ([`SIDECAR_BUDGET_BYTES`]): every selected body is admitted with its full
+/// first window (`min(SPAN_STEP_BYTES, len)` bytes - the newest 1 MiB, or the
+/// whole body when smaller) or the read refuses rather than serving a
+/// partial tree. Window growth doubles from [`SPAN_STEP_BYTES`] up to
+/// [`SPAN_CAP_BYTES`] per body, is charged to that budget, and stops at a
+/// body's start, its window cap or a zero grant. A spent budget is a cut
 /// floor for the unread portions of the selected bodies rather than a claimed
 /// start.
 ///
+/// **Every served page is a gap-free slice of the dispatch's full timeline.**
+/// The read never serves a page that straddles a source's unread frontier -
+/// the composed index of its first loaded row - nor a page whose top
+/// boundary sits on one:
+///
+/// - **`rows_wanted` is a soft budget**: the cursor extension widens the page
+///   past it when the served rows carry no cursor-bearing row and older rows
+///   remain, until one is included, the start is reached, or a frontier
+///   blocks the backward scan.
+/// - A source with unread bytes and no loaded row grows first, and so does a
+///   non-root block the loaded rows do not yet place inline while any other
+///   source holds unread bytes.
+/// - Touching a frontier grows the tree first. When growth cannot proceed, a
+///   page whose span holds an interior frontier is cut at the newest frontier
+///   inside the span, whose row names the cursor when its uuid fits the
+///   grammar; a top boundary on a frontier refuses. Older rows never remain
+///   without a cursor unless no cursor-bearing row is reachable without
+///   stepping below a frontier.
+///
 /// `None` when the session id is not a valid uuid, `before` is empty, the
 /// session transcript is missing, no meta names `dispatch`, a selected meta
-/// or body is unreadable, the aggregate budget cannot admit every selected
-/// body's first window, or older rows remain but no cursor-bearing row can
-/// be reached within the windows and the aggregate budget (a refusal rather
-/// than a page that looks complete). A `before` the sidecars cannot resolve
-/// serves the newest sidecar rows rather than failing: a wire-only store
-/// frame or an unknown uuid falls back to the newest page, and the client's
-/// identity join deduplicates the overlap.
+/// or body is unreadable, the aggregate byte budget cannot give every
+/// selected body its first read window, the sidecar tree cannot place its
+/// nested blocks or grow a body with no loaded row within the aggregate
+/// budget, a page's top boundary lands on an unread frontier that cannot
+/// grow, or older rows remain with no cursor-bearing row reachable without
+/// stepping below a frontier within the loaded windows and the aggregate
+/// byte budget. A `before` the sidecars cannot resolve serves the newest
+/// sidecar rows rather than failing: a wire-only store frame or an unknown
+/// uuid falls back to the newest page, and the client's identity join
+/// deduplicates the overlap.
 pub fn dispatch_sidecar_rows(
     config_dir: &Path,
     session_id: &str,
@@ -2963,7 +3013,11 @@ pub fn dispatch_sidecar_rows(
 
 /// [`dispatch_sidecar_rows`] with the aggregate byte budget given, so the
 /// bound is drivable at a size a test can build. A budget too small to admit
-/// every selected body's first window refuses the read.
+/// every selected body's first window in full refuses the read. Touching an
+/// unread frontier grows the selected bodies first; when growth cannot
+/// proceed the page cuts at the newest interior frontier or refuses at a
+/// top-boundary frontier, and a page whose older rows carry no cursor-bearing
+/// row refuses rather than looking complete.
 fn dispatch_sidecar_rows_with_budget(
     config_dir: &Path,
     session_id: &str,
