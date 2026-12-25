@@ -1748,27 +1748,28 @@ describe('one turn folded into the units a view draws', () => {
 
   it('draws an external delivery as a row of its own kind, not as a turn of the reader', () => {
     // A Gotify body sits ONE newline after the bracket: a title line, then the
-    // message. A cron wrapper lands its prompt after `]\n\n`. Each delivery
-    // joins the work as a row, the way a family's calls do.
+    // message. A delivery joins the work as a row, the way a family's calls do.
     const gotify = heard([text("[Gotify - app 'ci', priority 9]\nbuild failed\nrun 412")]);
-    const cron = heard([text('[Cron]\n\nthe morning sweep')]);
 
-    const units = fold([gotify, cron]);
-    expect(kinds(units), 'both deliveries join one list').toEqual(['leaves']);
+    const units = fold([gotify]);
+    expect(kinds(units), 'a delivery joins one list').toEqual(['leaves']);
     const rows = inboundsOf(units[0]);
     expect(
       rows.map((row) => row.kind),
       'each row of its own kind, in arrival order',
-    ).toEqual(['gotify', 'cron']);
+    ).toEqual(['gotify']);
     expect(rows[0]?.elevated, 'priority 9 is elevated').toBe(true);
     expect(rows[0]?.title, 'the app and its priority').toBe('ci \u{b7} priority 9');
     expect(rows[0]?.body, 'the whole of what arrived, title line first').toBe(
       'build failed\nrun 412',
     );
-    expect(rows[1]?.title, "a cron fire leads with its prompt's first line").toBe(
-      'the morning sweep',
-    );
-    expect(rows[1]?.body, 'no leading blank line').toBe('the morning sweep');
+  });
+
+  it('draws a pre-v39 [Cron] frame as an ordinary user row instead of dropping it', () => {
+    const cron = heard([text('[Cron]\n\nthe morning sweep')]);
+    const units = fold([cron]);
+    expect(kinds(units), 'the frame still draws').toEqual(['user']);
+    expect(inboundsOf(units[0]), 'and no longer claims an inbound cron row').toEqual([]);
   });
 
   it('draws the voice note as a delivery, not as the reader turn', () => {

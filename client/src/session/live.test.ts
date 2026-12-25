@@ -40,7 +40,13 @@ import { homeWire } from '../dev/fixture.data';
 import { filedReviewFor, forgetFiledReview, noteFiledReview } from '../doc/filed-reviews';
 import sessionFixture from '../dev/fixtures/session.json';
 import type { AskEvent, ServerMessage, SessionUpdate, SnapshotPush, Subject } from '../protocol';
-import { PROTOCOL_VERSION, SUBSCRIBE_TURNS, seatOfSubject, subjectKey } from '../protocol';
+import {
+  PROTOCOL_VERSION,
+  SUBSCRIBE_TURNS,
+  sameSlot,
+  seatOfSubject,
+  subjectKey,
+} from '../protocol';
 import type { Route } from '../routes';
 import Router from '../shell/Router.svelte';
 import { connect, MAX_RETRY_MS, type Connection, type ConnectionStatus } from '../socket';
@@ -448,8 +454,6 @@ function dial(url: string): ReturnType<typeof connect> {
   const askListeners = new Set<(event: AskEvent) => void>();
   const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
   let nextAsk = 1;
-  const same = (a: SessionSlot, b: SessionSlot): boolean =>
-    a.org === b.org && a.project === b.project && a.label === b.label;
   const emit = (event: AskEvent): void => {
     for (const fn of askListeners) fn(event);
   };
@@ -502,7 +506,8 @@ function dial(url: string): ReturnType<typeof connect> {
               typeof message.ask === 'number' && message.ask > 0 ? message.ask : undefined;
             if (ask === undefined) {
               const at = pending.findIndex(
-                (entry) => entry.kind === 'subscribe' && seat !== null && same(entry.seat, seat),
+                (entry) =>
+                  entry.kind === 'subscribe' && seat !== null && sameSlot(entry.seat, seat),
               );
               if (at >= 0) {
                 const [entry] = pending.splice(at, 1);
@@ -520,7 +525,8 @@ function dial(url: string): ReturnType<typeof connect> {
             message.ask === undefined
           ) {
             const at = pending.findIndex(
-              (entry) => entry.kind === 'range' && same(entry.seat, message.seat as SessionSlot),
+              (entry) =>
+                entry.kind === 'range' && sameSlot(entry.seat, message.seat as SessionSlot),
             );
             if (at >= 0) {
               const [entry] = pending.splice(at, 1);
@@ -2225,9 +2231,6 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
   /** The asks sent and not yet answered, in ask order. */
   const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
   let nextAsk = 1;
-
-  const sameSlot = (a: SessionSlot, b: SessionSlot): boolean =>
-    a.org === b.org && a.project === b.project && a.label === b.label;
 
   const emitAsk = (event: AskEvent): void => {
     for (const fn of askListeners) fn(event);
