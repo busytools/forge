@@ -55,6 +55,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Condvar;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -2055,6 +2056,14 @@ struct Document {
     text: String,
 }
 
+/// Why opening a document did not complete: the file read or the server
+/// notification failed.
+#[derive(Debug)]
+enum OpenDocumentError {
+    Read(std::io::Error),
+    Notify(String),
+}
+
 /// Per-server document versions that survive a server restart: the
 /// reference's manager keeps the same URI's counter, so the restarted
 /// server's `didOpen` carries the next version (measured 2026-11-19: a
@@ -2120,6 +2129,10 @@ struct CrashSignal {
     stop_monitor: std::sync::atomic::AtomicBool,
     /// The reader observed stdout EOF.
     stream_closed: std::sync::atomic::AtomicBool,
+    /// Guards `wake` so a flag change and its notification cannot race a
+    /// waiter between re-checking the flag and parking.
+    gate: Mutex<()>,
+    wake: Condvar,
 }
 
 impl Default for CrashSignal {
@@ -2132,7 +2145,62 @@ impl Default for CrashSignal {
             stopping: std::sync::atomic::AtomicBool::new(false),
             stop_monitor: std::sync::atomic::AtomicBool::new(false),
             stream_closed: std::sync::atomic::AtomicBool::new(false),
+            gate: Mutex::new(()),
+            wake: Condvar::new(),
         }
+    }
+}
+
+impl CrashSignal {
+    /// Wakes every waiter parked on this signal's lifecycle state. Callers
+    /// store their flag before calling, so a waiter released by this call
+    /// always sees the new value.
+    fn notify(&self) {
+        let _guard = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.wake.notify_all();
+    }
+
+    /// Waits until the exit watcher (or a protocol violation) has classified
+    /// the process, bounded by `max` so a connection that died without a
+    /// process exit cannot park the caller. Called without any server lock so
+    /// a wait never blocks another server's callers.
+    fn wait_until_classified(&self, dead: &std::sync::atomic::AtomicBool, max: Duration) {
+        if !dead.load(std::sync::atomic::Ordering::SeqCst)
+            || self.classified.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let deadline = Instant::now() + max;
+        let mut guard = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !self.classified.load(std::sync::atomic::Ordering::SeqCst) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            (guard, _) = self
+                .wake
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// Parks a reader that reached stdout EOF until the connection is
+    /// disposed or the monitor is stopped, instead of polling those flags.
+    fn wait_for_close(&self, dead: &std::sync::atomic::AtomicBool) {
+        let mut guard = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !dead.load(std::sync::atomic::Ordering::SeqCst)
+            && !self.stopping.load(std::sync::atomic::Ordering::SeqCst)
+            && !self.stop_monitor.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            guard = self.wake.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    /// A timed wait for the exit watcher: coarser than a busy poll and woken
+    /// immediately when the monitor is stopped.
+    fn wait_tick(&self, interval: Duration) {
+        let guard = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = self.wake.wait_timeout(guard, interval);
     }
 }
 
@@ -2159,6 +2227,10 @@ struct Server {
     order: std::collections::VecDeque<String>,
     config: ServerConfig,
     state: ServerState,
+    /// Whether the connection completed its `initialize` handshake (`c` in
+    /// the reference client): cleared on a clean close or exit code zero
+    /// while the manager state stays `running`.
+    initialized: bool,
     /// Crashes since the last successful start (`y`; reset to 0 on start).
     crashes: u64,
     /// Whether the exceeded-max-restarts error was reported (`w`).
@@ -2343,9 +2415,15 @@ const MAX_OPEN_DOCUMENTS: usize = 50;
 /// waits for its body (measured 2026-12-25, F640: a 20,000,000-byte header
 /// during initialize lets the startup guard fire instead of disposing).
 const MAX_MESSAGE_BYTES: usize = 33_554_432;
-/// The header block's per-line and total-line bounds.
-const MAX_HEADER_LINE: usize = 8 * 1024;
-const MAX_HEADER_LINES: usize = 64;
+/// The total header-block bound before its terminating blank line (`$s`).
+const MAX_HEADER_BYTES: usize = 65_536;
+/// The reference's protocol-violation sentences (measured 2.1.280).
+const NON_PROTOCOL_HEADER: &str = "LSP server sent non-protocol output in the header block \u{2014} its stdout is desynchronized from the base protocol (logs/banners on stdout instead of stderr?)";
+const MISSING_CONTENT_LENGTH: &str = "LSP server sent a header block without a Content-Length \u{2014} its stdout is desynchronized from the base protocol (non-protocol output on stdout?)";
+const NON_NUMERIC_CONTENT_LENGTH: &str = "LSP server sent a Content-Length that is not a number \u{2014} its stdout is desynchronized from the base protocol";
+const MESSAGE_SIZE_LIMIT: &str =
+    "LSP server declared a message larger than the size limit \u{2014} refusing to buffer it";
+const HEADER_SIZE_LIMIT: &str = "LSP server exceeded the header size limit without a message header \u{2014} it is likely printing logs or other non-protocol output to stdout instead of stderr";
 
 /// The per-process server registry, keyed by the declaring scope and the
 /// configured server name. Each server carries its own lock, so a request on
@@ -2397,61 +2475,135 @@ fn write_frame<W: Write>(writer: &mut W, message: &Value) -> std::io::Result<()>
 }
 
 /// Why a frame read stopped.
+#[derive(Debug)]
 enum FrameError {
-    /// The stream ended or desynchronised (a missing or oversized length, a
-    /// header block that never terminated, or a short body): the connection
-    /// is dead.
+    /// The stream ended without a protocol violation (EOF at any point in a
+    /// frame): the connection closes, leaving pending requests unresolved as
+    /// the reference's reader does (F641).
     Closed,
-    /// The frame was read but its body is not JSON. The declared length was
-    /// consumed, so the stream is back in sync and the reader keeps going,
-    /// as vscode-jsonrpc does.
+    /// The stream violated the base protocol (a malformed or disallowed
+    /// header, a missing or non-numeric Content-Length, an oversized message
+    /// or header block). The connection is disposed immediately with this
+    /// sentence.
+    Protocol(String),
+    /// The frame was read but its body is not JSON or not an object. The
+    /// declared length was consumed, so the stream is back in sync and the
+    /// reader keeps going, as vscode-jsonrpc does.
     Malformed,
 }
 
-/// The base protocol's header parse: `Content-Length` only, other headers
-/// ignored, as vscode-jsonrpc reads them.
-fn read_frame(reader: &mut BufReader<std::process::ChildStdout>) -> Result<Value, FrameError> {
-    let mut length: Option<usize> = None;
-    let mut terminated = false;
-    for _ in 0..MAX_HEADER_LINES {
-        let mut line = String::new();
-        // The cap bounds the read itself, not just the buffer after it: a
-        // server that never sends a newline cannot grow the client.
-        match reader.by_ref().take((MAX_HEADER_LINE + 1) as u64).read_line(&mut line) {
-            Ok(0) | Err(_) => return Err(FrameError::Closed),
-            Ok(_) => {}
-        }
-        if line.len() > MAX_HEADER_LINE {
-            return Err(FrameError::Closed);
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            terminated = true;
-            break;
-        }
-        if let Some((name, value)) = trimmed.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
-            length = value.trim().parse::<usize>().ok();
-        }
+fn find_crlfcrlf(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn is_header_token_char(character: char) -> bool {
+    character.is_ascii_alphanumeric()
+        || matches!(
+            character,
+            '!' | '#'
+                | '$'
+                | '%'
+                | '&'
+                | '\''
+                | '*'
+                | '+'
+                | '-'
+                | '.'
+                | '^'
+                | '_'
+                | '`'
+                | '|'
+                | '~'
+        )
+}
+
+/// Parses one header line as the reference's `As` does: a token name, optional
+/// horizontal whitespace, a colon, optional horizontal whitespace, and the
+/// value. `None` is a line the base protocol does not allow.
+fn parse_header_line(line: &str) -> Option<(String, String)> {
+    if line.contains(['\r', '\n']) {
+        return None;
     }
-    // A header block that hit the line cap without its blank line is a
-    // protocol violation; reading a body here would consume the leftover
-    // header as one.
-    if !terminated {
-        return Err(FrameError::Closed);
+    let (raw_name, raw_value) = line.split_once(':')?;
+    let name = raw_name.trim_end_matches([' ', '\t']);
+    if name.is_empty() || !name.chars().all(is_header_token_char) {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower != "content-length" && lower != "content-type" {
+        return None;
+    }
+    let value = raw_value.trim_start_matches([' ', '\t']);
+    Some((lower, value.to_owned()))
+}
+
+fn parse_header_block(block: &str) -> Result<usize, String> {
+    let mut length: Option<String> = None;
+    for line in block.split("\r\n") {
+        let Some((name, value)) = parse_header_line(line) else {
+            return Err(NON_PROTOCOL_HEADER.to_owned());
+        };
+        if name == "content-length" {
+            length = Some(value.trim().to_owned());
+        }
     }
     let Some(length) = length else {
-        return Err(FrameError::Closed);
+        return Err(MISSING_CONTENT_LENGTH.to_owned());
+    };
+    if length.is_empty() || !length.chars().all(|character| character.is_ascii_digit()) {
+        return Err(NON_NUMERIC_CONTENT_LENGTH.to_owned());
+    }
+    let Ok(length) = length.parse::<usize>() else {
+        return Err(MESSAGE_SIZE_LIMIT.to_owned());
     };
     if length > MAX_MESSAGE_BYTES {
-        return Err(FrameError::Closed);
+        return Err(MESSAGE_SIZE_LIMIT.to_owned());
     }
+    Ok(length)
+}
+
+/// Reads one base-protocol frame: a header block terminated by `\r\n\r\n`,
+/// at most 64 KiB, carrying only `Content-Length` and `Content-Type`, then
+/// the declared body. Bytes past the body stay buffered for the next frame.
+fn read_frame<R: BufRead>(reader: &mut R) -> Result<Value, FrameError> {
+    let mut block: Vec<u8> = Vec::new();
+    loop {
+        let (consumed, terminated) = {
+            let available = reader.fill_buf().map_err(|_| FrameError::Closed)?;
+            if available.is_empty() {
+                return Err(FrameError::Closed);
+            }
+            let old_len = block.len();
+            block.extend_from_slice(available);
+            let scan_start = old_len.saturating_sub(3);
+            if let Some(offset) = find_crlfcrlf(&block[scan_start..]) {
+                let position = scan_start + offset;
+                let end = position + 4;
+                block.truncate(position);
+                (end - old_len, true)
+            } else {
+                (available.len(), false)
+            }
+        };
+        reader.consume(consumed);
+        if terminated {
+            break;
+        }
+        if block.len() > MAX_HEADER_BYTES {
+            return Err(FrameError::Protocol(HEADER_SIZE_LIMIT.to_owned()));
+        }
+    }
+    let headers = String::from_utf8_lossy(&block);
+    let length = parse_header_block(&headers).map_err(FrameError::Protocol)?;
     let mut body = vec![0u8; length];
     if reader.read_exact(&mut body).is_err() {
         return Err(FrameError::Closed);
     }
-    serde_json::from_slice(&body).map_err(|_| FrameError::Malformed)
+    let message: Value = serde_json::from_slice(&body).map_err(|_| FrameError::Malformed)?;
+    if !message.is_object() {
+        return Err(FrameError::Malformed);
+    }
+    Ok(message)
 }
 
 /// `workspace/configuration`'s per-item answer: the settings under a dotted
@@ -2577,16 +2729,20 @@ fn spawn_io(
     settings: Option<Value>,
     dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
     crash: std::sync::Arc<CrashSignal>,
+    child: std::sync::Arc<Mutex<Child>>,
+    pid: u32,
 ) -> (std::sync::mpsc::Sender<Value>, Receiver<Value>) {
     let (writer, writer_rx) = std::sync::mpsc::channel::<Value>();
     let mut stdin = stdin;
     let writer_dead = dead.clone();
+    let writer_crash = crash.clone();
     std::thread::spawn(move || {
         for message in writer_rx {
             if write_frame(&mut stdin, &message).is_err() {
                 // The connection is gone even if the server keeps stdout
                 // open: mark it so the next request evicts the instance.
                 writer_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                writer_crash.notify();
                 return;
             }
         }
@@ -2612,6 +2768,7 @@ fn spawn_io(
                             };
                             if replies.send(reply).is_err() {
                                 reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                                crash.notify();
                                 return;
                             }
                         }
@@ -2627,25 +2784,39 @@ fn spawn_io(
                         }
                         if !sent {
                             reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                            crash.notify();
                             return;
                         }
                     }
                 }
                 // A malformed body is skipped; the stream is back in sync.
                 Err(FrameError::Malformed) => {}
+                Err(FrameError::Protocol(message)) => {
+                    // The reference disposes the connection on a protocol
+                    // violation at once: it kills the process, records the
+                    // error state and crash count, and rejects pending
+                    // requests with the disposed sentence while initialize
+                    // surfaces the violation itself.
+                    *crash.message.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(message);
+                    crash.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crash.stop_monitor.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crash.crashed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crash.classified.store(true, std::sync::atomic::Ordering::SeqCst);
+                    reader_dead.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crash.notify();
+                    terminate_child(&child, pid);
+                    return;
+                }
                 Err(FrameError::Closed) => {
                     // The reference's reader close leaves pending requests
                     // unresolved (an exit code 0 stop included); only a crash
-                    // watcher or deliberate stop disposes the connection
-                    // (measured 2026-12-25, F641). Keep the reply channel open
-                    // until the connection is disposed.
+                    // watcher, a protocol violation or a deliberate stop
+                    // disposes the connection (measured 2026-12-25, F641).
+                    // Park on the lifecycle signal rather than polling.
                     crash.stream_closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    while !reader_dead.load(std::sync::atomic::Ordering::SeqCst)
-                        && !crash.stopping.load(std::sync::atomic::Ordering::SeqCst)
-                        && !crash.stop_monitor.load(std::sync::atomic::Ordering::SeqCst)
-                    {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
+                    crash.notify();
+                    crash.wait_for_close(&reader_dead);
                     return;
                 }
             }
@@ -2665,25 +2836,89 @@ fn lock_child(child: &std::sync::Arc<Mutex<Child>>) -> std::sync::MutexGuard<'_,
     child.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn signal_name(signal: i32) -> String {
-    match signal {
-        1 => "SIGHUP",
-        2 => "SIGINT",
-        3 => "SIGQUIT",
-        4 => "SIGILL",
-        5 => "SIGTRAP",
-        6 => "SIGABRT",
-        8 => "SIGFPE",
-        9 => "SIGKILL",
-        10 => "SIGUSR1",
-        11 => "SIGSEGV",
-        12 => "SIGUSR2",
-        13 => "SIGPIPE",
-        14 => "SIGALRM",
-        15 => "SIGTERM",
-        _ => return signal.to_string(),
+/// Kills a server's process group and reaps its leader, but only while the
+/// leader is still unreaped: a watcher that already reaped it leaves `pid`
+/// free to name a stranger's group. Callers hold the child lock across the
+/// check and the signal so the watcher cannot reap in between.
+fn terminate_child(child: &std::sync::Arc<Mutex<Child>>, pid: u32) {
+    if pid == 0 {
+        return;
     }
-    .to_owned()
+    let mut child = lock_child(child);
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    if let Ok(raw) = i32::try_from(pid)
+        && let Some(pgid) = rustix::process::Pid::from_raw(raw)
+    {
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn signal_name(signal: i32) -> String {
+    let names = [
+        (libc::SIGHUP, "SIGHUP"),
+        (libc::SIGINT, "SIGINT"),
+        (libc::SIGQUIT, "SIGQUIT"),
+        (libc::SIGILL, "SIGILL"),
+        (libc::SIGTRAP, "SIGTRAP"),
+        (libc::SIGABRT, "SIGABRT"),
+        (libc::SIGBUS, "SIGBUS"),
+        (libc::SIGFPE, "SIGFPE"),
+        (libc::SIGKILL, "SIGKILL"),
+        (libc::SIGUSR1, "SIGUSR1"),
+        (libc::SIGSEGV, "SIGSEGV"),
+        (libc::SIGUSR2, "SIGUSR2"),
+        (libc::SIGPIPE, "SIGPIPE"),
+        (libc::SIGALRM, "SIGALRM"),
+        (libc::SIGTERM, "SIGTERM"),
+        (libc::SIGCHLD, "SIGCHLD"),
+        (libc::SIGCONT, "SIGCONT"),
+        (libc::SIGSTOP, "SIGSTOP"),
+        (libc::SIGTSTP, "SIGTSTP"),
+        (libc::SIGTTIN, "SIGTTIN"),
+        (libc::SIGTTOU, "SIGTTOU"),
+        (libc::SIGURG, "SIGURG"),
+        (libc::SIGXCPU, "SIGXCPU"),
+        (libc::SIGXFSZ, "SIGXFSZ"),
+        (libc::SIGVTALRM, "SIGVTALRM"),
+        (libc::SIGPROF, "SIGPROF"),
+        (libc::SIGWINCH, "SIGWINCH"),
+        (libc::SIGIO, "SIGIO"),
+        (libc::SIGSYS, "SIGSYS"),
+    ];
+    for (number, name) in names {
+        if signal == number {
+            return name.to_owned();
+        }
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+    ))]
+    {
+        if signal == libc::SIGEMT {
+            return "SIGEMT".to_owned();
+        }
+        if signal == libc::SIGINFO {
+            return "SIGINFO".to_owned();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if signal == libc::SIGSTKFLT {
+            return "SIGSTKFLT".to_owned();
+        }
+        if signal == libc::SIGPWR {
+            return "SIGPWR".to_owned();
+        }
+    }
+    signal.to_string()
 }
 
 /// Watches the server process's exit status. A non-zero exit or signal is a
@@ -2725,12 +2960,13 @@ fn spawn_exit_watch(
                         dead.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                     crash.classified.store(true, std::sync::atomic::Ordering::SeqCst);
+                    crash.notify();
                     return;
                 }
                 Ok(None) => {}
                 Err(_) => return,
             }
-            std::thread::sleep(Duration::from_millis(10));
+            crash.wait_tick(Duration::from_millis(25));
         }
     });
 }
@@ -2827,9 +3063,16 @@ fn spawn_process(config: &ServerConfig, host: &dyn LspHost) -> Result<SpawnedPro
     let pid = child.id();
     let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let crash = std::sync::Arc::new(CrashSignal::default());
-    let (writer, messages) =
-        spawn_io(stdout, stdin, config.settings.clone(), dead.clone(), crash.clone());
     let child = std::sync::Arc::new(Mutex::new(child));
+    let (writer, messages) = spawn_io(
+        stdout,
+        stdin,
+        config.settings.clone(),
+        dead.clone(),
+        crash.clone(),
+        child.clone(),
+        pid,
+    );
     spawn_exit_watch(config.name.clone(), child.clone(), dead.clone(), crash.clone());
     Ok(SpawnedProcess {
         child,
@@ -2850,17 +3093,28 @@ impl Server {
     }
 
     /// Folds the watcher's crash classification into the reference's crash
-    /// state (`s=error`, `y++`, `g=crash message`) once per process.
+    /// state (`s=error`, `y++`, `g=crash message`) once per process, and
+    /// consumes the clean-close lifecycle flags: a stdout EOF or an exit code
+    /// zero clears `isInitialized` while the manager state stays `running`.
     fn sync_crash(&mut self) -> bool {
-        if self.crash.crashed.load(std::sync::atomic::Ordering::SeqCst) && !self.crash_recorded {
-            self.crash_recorded = true;
-            self.crashes += 1;
-            self.state = ServerState::Error;
-            self.last_error = self.crash_message();
-            true
-        } else {
-            false
+        if self.crash.crashed.load(std::sync::atomic::Ordering::SeqCst) {
+            self.initialized = false;
+            if !self.crash_recorded {
+                self.crash_recorded = true;
+                self.crashes += 1;
+                self.state = ServerState::Error;
+                self.last_error = self.crash_message();
+                return true;
+            }
+            return false;
         }
+        if self.state == ServerState::Running
+            && (self.crash.exited_zero.load(std::sync::atomic::Ordering::SeqCst)
+                || self.crash.stream_closed.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            self.initialized = false;
+        }
+        false
     }
 
     fn crash_message(&self) -> Option<String> {
@@ -2870,17 +3124,28 @@ impl Server {
     /// Waits briefly for the exit watcher to classify a dead connection, so a
     /// crash that raced a disposed request still reports the crash state.
     fn wait_classified(&self, max: Duration) {
-        if !self.dead.load(std::sync::atomic::Ordering::SeqCst)
-            || self.crash.classified.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            return;
+        self.crash.wait_until_classified(&self.dead, max);
+    }
+
+    /// The reference manager's `sendRequest` guard: the server must be
+    /// running and initialized, otherwise it throws the state sentence
+    /// (the last error is appended when one was recorded).
+    fn healthy(&self) -> bool {
+        self.state == ServerState::Running && self.initialized
+    }
+
+    fn cannot_send_sentence(&self) -> String {
+        let state = match self.state {
+            ServerState::Starting => "starting",
+            ServerState::Running => "running",
+            ServerState::Error => "error",
+        };
+        let mut message =
+            format!("Cannot send request to LSP server '{}': server is {state}", self.config.name);
+        if let Some(error) = &self.last_error {
+            let _ = write!(message, ", last error: {error}");
         }
-        let deadline = Instant::now() + max;
-        while !self.crash.classified.load(std::sync::atomic::Ordering::SeqCst)
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        message
     }
 
     fn start(config: &ServerConfig, host: &dyn LspHost) -> Result<Server, String> {
@@ -2896,14 +3161,23 @@ impl Server {
             order: std::collections::VecDeque::new(),
             config: config.clone(),
             state: ServerState::Starting,
+            initialized: false,
             crashes: 0,
             max_reported: false,
             last_error: None,
             crash_recorded: false,
         };
-        // The reference's start catch stops the server; a child left running
-        // here would leak on every retry (initialize cleans up on failure).
-        server.initialize(host)?;
+        // Every Err path from the handshake shuts the child down: a child
+        // left running here would leak on every retry.
+        if let Err(error) = server.initialize(host) {
+            server.shutdown();
+            server.state = ServerState::Error;
+            server.initialized = false;
+            if server.last_error.is_none() {
+                server.last_error = Some(error.clone());
+            }
+            return Err(error);
+        }
         Ok(server)
     }
 
@@ -2958,6 +3232,7 @@ impl Server {
         self.documents.clear();
         self.order.clear();
         self.state = ServerState::Starting;
+        self.initialized = false;
         self.crash_recorded = false;
         self.initialize(host)
     }
@@ -2966,20 +3241,9 @@ impl Server {
     fn dispose_process(&mut self) {
         self.crash.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
         self.crash.stop_monitor.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.crash.notify();
         if self.pid != 0 {
-            let mut child = lock_child(&self.child);
-            let already_reaped = matches!(child.try_wait(), Ok(Some(_)));
-            if !already_reaped {
-                if let Ok(raw) = i32::try_from(self.pid)
-                    && let Some(pgid) = rustix::process::Pid::from_raw(raw)
-                {
-                    let _ =
-                        rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            drop(child);
+            terminate_child(&self.child, self.pid);
             self.pid = 0;
         }
         self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3043,7 +3307,20 @@ impl Server {
             self.shutdown();
             return Err(message);
         }
-        self.notify("initialized", &json!({}))?;
+        self.notify_initialized()
+    }
+
+    /// The rest of the handshake after the initialize reply: the `initialized`
+    /// notification must reach the server, and a failure leaves the server
+    /// errored with the child stopped rather than starting.
+    fn notify_initialized(&mut self) -> Result<(), String> {
+        if let Err(error) = self.notify("initialized", &json!({})) {
+            self.state = ServerState::Error;
+            self.initialized = false;
+            self.last_error = Some(error.clone());
+            self.shutdown();
+            return Err(error);
+        }
         if let Some(settings) = &self.config.settings {
             // Measured 2026-11-20 in the extracted reference: the
             // didChangeConfiguration notify is fire-and-forget; its rejection
@@ -3053,6 +3330,7 @@ impl Server {
             let _ = self.notify("workspace/didChangeConfiguration", &json!({"settings": settings}));
         }
         self.state = ServerState::Running;
+        self.initialized = true;
         self.crashes = 0;
         self.max_reported = false;
         self.crash_recorded = false;
@@ -3088,6 +3366,30 @@ impl Server {
 
     fn is_file_open(&self, path: &Path) -> bool {
         self.documents.contains_key(&file_uri(path))
+    }
+
+    /// Opens the document for `path` when this server does not hold it yet.
+    /// `pending` carries text already read before the server started; when it
+    /// is absent (the server was restarted and dropped its open documents)
+    /// the file is read here, so a post-restart `didOpen` carries the file's
+    /// text rather than an empty string.
+    fn ensure_document_open(
+        &mut self,
+        path: &Path,
+        pending: Option<&str>,
+    ) -> Result<(), OpenDocumentError> {
+        if self.is_file_open(path) {
+            return Ok(());
+        }
+        let owned;
+        let text = if let Some(text) = pending {
+            text
+        } else {
+            let bytes = std::fs::read(path).map_err(OpenDocumentError::Read)?;
+            owned = String::from_utf8_lossy(&bytes).into_owned();
+            &owned
+        };
+        self.open_file(path, text).map_err(OpenDocumentError::Notify)
     }
 
     /// Moves a document to the recent end of the eviction order.
@@ -3180,6 +3482,7 @@ impl Server {
             return;
         }
         self.crash.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.crash.notify();
         let timeout = shutdown_timeout(self.config.shutdown_timeout);
         // A request in flight owns the reply queue. The graceful exchange is
         // skipped rather than queued behind it: a stop must never wait on a
@@ -3210,24 +3513,18 @@ impl Server {
         }
         drop(requests);
         let _ = self.notify("exit", &Value::Null);
-        // The group is signalled while the leader is still unreaped: its pid
-        // cannot be reused before the reap, so the group id still names this
-        // server's group. The server's group is the spawn's own, so the
-        // sweep also takes a backgrounded child; a group that is already
-        // gone makes the call a no-op. The reap follows, and the pid drops
-        // to zero so no later call signals it.
-        if let Ok(raw) = i32::try_from(self.pid)
-            && let Some(pgid) = rustix::process::Pid::from_raw(raw)
-        {
-            let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
-        }
-        {
-            let mut child = lock_child(&self.child);
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        // The group is signalled only while the leader is still unreaped: the
+        // watcher may already have reaped a crashed server, leaving `pid` to
+        // name a stranger's group. The lock covers the try_wait and the
+        // signal together, so the watcher cannot reap in between; the reap
+        // follows and the pid drops to zero so no later call signals it. The
+        // server's group is the spawn's own, so the sweep also takes a
+        // backgrounded child; a group that is already gone makes the call a
+        // no-op.
+        terminate_child(&self.child, self.pid);
         self.pid = 0;
         self.crash.stop_monitor.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.crash.notify();
         self.dead.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -3615,9 +3912,13 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         let candidate = manager_guard().servers.get(&config.key()).cloned();
         match candidate {
             Some(server) => {
+                let (dead, crash) = {
+                    let locked = lock_server(&server);
+                    (locked.dead.clone(), locked.crash.clone())
+                };
+                crash.wait_until_classified(&dead, Duration::from_millis(200));
                 let is_current = {
                     let mut locked = lock_server(&server);
-                    locked.wait_classified(Duration::from_millis(200));
                     locked.sync_crash();
                     locked.matches_config(&config)
                 };
@@ -3693,6 +3994,10 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
         // teardown.
         let (requests, dead, writer) = {
             let mut server = lock_server(&server_arc);
+            server.sync_crash();
+            if !server.healthy() {
+                return Err(server.cannot_send_sentence().into());
+            }
             if !server.is_file_open(&lexical) {
                 // The size check gates a document the server would have to
                 // read; an already-open document answers from its tracked
@@ -3705,8 +4010,18 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                         )
                     }));
                 }
-                // The text was read before the server started.
-                server.open_file(&lexical, pending_text.as_deref().unwrap_or_default())?;
+                match server.ensure_document_open(&lexical, pending_text.as_deref()) {
+                    Ok(()) => {}
+                    Err(OpenDocumentError::Read(error)) => {
+                        return Ok(json!({
+                            "short": format!(
+                                "Error performing {operation}: {}",
+                                read_error(&lexical, &error)
+                            )
+                        }));
+                    }
+                    Err(OpenDocumentError::Notify(error)) => return Err(error.into()),
+                }
             }
             (server.requests.clone(), server.dead.clone(), server.writer.clone())
         };
@@ -3804,8 +4119,12 @@ pub fn execute(input: &Value, validated: &Validated, host: &dyn LspHost) -> Nati
                 return NativeOutcome::Interrupted { message: failure.message, kind: failure.kind };
             }
             let dead = {
+                let (dead, crash) = {
+                    let server = lock_server(&server_arc);
+                    (server.dead.clone(), server.crash.clone())
+                };
+                crash.wait_until_classified(&dead, Duration::from_millis(200));
                 let mut server = lock_server(&server_arc);
-                server.wait_classified(Duration::from_millis(200));
                 server.sync_crash();
                 let crashed = server.crash.crashed.load(std::sync::atomic::Ordering::SeqCst);
                 server.dead.load(std::sync::atomic::Ordering::SeqCst) && !crashed
@@ -3861,9 +4180,13 @@ fn acquire(
     let key = config.key();
     let existing = manager_guard().servers.get(&key).cloned();
     if let Some(existing) = existing {
+        let (dead, crash) = {
+            let server = lock_server(&existing);
+            (server.dead.clone(), server.crash.clone())
+        };
+        crash.wait_until_classified(&dead, Duration::from_millis(200));
         let outcome = {
             let mut server = lock_server(&existing);
-            server.wait_classified(Duration::from_millis(200));
             server.sync_crash();
             if server.matches_config(config) {
                 server.ensure_started(host).map(|()| true)
@@ -3879,27 +4202,45 @@ fn acquire(
     }
     // Spawn and handshake outside the registry lock.
     let started = std::sync::Arc::new(Mutex::new(Server::start(config, host)?));
-    let mut manager = manager_guard();
-    if let Some(existing) = manager.servers.get(&key).cloned() {
-        let usable = {
-            let mut server = lock_server(&existing);
-            server.wait_classified(Duration::from_millis(200));
-            server.sync_crash();
-            server.matches_config(config) && server.state == ServerState::Running
-        };
-        if usable {
-            drop(manager);
-            lock_server(&started).shutdown();
-            Ok(existing)
-        } else {
-            manager.servers.insert(key, started.clone());
+    loop {
+        let existing = manager_guard().servers.get(&key).cloned();
+        if let Some(existing) = existing {
+            let (dead, crash) = {
+                let server = lock_server(&existing);
+                (server.dead.clone(), server.crash.clone())
+            };
+            // Classify without any registry or server lock held: the
+            // shared manager lock must never park behind a wait.
+            crash.wait_until_classified(&dead, Duration::from_millis(200));
+            let usable = {
+                let mut server = lock_server(&existing);
+                server.sync_crash();
+                server.matches_config(config) && server.state == ServerState::Running
+            };
+            let mut manager = manager_guard();
+            let still_current = manager
+                .servers
+                .get(&key)
+                .is_some_and(|current| std::sync::Arc::ptr_eq(current, &existing));
+            if !still_current {
+                continue;
+            }
+            if usable {
+                drop(manager);
+                lock_server(&started).shutdown();
+                return Ok(existing);
+            }
+            manager.servers.insert(key.clone(), started.clone());
             drop(manager);
             stop_and_reap(&existing);
-            Ok(started)
+            return Ok(started);
         }
-    } else {
-        manager.servers.insert(key, started.clone());
-        Ok(started)
+        let mut manager = manager_guard();
+        if manager.servers.contains_key(&key) {
+            continue;
+        }
+        manager.servers.insert(key.clone(), started.clone());
+        return Ok(started);
     }
 }
 
@@ -4456,6 +4797,7 @@ mod tests {
                 max_restarts: None,
             },
             state: ServerState::Running,
+            initialized: true,
             crashes: 0,
             max_reported: false,
             last_error: None,
@@ -4707,11 +5049,13 @@ setTimeout(() => {}, 10000);
             .expect("flood process");
         let stdout = child.stdout.take().expect("stdout");
         let stdin = child.stdin.take().expect("stdin");
+        let pid = child.id();
+        let child = std::sync::Arc::new(Mutex::new(child));
         LSP_SENDS_ATTEMPTED.store(0, std::sync::atomic::Ordering::SeqCst);
         LSP_SENDS_COMPLETED.store(0, std::sync::atomic::Ordering::SeqCst);
         let dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let crash = std::sync::Arc::new(CrashSignal::default());
-        let (_writer, messages) = spawn_io(stdout, stdin, None, dead, crash);
+        let (_writer, messages) = spawn_io(stdout, stdin, None, dead, crash, child.clone(), pid);
         // The reader drains the pipe and stops at the bound, blocking on the
         // next frame. A drained-queue count could not see the bound (draining
         // frees slots), so the counters prove the block. Poll to the blocked
@@ -4749,8 +5093,11 @@ setTimeout(() => {}, 10000);
             LSP_SENDS_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) > MAX_LSP_EVENTS,
             "a freed slot releases the blocked send"
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        {
+            let mut child = lock_child(&child);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         std::fs::remove_dir_all(root).ok();
     }
 
@@ -4791,6 +5138,7 @@ setTimeout(() => {}, 10000);
                 max_restarts: None,
             },
             state: ServerState::Running,
+            initialized: true,
             crashes: 0,
             max_reported: false,
             last_error: None,
@@ -4853,6 +5201,7 @@ setTimeout(() => {}, 10000);
                 max_restarts: None,
             },
             state: ServerState::Running,
+            initialized: true,
             crashes: 0,
             max_reported: false,
             last_error: None,
