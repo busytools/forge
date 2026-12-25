@@ -11735,7 +11735,7 @@ async fn dispatch_page(
     dispatch_page_watched(state, conversation, dispatch, before, turns, boundary, None).await
 }
 
-/// [`dispatch_page`] with the connection's live dispatch watches, so the page
+/// `dispatch_page` with the connection's live dispatch watches, so the page
 /// re-reads a watch boundary registered while the read is in flight.
 async fn dispatch_page_watched(
     state: &Arc<TransportState>,
