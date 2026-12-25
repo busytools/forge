@@ -19,6 +19,7 @@
 use serde_json::Value;
 
 pub mod lsp;
+pub mod web;
 
 mod js;
 mod paths;
