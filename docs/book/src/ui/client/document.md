@@ -580,10 +580,12 @@ does.** The comment box wears the composer's own mic control, and the
 feedback box does too: a press starts or ends a take; a hold (or Shift+Enter
 on the focused mic) opens the dictation settings panel for that box; and the
 take's bar takes the box's own line while the take runs. A line a take
-leaves - its opening, a failed open, a refused press or a landed take's
-truncation warning - draws in that box's own status line above its row and
-never in another box: a feedback take's failure draws in the feedback
-box, a block composer's in that composer, an edit take's in the edit box.
+leaves draws in the box that began it and never in another box: the
+feedback boxes draw their opening line and a take's line - a failed open, a
+refused press or a landed take's truncation warning - in the status line
+above their row; the block composer draws its line in its own
+`.doc-dictateline` and an edit take's in its `.rv-dictateline`, both below
+their acts; the opening line is the feedback boxes' only.
 When the take settles, the words are appended to the end of the box that began it, read
 off the seat's record. A dictation take whose comment box closed or moved
 before its words landed - a take the reader submitted, finished with the
@@ -860,10 +862,12 @@ scope.
   deep link with drafts, the same box (with its take card replacing it while
   a take runs) stacks above the `done (n)` row, with the mic at the far end
   of the done row, no hint line and no answer buttons; the done button stands
-  disabled while a take owns the box. On a deep link the box draws its
-  status line above the row - the opening line, a failed take's or refused
-  press's sentence, or a landed take's truncation warning - and a line a take
-  leaves stays with the box that began it.
+  disabled while a take owns the box. The feedback box draws its status line
+  above the row - the opening line, a failed take's or refused press's
+  sentence, or a landed take's truncation warning; the block composer and the
+  edit box draw a take's line in their own `.doc-dictateline` and
+  `.rv-dictateline` below their acts, and a line a take leaves stays with the
+  box that began it.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
