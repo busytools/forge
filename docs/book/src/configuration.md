@@ -829,8 +829,8 @@ held the results saved by v1.2.40's server-side benchmarks - the models
 page's dictation benchmark and its speaking-loop benchmark;
 none of that can be restored. The migration records its marker, so only
 that first boot drops the tables: tables a v1.2.40 server re-creates under
-those names after a rollback are left unread on a later boot. A v1.2.40
-server still starts on the same
+those names after a rollback are left unread on a later v1.2.41 boot. A
+v1.2.40 server still starts on the same
 store - it reads a missing table as empty - so a rollback works, with the
 roles falling back to their config key or the compiled default and the
 bench results gone. The installed model records and files are kept; those
