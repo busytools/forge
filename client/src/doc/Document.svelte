@@ -1200,6 +1200,8 @@
     wire: null,
   });
   let editField = $state<HTMLElement | null>(null);
+  /** Whether the edit box is drawn: a filed turn or a local draft being edited. */
+  const editBoxOpen = $derived(edit.thread !== null || edit.draftId !== null);
 
   /** The resolved comments the reader opened back up: collapsed by default,
    *  the same rule every surface keeps. */
@@ -1369,7 +1371,7 @@
         box === 'feedback'
           ? takeIn === 'feedback'
           : box === 'edit'
-            ? takeIn === 'edit' && (edit.thread !== null || edit.draftId !== null)
+            ? takeIn === 'edit' && editBoxOpen
             : box === 'composing'
               ? composerOwnsTake()
               : false;
@@ -1466,6 +1468,7 @@
       edit.thread = null;
       edit.index = null;
       edit.draft = '';
+      clearClosedEditState();
     },
     press: () => {
       pressedEdit = true;
@@ -1503,6 +1506,41 @@
     takeAnchor = null;
     takeLineText = null;
     takeAsk = null;
+  }
+
+  /**
+   * Whether a submitted take this page began is still on its way back: its
+   * capture is draining, or a released take's landing has not arrived. An
+   * open or recording take waits on nothing yet.
+   */
+  function takeToLand(): boolean {
+    if (dictate.opening) return false;
+    const live = dictate.take;
+    if (live !== null) return live.submitted;
+    return landing.armed;
+  }
+
+  /**
+   * The edit box has closed: an edit take binding with no landing to wait for
+   * goes with it (cancelling a live unsubmitted capture so it does not record
+   * into a box nothing draws), and an edit failure line goes with the box. A
+   * submitted take keeps its binding so its words still land in `edit.draft`
+   * even though the box is closed.
+   */
+  function clearClosedEditState(): void {
+    if (edit.thread !== null || edit.draftId !== null) return;
+    if (takeIn === 'edit' && !takeToLand()) {
+      const live = dictate.take;
+      if (dictate.opening || (live !== null && !live.submitted)) {
+        landing.drop();
+        dictate.act('cancel');
+      }
+      forgetTake();
+    }
+    if (lineIn === 'edit') {
+      dictateLine = null;
+      lineIn = null;
+    }
   }
 
   /** **Composer state belongs to one document.** A route address change
@@ -1672,6 +1710,14 @@
     if (takeIn === 'edit') {
       edit.draft = joined(edit.draft, words);
       editField?.focus();
+      // The edit take ends with its landing: its binding goes so no stale
+      // edit box owns the page's notices, and a submitted take that landed
+      // after its box closed still put its words in `edit.draft`.
+      forgetTake();
+      if (lineIn === 'edit') {
+        dictateLine = null;
+        lineIn = null;
+      }
       return;
     }
     if (takeIn === 'feedback') {
@@ -1776,31 +1822,57 @@
       landing.drop();
       dictate.act('cancel');
     }
+    // A take with no landing still on its way back loses its binding with
+    // its box: no stale composer take may hide notices from the boxes that
+    // remain, and no closed-box words may reopen a box. A submitted take
+    // keeps its binding so its landing can bring the box back with its words.
+    if (!takeToLand()) {
+      forgetTake();
+      if (lineIn === 'composing') {
+        dictateLine = null;
+        lineIn = null;
+      }
+    }
   });
 
   /**
    * The box that owns the record's notice line: the take's box, or the
    * feedback box after its landing (a landing clears feedback's take binding
    * and leaves `feedbackLanded`). A composer take owns its box only while that
-   * box still stands on the taken target.
+   * box still stands on the taken target, and an edit take owns its box only
+   * while the edit box is drawn; a landed feedback warning stands behind any
+   * take that owns no box.
    */
   const noticeBox = $derived<'composing' | 'feedback' | 'edit' | null>(
-    takeIn === 'feedback' || (takeIn === null && feedbackLanded)
+    takeIn === 'feedback'
       ? 'feedback'
-      : takeIn === 'edit'
+      : takeIn === 'edit' && editBoxOpen
         ? 'edit'
         : composerOwnsTake()
           ? 'composing'
-          : null,
+          : feedbackLanded
+            ? 'feedback'
+            : null,
   );
   const noticeTakeLine = $derived(noticeLine(composer.notice, landing.holds(composer.notice)));
 
+  /** Whether a box is drawn on the page: the composer on the taken target,
+   *  the edit box, or either feedback box home. */
+  function boxDrawn(box: 'composing' | 'feedback' | 'edit'): boolean {
+    if (box === 'composing') return composerOwnsTake();
+    if (box === 'edit') return editBoxOpen;
+    return feedbackHome;
+  }
+
   /** The line drawn in `box`. A non-null `dictateLine` belongs only to
-   *  `lineIn`'s box and hides every record notice line while it stands; once
-   *  it is null, the record's notice line shows only in the box that owns the
-   *  take. */
+   *  `lineIn`'s box, and hides every record notice line while that box is
+   *  drawn; once its box is closed or the line is gone, the record's notice
+   *  line shows only in the box that owns the take. */
   function boxLine(box: 'composing' | 'feedback' | 'edit'): TakeLine | null {
-    if (dictateLine !== null) return lineIn === box ? dictateLine : null;
+    if (dictateLine !== null) {
+      if (lineIn === box && boxDrawn(box)) return dictateLine;
+      if (lineIn === null || boxDrawn(lineIn)) return null;
+    }
     return noticeBox === box ? noticeTakeLine : null;
   }
   const composerLine = $derived(boxLine('composing'));
@@ -2330,6 +2402,12 @@
     dictate.panel = false;
     selectedOrdinal = null;
     revealPending = false;
+    // A failed composer take's line goes with its closed box unless a
+    // submitted take is still on its way back to bring the box reopen.
+    if (lineIn === 'composing' && !takeToLand()) {
+      dictateLine = null;
+      lineIn = null;
+    }
     const trigger = composerTrigger;
     composerTrigger = null;
     let returned = false;
@@ -3001,6 +3079,7 @@
     edit.thread = null;
     edit.index = null;
     edit.draft = '';
+    clearClosedEditState();
     return true;
   }
 
@@ -3019,6 +3098,7 @@
     }
     edit.draftId = null;
     edit.draft = '';
+    clearClosedEditState();
   }
 
   /** The retraction of a filed thread, wherever its card is drawn. */
@@ -3379,6 +3459,7 @@
     oncancel={() => {
       edit.draftId = null;
       edit.draft = '';
+      clearClosedEditState();
     }}
     onpress={() => {
       pressedEdit = true;

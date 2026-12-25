@@ -4384,6 +4384,49 @@ describe('the hand-off answers', () => {
  * strikes, over this page's one box.
  */
 describe("the block's own take", () => {
+  /** The landed notice a truncated deep-link feedback take leaves on the seat. */
+  const TRUNCATED_LANDED = {
+    kind: 'landed',
+    text: 'the second line reads well',
+    truncated: true,
+    generation: 1,
+  };
+
+  /** Land a truncated take in the deep-link feedback box, its warning drawn. */
+  async function landTruncatedFeedback(): Promise<void> {
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-bottom .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(dictateSeat({ ...DICTATE_IDLE, notice: TRUNCATED_LANDED }));
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'precondition: the truncated feedback take warns in the box',
+    ).toContain(TRUNCATED);
+    // Let the submitted capture finish draining, so the next press starts a
+    // fresh take rather than being absorbed by the one still closing.
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-bottom .mic')?.getAttribute('aria-label'),
+          'the feedback take has ended',
+        ).toBe('dictate');
+      },
+      { timeout: 2000 },
+    );
+  }
+
   /** The viewer with the dictation offer on, which every mic is gated by. A
    *  null hand-off is a deep link: no parked call, only the route's own read. */
   function drawWithDictation(handoff: string | null = 'h-1'): ReturnType<typeof fakeDoc> {
@@ -4903,6 +4946,178 @@ describe("the block's own take", () => {
       'the deep-link box does not repeat it',
     ).toBeNull();
     expect(document.querySelector('.hf-ask'), 'no deck on a deep link').toBeNull();
+  });
+
+  /** **A cancelled composer take leaves the deep-link warning visible.** A
+   *  landed truncated feedback warning is not hidden once the composer take
+   *  that took the floor is cancelled and its box closed. */
+  it('keeps the truncated deep-link warning after a cancelled composer take closes', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-compose .takeline'), "the take's bar").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    document.querySelector<HTMLButtonElement>('.doc-compose .tc .x')?.click();
+    flushSync();
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the box drew no cancel');
+    cancel.click();
+    flushSync();
+
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the closed box draws no line',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the landed truncated warning draws again',
+    ).toContain(TRUNCATED);
+  });
+
+  /** **A failed composer take line goes with its closed box.** Closing the
+   *  box drops the stale failure line, so reopening the same row shows it
+   *  nowhere and the deep-link feedback warning draws again. */
+  it('clears a failed composer take line when its box closes', async () => {
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    draftOneComment();
+    await landTruncatedFeedback();
+
+    vi.spyOn(Microphone, 'open').mockRejectedValue('the mic is gone');
+    blockTarget('line two').click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-compose .mic');
+    if (mic === null) throw new Error('the composer drew no mic');
+    mic.click();
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('.doc-compose .doc-dictateline')?.textContent ?? '',
+        'the failed composer take draws its line',
+      ).toContain('the mic is gone');
+    });
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-compose-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-compose'), 'precondition: the box closed').toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the feedback warning draws once the composer failure line is gone',
+    ).toContain(TRUNCATED);
+
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the box is open on the same row',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the closed box took its failure line with it',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'and the feedback warning is not hidden by a stale line',
+    ).toContain(TRUNCATED);
+  });
+
+  /** **An edit take binding goes when its take lands and its box closes.**
+   *  Once the edit take has landed in the draft and its box is closed, the
+   *  stale binding hides no feedback notice. */
+  it('clears an edit take binding when its box closes and keeps feedback notices visible', async () => {
+    addDraft(docScope(PATH), {
+      id: 'd-edit-binding',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    drawWithDictation(null);
+    push(dictateSeat(DICTATE_IDLE));
+    await landTruncatedFeedback();
+
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const mic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (mic === null) throw new Error('the edit box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector('.doc-editbox .takeline'),
+          "the take's bar takes the edit box line",
+        ).not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('.doc-editbox .mic')?.click();
+    push(dictateSeat(DICTATE_TRANSCRIBING));
+    flushSync();
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: {
+          kind: 'landed',
+          text: 'the edit words',
+          truncated: false,
+          generation: 2,
+        },
+      }),
+    );
+    flushSync();
+    await vi.waitFor(
+      () => {
+        expect(
+          document.querySelector<HTMLTextAreaElement>('.doc-editbox .rv-txarea')?.value ?? '',
+          'the edit take lands in the edit draft',
+        ).toBe('a note to fix the edit words');
+      },
+      { timeout: 2000 },
+    );
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>('.doc-editbox .rv-acts button'),
+    ].find((button) => button.textContent?.trim() === 'cancel');
+    if (cancel === undefined) throw new Error('the edit box drew no cancel');
+    cancel.click();
+    flushSync();
+    expect(document.querySelector('.doc-editbox'), 'precondition: the edit box closed').toBeNull();
+
+    // A record notice belonging to the feedback box is drawn there rather
+    // than hidden by a stale edit take binding.
+    push(
+      dictateSeat({
+        ...DICTATE_IDLE,
+        notice: { kind: 'line', tone: 'warn', text: 'the feedback notice draws' },
+      }),
+    );
+    flushSync();
+    expect(
+      document.querySelector('.doc-bottom .hf-line.warn')?.textContent,
+      'the stale edit binding hides no feedback notice',
+    ).toContain('the feedback notice draws');
   });
 
   /** Write one draft through the page's own comment box. */
