@@ -17257,6 +17257,85 @@ describe('the HTML and SVG document viewer', () => {
     ).toBeNull();
   });
 
+  /** **A refused edit-box press stays in the edit box.** A take still live on
+   *  the seat the route left refuses the draft edit box's mic even with a
+   *  block composer open, and the busy line belongs to the edit box that was
+   *  pressed rather than the composer or the bottom feedback box. */
+  it('keeps a refused deep-link edit-box press line in the edit box', async () => {
+    const SLOT2 = { ...SLOT, label: 'reviewer' };
+    addDraft(docScope(PATH), {
+      id: 'd-refused-edit',
+      line: 2,
+      text: 'a note to fix',
+      context: ['line two'],
+    });
+    const page = fakeDoc({
+      kind: 'landed',
+      document_kind: 'markdown',
+      bytes: enc('# hi\nline two\nline three'),
+      reviewable: true,
+      content_hash: '42',
+    });
+    const props = boxed({
+      slot: SLOT,
+      path: PATH,
+      reviewable: true,
+      handoff: null,
+      connection: page.connection,
+      dictation: true,
+    });
+    app = mount(Document, { target: document.body, props });
+    flushSync();
+    push(dictateSeat(DICTATE_IDLE));
+    flushSync();
+
+    const mic = document.querySelector<HTMLButtonElement>('.doc-bottom .mic');
+    if (mic === null) throw new Error('the deep-link feedback box drew no mic');
+    mic.click();
+    await vi.waitFor(
+      () => {
+        expect(document.querySelector('.doc-bottom .tc'), "the take's card").not.toBeNull();
+      },
+      { timeout: 2000 },
+    );
+    push(dictateSeat(DICTATE_TAKE));
+    flushSync();
+    push(dictateSeat(DICTATE_LANDED));
+    flushSync();
+
+    props.slot = SLOT2;
+    flushSync();
+    blockTarget('line two').click();
+    flushSync();
+    expect(
+      document.querySelector('.doc-compose'),
+      'precondition: the composer is open on the new seat',
+    ).not.toBeNull();
+    const edit = [...document.querySelectorAll<HTMLButtonElement>('.doc-draft .rv-a')].find(
+      (button) => button.textContent?.trim() === 'edit',
+    );
+    if (edit === undefined) throw new Error('the draft drew no edit act');
+    edit.click();
+    flushSync();
+    const editMic = document.querySelector<HTMLButtonElement>('.doc-editbox .mic');
+    if (editMic === null) throw new Error('the edit box drew no mic');
+    editMic.click();
+    flushSync();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-editbox .rv-dictateline')?.textContent).toContain(
+        'the microphone is in use by session',
+      );
+    });
+    expect(
+      document.querySelector('.doc-compose .doc-dictateline'),
+      'the refused press is not the block composer to draw',
+    ).toBeNull();
+    expect(
+      document.querySelector('.doc-bottom .hf-line'),
+      'the deep-link feedback box does not repeat it',
+    ).toBeNull();
+  });
+
   /** **A refused composer press draws its line in the composer.** A take
    *  still live on the seat the route left refuses the new seat's block
    *  composer mic, and that press owes its busy line to the composer's own
