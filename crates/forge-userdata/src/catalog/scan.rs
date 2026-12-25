@@ -2969,9 +2969,9 @@ fn scan_dispatch_call_row(
 /// Read one dispatch's sidecar rows on demand for a seat the server holds no
 /// memory copy of.
 ///
-/// Resolves the session's transcript through [`session_transcript`], selects
+/// Resolves the session's transcript through `session_transcript`, selects
 /// the sidecars one dispatch owns through `toolUseId` and `parentAgentId`
-/// links ([`dispatch_sidecar_files`]), and reads the selected bodies backward
+/// links (`dispatch_sidecar_files`), and reads the selected bodies backward
 /// from their ends under [`SPAN_STEP_BYTES`] and [`SPAN_CAP_BYTES`]. `before`
 /// is a bare uuid - the `u:` form's value, never the prefixed cursor - and
 /// the read serves `rows_wanted` rows strictly older than it, oldest first.
