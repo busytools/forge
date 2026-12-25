@@ -41,9 +41,9 @@
   // The tick is the clock's only writer. Age is a function of time rather
   // than of data, so a quiet forge needs it - a page opened at nine would
   // otherwise still say "3h" at three - and a snapshot must not refresh it:
-  // reading `wire` in the effect below re-arms the timer on every frame,
-  // and a fleet writing faster than the tick would then freeze the clock
-  // instead of moving it.
+  // the effect below reads no reactive value, so a frame rewriting `wire`
+  // cannot re-arm the timer, and a fleet writing faster than the tick cannot
+  // freeze the clock instead of moving it.
   /**
    * The row's tooltip: the name, the tree read and the age, because the
    * stretched link makes the whole row one hover target and a title on a
@@ -58,10 +58,7 @@
       : `${row.name} - ${where} - when the project last moved`;
   }
   const now = writable(Date.now());
-  /** The ready fact as a value, so the timer below does not restart on every update that rewrites `wire`. */
-  const ready = $derived(wire !== null);
   $effect(() => {
-    if (!ready) return;
     const tick = setInterval(() => {
       now.set(Date.now());
     }, 30_000);
