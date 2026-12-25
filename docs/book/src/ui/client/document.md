@@ -889,9 +889,12 @@ row with no count, and done sends no command and returns to the session.
   received the landing while the seat's record still carries that notice: a
   later take starting clears the record notice (so a started repeat take
   that is cancelled leaves the box's words without the warning), a later
-  take's own landing replaces it, that box closing clears it, and the ask or
-  document resetting clears it (a parked deck keeps its warning across a
-  document change). While any box's failed or refused line stands it takes
+  take's own landing replaces it, that box closing clears it, an ask reset
+  clears a feedback box's warning (the composer and edit boxes belong to the
+  document and keep theirs across an ask change), and a document reset
+  clears a deep-link feedback box's warning and the composer's and edit
+  box's, while a parked deck keeps its warning across a document change.
+  While any box's failed or refused line stands it takes
   the page's one status slot and hides a landed warning in the other boxes
   until it clears.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
