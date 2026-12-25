@@ -854,10 +854,10 @@ v1.2.40 release's own manifest
 so its poller serves and keeps the v1.2.40 web archive
 (`forge-web-1.2.40.tar.gz`) instead of flipping the served volume
 (`/srv/forge-web`, whose `current` symlink nginx serves) back to the latest
-release. Where the Android client is used, uninstall the v1.2.41 app and install
-that release's `forge-1.2.40-arm64.apk` (Android refuses a lower
-version over an installed higher one), or install it with
-`adb install -d`.
+release. Where the Android client is used, uninstall the v1.2.41 app (`adb
+uninstall dev.vedhavyas.forge`) and install that release's
+`forge-1.2.40-arm64.apk` (Android refuses a lower version over an installed
+higher one).
 
 **The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
 variants with their sizes, licences, and measured speed and error; the
