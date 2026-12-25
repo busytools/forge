@@ -16,12 +16,7 @@
  * alone - nothing is invented for it, and nothing leaks.
  */
 
-/** What a terminal acts on rather than prints. */
-const ESCAPE = 27;
-const BELL = 7;
-const TAB = 9;
-const LINE_FEED = 10;
-const DELETE = 127;
+import { DELETE, ESCAPE, LINE_FEED, sequenceAt, TAB } from './text';
 
 /** One run of text that draws in one style. */
 export interface AnsiRun {
@@ -81,6 +76,11 @@ function classesOf(style: Style): string {
   return out.join(' ');
 }
 
+/** An SGR parameter string as its numbers; an empty parameter is the reset's zero. */
+function sgrParams(raw: string): number[] {
+  return raw === '' ? [] : raw.split(';').map((part) => (part === '' ? 0 : Number(part)));
+}
+
 /**
  * Apply one SGR parameter list to `style`, mutating it.
  *
@@ -131,66 +131,6 @@ function applySgr(style: Style, params: number[]): void {
 }
 
 /**
- * Where the sequence starting at `at` (the escape itself) ends, and its SGR
- * parameters when it is one.
- *
- * The scan mirrors `text.ts`'s stripper - unterminated sequences answer the
- * end of the text, an unterminated CSI answers the first byte that cannot be
- * part of one - so the two read the same bytes the same way.
- */
-function sequenceAt(text: string, at: number): { end: number; sgr: number[] | null } {
-  const next = text.charCodeAt(at + 1);
-  if (Number.isNaN(next)) return { end: text.length, sgr: null };
-
-  // A string control carries a payload and is never text: OSC `]`, DCS `P`,
-  // SOS `X`, PM `^`, APC `_`. Only OSC ends at a bell; the other four end at
-  // a string terminator alone (ECMA-48), so a bell inside one is payload.
-  if (next === 0x5d || next === 0x50 || next === 0x58 || next === 0x5e || next === 0x5f) {
-    const endsAtBell = next === 0x5d;
-    for (let scan = at + 2; scan < text.length; scan += 1) {
-      const code = text.charCodeAt(scan);
-      if (endsAtBell && code === BELL) return { end: scan + 1, sgr: null };
-      if (code === ESCAPE && text.charCodeAt(scan + 1) === 0x5c)
-        return { end: scan + 2, sgr: null };
-    }
-    return { end: text.length, sgr: null };
-  }
-
-  // CSI: parameters and intermediates, then a final byte in `@` to `~`.
-  if (next === 0x5b) {
-    let scan = at + 2;
-    while (scan < text.length) {
-      const code = text.charCodeAt(scan);
-      const final = code >= 0x40 && code <= 0x7e;
-      const parameter = code >= 0x30 && code <= 0x3f;
-      const intermediate = code >= 0x20 && code <= 0x2f;
-      if (final) {
-        const isSgr = code === 0x6d;
-        const raw = text.slice(at + 2, scan);
-        const sgr = isSgr
-          ? raw === ''
-            ? []
-            : raw.split(';').map((part) => (part === '' ? 0 : Number(part)))
-          : null;
-        return { end: scan + 1, sgr };
-      }
-      if (!parameter && !intermediate) return { end: scan, sgr: null };
-      scan += 1;
-    }
-    return { end: text.length, sgr: null };
-  }
-
-  // An escape with an intermediate byte is three long (`ESC ( B`).
-  if (next >= 0x20 && next <= 0x2f) {
-    const last = text.charCodeAt(at + 2);
-    return { end: Number.isNaN(last) ? text.length : at + 3, sgr: null };
-  }
-
-  // Every other escape is the escape and one character.
-  return { end: at + 2, sgr: null };
-}
-
-/**
  * `text` as the runs a box draws: escape sequences read into styles, controls
  * a browser cannot obey dropped, layout bytes kept.
  */
@@ -213,7 +153,7 @@ export function ansiRuns(text: string): AnsiRun[] {
         // leaves the look as it was is part of the same run, which is what
         // keeps a command's repeated colour codes from splitting the text.
         const before = classesOf(style);
-        applySgr(style, sequence.sgr);
+        applySgr(style, sgrParams(sequence.sgr));
         if (classesOf(style) !== before) push();
       }
       at = sequence.end;

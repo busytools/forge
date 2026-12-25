@@ -3172,6 +3172,86 @@ export function fold(
     units.push(chipUnit);
   };
 
+  /**
+   * Push the notice a task-ending carrier draws, or suppress it when the page
+   * holds the dispatch it names; `fallback` is the carrier's own summary when
+   * the envelope carries no `<result>`.
+   */
+  const pushEnding = (
+    key: string,
+    said: ReturnType<typeof noticeFields>,
+    fallback: string,
+  ): void => {
+    const report = said.result !== null && said.result !== '' ? said.result : null;
+    const ended = report ?? fallback;
+    const label = report === null ? null : said.summary;
+    // **A sub-agent's ending draws on the sub-agent's row.** The dispatch row
+    // already carries the finish, so the notice beside it is the same fact
+    // twice; a call the page does not hold keeps the notice (rule 25).
+    if (said.call !== null && page.dispatches.has(said.call)) {
+      suppressed.push({ key, text: ended, label, status: said.status, agent: said.call });
+      return;
+    }
+    // **A foreground call's own words draw nothing again**: when the ending's
+    // words are the call row's own title, the row already says them.
+    if (statedByCall(pending, said.call, said.summary)) return;
+    push({
+      kind: 'notice',
+      key,
+      notice: endingNotice(ended, said.status, label, said.call, namesAnAgent(said.call, label)),
+    });
+  };
+
+  /**
+   * One absorbed cron fire's inbound row, carried by either prompt carrier.
+   *
+   * **The block rides the row**: the read replays the prompt from a transcript
+   * with the schedule attached, and the live frame carries the same field, so
+   * the block is the only carrier of the schedule and the client keeps no
+   * pairing of its own.
+   */
+  const pushCron = (key: string, description: string | null, body: string): void => {
+    pending.push({
+      tag: 'inbound',
+      kind: 'cron',
+      key,
+      title: description ?? firstLine(body),
+      body,
+      elevated: false,
+    });
+  };
+
+  /**
+   * Push one inbound envelope: a peer card (a header with no id falls back to
+   * the frame and block, a stable position where a counter would move as the
+   * turn grows), an inbound delivery as a row of its own kind (one shape for
+   * every row, so a new external kind is a row and a glyph), or a notice.
+   */
+  const pushEnvelope = (at: number, frame: Frame, blockAt: number, envelope: Envelope): void => {
+    const key = keyOf(at, frame, blockAt);
+    if (envelope.kind === 'peer') {
+      pending.push({
+        tag: 'card',
+        card: {
+          ...envelope.card,
+          id: envelope.card.id !== '' ? envelope.card.id : key,
+          key: occurrenceOf(envelope.card.id, at, frame, blockAt),
+        },
+      });
+    } else if (envelope.kind === 'inbound') {
+      pending.push({
+        tag: 'inbound',
+        kind: envelope.inbound,
+        key,
+        title: envelope.title,
+        body: envelope.body,
+        elevated: envelope.elevated,
+      });
+    } else {
+      push({ kind: 'notice', key, notice: envelope.notice });
+    }
+  };
+
   for (const [at, frame] of frames.entries()) {
     // A sub-agent's frames are the SUBAGENTS surface's, not the chat's.
     if (isDispatched(frame)) continue;
@@ -3921,48 +4001,7 @@ export function fold(
             // A task ending is a boundary this carrier passes: a held
             // continuation belongs to the turn that closed here.
             drawOrphanProviderState();
-            // **A sub-agent's ending draws on the sub-agent's row.** The
-            // dispatch row already carries the finish - its card flips when
-            // the agent ends - so a notice beside it is the same fact twice
-            // (the maintainer, 2026-11-24). The frame is not dropped: it is what that
-            // row ends on, the way a tool result is what its call's row
-            // carries. A call the page does not hold keeps the notice, which
-            // is then the only row the fact has (rule 25).
-            const said = noticeFields(stripEscapes(stripped));
-            // **The report the transcript hoisted beside its generated
-            // label.** For a sub-agent ending the live frame's summary and
-            // this `<result>` are the same text (#3206): the report is the
-            // row's body, and the label - "Agent X finished" - names the
-            // agent on the row, where the live frame has no label to draw.
-            const ended = said.result !== null && said.result !== '' ? said.result : taskEnd;
-            const label = said.result !== null && said.result !== '' ? said.summary : null;
-            const key = keyOf(at, frame, blockAt);
-            if (said.call !== null && page.dispatches.has(said.call)) {
-              suppressed.push({
-                key,
-                text: ended,
-                label,
-                status: said.status,
-                agent: said.call,
-              });
-              continue;
-            }
-            // **A foreground call's own words draw nothing again**, the claim
-            // the live arm keeps, read from the envelope a reload carries: a
-            // failed ending's summary is still the call's title, and only
-            // words the row lacks draw.
-            if (statedByCall(pending, said.call, said.summary)) continue;
-            push({
-              kind: 'notice',
-              key,
-              notice: endingNotice(
-                ended,
-                said.status,
-                label,
-                said.call,
-                namesAnAgent(said.call, label),
-              ),
-            });
+            pushEnding(keyOf(at, frame, blockAt), noticeFields(stripEscapes(stripped)), taskEnd);
             continue;
           }
           // The harness nudging the model after an invisible response: the
@@ -3986,45 +4025,12 @@ export function fold(
           // keeps no pairing of its own.
           const cron = cronBlockOf(frame);
           if (cron !== null) {
-            pending.push({
-              tag: 'inbound',
-              kind: 'cron',
-              key: keyOf(at, frame, blockAt),
-              title: cron.description ?? firstLine(stripped),
-              body: stripped,
-              elevated: false,
-            });
+            pushCron(keyOf(at, frame, blockAt), cron.description, stripped);
             continue;
           }
           const envelope = inbound(stripped, self);
           if (envelope !== null) {
-            if (envelope.kind === 'peer') {
-              // A header with no id leaves nothing in the data to name the
-              // card by, so the frame and block stand in - position, but a
-              // stable one, where a counter would move as the turn grows.
-              pending.push({
-                tag: 'card',
-                card: {
-                  ...envelope.card,
-                  id: envelope.card.id !== '' ? envelope.card.id : keyOf(at, frame, blockAt),
-                  key: occurrenceOf(envelope.card.id, at, frame, blockAt),
-                },
-              });
-            } else if (envelope.kind === 'inbound') {
-              // A delivery by Slack, Gotify or voice joins the work as a row
-              // of its own kind, the way a family's calls do - one shape for
-              // every row, so a new external kind is a row and a glyph.
-              pending.push({
-                tag: 'inbound',
-                kind: envelope.inbound,
-                key: keyOf(at, frame, blockAt),
-                title: envelope.title,
-                body: envelope.body,
-                elevated: envelope.elevated,
-              });
-            } else {
-              push({ kind: 'notice', key: keyOf(at, frame, blockAt), notice: envelope.notice });
-            }
+            pushEnvelope(at, frame, blockAt, envelope);
             continue;
           }
           // The harness talking to the model is not the reader talking: the
@@ -4192,14 +4198,7 @@ export function fold(
         // falling through to the reader's own turn.
         const cron = cronBlockOf(frame);
         if (cron !== null) {
-          pending.push({
-            tag: 'inbound',
-            kind: 'cron',
-            key: keyOf(at, frame, blockAt),
-            title: cron.description ?? firstLine(words),
-            body: words,
-            elevated: false,
-          });
+          pushCron(keyOf(at, frame, blockAt), cron.description, words);
           continue;
         }
         if (isCompletion(block, words)) {
@@ -4209,49 +4208,16 @@ export function fold(
           // is the ending fact that already ended its call in the pass above
           // (`endingOwnsARow`); the CLI's own row is the copy that draws.
           if (!endingOwnsARow(frame)) continue;
-          // The completion's QUEUED carrier, drawing the same info line the
-          // text envelope draws above (#1680): it wakes a turn on its own, so
-          // a turn woken by one must not read as prompted by nothing. With no
+          // The completion's QUEUED carrier draws the same info line the text
+          // envelope draws above (#1680): it wakes a turn on its own, so a
+          // turn woken by one must not read as prompted by nothing. With no
           // summary it falls through and draws as itself, the same rule-25
-          // default the text carrier keeps. (The view this client replaced
-          // dropped the kind outright; the client's own standard governs -
-          // rule 24's freeze clause.)
-          // Escapes stripped, and an empty summary read as absent: both the
-          // text carrier's own parse (#1680's `taskNotificationOf`), so the
-          // two carriers agree on what counts as a summary.
+          // default the text carrier keeps. Escapes stripped, and an empty
+          // summary read as absent: both carriers call `noticeFields` the same
+          // way so they agree on what counts as a summary.
           const said = noticeFields(stripEscapes(words));
           if (said.summary !== null && said.summary !== '') {
-            // The dispatch row is the finish row here too: the text and
-            // queued carriers are one fact, and both read the same field.
-            // The report the transcript hoisted beside its generated label is
-            // the row's body; the label names the agent on the row (#3206).
-            const ended = said.result !== null && said.result !== '' ? said.result : said.summary;
-            const label = said.result !== null && said.result !== '' ? said.summary : null;
-            const key = keyOf(at, frame, blockAt);
-            if (said.call !== null && page.dispatches.has(said.call)) {
-              suppressed.push({
-                key,
-                text: ended,
-                label,
-                status: said.status,
-                agent: said.call,
-              });
-              continue;
-            }
-            // The same claim through this carrier's fields: when the ending's
-            // words are the call row's own title, the row already says them.
-            if (statedByCall(pending, said.call, said.summary)) continue;
-            push({
-              kind: 'notice',
-              key,
-              notice: endingNotice(
-                ended,
-                said.status,
-                label,
-                said.call,
-                namesAnAgent(said.call, label),
-              ),
-            });
+            pushEnding(keyOf(at, frame, blockAt), said, said.summary);
             continue;
           }
         }
@@ -4261,27 +4227,7 @@ export function fold(
         // check the text arm above runs, for the same reason it runs it.
         const envelope = inbound(stripEscapes(words), self);
         if (envelope !== null) {
-          if (envelope.kind === 'peer') {
-            pending.push({
-              tag: 'card',
-              card: {
-                ...envelope.card,
-                id: envelope.card.id !== '' ? envelope.card.id : keyOf(at, frame, blockAt),
-                key: occurrenceOf(envelope.card.id, at, frame, blockAt),
-              },
-            });
-          } else if (envelope.kind === 'inbound') {
-            pending.push({
-              tag: 'inbound',
-              kind: envelope.inbound,
-              key: keyOf(at, frame, blockAt),
-              title: envelope.title,
-              body: envelope.body,
-              elevated: envelope.elevated,
-            });
-          } else {
-            push({ kind: 'notice', key: keyOf(at, frame, blockAt), notice: envelope.notice });
-          }
+          pushEnvelope(at, frame, blockAt, envelope);
           continue;
         }
         // The machinery's own words can ride this carrier too: a nudge the

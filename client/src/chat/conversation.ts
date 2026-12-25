@@ -1086,6 +1086,64 @@ function splitCarried(
   }));
 }
 
+/** Each page row's messages piled up to and including it, keyed by its own array. */
+function pageThroughOf(rows: readonly PageTurn[]): Map<unknown[], unknown[]> {
+  const through = new Map<unknown[], unknown[]>();
+  let seen: unknown[] = [];
+  for (const row of rows) {
+    const messages = messagesOf(row);
+    seen = [...seen, ...messages];
+    through.set(messages, seen);
+  }
+  return through;
+}
+
+/**
+ * Whether the page's first counter stamp falls inside the held turn's last
+ * folded run: a front-cut row's only identity with it.
+ */
+function continuesRun(copy: readonly unknown[], turn: Turn): boolean {
+  const first = copy[0] === undefined ? null : counterStampMs(copy[0]);
+  if (first === null) return false;
+  const last = turn.messages[turn.messages.length - 1];
+  if (last === undefined) return false;
+  const held = foldedRunMs(last);
+  return held !== null && held.from <= first && first <= held.through;
+}
+
+/** What one matched page row splits into: exchanges before it, its pieces, its own messages and frames. */
+function splitPieces(
+  copy: unknown[],
+  turns: readonly Turn[],
+  match: Turn,
+  placed: ReadonlyMap<Turn, number>,
+  carried: Frames,
+): {
+  borrowed: Turn[];
+  pieces: Array<{ turn: Turn; messages: unknown[] }>;
+  own: unknown[];
+  ownFrames: Frames;
+} {
+  const borrowed = carriedBefore(copy, turns, match, placed);
+  const pieces = borrowed.length === 0 ? [] : splitCarried(copy, [...borrowed, match]);
+  const own = pieces.find((piece) => piece.turn === match)?.messages ?? copy;
+  const ownFrames = borrowed.length === 0 ? carried : new Frames(own);
+  return { borrowed, pieces, own, ownFrames };
+}
+
+/** One split-off exchange's turn as the page places it. */
+function pieceTurnOf(piece: { turn: Turn; messages: unknown[] }, fromPage: Frames): Turn {
+  const segment = new Frames(piece.messages);
+  return {
+    ...piece.turn,
+    messages: outsidePage(
+      pairHookRuns(interleave(piece.messages, piece.turn.messages)),
+      segment,
+      fromPage,
+    ),
+  };
+}
+
 /**
  * Where a list answers a frame: its id, a task ending's envelope, then its
  * words - the same three faces [`Frames`] carries a frame by.
@@ -4122,20 +4180,11 @@ export class Chat {
           const named = validPage;
           if (pushed) {
             if (occupant !== null && !sameOccupant) {
-              if (!validPage) {
-                report('a seat snapshot carried no conversation cursor', message.data);
-                return;
-              }
               // **A pushed record naming another occupant is the swap the
               // page missed**, the server's current record replacing a
               // `session_replaced` frame the wire lost. The swap resets the
               // chat, and the record's own conversation page seeds it.
-              this.replaced(occupant);
-              this.noteSession(occupant);
-              this.heard(runningOf(message.data));
-              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-              this.recordSeq = headerSeq === null ? null : headerSeq - 1;
-              this.snapshotExpected = false;
+              this.swapOccupant(occupant, headerSeq, rows, cursor, named, message.data);
               return;
             }
             if (sameOccupant) {
@@ -4187,16 +4236,7 @@ export class Chat {
           const leftAt = occupant === null ? undefined : this.leftOccupants.get(occupant);
           const staleLeft = leftAt !== undefined && leftAt === this.connectionEpoch;
           if (occupant !== null && !sameOccupant && !staleLeft) {
-            if (!validPage) {
-              report('a seat snapshot carried no conversation cursor', message.data);
-              return;
-            }
-            this.replaced(occupant);
-            this.noteSession(occupant);
-            this.heard(runningOf(message.data));
-            this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            this.recordSeq = headerSeq === null ? null : headerSeq - 1;
-            this.snapshotExpected = false;
+            this.swapOccupant(occupant, headerSeq, rows, cursor, named, message.data);
             return;
           }
           if (sameOccupant) {
@@ -4438,6 +4478,31 @@ export class Chat {
     this.walkBelow = null;
     this.walkPages = 0;
     this.walkCutPaid = false;
+  }
+
+  /**
+   * Take a snapshot naming a different occupant: reset the chat and seed it
+   * with the record's own conversation page. An invalid page is reported and
+   * changes nothing.
+   */
+  private swapOccupant(
+    occupant: string,
+    headerSeq: number | null,
+    rows: PageTurn[],
+    cursor: string | null,
+    named: boolean,
+    data: unknown,
+  ): void {
+    if (!named) {
+      report('a seat snapshot carried no conversation cursor', data);
+      return;
+    }
+    this.replaced(occupant);
+    this.noteSession(occupant);
+    this.heard(runningOf(data));
+    this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+    this.recordSeq = headerSeq === null ? null : headerSeq - 1;
+    this.snapshotExpected = false;
   }
 
   /**
@@ -4818,14 +4883,7 @@ export class Chat {
        * repeated row carries the held array instead, which misses here on
        * purpose - its own order is the held one.
        */
-      const pageThrough = new Map<unknown[], unknown[]>();
-      {
-        let through: unknown[] = [];
-        for (const row of pageRows) {
-          through = [...through, ...messagesOf(row)];
-          pageThrough.set(messagesOf(row), through);
-        }
-      }
+      const pageThrough = pageThroughOf(pageRows);
       for (let index = 0; index < named.length; index += 1) {
         const row = named[index];
         if (row === undefined) continue;
@@ -4854,16 +4912,8 @@ export class Chat {
         // held content would swallow a gap the walk exists to fetch. Only the
         // newest held turn can be the suffix, and a frame shared with any turn
         // is a stronger match than a range, so this is a last resort.
-        const continues = (turn: Turn): boolean => {
-          const first = copy[0] === undefined ? null : counterStampMs(copy[0]);
-          if (first === null) return false;
-          const last = turn.messages[turn.messages.length - 1];
-          if (last === undefined) return false;
-          const held = foldedRunMs(last);
-          return held !== null && held.from <= first && first <= held.through;
-        };
         const newest = healed.turns[healed.turns.length - 1];
-        const continued = newest !== undefined && continues(newest) ? newest : undefined;
+        const continued = newest !== undefined && continuesRun(copy, newest) ? newest : undefined;
         // **The newest match is the one being referred to.** `turns` is held
         // oldest first, and two deliveries can say the same words with both
         // turns still live - so the oldest-first walk handed a repeat's row
@@ -4916,21 +4966,16 @@ export class Chat {
         }
         // A page row can carry two exchanges; split it so the earlier turn
         // keeps its place.
-        const borrowed = carriedBefore(copy, healed.turns, match, placed);
-        const pieces = borrowed.length === 0 ? [] : splitCarried(copy, [...borrowed, match]);
-        const own = pieces.find((piece) => piece.turn === match)?.messages ?? copy;
-        const ownFrames = borrowed.length === 0 ? carried : new Frames(own);
+        const { borrowed, pieces, own, ownFrames } = splitPieces(
+          copy,
+          healed.turns,
+          match,
+          placed,
+          carried,
+        );
         for (const piece of pieces) {
           if (piece.turn === match) continue;
-          const segment = new Frames(piece.messages);
-          drawn.push({
-            ...piece.turn,
-            messages: outsidePage(
-              pairHookRuns(interleave(piece.messages, piece.turn.messages)),
-              segment,
-              fromPage,
-            ),
-          });
+          drawn.push(pieceTurnOf(piece, fromPage));
         }
         placed.set(match, drawn.length);
         // **The row keeps the name it already had.** A page that settles a
@@ -5662,14 +5707,7 @@ export class Chat {
     const pageRows = pageTurns(rows);
     if (pageRows.length === 0) return true;
     const fromPage = new Frames(pageRows.flatMap((row) => messagesOf(row)));
-    const pageThrough = new Map<unknown[], unknown[]>();
-    {
-      let through: unknown[] = [];
-      for (const row of pageRows) {
-        through = [...through, ...messagesOf(row)];
-        pageThrough.set(messagesOf(row), through);
-      }
-    }
+    const pageThrough = pageThroughOf(pageRows);
     this.fold((held) => {
       const healed = this.healedOf(held, fromPage);
       let bytes = held.bytes;
@@ -5767,14 +5805,6 @@ export class Chat {
       const slotToken = new Map<number, Turn>();
       const drawnOrder: number[] = [];
       const beforeOutside = new Map<number, unknown[]>();
-      const continues = (copy: unknown[], turn: Turn): boolean => {
-        const first = copy[0] === undefined ? null : counterStampMs(copy[0]);
-        if (first === null) return false;
-        const last = turn.messages[turn.messages.length - 1];
-        if (last === undefined) return false;
-        const run = foldedRunMs(last);
-        return run !== null && run.from <= first && first <= run.through;
-      };
       const lastHeld = turns[turns.length - 1];
       const mergeInto = (index: number, copy: unknown[], through: unknown[], row: Turn): void => {
         const target = working[index];
@@ -5855,7 +5885,7 @@ export class Chat {
           found = scan((turn) => turn.live && shares(turn));
           if (found === undefined) found = scan((turn) => shares(turn));
         }
-        if (found === undefined && lastHeld !== undefined && continues(copy, lastHeld)) {
+        if (found === undefined && lastHeld !== undefined && continuesRun(copy, lastHeld)) {
           found = { turn: lastHeld, index: turns.length - 1 };
         }
         if (found === undefined) {
@@ -5878,22 +5908,16 @@ export class Chat {
         const match = found.turn;
         const atHeld = heldAt.get(match);
         if (atHeld === undefined) continue;
-        const borrowed = carriedBefore(copy, turns, match, placed);
-        const pieces = borrowed.length === 0 ? [] : splitCarried(copy, [...borrowed, match]);
-        const own = pieces.find((piece) => piece.turn === match)?.messages ?? copy;
-        const ownFrames = borrowed.length === 0 ? carried : new Frames(own);
+        const { borrowed, pieces, own, ownFrames } = splitPieces(
+          copy,
+          turns,
+          match,
+          placed,
+          carried,
+        );
         for (const piece of pieces) {
           if (piece.turn === match) continue;
-          const segment = new Frames(piece.messages);
-          const pieceTurn: Turn = {
-            ...piece.turn,
-            messages: outsidePage(
-              pairHookRuns(interleave(piece.messages, piece.turn.messages)),
-              segment,
-              fromPage,
-            ),
-            live: false,
-          };
+          const pieceTurn: Turn = { ...pieceTurnOf(piece, fromPage), live: false };
           const pieceAt = heldAt.get(piece.turn);
           if (pieceAt !== undefined) {
             replaceAt(pieceAt, pieceTurn);

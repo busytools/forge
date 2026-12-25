@@ -16,24 +16,29 @@
  */
 
 /** What a terminal acts on rather than prints. */
-const ESCAPE = 27;
+export const ESCAPE = 27;
 const BELL = 7;
-const TAB = 9;
-const LINE_FEED = 10;
-const DELETE = 127;
+export const TAB = 9;
+export const LINE_FEED = 10;
+export const DELETE = 127;
 
 /**
- * Where the sequence starting at `at` ends, so the caller can skip it.
+ * Where the sequence starting at `at` (the escape itself) ends, and the SGR
+ * parameter string when it is one.
  *
  * `at` is the escape itself. Every branch answers past the sequence's last
  * character. An unterminated OSC answers the end of the text, and an
  * unterminated CSI answers the first byte that cannot be part of one - which
  * is friendlier than a terminal, and leaves the text after a truncated
  * sequence rather than eating it.
+ *
+ * `sgr` is the raw parameter text of an SGR sequence (`ESC [ ... m`), `''`
+ * when it carries none, and `null` for every other sequence. The caller
+ * interprets the parameters; this module only finds the bytes.
  */
-function endOfSequence(text: string, at: number): number {
+export function sequenceAt(text: string, at: number): { end: number; sgr: string | null } {
   const next = text.charCodeAt(at + 1);
-  if (Number.isNaN(next)) return text.length;
+  if (Number.isNaN(next)) return { end: text.length, sgr: null };
 
   // A STRING CONTROL carries a payload: OSC `]` (a window title, a hyperlink, a
   // notification), DCS `P`, SOS `X`, PM `^` and APC `_`. Five introducers, and
@@ -52,10 +57,11 @@ function endOfSequence(text: string, at: number): number {
     const endsAtBell = next === 0x5d;
     for (let scan = at + 2; scan < text.length; scan += 1) {
       const code = text.charCodeAt(scan);
-      if (endsAtBell && code === BELL) return scan + 1;
-      if (code === ESCAPE && text.charCodeAt(scan + 1) === 0x5c) return scan + 2;
+      if (endsAtBell && code === BELL) return { end: scan + 1, sgr: null };
+      if (code === ESCAPE && text.charCodeAt(scan + 1) === 0x5c)
+        return { end: scan + 2, sgr: null };
     }
-    return text.length;
+    return { end: text.length, sgr: null };
   }
 
   // CSI ends at a byte in `@` to `~` once the parameter and intermediate
@@ -67,11 +73,11 @@ function endOfSequence(text: string, at: number): number {
       const final = code >= 0x40 && code <= 0x7e;
       const parameter = code >= 0x30 && code <= 0x3f;
       const intermediate = code >= 0x20 && code <= 0x2f;
-      if (final) return scan + 1;
-      if (!parameter && !intermediate) return scan;
+      if (final) return { end: scan + 1, sgr: code === 0x6d ? text.slice(at + 2, scan) : null };
+      if (!parameter && !intermediate) return { end: scan, sgr: null };
       scan += 1;
     }
-    return text.length;
+    return { end: text.length, sgr: null };
   }
 
   // An escape with an INTERMEDIATE byte is three long, and this is the family
@@ -80,11 +86,11 @@ function endOfSequence(text: string, at: number): number {
   // terminal drew nothing.
   if (next >= 0x20 && next <= 0x2f) {
     const last = text.charCodeAt(at + 2);
-    return Number.isNaN(last) ? text.length : at + 3;
+    return { end: Number.isNaN(last) ? text.length : at + 3, sgr: null };
   }
 
   // Every other escape is the escape and one character.
-  return at + 2;
+  return { end: at + 2, sgr: null };
 }
 
 /**
@@ -121,7 +127,7 @@ export function stripEscapes(text: string): string {
   while (at < text.length) {
     const code = text.charCodeAt(at);
     if (code === ESCAPE) {
-      at = endOfSequence(text, at);
+      at = sequenceAt(text, at).end;
       continue;
     }
     // Anything below a space is a control the terminal acts on, save the two

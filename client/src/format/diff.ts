@@ -27,6 +27,58 @@ export interface DiffOp {
 }
 
 /**
+ * The common prefix and suffix of two lists, counted by `same`.
+ *
+ * **The prefix is taken first and the suffix never overlaps it**, so a list
+ * that is all equal yields its whole length and a suffix of none.
+ */
+function sharedEnds<T>(
+  a: readonly T[],
+  b: readonly T[],
+  same: (x: T, y: T) => boolean,
+): { prefix: number; suffix: number } {
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length) {
+    const x = a[prefix];
+    const y = b[prefix];
+    if (x === undefined || y === undefined || !same(x, y)) break;
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix) {
+    const x = a[a.length - 1 - suffix];
+    const y = b[b.length - 1 - suffix];
+    if (x === undefined || y === undefined || !same(x, y)) break;
+    suffix += 1;
+  }
+  return { prefix, suffix };
+}
+
+/**
+ * Longest-common-subsequence length table over two lists, filled from the end
+ * so a forward walk reads the next cell's score without carrying a path.
+ */
+function lcsTable<T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean): number[][] {
+  const table: number[][] = Array.from({ length: a.length + 1 }, () =>
+    new Array<number>(b.length + 1).fill(0),
+  );
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    const row = table[i];
+    const next = table[i + 1];
+    if (row === undefined || next === undefined) continue;
+    for (let j = b.length - 1; j >= 0; j -= 1) {
+      const x = a[i];
+      const y = b[j];
+      row[j] =
+        x !== undefined && y !== undefined && same(x, y)
+          ? (next[j + 1] ?? 0) + 1
+          : Math.max(next[j] ?? 0, row[j + 1] ?? 0);
+    }
+  }
+  return table;
+}
+
+/**
  * Two sides of an edit, as a line diff.
  *
  * **A mutation's own input carries the replaced text, not a hunk**, so the
@@ -45,22 +97,7 @@ export function lineDiff(oldText: string, newText: string): SourceLine[] {
   const oldLines = splitLines(oldText);
   const newLines = splitLines(newText);
 
-  let prefix = 0;
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
+  const { prefix, suffix } = sharedEnds(oldLines, newLines, (x, y) => x === y);
 
   const oldMid = oldLines.slice(prefix, oldLines.length - suffix);
   const newMid = newLines.slice(prefix, newLines.length - suffix);
@@ -72,22 +109,7 @@ export function lineDiff(oldText: string, newText: string): SourceLine[] {
     for (const text of oldMid) out.push({ kind: 'del', text });
     for (const text of newMid) out.push({ kind: 'add', text });
   } else {
-    // The table is filled from the end, so the forward walk can read the
-    // next cell's score without carrying a path of its own.
-    const table: number[][] = Array.from({ length: oldMid.length + 1 }, () =>
-      new Array<number>(newMid.length + 1).fill(0),
-    );
-    for (let a = oldMid.length - 1; a >= 0; a -= 1) {
-      const row = table[a];
-      const below = table[a + 1];
-      if (row === undefined || below === undefined) continue;
-      for (let b = newMid.length - 1; b >= 0; b -= 1) {
-        row[b] =
-          oldMid[a] === newMid[b]
-            ? (below[b + 1] ?? 0) + 1
-            : Math.max(below[b] ?? 0, row[b + 1] ?? 0);
-      }
-    }
+    const table = lcsTable(oldMid, newMid, (x, y) => x === y);
     let a = 0;
     let b = 0;
     while (a < oldMid.length || b < newMid.length) {
@@ -149,43 +171,11 @@ function words(text: string): Word[] {
   return out;
 }
 
-/** The words both sides share before and after the change. */
-function common(prefixOf: Word[], suffixOf: Word[]): { prefix: number; suffix: number } {
-  let prefix = 0;
-  while (
-    prefix < prefixOf.length &&
-    prefix < suffixOf.length &&
-    prefixOf[prefix]?.text === suffixOf[prefix]?.text
-  ) {
-    prefix += 1;
-  }
-  let suffix = 0;
-  while (
-    suffix < prefixOf.length - prefix &&
-    suffix < suffixOf.length - prefix &&
-    prefixOf[prefixOf.length - 1 - suffix]?.text === suffixOf[suffixOf.length - 1 - suffix]?.text
-  ) {
-    suffix += 1;
-  }
-  return { prefix, suffix };
-}
-
 /** Which words of each side are outside the longest common subsequence. */
 function changedIn(a: Word[], b: Word[]): { a: boolean[]; b: boolean[] } {
   const n = a.length;
   const m = b.length;
-  const table: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      const row = table[i];
-      const next = table[i + 1];
-      if (row === undefined || next === undefined) continue;
-      row[j] =
-        a[i]?.text === b[j]?.text
-          ? (next[j + 1] ?? 0) + 1
-          : Math.max(next[j] ?? 0, row[j + 1] ?? 0);
-    }
-  }
+  const table = lcsTable(a, b, (x, y) => x.text === y.text);
   const changedA = new Array<boolean>(n).fill(true);
   const changedB = new Array<boolean>(m).fill(true);
   let i = 0;
@@ -214,7 +204,7 @@ function changedIn(a: Word[], b: Word[]): { a: boolean[]; b: boolean[] } {
 export function wordOps(oldText: string, newText: string): DiffOp[] {
   const a = words(oldText);
   const b = words(newText);
-  const { prefix, suffix } = common(a, b);
+  const { prefix, suffix } = sharedEnds(a, b, (x, y) => x.text === y.text);
   const aMiddle = a.slice(prefix, a.length - suffix);
   const bMiddle = b.slice(prefix, b.length - suffix);
 
@@ -378,6 +368,18 @@ function slices(
   return out;
 }
 
+/** A slice's escaped words, wrapped in the tint's span when tinted. */
+function tinted(content: string, on: boolean): string {
+  return on ? `<span class="w">${content}</span>` : content;
+}
+
+/** `text`'s `from`-to-`to` slice escaped, with each tinted range wrapped. */
+function renderSlices(text: string, from: number, to: number, tints: readonly Span[]): string {
+  return slices(from, to, tints)
+    .map((part) => tinted(escaped(text.slice(part.start, part.end)), part.tinted))
+    .join('');
+}
+
 /**
  * One diff line's body, escaped, with the word tint wrapping a slice INSIDE
  * the grammar's own token spans: the colours stay, the tint sits on top.
@@ -387,36 +389,17 @@ export function diffLineHtml(
   tints: readonly Span[],
   tokens: readonly ColourToken[] | null,
 ): string {
-  if (tokens === null) {
-    return slices(0, text.length, tints)
-      .map((slice) =>
-        slice.tinted
-          ? `<span class="w">${escaped(text.slice(slice.start, slice.end))}</span>`
-          : escaped(text.slice(slice.start, slice.end)),
-      )
-      .join('');
-  }
+  if (tokens === null) return renderSlices(text, 0, text.length, tints);
   let at = 0;
   let html = '';
   for (const token of tokens) {
     const end = at + token.content.length;
-    const slice = slices(at, end, tints);
-    for (const part of slice) {
+    for (const part of slices(at, end, tints)) {
       const content = escaped(token.content.slice(part.start - at, part.end - at));
-      html += `<span${styleOf(token)}>${
-        part.tinted ? `<span class="w">${content}</span>` : content
-      }</span>`;
+      html += `<span${styleOf(token)}>${tinted(content, part.tinted)}</span>`;
     }
     at = end;
   }
-  if (at < text.length) {
-    html += slices(at, text.length, tints)
-      .map((part) =>
-        part.tinted
-          ? `<span class="w">${escaped(text.slice(part.start, part.end))}</span>`
-          : escaped(text.slice(part.start, part.end)),
-      )
-      .join('');
-  }
+  if (at < text.length) html += renderSlices(text, at, text.length, tints);
   return html;
 }

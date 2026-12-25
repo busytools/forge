@@ -1580,6 +1580,30 @@ export function applyBiometric(
 }
 
 /**
+ * One seat's agent row folded through `update`.
+ *
+ * Returns `null` when the home or the row is absent, and the same `wire` when
+ * `update` answers the row it was handed - so a caller can tell a frame it
+ * consumed from one it could not apply (`null`).
+ */
+function updateAgent(
+  wire: HomeWire | null,
+  slot: SessionSlot,
+  update: (held: AgentRow) => AgentRow,
+): HomeWire | null {
+  if (wire === null) return null;
+  const at = wire.agents.findIndex((agent) => sameSlot(agent.slot, slot));
+  if (at === -1) return null;
+  const held = wire.agents[at];
+  if (held === undefined) return null;
+  const next = update(held);
+  if (next === held) return wire;
+  const agents = [...wire.agents];
+  agents[at] = next;
+  return { ...wire, agents };
+}
+
+/**
  * Apply one seat's lifecycle to the drawn home, without a read.
  *
  * `touched` is the moment the frame states the row moved at, where it states
@@ -1596,15 +1620,11 @@ export function applyLifecycle(
   lifecycle: Lifecycle,
   touched: WireTime | null = null,
 ): HomeWire | null {
-  if (wire === null) return null;
-  const at = wire.agents.findIndex((agent) => sameSlot(agent.slot, slot));
-  if (at === -1) return null;
-  const held = wire.agents[at];
-  if (held === undefined) return null;
-  if (held.lifecycle === lifecycle && touched === null) return wire;
-  const agents = [...wire.agents];
-  agents[at] = { ...held, lifecycle, ...(touched === null ? {} : { last_activity: touched }) };
-  return { ...wire, agents };
+  return updateAgent(wire, slot, (held) =>
+    held.lifecycle === lifecycle && touched === null
+      ? held
+      : { ...held, lifecycle, ...(touched === null ? {} : { last_activity: touched }) },
+  );
 }
 
 /**
@@ -1618,13 +1638,7 @@ export function applyBackgroundWork(
   slot: SessionSlot,
   has: boolean,
 ): HomeWire | null {
-  if (wire === null) return null;
-  const at = wire.agents.findIndex((agent) => sameSlot(agent.slot, slot));
-  if (at === -1) return null;
-  const held = wire.agents[at];
-  if (held === undefined) return null;
-  if (held.has_background_work === has) return wire;
-  const agents = [...wire.agents];
-  agents[at] = { ...held, has_background_work: has };
-  return { ...wire, agents };
+  return updateAgent(wire, slot, (held) =>
+    held.has_background_work === has ? held : { ...held, has_background_work: has },
+  );
 }

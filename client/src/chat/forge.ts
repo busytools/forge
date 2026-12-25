@@ -129,9 +129,7 @@ function gotifyCard(verb: string, answer: unknown): ForgeCard | null {
     };
   }
   if (verb === 'unsubscribe') {
-    const envelope = obj(answer);
-    if (str(envelope, 'status') !== 'deleted') return null;
-    const sub = subOf(envelope['removed']);
+    const sub = removedOf(answer, subOf);
     if (sub === null) return null;
     return {
       title: 'stopped watching',
@@ -161,20 +159,12 @@ function gotifyCard(verb: string, answer: unknown): ForgeCard | null {
         when: shortId(sub.id),
       });
     }
-    return {
-      title: 'subscriptions',
-      chips: [],
-      figure: items.length === 0 ? null : `${items.length} active`,
-      pieces:
-        items.length === 0
-          ? [
-              {
-                kind: 'empty',
-                text: 'no Gotify subscriptions - nothing from the server reaches this session',
-              },
-            ]
-          : [{ kind: 'list', items }],
-    };
+    return listCard(
+      'subscriptions',
+      items,
+      'no Gotify subscriptions - nothing from the server reaches this session',
+      ' active',
+    );
   }
   if (verb === 'apps') {
     if (!Array.isArray(answer)) return null;
@@ -269,6 +259,32 @@ function listBody(items: ForgeListItem[], empty: string): ForgePiece[] {
 }
 
 /**
+ * One family's list answer as its card: the title, the rows (or the words for
+ * finding none), and the figure that counts them.
+ */
+function listCard(
+  title: string,
+  items: ForgeListItem[],
+  empty: string,
+  unit = '',
+  extra: ForgePiece[] = [],
+): ForgeCard {
+  return {
+    title,
+    chips: [],
+    figure: items.length === 0 ? null : `${items.length}${unit}`,
+    pieces: [...listBody(items, empty), ...extra],
+  };
+}
+
+/** The removed row of a delete or unsubscribe answer, or `null` when the answer is not one. */
+function removedOf<T>(answer: unknown, read: (value: unknown) => T | null): T | null {
+  const envelope = obj(answer);
+  if (str(envelope, 'status') !== 'deleted') return null;
+  return read(envelope['removed']);
+}
+
+/**
  * The class subscriptions a list answer carries, each with the id it is
  * removed by: no conversation row covers the DM class or the mentions target,
  * so `slack__unsubscribe` cannot be reached for them from the list alone
@@ -337,9 +353,7 @@ function cronCard(verb: string, answer: unknown): ForgeCard | null {
     };
   }
   if (verb === 'delete') {
-    const envelope = obj(answer);
-    if (str(envelope, 'status') !== 'deleted') return null;
-    const entry = cronOf(envelope['removed']);
+    const entry = removedOf(answer, cronOf);
     if (entry === null) return null;
     return {
       title: entry.title,
@@ -362,15 +376,7 @@ function cronCard(verb: string, answer: unknown): ForgeCard | null {
         when: cronUntil(entry.next_fire),
       });
     }
-    return {
-      title: 'schedules',
-      chips: [],
-      figure: items.length === 0 ? null : `${items.length} registered`,
-      pieces:
-        items.length === 0
-          ? [{ kind: 'empty', text: 'no schedules registered by this session' }]
-          : [{ kind: 'list', items }],
-    };
+    return listCard('schedules', items, 'no schedules registered by this session', ' registered');
   }
   return null;
 }
@@ -1759,9 +1765,8 @@ function slackCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
     };
   }
   if (verb === 'unsubscribe') {
-    const envelope = obj(answer);
-    if (str(envelope, 'status') !== 'deleted') return null;
-    const row = obj(envelope['removed']);
+    const row = removedOf(answer, obj);
+    if (row === null) return null;
     const target = targetOf(row['target']);
     if (target === null) return null;
     const workspace = str(row, 'workspace');
@@ -1833,20 +1838,19 @@ function slackCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
         when: null,
       });
     }
-    const pieces = listBody(items, 'no conversations this token can see');
     // The class subscriptions - the DM class and the workspace mention target
     // - cover no single conversation, so they ride no row of the list; their
     // ids are what `slack__unsubscribe` takes, so the card names them.
     const classes = classSubscriptions(listed['subscriptions']);
-    if (classes.length > 0) {
-      pieces.push({ kind: 'kv', pairs: [['also watching', classes.join(', ')]] });
-    }
-    return {
-      title: withWorkspace('conversations', str(listed, 'workspace')),
-      chips: [],
-      figure: items.length === 0 ? null : `${items.length}`,
-      pieces,
-    };
+    const extra: ForgePiece[] =
+      classes.length === 0 ? [] : [{ kind: 'kv', pairs: [['also watching', classes.join(', ')]] }];
+    return listCard(
+      withWorkspace('conversations', str(listed, 'workspace')),
+      items,
+      'no conversations this token can see',
+      '',
+      extra,
+    );
   }
   if (verb === 'pins' || verb === 'bookmarks') {
     const listed = obj(answer);
@@ -2016,8 +2020,7 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
   }
   if (verb === 'delete') {
     const envelope = obj(answer);
-    if (str(envelope, 'status') !== 'deleted') return null;
-    const record = taskOf(envelope['removed']);
+    const record = removedOf(answer, taskOf);
     if (record === null || record.subject === null) return null;
     const removed = countOf(envelope['descendants_removed']);
     return {
@@ -2053,32 +2056,25 @@ function tasksCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
         when: taskWhen(record),
       });
     }
-    const pieces: ForgePiece[] =
-      items.length === 0
-        ? [
-            {
-              kind: 'empty',
-              text: 'no tasks in flight - anything this project declares lands here',
-            },
-          ]
-        : [{ kind: 'list', items }];
+    const extra: ForgePiece[] = [];
     // A cut answer says so and names the doors: the figure counts what the
     // answer carries, and the total says what there is.
     if (envelope !== null && envelope['truncated'] === true) {
       const returned = countOf(envelope['returned']);
       const total = countOf(envelope['total']);
       const narrow = str(envelope, 'narrow') ?? 'narrow the read';
-      pieces.push({
+      extra.push({
         kind: 'text',
         text: `showing ${returned ?? items.length} of ${total ?? '?'} - ${narrow}`,
       });
     }
-    return {
-      title: 'tasks',
-      chips: [],
-      figure: items.length === 0 ? null : `${items.length} in flight`,
-      pieces,
-    };
+    return listCard(
+      'tasks',
+      items,
+      'no tasks in flight - anything this project declares lands here',
+      ' in flight',
+      extra,
+    );
   }
   return null;
 }
