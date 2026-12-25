@@ -844,9 +844,15 @@ install` runs `scripts/require-main.sh`, which refuses a detached tag or
 any branch other than `main`), then restart forge. For the desktop app,
 quit it, replace `/Applications/forge.app` with the `forge.app` unpacked
 from the v1.2.40 GitHub release's `forge.app.tar.gz`, and decline the
-newer-release update offer the app shows again at its next launch. Where
-the web or Android client is used, replace it with that release's
-`forge-web-1.2.40.tar.gz` archive or `forge-1.2.40-arm64.apk` APK.
+newer-release update offer the app shows again at its next launch. For the web image, run
+`ghcr.io/busytools/forge-web:v1.2.40` with `FORGE_LATEST_URL` set to the
+v1.2.40 release's own manifest
+(`https://github.com/busytools/forge/releases/download/v1.2.40/latest.json`),
+so its poller serves and keeps the v1.2.40 web archive
+(`forge-web-1.2.40.tar.gz`) instead of flipping the served volume
+(`/srv/forge-web`, whose `current` symlink nginx serves) back to the latest
+release. Where the Android client is used, install that release's
+`forge-1.2.40-arm64.apk` APK.
 
 **The feeds.** The transcribe feed is the transcribe.cpp catalogue - the ASR
 variants with their sizes, licences, and measured speed and error; the
