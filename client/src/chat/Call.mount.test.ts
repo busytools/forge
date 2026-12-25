@@ -744,7 +744,6 @@ describe('the call row, mounted', () => {
         messages,
         cursor: null,
         state: 'ready',
-        watched: false,
         earlierInFlight: false,
         loaded: true,
         earlierError: null,

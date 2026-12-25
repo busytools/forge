@@ -31,8 +31,6 @@ export interface DispatchEntryView {
   /** The server's ask for the page above, or `null` when none remains. */
   cursor: string | null;
   state: 'loading' | 'ready' | 'empty' | 'unavailable' | 'failed';
-  /** Whether the connection should be tailing this dispatch. */
-  watched: boolean;
   /** Whether an earlier page is in flight. */
   earlierInFlight: boolean;
   /** Whether the first page has answered (and a page has replaced the entry). */
@@ -198,9 +196,7 @@ class Dispatches {
         this.#entries.set(key, {
           ...previous,
           owners,
-          watched: true,
         });
-        if (!previous.watched) askWatch(connection, previous.slot, previous.dispatch, true);
         return;
       }
       // **A shared entry with nothing coming retries its first page.** A
@@ -211,7 +207,6 @@ class Dispatches {
       this.#entries.set(key, {
         ...previous,
         owners,
-        watched: true,
         generation,
         cursor: null,
         state: previous.messages.length > 0 ? 'ready' : 'loading',
@@ -252,7 +247,6 @@ class Dispatches {
       messages: [],
       cursor: null,
       state: 'loading',
-      watched: true,
       earlierInFlight: false,
       loaded: false,
       earlierError: null,
@@ -468,9 +462,9 @@ class Dispatches {
   }
 
   /**
-   * A reconnect is a new server-side watch list: every watched entry asks for
-   * its newest page and its watch again under a fresh generation, and the
-   * next page answers as the first.
+   * A reconnect is a new server-side watch list: every entry's watch is
+   * re-registered, its newest page asked again under a fresh generation, and
+   * the next page answers as the first.
    */
   #status(connection: Connection, status: ConnectionStatus): void {
     if (status !== 'open') {
@@ -497,7 +491,7 @@ class Dispatches {
       return;
     }
     for (const [key, entry] of [...this.#entries]) {
-      if (entry.connection !== connection || !entry.watched) continue;
+      if (entry.connection !== connection) continue;
       const generation = ++nextGeneration;
       this.#entries.set(key, {
         ...entry,

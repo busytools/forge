@@ -748,7 +748,6 @@ describe('the dispatch row, joined to its instance', () => {
       messages,
       cursor: null,
       state: 'ready',
-      watched: false,
       earlierInFlight: false,
       loaded: true,
       earlierError: null,
