@@ -195,8 +195,8 @@ fn only_a_orchestrator_session_gets_the_delegation_block() {
             "the bounded inline exceptions",
         ),
         (
-            "The four direct cases are non-convergence, a look door (a preview the user \
-                 looks at directly, not the board's `verify: user` look), a fact only the \
+            "The four direct cases are non-convergence, a look (a preview the user \
+                 looks at directly, or the board's `verify: user` look), a fact only the \
                  user has, and the brainstorm the thread owns",
             "the four direct cases are defined where the exception names them",
         ),
@@ -321,7 +321,7 @@ fn the_orchestrator_preamble_carries_the_waiting_period_rule() {
         ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
             "a thread holding the row asks directly, records the answer on the row itself \
                  with `tasks__answer`, and messages you the outcome with `agents__send_message`, \
-                 and you record nothing for a row a thread holds"
+                 and you record nothing for an ask on a row a thread holds"
         ),
         "the preamble carries the holder-asks rule",
     );
@@ -329,7 +329,17 @@ fn the_orchestrator_preamble_carries_the_waiting_period_rule() {
         ORCHESTRATOR_DELEGATION_PREAMBLE.contains(
             "An ask the user must answer is raised as a wait on the task board with its \
                  waiting period (its `due`, kept when parked), except a thread's four direct \
-                 cases, which the thread asks directly in its own chat; a parked look stays \
+                 cases, which the thread asks directly in its own chat, not minted as board \
+                 asks (a look's row still carries its `verify: user` park): for a look, the \
+                 thread shows the proof in the chat as screenshots or measured evidence - \
+                 never a `documents__hand_off` reviewable card or a `browser_hand_off` - and \
+                 asks the user directly with `AskUserQuestion` (approve or send back), then \
+                 messages the outcome to you; you record the user's approve, quoted, with \
+                 `tasks__approve` (a send-back: the user's words appended to the row's detail \
+                 and the row moved back to in_progress with `tasks__update`, then the owner \
+                 told to resume with `agents__send_message`); the orchestrator holding a look \
+                 shows the proof and asks the user directly itself; you never re-ask a \
+                 question a thread is putting or has put to the user; a parked look stays \
                  exempt past its due and never runs a default; an unparked look's due default \
                  still runs (`escalate`/`reask` send the orchestrator a message and spend or \
                  re-arm the deadline; `expire` cancels the row) but the look never becomes a \

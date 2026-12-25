@@ -42,7 +42,7 @@
 //! question to the user directly with `AskUserQuestion` and record the answer
 //! on the row (`tasks__answer`) - you
 //! when you hold the row; a thread holding it asks and records itself and
-//! messages you the outcome, and you record nothing for a row a thread holds -
+//! messages you the outcome, and you record nothing for an ask on a row a thread holds -
 //! never merely annotated: a re-surface is `tasks__raise` on the row, never a
 //! report line alone, and an `expire` default ends the row canceled; a
 //! hand-over wait is held only to its cut's merge or close. A wait on the
@@ -61,11 +61,16 @@
 //! keeps its own approve/send-back path; a snoozed look is not named in the
 //! drive's nudge and no thread is nudged for it while its snooze holds.
 //!
-//! A live thread holding a wait on the orchestrator's answer, on an unparked,
-//! unsnoozed look or on an unparked, unsnoozed stale park (a verification wait
-//! on a row with no `verify: "user"` gate of its own) is nudged directly,
-//! in a turn of its own, to message its orchestrator rather than sit idle - a
-//! waiting state is never a resting state. A thread holding a user ask inside
+//! A live thread holding a wait on the orchestrator's answer or on an
+//! unparked, unsnoozed stale park (a verification wait on a row with no
+//! `verify: "user"` gate of its own) is nudged directly, in a turn of its own,
+//! to message its orchestrator rather than sit idle; a live thread holding an
+//! unparked, unsnoozed look is nudged to show the proof in the chat as
+//! screenshots or measured evidence (not a hand-off) and put the look to the
+//! user directly with
+//! `AskUserQuestion` (approve or send back), then message its orchestrator the
+//! outcome - a waiting state is never a resting
+//! state. A thread holding a user ask inside
 //! its waiting period is not nudged for the period alone; a forgotten
 //! acknowledgement with no active snooze nudges it (except a policy-settled
 //! class, which is not reached unless its due default initiated the direct
@@ -79,19 +84,22 @@
 //! its own row with `tasks__answer`, and message its orchestrator the outcome
 //! with `agents__send_message`; an `expire` default ends the row canceled
 //! instead. An orchestrator-held ask is asked and recorded by the
-//! orchestrator. A thread-held look gets only the look reach-out, and a
-//! thread-held stale park only the stale park reach-out; each tells the holder
-//! to message its orchestrator, and the orchestrator clears a stale park with a
-//! move off waiting, or a withdraw only when the ask is moot - it never attests
-//! or re-raises one. For both a look and a stale park, a parked wait stays
+//! orchestrator. A thread-held look gets only the look reach-out, which tells
+//! the holder to show the proof in the chat as screenshots or measured evidence
+//! (not a hand-off) and put the look to the user directly with
+//! `AskUserQuestion` (approve or send back), then message its orchestrator the
+//! outcome; a thread-held stale park gets only the stale park reach-out, which
+//! tells the holder to message its orchestrator, and the orchestrator clears a
+//! stale park with a move off waiting, or a withdraw only when the ask is moot -
+//! it never attests or re-raises one. For both a look and a stale park, a parked wait stays
 //! exempt past its due and never runs a default; an unparked wait's due default
 //! still runs (`escalate`/`reask` send the orchestrator a message and spend or
 //! re-arm the deadline; `expire` cancels the row) but never becomes a
 //! due-initiated direct ask, and a look keeps its own approve/send-back path; a
 //! snoozed look or stale park is not named in the drive's nudge and no thread
-//! is nudged for it while its snooze holds. The
-//! message-orchestrator reach-outs wait for a pooled orchestrator session:
-//! with none to receive them the turns are wasted, so that project's thread
+//! is nudged for it while its snooze holds. The look and message-orchestrator
+//! reach-outs wait for a pooled orchestrator session: with none to receive
+//! their outcome or message the turns are wasted, so that project's thread
 //! clocks keep until the orchestrator's next start, while a user-ask holder's
 //! clock is kept: its direct ask needs no orchestrator session and is nudged
 //! without one.
@@ -150,14 +158,20 @@ const REASK_PERIOD_SECS: u64 = 30 * 60;
 const DIRECT_ASK_INSTRUCTION: &str = " For an ask, the seat holding the row puts the \
 question to the user directly with `AskUserQuestion` now (the row's question and options) - you \
 when you hold the row; a thread holding the row asks the user directly, records the answer on \
-the row itself with `tasks__answer`, and messages you the outcome, and you record nothing for a \
-row a thread holds. A row whose holding thread is gone - failed or despawned; a sleeping thread \
-is nudged at its next start and is not gone - or an ask on an unowned row - a row with no owner, \
-never a row that was never minted, which `tasks__wait` refuses until taken - is taken by you \
-with `tasks__update` `owner: \"orchestrator\"` before you ask and record it. For a look, the \
-orchestrator holding a look puts it to the user directly with `AskUserQuestion` (approve or \
-send back) and records the user's approve with `tasks__approve` (a send-back updates the row as \
-before); a thread holding a look messages its orchestrator; a parked look stays exempt past its \
+the row itself with `tasks__answer`, and messages you the outcome, and you record nothing for \
+an ask on a row a thread holds. A row whose holding thread is gone - failed or despawned; a \
+sleeping thread is nudged at its next start and is not gone - or an ask on an unowned row - a \
+row with no owner, never a row that was never minted, which `tasks__wait` refuses until taken \
+- is taken by you with `tasks__update` `owner: \"orchestrator\"` before you ask and record it. \
+A look is the orchestrator's to attest: the seat holding a look shows the proof in the \
+chat as screenshots or measured evidence - never a `documents__hand_off` reviewable card \
+or a `browser_hand_off` - and puts it to the user directly with `AskUserQuestion` \
+(approve or send back). A thread holding a look does so itself in its own chat, then \
+messages the outcome to its orchestrator, which records the user's approve with \
+`tasks__approve` (a send-back updates the row as before); the orchestrator holding a look \
+shows the proof and asks the user directly itself. The orchestrator never re-asks a \
+question a thread is putting or has put to the user; a parked \
+look stays exempt past its \
 due and never runs a default; an unparked look's due default still runs (`escalate`/`reask` \
 send the orchestrator a message and spend or re-arm the deadline; `expire` cancels the row) \
 but the look never becomes a due-initiated direct ask and keeps its own approve/send-back \
@@ -655,7 +669,15 @@ impl Claims {
              thread without a row or assign it a row, or despawn it only once the purpose it \
              was spawned for is finished or the cut closes, answer an \
              orchestrator wait, advance a dependency or resource wait, re-raise an unparked, \
-             unsnoozed user wait with `tasks__raise` while its waiting period runs, withdraw \
+             unsnoozed user wait with `tasks__raise` while its waiting period runs (a look \
+             is shown and put to the user by its holder: a thread holding a look shows the \
+             proof in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` - and asks the \
+             user directly with `AskUserQuestion` (approve or send back), then messages the \
+             outcome to you; the orchestrator holding a look shows the proof and asks the \
+             user directly itself; you record the outcome with `tasks__approve` or a \
+             send-back update (`tasks__update` detail+in_progress, `agents__send_message` the \
+             row's owner), and never re-ask a look a thread has put to the user), withdraw \
              or park it, or mint \
              a user wait on a blocked row with `tasks__wait` `kind: user` - and say why for \
              any that stays. Every unparked, unsnoozed waiting row is answered, advanced or \
@@ -665,7 +687,7 @@ impl Claims {
              directly with \
              `AskUserQuestion` and record the answer on the row (`tasks__answer`) - you when \
              you hold the row; a thread holding it asks and records itself and messages you \
-             the outcome, and you record nothing for a row a thread holds - never merely \
+             the outcome, and you record nothing for an ask on a row a thread holds - never merely \
              annotated: a re-surface is `tasks__raise` on the row, never a report line alone, \
              and an `expire` default ends the row canceled; a hand-over wait is held only to \
              its cut's merge or close. A row whose holding thread is gone - failed or \
@@ -934,11 +956,15 @@ impl Workspace {
     /// ask, or whose acknowledgement the drive names as forgotten, is told to
     /// put the question to the user directly, record the answer on its own
     /// row, and message its orchestrator the outcome; a thread holding an
-    /// orchestrator answer wait, an unparked, unsnoozed look or an unparked,
-    /// unsnoozed stale park reaches its orchestrator with its own tools rather
-    /// than sitting idle. A thread is
-    /// only reached for the message-orchestrator kinds when its orchestrator
-    /// can receive the message - with no pooled orchestrator session those
+    /// unparked, unsnoozed look is told to show the proof in the chat as
+    /// screenshots or measured evidence (not a hand-off) and put the look to the
+    /// user directly with
+    /// `AskUserQuestion` (approve or send back), then message its orchestrator
+    /// the outcome; a thread holding an
+    /// orchestrator answer wait or an unparked, unsnoozed stale park reaches
+    /// its orchestrator with its own tools rather than sitting idle. A thread
+    /// is only reached for the look and message-orchestrator kinds when its
+    /// orchestrator can receive the outcome or message - with no pooled orchestrator session those
     /// turns would be wasted, so that project's thread clocks wait for the
     /// orchestrator's next start, while a user-ask holder's clock is kept: its
     /// direct ask needs no orchestrator session. A thread holding a user ask
@@ -965,7 +991,7 @@ impl Workspace {
         if !orchestrator_pooled {
             // The holder's reach-out sends its outcome to the orchestrator, or
             // tells it to message its orchestrator; with no orchestrator session
-            // to receive it the turn is wasted, so those clocks wait for the
+            // to receive the outcome or message the turn is wasted, so those clocks wait for the
             // orchestrator's next start. A user ask past its period needs no
             // orchestrator session, so its holder's clock is kept: dropping it
             // would re-send the same claim every tick and defeat the cap.
@@ -1060,10 +1086,13 @@ impl Workspace {
                         row.subject,
                     ),
                     ReachOutKind::UserLook => format!(
-                        "task board: \"{}\" waits on the user's look. Message your \
-                         orchestrator with `agents__send_message` so it re-raises the look to \
-                         the user through the row - a waiting state is never a resting state \
-                         - rather than sitting idle. Run forge-board-sweep to work the board.",
+                        "task board: \"{}\" waits on the user's look. Show the proof in the \
+                         chat as screenshots or measured evidence - never a \
+                         `documents__hand_off` reviewable card or a `browser_hand_off` - and \
+                         put the look to the user directly with `AskUserQuestion` (approve or \
+                         send back), then message the outcome to your orchestrator with \
+                         `agents__send_message` - a waiting state is never a resting state - \
+                         rather than sitting idle. Run forge-board-sweep to work the board.",
                         row.subject,
                     ),
                     ReachOutKind::StalePark => format!(
@@ -1089,10 +1118,14 @@ impl Workspace {
                      user directly with `AskUserQuestion` now, record the answer on the row \
                      yourself with \
                      `tasks__answer`, and message your orchestrator the outcome with \
-                     `agents__send_message`; for any other wait message your orchestrator with \
-                     `agents__send_message` about them now - a waiting state is never a \
-                     resting state - rather than sitting idle. Run forge-board-sweep to work \
-                     the board.",
+                     `agents__send_message`; for a look, show the proof in the chat as \
+                     screenshots or measured evidence - never a `documents__hand_off` \
+                     reviewable card or a `browser_hand_off` - and put it to the user directly \
+                     with `AskUserQuestion` (approve or send back), then message the outcome to \
+                     your orchestrator with `agents__send_message`; for any other \
+                     wait message your orchestrator with `agents__send_message` about them now \
+                     - a waiting state is never a resting state - rather than sitting idle. Run \
+                     forge-board-sweep to work the board.",
                     rows.len(),
                     shown.join(", "),
                 )
@@ -1269,8 +1302,8 @@ impl Workspace {
                         let text = if wait.verification {
                             format!(
                                 "task board: \"{}\" went unanswered past its waiting period; the \
-                                 default is reask, so ask the user again.{DIRECT_ASK_INSTRUCTION}\
-                                 {DIRECT_ASK_CLOSE}",
+                                 default is reask; the seat holding the look puts it to the user \
+                                 again.{DIRECT_ASK_INSTRUCTION}{DIRECT_ASK_CLOSE}",
                                 task.subject,
                             )
                         } else {
@@ -1425,8 +1458,9 @@ impl Workspace {
             // unparked, unsnoozed look, an unparked, unsnoozed stale park, or
             // an orchestrator answer wait)
             // reaches out itself rather than sitting idle. The
-            // message-orchestrator reach-outs wait for a pooled orchestrator
-            // session; a user ask past its period does not.
+            // look and message-orchestrator reach-outs wait for a pooled orchestrator
+            // session to receive their outcome or message; a user ask past its period
+            // does not.
             delivered += self.nudge_thread_reach_outs(deliver, &orchestrator, now, &initiated);
             // Never wake a sleeping session: its next start reads the
             // board. Dropping the clock means that start is not met by an
@@ -1902,8 +1936,16 @@ mod tests {
             text.contains(
                 "answer an orchestrator wait, advance a dependency or resource wait, \
                  re-raise an unparked, unsnoozed user wait with `tasks__raise` while its \
-                 waiting period runs, withdraw or park it, or mint a user wait on a blocked \
-                 row with `tasks__wait` `kind: user`"
+                 waiting period runs (a look is shown and put to the user by its holder: a \
+                 thread holding a look shows the proof in the chat as screenshots or measured \
+                 evidence - never a `documents__hand_off` reviewable card or a \
+                 `browser_hand_off` - and asks the user directly with `AskUserQuestion` \
+                 (approve or send back), then messages the outcome to you; the orchestrator \
+                 holding a look shows the proof and asks the user directly itself; you record \
+                 the outcome with `tasks__approve` or a send-back update (`tasks__update` \
+                 detail+in_progress, `agents__send_message` the row's owner), and never \
+                 re-ask a look a thread has put to the user), withdraw or park it, or mint a \
+                 user wait on a blocked row with `tasks__wait` `kind: user`"
             ),
             "the ask names each wait's door: {text}",
         );
@@ -2369,16 +2411,22 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
-            "you record nothing for a row a thread holds",
+            "you record nothing for an ask on a row a thread holds",
             "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
              before you ask and record it",
-            "For a look, the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt past its due and never \
+            "A look is the orchestrator's to attest: the seat holding a look shows the proof \
+             in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` - and puts it to \
+             the user directly with `AskUserQuestion` (approve or send back). A thread \
+             holding a look does so itself in its own chat, then messages the outcome to its \
+             orchestrator, which records the user's approve with `tasks__approve` (a \
+             send-back updates the row as before); the orchestrator holding a look shows the \
+             proof and asks the user directly itself. The orchestrator never re-asks a \
+             question a thread is putting or has put to the user; a parked look stays exempt \
+             past its due and never \
              runs a default; an unparked look's due default still runs (`escalate`/`reask` \
              send the orchestrator a message and spend or re-arm the deadline; `expire` \
              cancels the row) but the look never becomes a due-initiated direct ask and keeps \
@@ -2452,7 +2500,12 @@ mod tests {
                 false,
                 Some("or withdraw it with the reason"),
             ),
-            (DefaultIfIgnored::Reask, "the default is reask, so ask the user again.", true, None),
+            (
+                DefaultIfIgnored::Reask,
+                "the default is reask; the seat holding the look puts it to the user again.",
+                true,
+                None,
+            ),
         ] {
             let dir = tempdir().expect("tempdir");
             let ws = fixture(dir.path());
@@ -2487,7 +2540,9 @@ mod tests {
             assert!(seen[0].1.contains(expected), "{}", seen[0].1);
             assert!(
                 seen[0].1.contains(
-                    "For a look, the orchestrator holding a look puts it to the user directly"
+                    "A look is the orchestrator's to attest: the seat holding a look shows the \
+                     proof in the chat as screenshots or measured evidence - never a \
+                     `documents__hand_off` reviewable card or a `browser_hand_off` -"
                 ),
                 "{:?}: {}",
                 default,
@@ -2573,7 +2628,9 @@ mod tests {
         assert!(text.contains("the drive names the acknowledgement as forgotten."), "{text}");
         assert!(
             text.contains(
-                "For a look, the orchestrator holding a look puts it to the user directly"
+                "A look is the orchestrator's to attest: the seat holding a look shows the \
+                 proof in the chat as screenshots or measured evidence - never a \
+                 `documents__hand_off` reviewable card or a `browser_hand_off` -"
             ),
             "{text}",
         );
@@ -3677,8 +3734,9 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
     }
 
-    /// **A live thread holding a look is nudged to re-surface the look**,
-    /// not the ask: the row waits on the person's own review.
+    /// **A live thread holding a look is nudged to show the proof and put the
+    /// look to the user directly**, not the ask: the row waits on the person's
+    /// own review.
     #[test]
     fn a_live_thread_holding_a_look_is_nudged_to_re_surface_the_look() {
         let dir = tempdir().expect("tempdir");
@@ -3717,7 +3775,15 @@ mod tests {
         );
         let text = &seen[0].1;
         assert!(text.contains("waits on the user's look"), "{text}");
-        assert!(text.contains("so it re-raises the look to the user"), "{text}");
+        assert!(
+            text.contains(
+                "Show the proof in the chat as screenshots or measured evidence - never a \
+                 `documents__hand_off` reviewable card or a `browser_hand_off` - and put the \
+                 look to the user directly with `AskUserQuestion` (approve or send back), then \
+                 message the outcome to your orchestrator with `agents__send_message`"
+            ),
+            "{text}",
+        );
         assert!(
             text.contains("Run forge-board-sweep to work the board."),
             "the prompt names the board-sweep skill: {text}",
@@ -3839,6 +3905,15 @@ mod tests {
                  outcome with `agents__send_message`"
             ),
             "the multi-row message carries the direct-ask instruction: {text}",
+        );
+        assert!(
+            text.contains(
+                "for a look, show the proof in the chat as screenshots or measured evidence - \
+                 never a `documents__hand_off` reviewable card or a `browser_hand_off` - and \
+                 put it to the user directly with `AskUserQuestion` (approve or send back), \
+                 then message the outcome to your orchestrator with `agents__send_message`"
+            ),
+            "the multi-row message carries the look procedure: {text}",
         );
         assert!(
             text.contains("Run forge-board-sweep to work the board."),
@@ -4054,9 +4129,9 @@ mod tests {
 
     /// **A message-orchestrator reach-out waits for a pooled orchestrator
     /// session.** These holder instructions are to message their orchestrator;
-    /// with none to receive it the turn is wasted, so the clocks wait for the
-    /// orchestrator's next start. A user ask past its period is nudged without
-    /// one.
+    /// with none to receive the outcome or message the turn is wasted, so the
+    /// clocks wait for the orchestrator's next start. A user ask past its period
+    /// is nudged without one.
     #[test]
     fn a_thread_wait_is_not_nudged_without_a_pooled_orchestrator() {
         let dir = tempdir().expect("tempdir");
@@ -5185,21 +5260,15 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
-            "you record nothing for a row a thread holds",
+            "you record nothing for an ask on a row a thread holds",
             "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
              before you ask and record it",
-            "For a look, the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
-             send the orchestrator a message and spend or re-arm the deadline; `expire` \
-             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
-             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
-             and no thread is nudged for it while its snooze holds",
+            "A look is the orchestrator's to attest: the seat holding a look shows the proof \
+             in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` -",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -5246,21 +5315,15 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
-            "you record nothing for a row a thread holds",
+            "you record nothing for an ask on a row a thread holds",
             "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
              before you ask and record it",
-            "For a look, the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
-             send the orchestrator a message and spend or re-arm the deadline; `expire` \
-             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
-             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
-             and no thread is nudged for it while its snooze holds",
+            "A look is the orchestrator's to attest: the seat holding a look shows the proof \
+             in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` -",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
@@ -5514,21 +5577,15 @@ mod tests {
             "AskUserQuestion",
             "(the row's question and options)",
             "records the answer on the row itself with `tasks__answer`",
-            "you record nothing for a row a thread holds",
+            "you record nothing for an ask on a row a thread holds",
             "A row whose holding thread is gone - failed or despawned; a sleeping thread is \
              nudged at its next start and is not gone - or an ask on an unowned row - a row \
              with no owner, never a row that was never minted, which `tasks__wait` refuses \
              until taken - is taken by you with `tasks__update` `owner: \"orchestrator\"` \
              before you ask and record it",
-            "For a look, the orchestrator holding a look puts it to the user directly with \
-             `AskUserQuestion` (approve or send back) and records the user's approve with \
-             `tasks__approve` (a send-back updates the row as before); a thread holding a look \
-             messages its orchestrator; a parked look stays exempt past its due and never \
-             runs a default; an unparked look's due default still runs (`escalate`/`reask` \
-             send the orchestrator a message and spend or re-arm the deadline; `expire` \
-             cancels the row) but the look never becomes a due-initiated direct ask and keeps \
-             its own approve/send-back path; a snoozed look is not named in the drive's nudge \
-             and no thread is nudged for it while its snooze holds",
+            "A look is the orchestrator's to attest: the seat holding a look shows the proof \
+             in the chat as screenshots or measured evidence - never a \
+             `documents__hand_off` reviewable card or a `browser_hand_off` -",
             "a send-back: the user's words appended to the row's detail and the row moved \
              back to in_progress with `tasks__update`, then the owner told to resume with \
              `agents__send_message`",
