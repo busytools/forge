@@ -14,7 +14,6 @@ import { noteAsk } from './ask-ledger';
 import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
-  ANSWERS_THROUGH_A_REPLY,
   browserAudioFrame,
   ChunkDrainTimeout,
   connect,
@@ -1324,13 +1323,51 @@ describe('the connection', () => {
    * bound that fires first reports a failure the session then contradicts.
    */
   it('sends the vault unlock with a reply and its own longer bound', () => {
-    expect(ANSWERS_THROUGH_A_REPLY.has('vault_unlock')).toBe(true);
     // **The number is pinned here and in the Rust `UNLOCK_BOUND`**, so a
     // drift on either side reds its own suite rather than leaving the two
     // halves disagreeing only in production.
     expect(VAULT_UNLOCK_BOUND_MS).toBe(900_000);
     expect(replyBoundFor('vault_unlock', REPLY_BOUND_MS)).toBe(VAULT_UNLOCK_BOUND_MS);
     expect(replyBoundFor('cancel', REPLY_BOUND_MS)).toBe(REPLY_BOUND_MS);
+  });
+
+  /**
+   * **The longer bound is in force at the dispatch call site.** The helper
+   * assertions above would stay green if dispatch used the generic bound; a
+   * short injected bound proves the unlock still waits when the generic one
+   * would have fired.
+   */
+  it('waits past a short bound on a vault unlock dispatch', async () => {
+    const server = await stubServer();
+    servers.push(server);
+    const conn = connect(server.url, undefined, SHORT_REPLY_BOUND_MS);
+    opened.push(conn);
+    await untilStatus(conn, 'open', 'the socket to open');
+
+    const answer = conn.dispatch({ vault_unlock: { password: 'open sesame' } });
+    await until(() => commands(server.received).length === 1, 'the command to arrive');
+    const [sent] = commands(server.received);
+    if (sent === undefined || sent.reply_to === null) {
+      throw new Error('a vault unlock answers through a reply');
+    }
+    let settled = false;
+    void answer.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      },
+    );
+    await quiet(SHORT_REPLY_BOUND_MS * 5);
+    expect(settled, 'the unlock waits past the short reply bound').toBe(false);
+
+    server.send({
+      kind: 'reply',
+      reply_to: sent.reply_to,
+      body: { outcome: 'unlocked' },
+    });
+    await expect(answer).resolves.toEqual({ outcome: 'unlocked' });
   });
 
   /**
