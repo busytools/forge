@@ -173,6 +173,10 @@ thread_local! {
     /// operation path without waiting the production 600 s. Test builds only:
     /// the release binary carries no seam.
     static TEST_REQUEST_GUARD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// A test's default startup guard, so the `startup_timeout: None` call
+    /// site can be driven without waiting the production 30 s. Test builds
+    /// only: the release binary carries no seam.
+    static TEST_STARTUP_GUARD: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 /// The guard an ordinary request uses: the test override when one is set.
 fn request_guard() -> Duration {
@@ -184,9 +188,16 @@ fn request_guard() -> Duration {
 }
 
 /// The guard an `initialize` handshake uses: the configured startup timeout,
-/// else the shorter startup guard.
+/// else the shorter startup guard (the test override when one is set).
 fn startup_guard(configured: Option<Duration>) -> Duration {
-    configured.unwrap_or(STARTUP_GUARD)
+    if let Some(configured) = configured {
+        return configured;
+    }
+    #[cfg(test)]
+    if let Some(guard) = TEST_STARTUP_GUARD.with(std::cell::Cell::get) {
+        return guard;
+    }
+    STARTUP_GUARD
 }
 
 /// The synthetic denial a fire carries: the tool-result kind and content, and
@@ -4453,10 +4464,10 @@ process.stdin.on("data", (chunk) => {
     /// The fake exits on its own after a second, so a call site that falls
     /// back to the request guard unconditionally fails on the
     /// disposed-connection sentence within about a second instead of parking
-    /// for minutes. The historical `startup_timeout.unwrap_or(REQUEST_GUARD)`
-    /// line behaves identically for a configured value, so the
-    /// production-slice pin at the end of this test catches that variant;
-    /// do not delete it as redundant.
+    /// for minutes. The failure sentence pins the configured value at the
+    /// call site; `a_default_startup_guard_is_used_at_the_call_site` covers
+    /// the `startup_timeout: None` path, where `unwrap_or(REQUEST_GUARD)`
+    /// would report the request guard.
     #[test]
     fn a_silent_initialize_is_bounded_by_the_configured_startup_timeout() {
         let _manager = manager_test_lock();
@@ -4501,6 +4512,64 @@ process.stdin.resume();
             failure,
             format!("LSP server '{name}' timed out after 50ms during initialization"),
             "the initialize handshake is bounded by the configured startup timeout"
+        );
+        assert!(elapsed < Duration::from_secs(2), "the startup guard returned after {elapsed:?}");
+    }
+
+    /// The default startup guard (`startup_timeout: None`) is used at the
+    /// call site: with the startup test guard at 50ms and the request test
+    /// guard at 200ms, a call site using `unwrap_or(REQUEST_GUARD)` reports
+    /// the request guard and fails the sentence assertion.
+    #[test]
+    fn a_default_startup_guard_is_used_at_the_call_site() {
+        let _manager = manager_test_lock();
+        let dir =
+            std::env::temp_dir().join(format!("hp-lsp-default-startup-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("fixture dir");
+        let script = dir.join("silent-lsp.mjs");
+        std::fs::write(
+            &script,
+            r"// Read frames and never answer `initialize`; exit on its own so a
+// call site that skips the startup guard surfaces the disposed
+// connection instead of a hang.
+setTimeout(() => process.exit(0), 1000);
+process.stdin.resume();
+",
+        )
+        .expect("silent server");
+        let name = format!("hp-default-startup-{}", uuid::Uuid::new_v4());
+        let config = ServerConfig {
+            scope: ConfigScope::Project,
+            name: name.clone(),
+            command: "node".to_owned(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: Vec::new(),
+            languages: vec![(".rs".to_owned(), "rust".to_owned())],
+            workspace_folder: None,
+            initialization_options: Value::Null,
+            settings: None,
+            startup_timeout: None,
+            shutdown_timeout: Some(Duration::from_millis(200)),
+        };
+        TEST_STARTUP_GUARD.with(|cell| cell.set(Some(Duration::from_millis(50))));
+        TEST_REQUEST_GUARD.with(|cell| cell.set(Some(Duration::from_millis(200))));
+        let started = Instant::now();
+        let result = Server::start(&config, &MockHost::new(&dir));
+        let elapsed = started.elapsed();
+        TEST_STARTUP_GUARD.with(|cell| cell.set(None));
+        TEST_REQUEST_GUARD.with(|cell| cell.set(None));
+        let failure = match result {
+            Ok(mut server) => {
+                server.shutdown();
+                panic!("a server that never answers initialize started anyway");
+            }
+            Err(failure) => failure,
+        };
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(
+            failure,
+            format!("LSP server '{name}' timed out after 50ms during initialization"),
+            "the default startup guard is the call site's bound, not the request guard"
         );
         assert!(elapsed < Duration::from_secs(2), "the startup guard returned after {elapsed:?}");
     }
