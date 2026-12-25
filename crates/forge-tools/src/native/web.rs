@@ -2084,6 +2084,43 @@ fn search_link(item: &Value) -> Value {
     Value::Object(link)
 }
 
+/// JavaScript's `String(value)` for the search error code: null, booleans,
+/// number formatting, arrays joined with commas (null elements empty) and
+/// objects as `[object Object]`.
+fn js_search_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                integer.to_string()
+            } else if let Some(unsigned) = number.as_u64() {
+                unsigned.to_string()
+            } else {
+                number.as_f64().map_or_else(|| number.to_string(), js_float_string)
+            }
+        }
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| if item.is_null() { String::new() } else { js_search_string(item) })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+/// `T.content.error_code` as the reference's template string reads it: a
+/// non-object content's property access is `undefined`.
+fn search_error_code(content: &Value) -> String {
+    match content {
+        Value::Object(fields) => {
+            fields.get("error_code").map_or_else(|| "undefined".to_owned(), js_search_string)
+        }
+        _ => "undefined".to_owned(),
+    }
+}
+
 /// `Vk`: the results the nested search response contributes.
 fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
     let mut results: Vec<Value> = Vec::new();
@@ -2108,7 +2145,7 @@ fn search_results(content: &[Value], query: &str, seconds: f64) -> Value {
                         "content": links,
                     }));
                 } else {
-                    let error = block["content"]["error_code"].as_str().unwrap_or_default();
+                    let error = search_error_code(&block["content"]);
                     results.push(json!(format!("Web search error: {error}")));
                 }
             }

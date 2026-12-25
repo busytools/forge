@@ -125,6 +125,62 @@ fn web_search_links_omit_absent_fields_and_box_primitive_entries() {
     );
 }
 
+#[test]
+fn web_search_error_sentence_stringifies_the_code_like_javascript() {
+    let build = |content: Value| {
+        let blocks = vec![json!({
+            "type": "web_search_tool_result",
+            "tool_use_id": "t",
+            "content": content,
+        })];
+        search_results(&blocks, "q", 0.0)["results"][0].clone()
+    };
+    for (content, expected) in [
+        (json!({}), "Web search error: undefined"),
+        (json!(true), "Web search error: undefined"),
+        (json!(5), "Web search error: undefined"),
+        (json!("str"), "Web search error: undefined"),
+        (json!({"type": "web_search_tool_result_error"}), "Web search error: undefined"),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": null}),
+            "Web search error: null",
+        ),
+        (json!({"type": "web_search_tool_result_error", "error_code": 7}), "Web search error: 7"),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": 1.5}),
+            "Web search error: 1.5",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": true}),
+            "Web search error: true",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": {"a": 1}}),
+            "Web search error: [object Object]",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": ["a", "b"]}),
+            "Web search error: a,b",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": ["a", null, 2]}),
+            "Web search error: a,,2",
+        ),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": [1, [2, 3]]}),
+            "Web search error: 1,2,3",
+        ),
+        (json!({"type": "web_search_tool_result_error", "error_code": []}), "Web search error: "),
+        (json!({"type": "web_search_tool_result_error", "error_code": ""}), "Web search error: "),
+        (
+            json!({"type": "web_search_tool_result_error", "error_code": "unavailable"}),
+            "Web search error: unavailable",
+        ),
+    ] {
+        assert_eq!(build(content.clone()), json!(expected), "{content}");
+    }
+}
+
 #[tokio::test]
 async fn the_search_links_line_comes_from_the_host_json_string() {
     let mut host = MockWebHost::new();
