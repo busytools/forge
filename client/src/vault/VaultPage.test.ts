@@ -15,6 +15,7 @@ import { setPlatform, type Platform } from '../platform';
 import { fakePlatform, type FakePlatform } from '../platform/testing';
 import type { Connection } from '../socket';
 import type { BiometricEnrolment, HomeWire } from '../wire/home';
+import VaultLive from './testing/VaultLive.svelte';
 import VaultPage from './VaultPage.svelte';
 
 const forget = vi.hoisted(() => ({ material: vi.fn(), rotation: vi.fn() }));
@@ -104,6 +105,10 @@ interface Opened {
   connection: Connection;
 }
 
+interface LiveOpened extends Opened {
+  setWire: (wire: HomeWire) => void;
+}
+
 function platformWith(overrides: Partial<Platform> = {}): FakePlatform {
   const fake = fakePlatform({
     biometricAvailability: () => Promise.resolve({ available: true, biometric: true }),
@@ -134,6 +139,32 @@ function open(options: OpenOptions = {}): Opened {
   app = mount(VaultPage, { target: host, props: { connection, wire, mark: null } });
   flushSync();
   return { host, dispatched, platform: fake, connection };
+}
+
+/** Open the vault page through the harness whose home wire the test can move. */
+function openLive(initial: HomeWire, options: Omit<OpenOptions, 'wire'> = {}): LiveOpened {
+  const dispatched: unknown[] = [];
+  const fake = platformWith(options.platform);
+  const connection = {
+    dispatch: (command: unknown) => {
+      dispatched.push(command);
+      if (options.dispatch !== undefined) return options.dispatch(command);
+      return Promise.resolve(options.answers?.(command) ?? null);
+    },
+    claimVaultEnrolment: () => {},
+  } as unknown as Connection;
+  host = document.createElement('div');
+  document.body.append(host);
+  app = mount(VaultLive, { target: host, props: { connection, initial, mark: null } });
+  flushSync();
+  const live = app as unknown as { setWire: (next: HomeWire) => void };
+  return {
+    host,
+    dispatched,
+    platform: fake,
+    connection,
+    setWire: (next) => live.setWire(next),
+  };
 }
 
 function text(scope: HTMLElement): string {
@@ -1124,6 +1155,77 @@ describe('the unlock form', () => {
     flushSync();
     expect(host.querySelector('form.vform')).toBeNull();
     expect(document.activeElement).toBe(unlockTrigger);
+  });
+});
+
+describe('the focus after a form closes', () => {
+  it('lands on the session lock when the unlock row action unmounts', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host, setWire } = openLive(
+      wireWith(LOCKED, [enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }])]),
+      {
+        dispatch: (command) =>
+          commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+      },
+    );
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    // The unlocked wire lands first, so the row action the form opened from
+    // is gone before the unlock answer closes the form.
+    setWire(
+      wireWith(UNLOCKED, [
+        enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }]),
+      ]),
+    );
+    await settled();
+    expect(button(host, 'unlock'), 'the row action unmounted with the unlock').toBeNull();
+
+    pending.resolve({ outcome: 'unlocked' });
+    await settled();
+    expect(host.querySelector('form.vform')).toBeNull();
+    expect(document.activeElement, 'focus lands on the stable lock control').toBe(
+      button(host, 'lock'),
+    );
+  });
+
+  it('lands on the home link when no lock control is drawn either', async () => {
+    globalThis.localStorage.setItem(ENROLMENT_KEY, LOCAL_ID);
+    const pending = deferred<unknown>();
+    const { host, setWire } = openLive(
+      wireWith(LOCKED, [enrolment(LOCAL_ID, 'Chrome on macOS (3f2a9c1b)', [{ purpose: 'vault' }])]),
+      {
+        dispatch: (command) =>
+          commandName(command) === 'vault_unlock' ? pending.promise : Promise.resolve(null),
+      },
+    );
+    await settled();
+
+    button(host, 'unlock')?.click();
+    await settled();
+    button(host, 'use the Vaultwarden password')?.click();
+    await settled();
+    typeInto(field(host, 'vault-unlock-password'), 'open sesame');
+    button(host, 'Unlock')?.click();
+    await settled();
+
+    setWire(wireWith(null));
+    await settled();
+    expect(button(host, 'lock')).toBeNull();
+
+    pending.resolve({ outcome: 'unlocked' });
+    await settled();
+    expect(document.activeElement, 'focus lands on the home link').toBe(
+      host.querySelector('a.back'),
+    );
   });
 });
 

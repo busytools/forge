@@ -78,6 +78,9 @@
   let trigger: HTMLElement | null = null;
   let passwordEl: HTMLInputElement | undefined = $state();
   let gestureEl: HTMLButtonElement | undefined = $state();
+  /** Stable controls to fall back to when the trigger left with its row. */
+  let lockEl: HTMLButtonElement | undefined = $state();
+  let homeEl: HTMLAnchorElement | undefined = $state();
 
   interface InFlight {
     kind: 'enrol' | 'gesture' | 'unlock';
@@ -188,15 +191,23 @@
 
   function closeForm(): void {
     const wasOpen = form !== null;
+    const back = trigger;
+    trigger = null;
     formRun += 1;
     form = null;
     refusal = null;
     password = '';
     code = '';
     passwordRevealed = false;
-    const back = trigger;
-    trigger = null;
-    if (wasOpen && back?.isConnected === true) back.focus();
+    if (!wasOpen) return;
+    if (back?.isConnected === true) {
+      back.focus();
+      return;
+    }
+    // The trigger may have gone with the row it sat in (an unlock or enrol
+    // success removes the row action); focus a control that outlives it.
+    const fallback = lockEl?.isConnected === true ? lockEl : homeEl;
+    fallback?.focus();
   }
 
   function cancelForm(): void {
@@ -382,7 +393,7 @@
         <span class="s">the shared session and the clients enrolled against it</span>
         <span class="s short">this client &middot; clients</span>
       </div>
-      <a class="back" href={hrefFor({ name: 'home' })}>&larr; home</a>
+      <a class="back" href={hrefFor({ name: 'home' })} bind:this={homeEl}>&larr; home</a>
     </header>
 
     {#if vault === null}
@@ -401,7 +412,7 @@
           </div>
           {#if sessionState.canLock}
             <div class="rside">
-              <button type="button" class="btn" onclick={lock}>lock</button>
+              <button type="button" class="btn" bind:this={lockEl} onclick={lock}>lock</button>
             </div>
           {/if}
         </div>
