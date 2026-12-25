@@ -26,12 +26,61 @@ const gateStore = vi.fn<(purpose: string, blob: string) => Promise<void>>();
 const gateRelease = vi.fn<(purpose: string) => Promise<Release>>();
 const gateRemove = vi.fn<(purpose: string) => Promise<void>>();
 
+/** WebCrypto operations started in the current test, so a barrier can wait. */
+const cryptoWork = new Set<Promise<unknown>>();
+
+function trackCrypto<T>(work: Promise<T>): Promise<T> {
+  cryptoWork.add(work);
+  void work.then(
+    () => {
+      cryptoWork.delete(work);
+    },
+    () => {
+      cryptoWork.delete(work);
+    },
+  );
+  return work;
+}
+
+function isPromise(value: unknown): value is Promise<unknown> {
+  return value instanceof Promise;
+}
+
+/**
+ * The platform crypto with every subtle operation tracked. **A fixed number
+ * of turns is not a barrier**: WebCrypto resolves off the microtask queue and
+ * can land later under load, so a broken path could pass a negative "nothing
+ * was dispatched" assertion before its work finished.
+ */
+function trackedCrypto(): object {
+  const subtle = webcrypto.subtle;
+  const trackedSubtle = new Proxy(subtle, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]): unknown => {
+        const result: unknown = Reflect.apply(value, target, args);
+        return isPromise(result) ? trackCrypto(result) : result;
+      };
+    },
+  });
+  return new Proxy(webcrypto, {
+    get(target, prop) {
+      if (prop === 'subtle') return trackedSubtle;
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]): unknown => Reflect.apply(value, target, args);
+    },
+  });
+}
+
 /**
  * jsdom has no WebCrypto subtle; the platform's own is what a webview has, so
  * the test installs Node's rather than standing in for it.
  */
 beforeEach(() => {
-  vi.stubGlobal('crypto', webcrypto);
+  cryptoWork.clear();
+  vi.stubGlobal('crypto', trackedCrypto());
   gateStore.mockReset();
   gateRelease.mockReset();
   gateRemove.mockReset();
@@ -53,6 +102,7 @@ afterEach(() => {
   setPlatform(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  cryptoWork.clear();
   globalThis.localStorage.clear();
   forgetVaultMaterial();
   forgetVaultRotation();
@@ -89,11 +139,24 @@ function aConnection(answers: (command: unknown) => unknown): Recorded & {
   };
 }
 
-/** Let WebCrypto's promises and the rewrite's own awaits settle. */
-async function settled(): Promise<void> {
-  for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+/**
+ * Wait for the path's own WebCrypto operations to settle, then let the
+ * continuations they queue run. **The barrier is the tracked promises**, so a
+ * broken implementation's delayed dispatch cannot escape a negative
+ * "nothing was dispatched" assertion under load.
+ */
+async function drained(): Promise<void> {
+  let idleTurns = 0;
+  while (idleTurns < 6) {
+    await Promise.resolve();
+    const pending = [...cryptoWork];
+    if (pending.length > 0) {
+      idleTurns = 0;
+      await Promise.allSettled(pending);
+      continue;
+    }
+    idleTurns += 1;
+  }
 }
 
 /**
@@ -722,7 +785,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
 
     expect(connection.calls).toHaveLength(0);
   });
@@ -754,7 +817,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
     expect(
       live.calls.some((command) => commandName(command) === 'biometric_rewrite'),
       'nothing is rewritten before a release',
@@ -802,7 +865,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
 
     gateRelease.mockResolvedValue({ outcome: 'released', blob: key });
     const answer = await releaseVaultMaterial(live);
@@ -841,7 +904,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
 
     expect(connection.calls.slice(before), 'no material is held to rewrite with').toHaveLength(0);
   });
@@ -876,7 +939,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
     expect(connection.calls.slice(before), 'nothing is held to rewrite with').toHaveLength(0);
   });
 
@@ -912,7 +975,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
 
     expect(live.calls.slice(before), 'a rotation has nothing to rewrite').toHaveLength(0);
   });
@@ -937,7 +1000,7 @@ describe('a rotation', () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
     expect(live.calls.slice(before), 'and a rotation has nothing to rewrite').toHaveLength(0);
   });
 });
@@ -1002,7 +1065,7 @@ describe("enrolment is the person's own action", () => {
       kind: 'update',
       update: { vault_lock_changed: { locked: false } },
     });
-    await settled();
+    await drained();
 
     expect(connection.calls).toHaveLength(0);
   });
@@ -1036,7 +1099,7 @@ describe("enrolment is the person's own action", () => {
       kind: 'update',
       update: { vault_rotated: { refresh_token: 'refresh-2' } },
     });
-    await settled();
+    await drained();
 
     expect(live.calls.slice(before), 'a locked run holds nothing to rewrite with').toHaveLength(0);
   });
