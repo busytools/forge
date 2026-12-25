@@ -36,7 +36,7 @@ import {
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
 import { report } from '../report';
-import { inFlightOf, RECORD_BACKED } from '../session/apply';
+import { inFlightOf, isSystem, opensATurn, RECORD_BACKED, variantOf } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
@@ -1367,28 +1367,6 @@ function liveHookId(message: unknown): string | null {
 }
 
 /**
- * Whether a frame opens a turn of its own rather than joining the live one:
- * what a person said.
- *
- * **A user row is the ordinary opener**, matching the transcript fold
- * (`TurnScan::opens` answers false for every Assistant frame): an assistant
- * frame above a settled turn joins it, and a user frame above a running one
- * joins it too. `last === undefined` is the one arm beside it - a seat with no
- * turn at all opens one at the first frame that draws, pre-existing and
- * pinned by its own test. **And a frame the fold draws nothing out of is not
- * a row at all**, whichever branch it takes - a call's own result arrives in
- * a user frame and draws nothing on its own, which is what holds a call and
- * the frames that update it in one turn.
- *
- * The exception is {@link completesTask}: a background completion is a turn
- * the CLI ran, and its live carrier is a system frame rather than a user row.
- */
-function opensATurn(message: unknown): boolean {
-  const type = (message as { type?: unknown } | null)?.type;
-  return type === 'user';
-}
-
-/**
  * Whether a frame is the live carrier of a background completion.
  *
  * **One event, two carriers.** The CLI persists a completion as a user row
@@ -1467,11 +1445,6 @@ function isInterruptMarker(message: unknown): boolean {
     const held = block as { type?: unknown; text?: unknown } | null;
     return held?.type === 'text' && typeof held.text === 'string' && isInterruptText(held.text);
   });
-}
-
-/** Whether a frame is a `system` frame, which is a report about a turn rather than part of one. */
-function isSystem(message: unknown): boolean {
-  return (message as { type?: unknown } | null)?.type === 'system';
 }
 
 /** Every content block of a frame, when it carries any. */
@@ -1672,13 +1645,6 @@ function isForgeMinted(message: unknown): boolean {
  */
 function carriable(message: unknown): boolean {
   return !isForgeNotice(message) && !isForgeMinted(message);
-}
-
-/** The update's variant name, for the ones the chat acts on. */
-function variantOf(update: SessionUpdate): string | null {
-  if (typeof update === 'string') return update;
-  const [name] = Object.keys(update);
-  return name ?? null;
 }
 
 /**
@@ -2795,7 +2761,7 @@ export class Chat {
     // the same identity every other replay is.
     if (store.dropped() === 0 && !compacted) {
       for (const update of store.updates()) {
-        if (variantOf(update) !== 'chat_appended') continue;
+        if (variantOf(update)[0] !== 'chat_appended') continue;
         // **Not the reader's own send**: these were written before this column
         // existed, so they must not carry the reader to the foot.
         this.takeUpdate(update, true);
@@ -4313,7 +4279,7 @@ export class Chat {
         const seq = ours && typeof message.seq === 'number' ? message.seq : null;
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         if (seq !== null) {
-          const variant = variantOf(message.update);
+          const [variant] = variantOf(message.update);
           if (variant === 'connected' || variant === 'session_replaced') {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
@@ -4381,7 +4347,7 @@ export class Chat {
           // for the seat store, but Chat draws it into client-only state no
           // snapshot page restores.
           if (frameSeq !== null && this.recordSeq !== null && frameSeq <= this.recordSeq) {
-            const variant = variantOf(frame.update);
+            const [variant] = variantOf(frame.update);
             if (variant === null || (RECORD_BACKED.has(variant) && !CHAT_FROM_FRAME.has(variant))) {
               this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
               continue;
@@ -6227,7 +6193,7 @@ export class Chat {
     // it draws here.
     const at = slotOf(update);
     if (at !== null && !sameSlot(at, this.slot)) return;
-    const variant = variantOf(update);
+    const [variant] = variantOf(update);
     if (variant === 'prompt_queued') {
       const uuid = textIn(update, 'prompt_queued', 'uuid');
       const words = textIn(update, 'prompt_queued', 'text');
