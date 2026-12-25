@@ -869,8 +869,9 @@ scope.
   press's sentence, or a landed take's truncation warning (`this is what fitted · part of the take is missing`); a refused `done`
   filing draws its `.doc-said` sentence above the box instead; the block
   composer and the edit box draw a take's line in their own `.doc-dictateline`
-  and `.rv-dictateline` below their acts, and a line a take leaves stays with
-  the box that began it.
+  and `.rv-dictateline` below their acts, and a line a take leaves is drawn
+  only in the box that began it, with a new take or a document change clearing
+  it.
 - **Any other kind**: named as itself - `This is a .rs document; the viewer
   draws HTML, SVG, markdown, PDFs and text.` - and a name with no extension
   says `This document has no extension, and the viewer draws HTML, SVG,
