@@ -1496,6 +1496,71 @@ describe('the reviewable document', () => {
     expect(fake.sent, 'a refused read has nothing to file').toEqual([]);
   });
 
+  /** **A refused read files the drafts still held in its scope.** The refusal
+   *  does not strand them: the feedback box, done row and mic draw, and done
+   *  files the stored threads under the route's `doc:<path>` scope. */
+  it('files drafts held under a refused deep-link read under the route scope', async () => {
+    currentRoute.set({ name: 'doc', slot: SLOT, path: PATH, reviewable: false });
+    addDraft(docScope(PATH), {
+      id: 'd-refused-read',
+      line: 2,
+      text: 'a note to file',
+      context: ['line two'],
+    });
+    const page = fakeDoc({ kind: 'refused', why: 'no document at /proj/docs/gone.md' });
+    app = mount(Document, {
+      target: document.body,
+      props: {
+        slot: SLOT,
+        path: PATH,
+        reviewable: false,
+        connection: page.connection,
+        dictation: true,
+      },
+    });
+    flushSync();
+    expect(document.querySelector('.doc-said')?.textContent).toContain('no document at');
+    expect(
+      document.querySelector('.doc-bottom.doc-deep'),
+      'the deep-link box layout draws',
+    ).not.toBeNull();
+    const box = document.querySelector<HTMLTextAreaElement>('.doc-bottom textarea');
+    if (box === null) throw new Error('the refused read drew no feedback box');
+    expect(buttonByText('done (1)'), 'the done row names the held draft').toBeDefined();
+    expect(document.querySelector('.doc-bottom .mic'), 'the feedback mic draws').not.toBeNull();
+    box.value = 'file the note on the gone document';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    page.submitAnswer = { reject: 'the store is not open' };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-bottom .doc-said')?.textContent).toContain(
+        'the store is not open',
+      );
+    });
+    expect(
+      draftsFor(docScope(PATH)).map((draft) => draft.id),
+      'the refused filing keeps the draft',
+    ).toEqual(['d-refused-read']);
+
+    page.submitAnswer = { body: { id: 'r9', number: 4 } };
+    buttonByText('done (1)').click();
+    await vi.waitFor(() => {
+      expect(document.querySelector('.doc-left')?.textContent).toContain(
+        'done - review left (R4).',
+      );
+    });
+    const submit = (page.sent as Record<string, Record<string, unknown>>[])
+      .filter((command) => 'submit_review' in command)
+      .at(-1)?.['submit_review'] as
+      { branch?: unknown; thread_ids?: unknown[]; summary?: unknown } | undefined;
+    expect(submit?.branch).toBe(`doc:${PATH}`);
+    expect(submit?.thread_ids).toEqual(['d-refused-read']);
+    expect(submit?.summary).toBe('file the note on the gone document');
+    expect(draftsFor(docScope(PATH)), 'the filed draft cleared').toEqual([]);
+  });
+
   /** **A refused deep-link filing draws its sentence and keeps the drafts.**
    *  A deep link has no deck to carry the refusal line, so the bottom slot
    *  states it beside the done row rather than going silent. */

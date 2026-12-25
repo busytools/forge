@@ -1983,8 +1983,10 @@
   /** Whether the deck is drawn: a parked ask, before any finish lands. */
   const deckShown = $derived(parkedHandoff !== null && finishState.kind !== 'done');
 
-  /** Whether the deep-link feedback box is drawn. */
-  const feedbackBox = $derived(held.path !== null && drafts.length > 0);
+  /** Whether the feedback box is drawn: any drafts waiting in this document's
+   *  scope once the read stopped loading - a refused read's held drafts
+   *  included, since the filing needs only the stored threads. */
+  const feedbackBox = $derived(held.state !== 'reading' && drafts.length > 0);
   /** Whether either feedback box is on screen - the deck, or the deep-link
    *  box - or a refused seat read still holds the deck's box state. */
   const feedbackHome = $derived(deckShown || feedbackBox || refusedHandoff);
@@ -3044,7 +3046,7 @@
     // the module map the filing recorded it in.
     const known = filedReview ?? (askId === null ? null : filedReviewFor(askId));
     if (drafts.length === 0 && known !== null) return known;
-    if (held.path === null || drafts.length === 0) {
+    if (drafts.length === 0) {
       return { reviewId: known?.reviewId ?? null, number: known?.number ?? null };
     }
     const summary = feedbackText.trim();
@@ -3208,8 +3210,9 @@
    * File and leave without answering: the one verb a deep link has.
    *
    * **The door opens even when the document never did.** A refused read
-   * has no path and no drafts, so there is nothing to file - but the
-   * reader is still owed the way back.
+   * whose scope holds no drafts has nothing to file - but the reader is
+   * still owed the way back; one that holds drafts files them under the
+   * route's scope like any other round.
    */
   async function done(): Promise<void> {
     if (finishState.kind === 'sending' || feedbackTakeOpen) return;
@@ -4089,7 +4092,7 @@
   {:else if finishState.kind === 'done'}
     <p class="doc-left">{finishLine}</p>
   {:else if held.state !== 'reading' && pendingAnswer !== 'not_now'}
-    <div class="doc-bottom" class:doc-deep={held.path !== null && drafts.length > 0}>
+    <div class="doc-bottom" class:doc-deep={drafts.length > 0}>
       {#if deckLine !== null}
         <p class="doc-said" style="margin: 0; text-align: left">{deckLine.text}</p>
       {:else if finishState.kind === 'refused'}
@@ -4101,7 +4104,7 @@
           <span class="hf-ring" aria-hidden="true"></span>opening the microphone...
         </div>
       {/if}
-      {#if held.path !== null && drafts.length > 0}
+      {#if drafts.length > 0}
         <div class="line" class:takeline={takeIn === 'feedback' && rowPhase !== null}>
           {#if takeIn === 'feedback' && rowPhase !== null}
             <TakeCard
@@ -4141,7 +4144,7 @@
           disabled={finishState.kind === 'sending' || feedbackTakeOpen}
           onclick={() => void done()}>done{drafts.length > 0 ? ` (${drafts.length})` : ''}</button
         >
-        {#if dictation && held.path !== null && drafts.length > 0}
+        {#if dictation && drafts.length > 0}
           <DictateControl {dictate} onpress={onFeedbackMic} onhold={onFeedbackMic} />
         {/if}
         {#if feedbackBox}{@render feedbackPanel()}{/if}
