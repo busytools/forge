@@ -2,7 +2,7 @@
 
 The page a share opens: the files another app handed forge, the seat they go to, and the words
 that ride with them. It is a page of its own rather than an overlay, so the hardware Back closes
-it through the same history every page uses. The drawing it is held against is
+it through the same history every page uses. The drawing is
 [web-share.html](./web-share.html), beside this page.
 
 **Android is the only intake in this cut.** The share sheet lists forge for `ACTION_SEND` and
@@ -35,15 +35,15 @@ box stays as it is otherwise.
 **The upload comes first and the prompt second.** The agent is messaged only after the server has
 answered the paths it wrote, so a failed upload sends nothing. A retry continues from the offsets
 the server already holds while it still holds the upload, and starts over when it does not - a
-restart or the one-hour grace window took it - and the sheet says which of the two it is doing.
+restart or the one-hour grace window took it - and the sheet says which it is doing.
 
 **Words alone are a share.** A text share opens with its words in the box, draws no file list,
-and sends as an ordinary prompt with no upload at all; words shared beside files are the message
+and sends as an ordinary prompt with no upload; words shared beside files are the message
 that goes with them.
 
 **The prompt is ordinary text**: the reader's words, a blank line, then one `file: <absolute
 path>` line per file. Nothing is attached, and the chat draws it as a normal user message; the
-agent reads the files with its own tools. A words-only share sends its words alone, with no
+agent reads the files with its tools. A words-only share sends its words alone, with no
 blank line and no path.
 
 ## Where the files land
@@ -55,16 +55,16 @@ sanitised, and a collision gets a suffix. **Files are kept until the person or t
 them** - nothing sweeps the inbox - and a partial is
 `.forge-upload-<upload-id>-<file-index>.partial` until the upload ends: a name only the server
 makes, so half-written bytes never appear as a shared file, one share's partial cannot collide
-with another's final name, and a shared file whose own name ends in `.partial` is never mistaken
+with another's final name, and a shared file whose name ends in `.partial` is never mistaken
 for one. The final name is linked into place only where nothing holds it.
 
-**The bounds are the server's and the app's alike**: one share carries at most 200 MB over 256
-files, every file carries at least one byte, and the app checks the published sizes and then the
-bytes that land against the same wall. The server also holds at most eight live uploads, 1,024
-live partial files and 1 GiB of declared bytes at once, refusing a begin past any of them, and
-paces begins to one a second because every landed file is permanent. A restart loses the
-registry, so the sweep takes the partials it orphaned by their age on disk as well as the entries
-it still holds.
+**The 200 MB cap is the server's and the app's alike**: the app refuses an upload that
+names no files, one whose file, or whose total, is over the cap. The server also
+refuses a share past 256 files, an empty file, and a chunk past the size its file declared.
+It holds at most eight live uploads, 1,024 live partial files and 1 GiB of declared bytes at
+once, refusing a begin past them, and paces begins to one a second because every landed file
+is permanent. A restart loses the registry, so one sweep removes expired entries and their
+partials, and a second removes the partial files no live upload holds, by their age on disk.
 
 ## The intake
 

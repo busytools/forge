@@ -76,8 +76,11 @@ export interface Connection {
    * whoever is attached - a client that attaches later reads it from the
    * seat's `pending_asks`. The role decides only the browser and terminal
    * hand-offs, which raise only where a view can draw them. **The role
-   * belongs to the CONNECTION, not to the subject**, and a client that can
-   * answer states it once, usually on the first subscribe it makes.
+   * belongs to the CONNECTION, not to the subject**, and the server raises it
+   * once any subscribe declares it. This client keeps each subject's held
+   * declaration (the role only rises) and sends it on every subscribe; a
+   * reconnect replays the subjects still held, while session/live.ts
+   * re-attaches the shown seat.
    *
    * A page that cannot prompt - a probe, a headless observer - must not
    * declare the role: it would be handed a browser or terminal hand-off

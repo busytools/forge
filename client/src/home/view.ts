@@ -429,17 +429,13 @@ export function orgOf(wire: HomeWire, project: string): string {
  * rides its own mark until the seat is shown, and an ASK is the state's own
  * name whether or not the CLI's lifecycle has caught up - the view this
  * client replaced drew its triangle from the prompt queue rather than from a
- * lifecycle it had to trust. None is computed here - `has_background_work`,
- * `unseen`, `failed_turn`, `died` and `pending` all cross on the snapshot.
+ * lifecycle it had to trust. The facts cross on the snapshot -
+ * `has_background_work`, `unseen`, `failed_turn`, `died` and `pending` - and
+ * this function ranks the promotions over the lifecycle, except a heal in
+ * progress (`Restarting`), which outranks them; `has_background_work` and
+ * `unseen` promote only on `Idle`.
  */
 export function stateOf(row: AgentRow, unseen: SessionSlot[]): RowState {
-  // **A heal in progress outranks the death it is healing.** The death stays
-  // on the row until the seat is shown, but a seat forge is actively bringing
-  // back draws as working: the mark says it is coming back and the line says
-  // which attempt, where a death's mark would send the reader to a failure
-  // nothing is waiting on them for. The trade is that the death's reason is
-  // not the row's line while an attempt is scheduled; it returns with the
-  // seat's failure if the heal gives up.
   // **A heal in progress outranks the death it is healing.** The death stays
   // on the row until the seat is shown, but a seat forge is actively bringing
   // back draws as working: the mark says it is coming back and the line says

@@ -547,7 +547,7 @@ function taggedFrom(value: unknown): SlackPerson[] {
   });
 }
 
-/** A held post, which the dock names even though this composer holds no dock for it. */
+/** A held post, which the dock names and draws. */
 function slackFrom(value: unknown): Ask {
   const held = record(value);
   return {
