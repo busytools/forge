@@ -1828,9 +1828,26 @@ impl Conversations {
         if starts.is_empty() && task_call.is_none() {
             return;
         }
+        // **Membership before charge or clone.** A task frame attaches only
+        // to an entry its Task/Agent call already opened - a backgrounded
+        // command's task names its Bash call and opens no dispatch - so its
+        // serialization and clone are paid only when it will be stored.
+        let task_member = task_call.is_some_and(|call| {
+            self.dispatches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(slot)
+                .is_some_and(|store| store.by_dispatch.contains_key(call))
+        });
+        if starts.is_empty() && !task_member {
+            return;
+        }
         let own_call = (!starts.is_empty()).then(|| Arc::new(own_call_frame(message)));
         let call_size = own_call.as_ref().map_or(0usize, |frame| dispatch_frame_charge(frame));
-        let task_size = if task_call.is_some() { dispatch_frame_charge(message) } else { 0 };
+        // **Cloned before the store's lock**: the lock is process-wide, and
+        // a frame clone is not work to hold it across.
+        let task_frame = task_member.then(|| Arc::new(message.clone()));
+        let task_size = task_frame.as_ref().map_or(0usize, |frame| dispatch_frame_charge(frame));
         let mut delta = 0isize;
         {
             let mut dispatches = self.dispatches.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1860,14 +1877,11 @@ impl Conversations {
                     delta += call_size.cast_signed() - dropped.cast_signed();
                 }
             }
-            // A task frame attaches only to an entry its Task/Agent call
-            // already opened: a backgrounded command's task names its Bash
-            // call and opens no dispatch.
-            if let Some(call) = task_call
+            if let (Some(call), Some(frame)) = (task_call, &task_frame)
                 && store.by_dispatch.contains_key(call)
             {
                 if let Some(entry) = store.by_dispatch.get_mut(call) {
-                    entry.own.push(Arc::new(message.clone()));
+                    entry.own.push(Arc::clone(frame));
                     entry.charged = entry.charged.saturating_add(task_size);
                     store.charged = store.charged.saturating_add(task_size);
                 }
@@ -1947,6 +1961,9 @@ impl Conversations {
         dispatch_cap_bytes: usize,
         seat_cap_bytes: usize,
     ) {
+        // **The frame is charged and cloned before the store's lock**; the
+        // lock only moves the shared pointer into the entry.
+        let frame = Arc::new(message.clone());
         let size = dispatch_frame_charge(message);
         let mut delta = size.cast_signed();
         {
@@ -1970,7 +1987,7 @@ impl Conversations {
                     );
                 }
                 if let Some(entry) = store.by_dispatch.get_mut(dispatch) {
-                    entry.messages.push_back((Arc::new(message.clone()), size));
+                    entry.messages.push_back((Arc::clone(&frame), size));
                     entry.charged = entry.charged.saturating_add(size);
                 }
                 store.charged = store.charged.saturating_add(size);
@@ -7108,6 +7125,40 @@ mod tests {
         assert!(witnessed.witnessed_start, "the call frame witnesses dispatch a's start");
         let unwitnessed = held.dispatch_snapshot(&seat, "dispatch-b").expect("dispatch b stored");
         assert!(!unwitnessed.witnessed_start, "dispatch b was born mid-stream");
+    }
+
+    /// **A task lifecycle frame naming a dispatch that was never opened is
+    /// neither stored nor charged**: its membership is checked before the
+    /// store pays to serialise or clone it.
+    #[test]
+    fn a_task_frame_for_an_unopened_dispatch_stores_and_charges_nothing() {
+        let held = Conversations::new();
+        let seat = a_seat();
+        held.insert(&seat, Conversation::new(vec![a_frame("asked")], 0, 0));
+        let frame: Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-bg",
+            "description": "backgrounded command",
+            "uuid": "bg-1",
+            "session_id": "s",
+            "tool_use_id": "toolu_bash",
+            "task_type": "Bash",
+        }))
+        .expect("a task_started frame");
+        held.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg: frame, source: None },
+            Some(2),
+        );
+        assert!(
+            held.dispatch_snapshot(&seat, "toolu_bash").is_none(),
+            "the task frame opens no dispatch entry",
+        );
+        assert_eq!(
+            held.total_bytes(),
+            held.get(&seat).expect("held").lock().bytes(),
+            "and charges no store bytes beyond the copy's own row",
+        );
     }
 
     /// **A parented Task/Agent call frame is also the nested dispatch's own
